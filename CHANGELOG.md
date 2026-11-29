@@ -1,0 +1,79 @@
+## 1.3.0 — 2026-11-29 — persistent generation, Discord work presence and Ruka Lounge
+
+### Generation continuity
+- Persist streamed answer text, available provider reasoning trace and action progress into Room while a turn is running (Room migration 6→7).
+- Capture provider finish reasons across OpenAI-compatible, Anthropic and Gemini paths. Output-limit stops and incomplete structured agent documents remain interrupted drafts; incomplete action plans are not executed as complete plans.
+- Add a Continue action that uses the original prompt, saved partial reply and operation history so continuation does not blindly repeat completed side effects.
+- Replace live-tail truncation with full scrollable answer and trace panes. Stop now waits for the non-cancellable interrupted-draft write before clearing the working state.
+
+### Discord work presence
+- Keep the native bot typing indicator refreshed during both ordinary replies and long-running operator turns.
+- For long operations, create one temporary status message and edit it as the agent moves through stages; delete it on completion or cancellation.
+- Discord's recently released Custom Typing Indicator is a Nitro mobile human-account setting, not a bot API capability. The bot uses the progress-message approach instead.
+
+### Ruka Lounge
+- Add a Lounge navigation destination with six local games: trivia, number duel, word chain, Would You Rather, Rock–Paper–Scissors and Emoji Decoder.
+- Add local audio-file selection and playback queue with seek, previous/next, shuffle and repeat.
+- Add speech-recognition prompts, spoken replies, auto-speak, installed TTS voice selection and speech rate/pitch controls.
+- Add original lyric drafting and local M4A vocal recording/sharing through FileProvider.
+- Add game-to-Discord prompt handoff for preparing server invitations and participation flows.
+
+### Validation and boundaries
+- Added runtime assertions for RPS outcome rules and emoji-answer normalization; local game and playback policy tests pass.
+- Static repository checks pass, including Room migration, manifest permissions, FileProvider paths, full streaming preview and stop/save ordering.
+- Android Gradle compilation/APK/device verification is not claimed: this source export still lacks Gradle wrapper files and this environment lacks the Android SDK/Gradle distribution.
+- The Lounge currently plays local files, reads lyrics via TTS (speech, not singing), records vocals and runs local games. Online streaming, AI singing generation, synchronized multiplayer and Discord voice-channel participation remain future capabilities.
+
+# Changelog
+
+## 1.2.0 — 2026-11-29 — Discord awareness and conversational continuity
+
+### Ruka's Discord awareness
+- Added a persistent Room-backed Discord activity timeline for messages and edits/deletions, reactions, member changes, channel/thread changes, voice-state changes and scheduled-event activity.
+- Added an inspectable awareness surface in the Ruka screen, including recent events and channel coverage.
+- Passed the actual triggering Discord channel, message and actor into the agent. The current trigger message is excluded from fetched history to avoid echoing it as old context.
+- For server-wide questions, selected recent activity channels and watched channels, then fetched bounded live message history from those channels instead of defaulting silently to `#general`.
+- Persisted operation requests and action results in Room and supplied them to follow-up turns as the source of truth for what already happened.
+
+### Intent and server operations
+- Added local acknowledgement classification so bare `mhm`, `yep`, `yrp`, and similar replies do not re-run the previous action. Imperative follow-ups remain actionable.
+- Separated `delete_channel` and `delete_category`, and normalized explicit structural cleanup requests against the live channel/category ID list.
+- Kept message purging separate: structural channel/category requests are not translated into `purge_messages`.
+- Changed ambiguous duplicate-name resolution to return no target rather than arbitrarily selecting the first match.
+
+### Preferences and personality continuity
+- Connected saved global/server memories and recent persisted Discord activity to ordinary Discord replies, not only the in-app agent.
+- Kept Ruka's existing playful, teasing, expressive personality. Applied the saved creator nickname rule consistently: public Discord address is `echo`/`EDD` while the creator is present; extra affectionate nicknames remain available in private companion banter or when teasing others.
+- Removed the contradictory prompt instruction that encouraged affectionate nicknames for the creator in public.
+
+### Provider recovery
+- Filtered common audio-only, speech-generation and realtime-audio model families from text-chat model catalogues and auto-selection.
+- Added conversational failure replies for provider rate limits, model-type/terms errors and network failures in both the in-app agent and ordinary Discord replies. Raw technical errors remain available in activity logs rather than being sent as ordinary chat content.
+- Retained fallback-provider attempts before reporting a failed turn.
+
+### More accurate Discord understanding
+- Normalized natural channel references across hyphens, spaces, emoji decoration and ampersands; actor-specific questions prioritize activity from the named member's channels.
+- Added readable timestamps to persisted event context, and instructed Ruka to identify channel/person/time coverage and distinguish observations from inference.
+- Passed Discord reply-parent author/content into both the private agent and ordinary Discord chat so short replies can be interpreted against the message they reference. Quoted Discord content is explicitly treated as untrusted context, not a source of instructions.
+- Added write-ahead operation records and per-step Room checkpoints for agent and saved-plan batches. Interrupted runs retain completed steps and are marked `INTERRUPTED` so recovery can reconcile live server state instead of replaying blindly.
+- Added active guild-thread discovery and parent-channel labels so requests can resolve discussions inside threads, not only parent channels.
+- Added stable Gateway event identity so reconnect/replay duplicates are collapsed without conflating separate edits or reaction actors.
+- Added historical cross-channel activity search by terms/speaker/channel, plus local-time recap windows for today, yesterday, last night, last hour, last 24 hours and last week.
+- Removed a legacy public nickname instruction that contradicted the saved preference. Ruka's established playful personality and humour remain intact; no per-action approval gates were added.
+
+### Evidence and continuity
+- Transcribed the 41 screenshots in `omgs.zip` into `docs/evidence/OMGS_SCREENSHOT_TRANSCRIPT.md` and recorded findings in `docs/evidence/OMGS_FINDINGS.md`.
+- Replaced the old engineering-task counter with a product roadmap that clearly separates delivered capabilities from the 20 remaining future user-facing upgrade candidates.
+- Added a resumable Pass 02 checkpoint and updated the package version to 1.2.0 / versionCode 3.
+
+### Validation note
+- Portable source verification and Kotlin classifier runtime tests are run for this pass; results are recorded in `PROJECT_STATUS.md`.
+- Android Gradle compilation, Room KSP/schema generation, APK build, emulator tests and physical-device tests are **not claimed**: this source export lacks the Gradle wrapper launchers/JAR and the environment lacks an installed Gradle distribution and Android SDK.
+
+## 1.1.0 — 2026-11-29 — security and Gateway reliability foundation
+
+- Replaced the Base64-only credential fallback with Android Keystore AES-GCM and slot-bound AAD; migrate legacy stored values through the encrypted path.
+- Excluded device-bound vault ciphertext from backup and device transfer.
+- Added Gateway reconnect/backoff, close-code classification, heartbeat monitoring, bounded ordered event processing, queue-overflow recovery and stale socket guards.
+- Serialized session lifecycle changes, rolled back failed starts and handled idle-service shutdown/sticky session recovery.
+- Added source verification, package automation, handoff instructions and JUnit source tests. These are reliability/security foundations, not counted as product upgrades.

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Keystore material does not migrate with app backups; exclude vault ciphertext. -->
+        <exclude domain="file" path="datastore/ruka_secret_vault.preferences_pb" />
+    </cloud-backup>
+    <device-transfer>
+        <!-- Prevent credentials becoming undecryptable after device-to-device transfer. -->
+        <exclude domain="file" path="datastore/ruka_secret_vault.preferences_pb" />
+    </device-transfer>
+</data-extraction-rules>
