@@ -26,13 +26,16 @@ Continue improving the entire app independently across all subsystems without as
    - Added JUnit suites `DiscordAwarenessDiagnosticsPolicyTest.kt`, `RestTimeoutReconcilerTest.kt`, `PermissionAuditPolicyTest.kt` and standalone smoke tests in `scripts/kotlin/`.
    - Created `.env.example` placeholder for Secrets Gradle Plugin and fixed `RukaLoungeScreen.kt` compile issues (`PaddingValues` import, duplicate `val file`).
    - Updated `scripts/verify_project.py` (Pass 04 checks) and `scripts/package_project.py` (exclude `builds`/`.build-outputs`, version `1.4.0`).
+5. **Discord & in-app texting, model compatibility & Gemini SSE reliability (1.4.0 patch)**:
+   - `ChatModelCompatibilityPolicy.kt` & `VaultScreen.kt`: excluded non-chat models (`aqa`, `imagen-*`, `veo-*`, `lyria-*`, `nano-banana`, `embedding*`, `-image*`, `deep-research`, `computer-use`, guard/robotics), added flagship catalog/default ranking (`gemini-2.5-flash` -> `gemini-2.5-pro` -> `gemini-2.0-flash`), Gemini URL/ID normalization, safe `thinkingBudget` resolution, consecutive same-role turn merging, and failure-explanation detection.
+   - `AiProviderRouter.kt`, `AgentStreamingPreview.kt`, `RukaTurnIntentClassifier.kt`, `RukaAgentEngine.kt`, `DiscordGatewayManager.kt`, `RukaViewModel.kt`, `RukaAgentScreen.kt`: switched Gemini calls to SSE streaming with 400 config-fallback + transient timeout retry, removed `"Ruka is translating that into server actions..."` placeholder messages during casual chat and LLM thinking (spawning temporary batch progress only for `>= 2` actual Discord REST actions), added fast casual-chat routing preserving personality/memories, fixed multiline/word-boundary name detection and bare `@Ruka` pings, excluded failure explanations from conversation history, and added `ChatAndModelReliabilityTest.kt`.
 
 ## Validation run & results
 
-- `compile_applet`: **PASSED**.
-- `gradle :app:testDebugUnitTest --tests "com.example.data.network.*"`: **PASSED** (`GatewaySessionPolicyTest` + 3 Pass 04 policy test suites).
-- `gradle :app:testDebugUnitTest`: 16 pure JUnit tests passed; `ExampleRobolectricTest` failed offline due to unreachable Maven Central for Robolectric SDK jar downloads.
-- `python3 -m py_compile scripts/verify_project.py && python3 scripts/verify_project.py`: **all repository checks passed** (`kotlinc` CLI skipped as not installed on PATH; covered by Gradle Kotlin compilation and JUnit execution).
+- `compile_applet` & `gradle :app:assembleDebug`: **PASSED**; `safe_build/app-debug.apk.txt` refreshed from `app/build/outputs/apk/debug/app-debug.apk`.
+- `gradle :app:testDebugUnitTest --tests "com.example.data.network.*"`: **PASSED** (`GatewaySessionPolicyTest`, `DiscordAwarenessDiagnosticsPolicyTest`, `RestTimeoutReconcilerTest`, `PermissionAuditPolicyTest`, `ChatAndModelReliabilityTest`).
+- `gradle :app:testDebugUnitTest`: `ExampleRobolectricTest` failed offline due to unreachable Maven Central for Robolectric SDK jar downloads.
+- `python3 scripts/verify_project.py --archive builds/Ruka_Discord_Android_1.4.0_Diagnostics_Reconciliation_Audit_Pass_04.zip`: **all repository and archive checks passed** (`kotlinc` CLI skipped as not installed on PATH; covered by Gradle Kotlin compilation and JUnit execution).
 
 ## Known risks & environment limits
 

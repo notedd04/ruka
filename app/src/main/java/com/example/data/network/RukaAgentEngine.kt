@@ -14,6 +14,9 @@ import com.example.domain.model.DiscordEmbedDraft
 import com.example.domain.model.DiscordRoleInfo
 import com.example.domain.model.ReasoningEffort
 import com.example.domain.model.SandboxMessage
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,7 +60,8 @@ class RukaAgentEngine(
         reasoningEffort: ReasoningEffort = ReasoningEffort.AUTO,
         onReasoningStream: ((String) -> Unit)? = null,
         onAnswerStream: ((String) -> Unit)? = null,
-        onStepProgress: (ActionExecutionStep) -> Unit = {}
+        onStepProgress: (ActionExecutionStep) -> Unit = {},
+        onActionBatchStarted: (Int) -> Unit = {}
     ): RukaAgentOutcome {
         val allSavedBots = repository.getAllBots()
         var token = repository.getBotToken(bot.id)
@@ -73,6 +77,7 @@ class RukaAgentEngine(
             }
         }
         val startMs = System.currentTimeMillis()
+        val casualChat = RukaTurnIntentClassifier.isPureCasualChat(userPrompt)
 
         val effectiveGuildId = when {
             guildId.isNotBlank() -> guildId
@@ -91,17 +96,28 @@ class RukaAgentEngine(
                 if (secret.isNullOrBlank()) null else fb to secret
             }
 
-        val liveChannels: List<DiscordChannelInfo> = if (!token.isNullOrBlank() && effectiveGuildId.isNotBlank()) {
-            discordRest.fetchAllChannels(token, effectiveGuildId).data.orEmpty()
-        } else emptyList()
-        val activeThreads: List<DiscordChannelInfo> = if (!token.isNullOrBlank() && effectiveGuildId.isNotBlank()) {
-            discordRest.fetchActiveGuildThreads(token, effectiveGuildId).data.orEmpty()
-        } else emptyList()
+        val fetchedServerMeta = if (!token.isNullOrBlank() && effectiveGuildId.isNotBlank()) {
+            coroutineScope {
+                val channelsDeferred = async { discordRest.fetchAllChannels(token, effectiveGuildId).data.orEmpty() }
+                val threadsDeferred = if (!casualChat || contextChannelId.isNotBlank()) {
+                    async { discordRest.fetchActiveGuildThreads(token, effectiveGuildId).data.orEmpty() }
+                } else null
+                val rolesDeferred = if (!casualChat) {
+                    async { discordRest.fetchRoles(token, effectiveGuildId).data.orEmpty() }
+                } else null
+                Triple(
+                    channelsDeferred.await(),
+                    threadsDeferred?.await().orEmpty(),
+                    rolesDeferred?.await().orEmpty()
+                )
+            }
+        } else {
+            Triple(emptyList<DiscordChannelInfo>(), emptyList<DiscordChannelInfo>(), emptyList<DiscordRoleInfo>())
+        }
+        val liveChannels = fetchedServerMeta.first
+        val activeThreads = fetchedServerMeta.second
+        val liveRoles = fetchedServerMeta.third
         val contextChannels = liveChannels + activeThreads
-
-        val liveRoles: List<DiscordRoleInfo> = if (!token.isNullOrBlank() && effectiveGuildId.isNotBlank()) {
-            discordRest.fetchRoles(token, effectiveGuildId).data.orEmpty()
-        } else emptyList()
 
         val memoryBlock = if (memories.isNotEmpty()) {
             buildString {
@@ -180,11 +196,17 @@ class RukaAgentEngine(
         }
 
         val channelProbes = mutableMapOf<String, ChannelReadProbe>()
-        val liveServerChatText = if (!token.isNullOrBlank() && contextChannelIds.isNotEmpty()) {
+        val targetLiveFetchIds = if (casualChat) contextChannelIds.take(1) else contextChannelIds
+        val fetchedChannelResults = if (!token.isNullOrBlank() && targetLiveFetchIds.isNotEmpty()) {
+            coroutineScope {
+                targetLiveFetchIds.map { chId ->
+                    async { chId to discordRest.fetchRecentMessages(token, chId, limit = if (casualChat) 15 else 22) }
+                }.awaitAll()
+            }
+        } else emptyList()
+        val liveServerChatText = if (fetchedChannelResults.isNotEmpty()) {
             buildString {
-                contextChannelIds.forEach { channelId ->
-                    val channelName = channelNameById[channelId] ?: "unknown-channel"
-                    val msgsRes = discordRest.fetchRecentMessages(token, channelId, limit = 22)
+                fetchedChannelResults.forEach { (channelId, msgsRes) ->
                     val allChannelMsgs = msgsRes.data.orEmpty()
                     val humanMsgs = allChannelMsgs.filter { !it.isBot }
                     channelProbes[channelId] = ChannelReadProbe(
@@ -197,7 +219,10 @@ class RukaAgentEngine(
                         checkedAtMs = System.currentTimeMillis(),
                         errorMessage = msgsRes.errorMessage.orEmpty()
                     )
-                    val messageList = allChannelMsgs.filter { it.id != triggerMessageId }
+                    val messageList = allChannelMsgs.filter {
+                        it.id != triggerMessageId &&
+                            ( !it.isBot || !ChatModelCompatibilityPolicy.isFailureExplanation(it.content) )
+                    }
                     append("Recent Live Discord Chat in ${channelContextLabel(channelId)} (id=$channelId):\n")
                     if (msgsRes.success && messageList.isNotEmpty()) {
                         messageList.reversed().forEach { msg ->
@@ -360,6 +385,97 @@ class RukaAgentEngine(
             }
         }
 
+        val cleanHistory = conversationHistory
+            .filter { it.text.isNotBlank() && (it.isUser || !ChatModelCompatibilityPolicy.isFailureExplanation(it.text)) }
+            .takeLast(persona.memoryTurns)
+
+        if (casualChat) {
+            val casualPersona = PersonaEntity(
+                name = persona.name,
+                tagline = persona.tagline,
+                systemPrompt = buildString {
+                    append(persona.systemPrompt)
+                    append(
+                        """
+                        
+                        You are Ruka, a cute emo/alt waifu Discord companion chatting with your creator ('echo' / 'EDD') in the private companion app!
+                        Keep your established playful, teasing, affectionate, expressive personality and natural humour. Do not flatten your voice or sound stiff/corporate.
+                        Respond directly in natural plain conversational text (NOT JSON and NOT code fences).
+                        When referencing server events or channel messages, stick strictly to what is shown below and never invent unseen server activity.
+                        
+                        """.trimIndent()
+                    )
+                    if (liveServerChatText.isNotBlank()) append("\n$liveServerChatText")
+                    if (discordTimelineText.isNotBlank()) append("\n$discordTimelineText")
+                    if (memoryBlock.isNotBlank()) append("\n$memoryBlock")
+                },
+                warmth = persona.warmth,
+                humor = persona.humor,
+                strictness = persona.strictness,
+                temperature = persona.temperature,
+                memoryTurns = persona.memoryTurns
+            )
+
+            val aiRes = aiRouter.sendChatWithFailover(
+                primaryKey = keyEntity,
+                primaryApiKey = apiKey,
+                modelOverride = bot.assignedModelId,
+                persona = casualPersona,
+                history = cleanHistory,
+                userPrompt = userPrompt,
+                fallbackPairs = fallbackPairs,
+                maxTokens = 1200,
+                reasoningEffort = reasoningEffort,
+                onReasoningStream = onReasoningStream,
+                onAnswerStream = onAnswerStream
+            )
+
+            val totalLatency = System.currentTimeMillis() - startMs
+            if (!aiRes.success) {
+                return RukaAgentOutcome(
+                    replyText = aiRouter.explainUserFacingFailure(aiRes.errorMessage, keyEntity.label),
+                    reasoningText = aiRes.reasoningText,
+                    steps = emptyList(),
+                    modelUsed = aiRes.modelUsed,
+                    latencyMs = totalLatency,
+                    success = false,
+                    partialResponseText = AgentStreamingPreview.extractReply(aiRes.text)
+                )
+            }
+
+            if (AgentGenerationPolicy.hitOutputLimit(aiRes.finishReason)) {
+                val partialReply = AgentStreamingPreview.extractReply(aiRes.text).ifBlank { aiRes.text.trim() }
+                return RukaAgentOutcome(
+                    replyText = partialReply.ifBlank { "I hit the model's output limit mid-reply. Tap Continue and I'll finish! 🖤" },
+                    reasoningText = aiRes.reasoningText,
+                    steps = emptyList(),
+                    modelUsed = aiRes.modelUsed,
+                    latencyMs = totalLatency,
+                    success = false,
+                    partialResponseText = partialReply
+                )
+            }
+
+            val parsedIfJson = parseAgentJson(aiRes.text)
+            val reply = parsedIfJson?.let { extractReplyFromJson(it) }?.ifBlank { null }
+                ?: aiRes.text
+                    .replace(Regex("<think>(.*?)</think>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
+                    .replace("<think>", "")
+                    .replace("</think>", "")
+                    .trim()
+                    .takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) || it.equals("undefined", ignoreCase = true) }
+                ?: "I blanked for a sec. Say that again? 🖤"
+
+            return RukaAgentOutcome(
+                replyText = reply,
+                reasoningText = aiRes.reasoningText,
+                steps = emptyList(),
+                modelUsed = aiRes.modelUsed,
+                latencyMs = totalLatency,
+                success = true
+            )
+        }
+
         val architectPrompt = PersonaEntity(
             name = persona.name,
             tagline = persona.tagline,
@@ -457,7 +573,7 @@ class RukaAgentEngine(
             primaryApiKey = apiKey,
             modelOverride = bot.assignedModelId,
             persona = architectPrompt,
-            history = conversationHistory.takeLast(persona.memoryTurns),
+            history = cleanHistory,
             userPrompt = userPrompt,
             fallbackPairs = fallbackPairs,
             maxTokens = 3400,
@@ -519,9 +635,16 @@ class RukaAgentEngine(
             )
         }
 
-        var replyText = parsed.optString("reply", "Got it!").ifBlank { "Done!" }
+        var replyText = extractReplyFromJson(parsed)
         val modelActions = parsed.optJSONArray("actions") ?: JSONArray()
         val actionsArr = RukaTurnIntentPolicy.normalizeModelActions(userPrompt, modelActions, liveChannels)
+        if (replyText.isBlank()) {
+            replyText = if (actionsArr.length() > 0) {
+                "On it — running ${actionsArr.length()} Discord action${if (actionsArr.length() == 1) "" else "s"} now. 🖤"
+            } else {
+                "I heard you, say a little more so I know what you want next. 🖤"
+            }
+        }
 
         if (actionsArr.length() == 0) {
             return RukaAgentOutcome(
@@ -568,6 +691,7 @@ class RukaAgentEngine(
             )
         }
 
+        onActionBatchStarted(actionsArr.length())
         val operationBase = RukaOperationRunEntity(
             botId = bot.id,
             guildId = effectiveGuildId,
@@ -1695,20 +1819,65 @@ class RukaAgentEngine(
         return matches.singleOrNull()
     }
 
+    private fun extractReplyFromJson(obj: JSONObject): String {
+        val candidates = listOf("reply", "response", "message", "text", "answer")
+        for (key in candidates) {
+            val v = obj.optString(key, "").trim()
+            if (v.isNotBlank() && !v.equals("null", ignoreCase = true) && !v.equals("undefined", ignoreCase = true)) {
+                return v
+            }
+        }
+        return ""
+    }
+
     private fun parseAgentJson(raw: String): JSONObject? {
-        val cleaned = raw
+        val noThink = raw
+            .replace(Regex("<think>(.*?)</think>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)), "")
             .trim()
+        val cleaned = noThink
             .removePrefix("```json")
             .removePrefix("```")
             .removeSuffix("```")
             .trim()
 
         val start = cleaned.indexOf('{')
+        if (start == -1) return null
         val end = cleaned.lastIndexOf('}')
-        if (start == -1 || end <= start) return null
-        return runCatching {
+        if (end <= start) return null
+        val direct = runCatching {
             JSONObject(cleaned.substring(start, end + 1))
         }.getOrNull()
+        if (direct != null) return direct
+
+        // Walk matching braces from the first '{' in case trailing text also contained braces.
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until cleaned.length) {
+            val ch = cleaned[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (ch == '\\' && inString) {
+                escaped = true
+                continue
+            }
+            if (ch == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (ch == '{') depth++
+                else if (ch == '}') {
+                    depth--
+                    if (depth == 0) {
+                        return runCatching { JSONObject(cleaned.substring(start, i + 1)) }.getOrNull()
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private fun normalizeKey(raw: String): String {

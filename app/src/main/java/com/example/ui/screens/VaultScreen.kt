@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AiProviderKeyEntity
 import com.example.data.local.PersonaEntity
+import com.example.data.network.ChatModelCompatibilityPolicy
 import com.example.domain.model.AiModelOption
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.ModelPriceTier
@@ -714,7 +715,7 @@ private fun ProviderKeySheet(
                 if (list.isNotEmpty()) {
                     discoveredModels = list
                     if (model.isBlank()) {
-                        model = list.firstOrNull { it.priceTier == ModelPriceTier.FREE }?.id
+                        model = ChatModelCompatibilityPolicy.pickPreferredDefaultModel(provider, list)?.id
                             ?: list.first().id
                     }
                 }
@@ -778,7 +779,7 @@ private fun ProviderKeySheet(
                                 label = "${p.displayName} Key"
                                 baseUrl = p.defaultBaseUrl
                                 val cached = liveModelsByProvider[p.name].orEmpty()
-                                model = cached.firstOrNull { it.priceTier == ModelPriceTier.FREE }?.id
+                                model = ChatModelCompatibilityPolicy.pickPreferredDefaultModel(p, cached)?.id
                                     ?: cached.firstOrNull()?.id.orEmpty()
                             }
                         },
@@ -843,7 +844,7 @@ private fun ProviderKeySheet(
                             if (list.isNotEmpty()) {
                                 discoveredModels = list
                                 if (model.isBlank()) {
-                                    model = list.firstOrNull { it.priceTier == ModelPriceTier.FREE }?.id
+                                    model = ChatModelCompatibilityPolicy.pickPreferredDefaultModel(provider, list)?.id
                                         ?: list.first().id
                                 }
                             }

@@ -490,10 +490,16 @@ fun RukaAgentScreen(
             )
         }
 
-        val displayedMessages = remember(messages, chatSearch) {
+        val displayedMessages = remember(messages, chatSearch, agentState.isWorking, agentState.activeDraftId) {
             val q = chatSearch.trim()
-            if (q.isBlank()) messages
-            else messages.filter { it.text.contains(q, ignoreCase = true) || it.steps.any { s -> s.summary.contains(q, ignoreCase = true) } }
+            messages.filter { msg ->
+                val hiddenActiveDraft = agentState.isWorking && agentState.activeDraftId != null && msg.id == agentState.activeDraftId
+                !hiddenActiveDraft && (
+                    q.isBlank() ||
+                        msg.text.contains(q, ignoreCase = true) ||
+                        msg.steps.any { s -> s.summary.contains(q, ignoreCase = true) }
+                    )
+            }
         }
 
         val lastAssistantId = remember(displayedMessages) {

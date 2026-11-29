@@ -22,7 +22,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.BufferedReader
+import java.io.EOFException
+import java.io.IOException
 import java.io.InputStreamReader
+import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -41,8 +44,8 @@ class AiProviderRouter {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -127,17 +130,18 @@ class AiProviderRouter {
     ): AiChatResult = withContext(Dispatchers.IO) {
         val provider = runCatching { AiProviderType.valueOf(keyEntity.providerType) }
             .getOrDefault(AiProviderType.OPENROUTER)
-        var model = modelOverride?.takeIf { it.isNotBlank() } ?: keyEntity.defaultModel.trim()
+        val cleanApiKey = apiKey.trim()
+        var model = ChatModelCompatibilityPolicy.normalizeModelId(
+            provider,
+            modelOverride?.takeIf { it.isNotBlank() } ?: keyEntity.defaultModel
+        )
         if (model.isBlank()) {
             val cached = getCachedModels(provider, keyEntity.baseUrl)
-            model = cached.firstOrNull { it.priceTier == ModelPriceTier.FREE && isLikelyTextChatModel(it.id) }?.id
-                ?: cached.firstOrNull { isLikelyTextChatModel(it.id) }?.id
-                ?: fetchAvailableModels(provider, keyEntity.baseUrl, apiKey)
+            model = ChatModelCompatibilityPolicy.pickPreferredDefaultModel(provider, cached)?.id
+                ?: fetchAvailableModels(provider, keyEntity.baseUrl, cleanApiKey)
                     .getOrNull()
-                    ?.let { fetched ->
-                        fetched.firstOrNull { it.priceTier == ModelPriceTier.FREE && isLikelyTextChatModel(it.id) }?.id
-                            ?: fetched.firstOrNull { isLikelyTextChatModel(it.id) }?.id
-                    }.orEmpty()
+                    ?.let { fetched -> ChatModelCompatibilityPolicy.pickPreferredDefaultModel(provider, fetched)?.id }
+                    .orEmpty()
         }
         if (model.isBlank()) {
             return@withContext AiChatResult(
@@ -150,7 +154,7 @@ class AiProviderRouter {
             return@withContext AiChatResult(
                 success = false,
                 modelUsed = model,
-                errorMessage = "'$model' is an audio, transcription, or speech-generation model and cannot answer chat-completion requests. Choose a text/chat model in Browse Models."
+                errorMessage = "'$model' is not a text-chat completion model. Choose a text/chat model in Browse Models."
             )
         }
 
@@ -172,69 +176,81 @@ class AiProviderRouter {
             }
         }
 
-        try {
-            val responseTuple = when (provider) {
-                AiProviderType.ANTHROPIC -> callAnthropic(
-                    baseUrl = keyEntity.baseUrl.ifBlank { provider.defaultBaseUrl },
-                    apiKey = apiKey,
-                    model = model,
-                    systemPrompt = systemText,
-                    history = history,
-                    userPrompt = userPrompt,
-                    temperature = persona.temperature,
-                    maxTokens = maxTokens,
-                    reasoningEffort = reasoningEffort,
-                    onReasoningStream = reasoningCallback,
-                    onAnswerStream = answerCallback
-                )
-                AiProviderType.GEMINI -> callGeminiRest(
-                    baseUrl = keyEntity.baseUrl.ifBlank { provider.defaultBaseUrl },
-                    apiKey = apiKey,
-                    model = model,
-                    systemPrompt = systemText,
-                    history = history,
-                    userPrompt = userPrompt,
-                    temperature = persona.temperature,
-                    maxTokens = maxTokens,
-                    reasoningEffort = reasoningEffort,
-                    modelSupportsReasoning = modelMeta?.supportsReasoning == true,
-                    onReasoningStream = reasoningCallback,
-                    onAnswerStream = answerCallback
-                )
-                else -> callOpenAiCompatible(
-                    provider = provider,
-                    baseUrl = keyEntity.baseUrl.ifBlank { provider.defaultBaseUrl },
-                    apiKey = apiKey,
-                    model = model,
-                    systemPrompt = systemText,
-                    history = history,
-                    userPrompt = userPrompt,
-                    temperature = persona.temperature,
-                    maxTokens = maxTokens,
-                    reasoningEffort = reasoningEffort,
-                    modelSupportsReasoning = modelMeta?.supportsReasoning == true,
-                    onReasoningStream = reasoningCallback,
-                    onAnswerStream = answerCallback
-                )
-            }
-            val elapsed = System.currentTimeMillis() - startMs
-            responseTuple.copy(
-                text = responseTuple.text.ifBlank { latestStreamedAnswer },
-                reasoningText = responseTuple.reasoningText.ifBlank { latestStreamedReasoning },
-                latencyMs = elapsed,
-                modelUsed = model
+        suspend fun executeAttempt(): AiChatResult = when (provider) {
+            AiProviderType.ANTHROPIC -> callAnthropic(
+                baseUrl = keyEntity.baseUrl.ifBlank { provider.defaultBaseUrl }.trim(),
+                apiKey = cleanApiKey,
+                model = model,
+                systemPrompt = systemText,
+                history = history,
+                userPrompt = userPrompt,
+                temperature = persona.temperature,
+                maxTokens = maxTokens,
+                reasoningEffort = reasoningEffort,
+                onReasoningStream = reasoningCallback,
+                onAnswerStream = answerCallback
             )
-        } catch (e: Exception) {
-            val elapsed = System.currentTimeMillis() - startMs
-            AiChatResult(
-                success = false,
-                text = latestStreamedAnswer,
-                reasoningText = latestStreamedReasoning,
-                latencyMs = elapsed,
-                modelUsed = model,
-                errorMessage = e.message ?: "Network error contacting ${provider.displayName}"
+            AiProviderType.GEMINI -> callGeminiRest(
+                baseUrl = keyEntity.baseUrl.ifBlank { provider.defaultBaseUrl },
+                apiKey = cleanApiKey,
+                model = model,
+                systemPrompt = systemText,
+                history = history,
+                userPrompt = userPrompt,
+                temperature = persona.temperature,
+                maxTokens = maxTokens,
+                reasoningEffort = reasoningEffort,
+                modelSupportsReasoning = modelMeta?.supportsReasoning == true,
+                onReasoningStream = reasoningCallback,
+                onAnswerStream = answerCallback
+            )
+            else -> callOpenAiCompatible(
+                provider = provider,
+                baseUrl = keyEntity.baseUrl.ifBlank { provider.defaultBaseUrl }.trim(),
+                apiKey = cleanApiKey,
+                model = model,
+                systemPrompt = systemText,
+                history = history,
+                userPrompt = userPrompt,
+                temperature = persona.temperature,
+                maxTokens = maxTokens,
+                reasoningEffort = reasoningEffort,
+                modelSupportsReasoning = modelMeta?.supportsReasoning == true,
+                onReasoningStream = reasoningCallback,
+                onAnswerStream = answerCallback
             )
         }
+
+        var lastException: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                val responseTuple = executeAttempt()
+                val elapsed = System.currentTimeMillis() - startMs
+                return@withContext responseTuple.copy(
+                    text = responseTuple.text.ifBlank { latestStreamedAnswer },
+                    reasoningText = responseTuple.reasoningText.ifBlank { latestStreamedReasoning },
+                    latencyMs = elapsed,
+                    modelUsed = model
+                )
+            } catch (e: Exception) {
+                lastException = e
+                val transientDrop = e is SocketTimeoutException || e is EOFException || e is IOException
+                val canRetry = attempt == 0 &&
+                    transientDrop &&
+                    latestStreamedAnswer.isBlank() &&
+                    latestStreamedReasoning.isBlank()
+                if (!canRetry) break
+            }
+        }
+        val elapsed = System.currentTimeMillis() - startMs
+        AiChatResult(
+            success = false,
+            text = latestStreamedAnswer,
+            reasoningText = latestStreamedReasoning,
+            latencyMs = elapsed,
+            modelUsed = model,
+            errorMessage = lastException?.message ?: "Network error contacting ${provider.displayName}"
+        )
     }
 
     suspend fun sendChatWithFailover(
@@ -298,25 +314,21 @@ class AiProviderRouter {
                 error("Enter your ${provider.displayName} API key first to retrieve its live models.")
             }
 
+            val cleanKey = apiKey.trim()
             val retrieved: List<AiModelOption> = when (provider) {
-                AiProviderType.ANTHROPIC -> fetchAnthropicModels(cleanBase, apiKey)
-                AiProviderType.GEMINI -> fetchGeminiModels(cleanBase, apiKey)
-                else -> fetchOpenAiCompatModels(provider, cleanBase, apiKey)
+                AiProviderType.ANTHROPIC -> fetchAnthropicModels(cleanBase, cleanKey)
+                AiProviderType.GEMINI -> fetchGeminiModels(
+                    ChatModelCompatibilityPolicy.normalizeGeminiBaseUrl(cleanBase),
+                    cleanKey
+                )
+                else -> fetchOpenAiCompatModels(provider, cleanBase, cleanKey)
             }
 
             if (retrieved.isEmpty()) {
                 error("${provider.displayName} returned an empty model list for this endpoint.")
             }
 
-            val sorted = retrieved.sortedWith(
-                compareBy<AiModelOption> {
-                    when (it.priceTier) {
-                        ModelPriceTier.FREE -> 0
-                        ModelPriceTier.PAID -> 1
-                        ModelPriceTier.UNKNOWN -> 2
-                    }
-                }.thenBy { it.displayName.lowercase() }
-            )
+            val sorted = ChatModelCompatibilityPolicy.sortCatalogModels(provider, retrieved)
             modelListCache["${provider.name}|$cleanBase"] = sorted
             sorted.forEach { m -> modelMetaById[m.id] = m }
             sorted
@@ -365,7 +377,7 @@ class AiProviderRouter {
     }
 
     private fun fetchGeminiModels(cleanBase: String, apiKey: String): List<AiModelOption> {
-        val url = "$cleanBase/models?pageSize=200&key=$apiKey"
+        val url = "${ChatModelCompatibilityPolicy.normalizeGeminiBaseUrl(cleanBase)}/models?pageSize=200&key=${apiKey.trim()}"
         val req = Request.Builder().url(url).get().build()
         client.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
@@ -742,7 +754,31 @@ class AiProviderRouter {
 
     private fun isOpenAiReasoningId(model: String): Boolean {
         val short = model.substringAfterLast('/').lowercase()
-        return short.startsWith("o1") || short.startsWith("o3") || short.startsWith("o4")
+        return short.startsWith("o1") ||
+            short.startsWith("o3") ||
+            short.startsWith("o4") ||
+            short.startsWith("gpt-5")
+    }
+
+    private fun extractOpenAiMessageContent(msg: JSONObject?): String {
+        if (msg == null) return ""
+        val rawField = msg.opt("content") ?: return ""
+        return when (rawField) {
+            is String -> rawField
+            is JSONArray -> buildString {
+                for (i in 0 until rawField.length()) {
+                    val part = rawField.opt(i)
+                    when (part) {
+                        is String -> append(part)
+                        is JSONObject -> {
+                            val txt = part.optString("text", part.optString("content", ""))
+                            if (txt.isNotEmpty()) append(txt)
+                        }
+                    }
+                }
+            }
+            else -> ""
+        }
     }
 
     private fun callOpenAiCompatible(
@@ -758,29 +794,31 @@ class AiProviderRouter {
         reasoningEffort: ReasoningEffort,
         modelSupportsReasoning: Boolean,
         onReasoningStream: ((String) -> Unit)?,
-        onAnswerStream: ((String) -> Unit)?
+        onAnswerStream: ((String) -> Unit)?,
+        stripOptionalParams: Boolean = false
     ): AiChatResult {
         val useStream = onReasoningStream != null || onAnswerStream != null
         val isOSeries = provider == AiProviderType.OPENAI && isOpenAiReasoningId(model)
-        val effectiveTokens = if (reasoningEffort != ReasoningEffort.OFF && (modelSupportsReasoning || isOSeries || model.contains("reasoner", true) || model.contains("-r1", true))) {
+        val effectiveTokens = if (!stripOptionalParams && reasoningEffort != ReasoningEffort.OFF &&
+            (modelSupportsReasoning || isOSeries || model.contains("reasoner", true) || model.contains("-r1", true))
+        ) {
             maxOf(maxTokens, 2400)
         } else maxTokens
 
+        val normalizedTurns = ChatModelCompatibilityPolicy.normalizeTurnHistory(history, userPrompt, "assistant")
         val messages = JSONArray().apply {
-            put(JSONObject().apply {
-                put("role", "system")
-                put("content", systemPrompt)
-            })
-            history.forEach { msg ->
+            if (systemPrompt.isNotBlank()) {
                 put(JSONObject().apply {
-                    put("role", if (msg.isUser) "user" else "assistant")
-                    put("content", msg.text)
+                    put("role", "system")
+                    put("content", systemPrompt)
                 })
             }
-            put(JSONObject().apply {
-                put("role", "user")
-                put("content", userPrompt)
-            })
+            normalizedTurns.forEach { (role, text) ->
+                put(JSONObject().apply {
+                    put("role", role)
+                    put("content", text)
+                })
+            }
         }
 
         val bodyObj = JSONObject().apply {
@@ -790,25 +828,29 @@ class AiProviderRouter {
             if (isOSeries) {
                 put("max_completion_tokens", effectiveTokens)
             } else {
-                put("temperature", temperature.toDouble().coerceIn(0.0, 1.5))
+                if (!stripOptionalParams) {
+                    put("temperature", temperature.toDouble().coerceIn(0.0, 1.5))
+                }
                 put("max_tokens", effectiveTokens)
             }
 
-            if (provider == AiProviderType.OPENROUTER) {
-                when {
-                    reasoningEffort == ReasoningEffort.OFF -> {
-                        put("reasoning", JSONObject().put("effort", "none"))
+            if (!stripOptionalParams) {
+                if (provider == AiProviderType.OPENROUTER) {
+                    when {
+                        reasoningEffort == ReasoningEffort.OFF && modelSupportsReasoning -> {
+                            put("reasoning", JSONObject().put("effort", "none"))
+                        }
+                        reasoningEffort != ReasoningEffort.AUTO && reasoningEffort != ReasoningEffort.OFF -> {
+                            put("reasoning", JSONObject().put("effort", reasoningEffort.apiValue))
+                        }
+                        reasoningEffort == ReasoningEffort.AUTO && modelSupportsReasoning -> {
+                            put("include_reasoning", true)
+                        }
                     }
-                    reasoningEffort != ReasoningEffort.AUTO -> {
-                        put("reasoning", JSONObject().put("effort", reasoningEffort.apiValue))
+                } else if (reasoningEffort != ReasoningEffort.AUTO && reasoningEffort != ReasoningEffort.OFF) {
+                    if (isOSeries || modelSupportsReasoning || provider in setOf(AiProviderType.OPENAI, AiProviderType.GROQ, AiProviderType.XAI)) {
+                        put("reasoning_effort", reasoningEffort.apiValue)
                     }
-                    modelSupportsReasoning -> {
-                        put("include_reasoning", true)
-                    }
-                }
-            } else if (reasoningEffort != ReasoningEffort.AUTO && reasoningEffort != ReasoningEffort.OFF) {
-                if (isOSeries || modelSupportsReasoning || provider in setOf(AiProviderType.OPENAI, AiProviderType.GROQ, AiProviderType.XAI)) {
-                    put("reasoning_effort", reasoningEffort.apiValue)
                 }
             }
         }
@@ -831,6 +873,27 @@ class AiProviderRouter {
             if (!resp.isSuccessful) {
                 val raw = resp.body?.string().orEmpty()
                 val errMsg = parseErrorMessage(raw, "HTTP ${resp.code}")
+                val lowerErr = errMsg.lowercase()
+                if (!stripOptionalParams && resp.code == 400 &&
+                    ("reasoning" in lowerErr || "temperature" in lowerErr || "unsupported parameter" in lowerErr)
+                ) {
+                    return callOpenAiCompatible(
+                        provider = provider,
+                        baseUrl = baseUrl,
+                        apiKey = apiKey,
+                        model = model,
+                        systemPrompt = systemPrompt,
+                        history = history,
+                        userPrompt = userPrompt,
+                        temperature = temperature,
+                        maxTokens = maxTokens,
+                        reasoningEffort = ReasoningEffort.OFF,
+                        modelSupportsReasoning = modelSupportsReasoning,
+                        onReasoningStream = onReasoningStream,
+                        onAnswerStream = onAnswerStream,
+                        stripOptionalParams = true
+                    )
+                }
                 return AiChatResult(success = false, errorMessage = "${provider.displayName}: $errMsg")
             }
 
@@ -870,7 +933,7 @@ class AiProviderRouter {
                             reasoningBuf.append(rChunk)
                             onReasoningStream?.invoke(reasoningBuf.toString())
                         }
-                        val cChunk = delta.optString("content", "")
+                        val cChunk = extractOpenAiMessageContent(delta)
                         if (cChunk.isNotEmpty()) {
                             val (inlineThought, inlineAnswer) = thinkParser.feed(cChunk)
                             if (inlineThought.isNotEmpty()) {
@@ -897,7 +960,13 @@ class AiProviderRouter {
                 val finalAnswer = rawContentBuf.toString().trim()
                 val finalReasoning = reasoningBuf.toString().trim()
                 if (finalAnswer.isBlank()) {
-                    return AiChatResult(success = false, reasoningText = finalReasoning, errorMessage = "Empty response from ${provider.displayName}")
+                    val hint = if (finishReason.equals("content_filter", true)) "blocked by content_filter" else "Empty response"
+                    return AiChatResult(
+                        success = false,
+                        reasoningText = finalReasoning,
+                        errorMessage = "$hint from ${provider.displayName}",
+                        finishReason = finishReason
+                    )
                 }
                 val truncated = finishReason.equals("length", true) || finishReason.equals("max_tokens", true)
                 return AiChatResult(
@@ -913,7 +982,7 @@ class AiProviderRouter {
                 val choice = json.optJSONArray("choices")?.optJSONObject(0)
                 val finishReason = choice?.optString("finish_reason", "").orEmpty()
                 val msg = choice?.optJSONObject("message")
-                val rawContent = msg?.optString("content").orEmpty()
+                val rawContent = extractOpenAiMessageContent(msg)
                 val explicitReasoning = extractReasoningDelta(msg)
                 val (inlineThought, strippedAnswer) = splitThinkTags(rawContent)
                 val finalReasoning = buildString {
@@ -929,7 +998,12 @@ class AiProviderRouter {
                 if (finalAnswer.isNotBlank()) onAnswerStream?.invoke(finalAnswer)
 
                 if (finalAnswer.isBlank()) {
-                    return AiChatResult(success = false, reasoningText = finalReasoning, errorMessage = "Empty response from ${provider.displayName}")
+                    return AiChatResult(
+                        success = false,
+                        reasoningText = finalReasoning,
+                        errorMessage = "Empty response from ${provider.displayName}",
+                        finishReason = finishReason
+                    )
                 }
                 val truncated = finishReason.equals("length", true) || finishReason.equals("max_tokens", true)
                 return AiChatResult(
@@ -948,14 +1022,14 @@ class AiProviderRouter {
         val direct = obj.optString("reasoning", "").ifEmpty {
             obj.optString("reasoning_content", "")
         }
-        if (direct.isNotEmpty()) return direct
+        if (direct.isNotEmpty() && direct != "null") return direct
         val details = obj.optJSONArray("reasoning_details")
         if (details != null) {
             return buildString {
                 for (i in 0 until details.length()) {
                     val item = details.optJSONObject(i) ?: continue
                     val txt = item.optString("text", item.optString("summary", ""))
-                    if (txt.isNotEmpty()) append(txt)
+                    if (txt.isNotEmpty() && txt != "null") append(txt)
                 }
             }
         }
@@ -985,17 +1059,14 @@ class AiProviderRouter {
         }
         val effectiveMaxTokens = if (thinkingEnabled) maxOf(maxTokens, budgetTokens + 1024) else maxTokens
 
+        val normalizedTurns = ChatModelCompatibilityPolicy.normalizeTurnHistory(history, userPrompt, "assistant")
         val messages = JSONArray().apply {
-            history.forEach { msg ->
+            normalizedTurns.forEach { (role, text) ->
                 put(JSONObject().apply {
-                    put("role", if (msg.isUser) "user" else "assistant")
-                    put("content", msg.text)
+                    put("role", role)
+                    put("content", text)
                 })
             }
-            put(JSONObject().apply {
-                put("role", "user")
-                put("content", userPrompt)
-            })
         }
 
         val bodyJson = JSONObject().apply {
@@ -1127,52 +1198,62 @@ class AiProviderRouter {
         reasoningEffort: ReasoningEffort,
         modelSupportsReasoning: Boolean,
         onReasoningStream: ((String) -> Unit)?,
-        onAnswerStream: ((String) -> Unit)?
+        onAnswerStream: ((String) -> Unit)?,
+        allowThinkingConfig: Boolean = true,
+        allowSystemInstruction: Boolean = true
     ): AiChatResult {
-        val useStream = onReasoningStream != null || onAnswerStream != null
-        val cleanBase = baseUrl.trimEnd('/')
-        val url = if (useStream) {
-            "$cleanBase/models/$model:streamGenerateContent?alt=sse&key=$apiKey"
-        } else {
-            "$cleanBase/models/$model:generateContent?key=$apiKey"
-        }
+        val cleanBase = ChatModelCompatibilityPolicy.normalizeGeminiBaseUrl(baseUrl)
+        val cleanModel = ChatModelCompatibilityPolicy.normalizeModelId(AiProviderType.GEMINI, model)
+        val cleanKey = apiKey.trim()
+        // Always stream SSE from Gemini so long thoughts send progressive chunks instead of holding
+        // an idle HTTP socket open and dropping mid-thought on mobile networks.
+        val url = "$cleanBase/models/$cleanModel:streamGenerateContent?alt=sse&key=$cleanKey"
 
+        val effectiveUserPrompt = if (allowSystemInstruction || systemPrompt.isBlank()) {
+            userPrompt
+        } else {
+            "[Instructions]\n$systemPrompt\n\n[Message]\n$userPrompt"
+        }
+        val normalizedTurns = ChatModelCompatibilityPolicy.normalizeTurnHistory(history, effectiveUserPrompt, "model")
         val contents = JSONArray().apply {
-            history.forEach { msg ->
+            normalizedTurns.forEach { (role, text) ->
                 put(JSONObject().apply {
-                    put("role", if (msg.isUser) "user" else "model")
-                    put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
+                    put("role", role)
+                    put("parts", JSONArray().put(JSONObject().put("text", text)))
                 })
             }
-            put(JSONObject().apply {
-                put("role", "user")
-                put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
-            })
         }
+
+        val shouldUseThinking = allowThinkingConfig &&
+            ChatModelCompatibilityPolicy.supportsGeminiThinkingConfig(cleanModel, modelSupportsReasoning)
+        val thinkingBudget = if (shouldUseThinking) {
+            ChatModelCompatibilityPolicy.resolveGeminiThinkingBudget(
+                modelId = cleanModel,
+                effort = reasoningEffort,
+                hasReasoningStream = onReasoningStream != null,
+                requestedMaxTokens = maxTokens
+            )
+        } else null
+        val includeThoughts = onReasoningStream != null && (thinkingBudget ?: 0) > 0
+        val effectiveMaxTokens = if ((thinkingBudget ?: 0) > 0) {
+            (maxTokens + (thinkingBudget ?: 0)).coerceIn(maxTokens, 8192)
+        } else maxTokens
 
         val genConfig = JSONObject().apply {
             put("temperature", temperature.toDouble().coerceIn(0.0, 1.5))
-            put("maxOutputTokens", maxTokens)
-            val shouldConfigureThinking = (reasoningEffort != ReasoningEffort.OFF) &&
-                (reasoningEffort != ReasoningEffort.AUTO || modelSupportsReasoning)
-            if (shouldConfigureThinking) {
+            put("maxOutputTokens", effectiveMaxTokens)
+            if (shouldUseThinking && thinkingBudget != null) {
                 put("thinkingConfig", JSONObject().apply {
-                    put("includeThoughts", true)
-                    val budget = when (reasoningEffort) {
-                        ReasoningEffort.LOW -> 1024
-                        ReasoningEffort.MEDIUM -> 4096
-                        ReasoningEffort.HIGH -> 8192
-                        else -> null
-                    }
-                    if (budget != null) put("thinkingBudget", budget)
+                    if (includeThoughts) put("includeThoughts", true)
+                    put("thinkingBudget", thinkingBudget)
                 })
-            } else if (reasoningEffort == ReasoningEffort.OFF && modelSupportsReasoning) {
-                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             }
         }
 
         val bodyJson = JSONObject().apply {
-            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+            if (allowSystemInstruction && systemPrompt.isNotBlank()) {
+                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+            }
             put("contents", contents)
             put("generationConfig", genConfig)
         }.toString()
@@ -1188,22 +1269,75 @@ class AiProviderRouter {
             if (!resp.isSuccessful) {
                 val raw = resp.body?.string().orEmpty()
                 val errMsg = parseErrorMessage(raw, "HTTP ${resp.code}")
+                val lowerErr = errMsg.lowercase()
+                if (resp.code == 400) {
+                    if (allowThinkingConfig && ("thinking" in lowerErr || "budget" in lowerErr)) {
+                        return callGeminiRest(
+                            baseUrl = baseUrl,
+                            apiKey = cleanKey,
+                            model = cleanModel,
+                            systemPrompt = systemPrompt,
+                            history = history,
+                            userPrompt = userPrompt,
+                            temperature = temperature,
+                            maxTokens = maxTokens,
+                            reasoningEffort = reasoningEffort,
+                            modelSupportsReasoning = false,
+                            onReasoningStream = onReasoningStream,
+                            onAnswerStream = onAnswerStream,
+                            allowThinkingConfig = false,
+                            allowSystemInstruction = allowSystemInstruction
+                        )
+                    }
+                    if (allowSystemInstruction && ("developer instruction" in lowerErr || "systeminstruction" in lowerErr || "system_instruction" in lowerErr)) {
+                        return callGeminiRest(
+                            baseUrl = baseUrl,
+                            apiKey = cleanKey,
+                            model = cleanModel,
+                            systemPrompt = systemPrompt,
+                            history = history,
+                            userPrompt = userPrompt,
+                            temperature = temperature,
+                            maxTokens = maxTokens,
+                            reasoningEffort = reasoningEffort,
+                            modelSupportsReasoning = modelSupportsReasoning,
+                            onReasoningStream = onReasoningStream,
+                            onAnswerStream = onAnswerStream,
+                            allowThinkingConfig = allowThinkingConfig,
+                            allowSystemInstruction = false
+                        )
+                    }
+                }
                 return AiChatResult(success = false, errorMessage = "Gemini: $errMsg")
             }
 
-            if (useStream && contentType.contains("text/event-stream")) {
+            if (contentType.contains("text/event-stream")) {
                 val streamBody = resp.body ?: return AiChatResult(success = false, errorMessage = "Empty stream from Gemini")
                 val thinkingBuf = StringBuilder()
                 val answerBuf = StringBuilder()
                 var finishReason = ""
+                var blockReason = ""
                 BufferedReader(InputStreamReader(streamBody.byteStream())).use { reader ->
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
                         val trimmed = line?.trim().orEmpty()
                         if (!trimmed.startsWith("data:")) continue
                         val payload = trimmed.removePrefix("data:").trim()
-                        if (payload.isBlank()) continue
+                        if (payload.isBlank() || payload == "[DONE]") continue
                         val obj = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                        val observedBlock = obj.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty()
+                        if (observedBlock.isNotBlank() && observedBlock != "null") {
+                            blockReason = observedBlock
+                        }
+                        val errObj = obj.optJSONObject("error")
+                        if (errObj != null) {
+                            return AiChatResult(
+                                success = false,
+                                text = answerBuf.toString().trim(),
+                                reasoningText = thinkingBuf.toString().trim(),
+                                errorMessage = "Gemini: ${errObj.optString("message", "Stream error")}"
+                            )
+                        }
                         val candidate = obj.optJSONArray("candidates")?.optJSONObject(0)
                         val observedFinishReason = candidate?.optString("finishReason", "").orEmpty()
                         if (observedFinishReason.isNotBlank() && observedFinishReason != "null") {
@@ -1230,7 +1364,19 @@ class AiProviderRouter {
                 val finalAnswer = answerBuf.toString().trim()
                 val finalReasoning = thinkingBuf.toString().trim()
                 if (finalAnswer.isBlank()) {
-                    return AiChatResult(success = false, reasoningText = finalReasoning, errorMessage = "Empty response from Gemini")
+                    val reasonNote = when {
+                        blockReason.isNotBlank() -> "Gemini blocked the request ($blockReason)"
+                        finishReason.equals("SAFETY", true) || finishReason.equals("PROHIBITED_CONTENT", true) || finishReason.equals("RECITATION", true) ->
+                            "Gemini blocked the response ($finishReason)"
+                        finishReason.equals("MAX_TOKENS", true) -> "The model reached its output limit before producing text (max_tokens)."
+                        else -> "Empty response from Gemini"
+                    }
+                    return AiChatResult(
+                        success = false,
+                        reasoningText = finalReasoning,
+                        errorMessage = reasonNote,
+                        finishReason = finishReason
+                    )
                 }
                 val truncated = finishReason.equals("MAX_TOKENS", true)
                 return AiChatResult(
@@ -1242,7 +1388,9 @@ class AiProviderRouter {
                 )
             } else {
                 val raw = resp.body?.string().orEmpty()
-                val json = JSONObject(raw)
+                val json = runCatching { JSONObject(raw) }.getOrNull()
+                    ?: return AiChatResult(success = false, errorMessage = "Invalid JSON response from Gemini")
+                val blockReason = json.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty()
                 val candidate = json.optJSONArray("candidates")?.optJSONObject(0)
                 val finishReason = candidate?.optString("finishReason", "").orEmpty()
                 val parts = candidate
@@ -1264,7 +1412,19 @@ class AiProviderRouter {
                 if (reasoning.isNotBlank()) onReasoningStream?.invoke(reasoning)
                 if (text.isNotBlank()) onAnswerStream?.invoke(text)
                 if (text.isBlank()) {
-                    return AiChatResult(success = false, reasoningText = reasoning, errorMessage = "Empty response from Gemini")
+                    val reasonNote = when {
+                        blockReason.isNotBlank() -> "Gemini blocked the request ($blockReason)"
+                        finishReason.equals("SAFETY", true) || finishReason.equals("PROHIBITED_CONTENT", true) || finishReason.equals("RECITATION", true) ->
+                            "Gemini blocked the response ($finishReason)"
+                        finishReason.equals("MAX_TOKENS", true) -> "The model reached its output limit before producing text (max_tokens)."
+                        else -> "Empty response from Gemini"
+                    }
+                    return AiChatResult(
+                        success = false,
+                        reasoningText = reasoning,
+                        errorMessage = reasonNote,
+                        finishReason = finishReason
+                    )
                 }
                 val truncated = finishReason.equals("MAX_TOKENS", true)
                 return AiChatResult(

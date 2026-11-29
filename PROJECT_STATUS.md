@@ -35,11 +35,10 @@ See `UPGRADE_ROADMAP.md` for the full itemized tables covering persistent Discor
 
 ## Validation performed
 
-- `compile_applet` (Android debug Kotlin/Compose compilation): **PASSED**.
-- `gradle :app:testDebugUnitTest --tests "com.example.data.network.*"` (`GatewaySessionPolicyTest`, `DiscordAwarenessDiagnosticsPolicyTest`, `RestTimeoutReconcilerTest`, `PermissionAuditPolicyTest`): **PASSED**.
-- `gradle :app:testDebugUnitTest`: 16 tests passed; pre-existing `ExampleRobolectricTest` failed offline attempting to fetch Robolectric SDK artifacts from Maven Central.
-- `python3 -m py_compile scripts/verify_project.py && python3 scripts/verify_project.py`: **all static, XML, TOML, JSON, and Pass 01–04 source checks passed** (`kotlinc` standalone CLI smoke tests skipped because `kotlinc` is not installed on PATH; covered by Gradle unit tests above).
-- `scripts/package_project.py` verified source checkpoint archive generated cleanly and checked with `--archive` flag.
+- `compile_applet` (Android debug Kotlin/Compose compilation) and `gradle :app:assembleDebug` (fresh APK copied to `safe_build/app-debug.apk.txt`): **PASSED**.
+- `gradle :app:testDebugUnitTest --tests "com.example.data.network.*"` (`GatewaySessionPolicyTest`, `DiscordAwarenessDiagnosticsPolicyTest`, `RestTimeoutReconcilerTest`, `PermissionAuditPolicyTest`, `ChatAndModelReliabilityTest`): **PASSED**.
+- `gradle :app:testDebugUnitTest`: offline `ExampleRobolectricTest` fails attempting to fetch Robolectric SDK artifacts from Maven Central; all local JVM unit tests under `com.example.data.network.*` pass.
+- `python3 -m py_compile scripts/verify_project.py && python3 scripts/verify_project.py --archive builds/Ruka_Discord_Android_1.4.0_Diagnostics_Reconciliation_Audit_Pass_04.zip`: **all static, XML, TOML, JSON, archive, and Pass 01–04 source checks passed** (`kotlinc` standalone CLI smoke tests skipped because `kotlinc` is not installed on PATH; covered by Gradle unit tests above).
 
 ## Immediate next development direction (Pass 05 queue)
 

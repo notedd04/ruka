@@ -29,6 +29,7 @@ import com.example.data.network.AwarenessChannelInput
 import com.example.data.network.AwarenessCoverageReport
 import com.example.data.network.AwarenessEventInput
 import com.example.data.network.ChannelReadProbe
+import com.example.data.network.ChatModelCompatibilityPolicy
 import com.example.data.network.DiscordAwarenessDiagnosticsPolicy
 import com.example.data.network.PermissionAuditPolicy
 import com.example.data.network.PermissionAuditReport
@@ -611,6 +612,12 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val botToUse = baseBot.copy(assignedModelId = effectiveModel)
                 val history = conversationSnapshot
+                    .filter {
+                        it.text.isNotBlank() &&
+                            it.generationStatus != "FAILED" &&
+                            it.generationStatus != "STREAMING" &&
+                            !ChatModelCompatibilityPolicy.isFailureExplanation(it.text)
+                    }
                     .takeLast(persona.memoryTurns)
                     .map { message ->
                         SandboxMessage(
@@ -620,7 +627,7 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
 
-                _rukaAgentState.update { it.copy(liveProgressLabel = "Checking Discord context…") }
+                _rukaAgentState.update { it.copy(liveProgressLabel = "Checking context…") }
                 val outcome = agentEngine.runNaturalCommand(
                     userPrompt = prompt,
                     bot = botToUse,
@@ -1977,22 +1984,32 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
         isFallback: Boolean = existing?.isFallback ?: false
     ) {
         viewModelScope.launch {
-            val cached = aiRouter.getCachedModels(providerType, baseUrl)
-            val resolvedModel = defaultModel.trim().ifBlank {
-                cached.firstOrNull { it.priceTier == ModelPriceTier.FREE }?.id
-                    ?: cached.firstOrNull()?.id.orEmpty()
+            val cleanBase = baseUrl.trim().ifBlank { providerType.defaultBaseUrl }
+            val cleanSecret = rawApiKey.trim().ifBlank {
+                existing?.id?.let { repo.getProviderApiKey(it) }.orEmpty()
+            }
+            var resolvedModel = ChatModelCompatibilityPolicy.normalizeModelId(providerType, defaultModel)
+            if (resolvedModel.isBlank()) {
+                var candidates = aiRouter.getCachedModels(providerType, cleanBase)
+                if (candidates.isEmpty() && (providerType.supportsPublicCatalog || cleanSecret.isNotBlank())) {
+                    candidates = aiRouter.fetchAvailableModels(providerType, cleanBase, cleanSecret)
+                        .getOrNull()
+                        ?.also { list -> _liveModelsByProvider.update { cur -> cur + (providerType.name to list) } }
+                        .orEmpty()
+                }
+                resolvedModel = ChatModelCompatibilityPolicy.pickPreferredDefaultModel(providerType, candidates)?.id.orEmpty()
             }
             val entity = (existing ?: AiProviderKeyEntity(
                 providerType = providerType.name,
                 label = label.trim().ifBlank { "${providerType.displayName} Key" },
-                baseUrl = baseUrl.trim().ifBlank { providerType.defaultBaseUrl },
+                baseUrl = cleanBase,
                 defaultModel = resolvedModel,
                 keyPreview = "",
                 isFallback = isFallback
             )).copy(
                 providerType = providerType.name,
                 label = label.trim().ifBlank { "${providerType.displayName} Key" },
-                baseUrl = baseUrl.trim().ifBlank { providerType.defaultBaseUrl },
+                baseUrl = cleanBase,
                 defaultModel = resolvedModel,
                 isFallback = isFallback
             )
