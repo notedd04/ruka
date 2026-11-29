@@ -113,8 +113,17 @@ def main() -> int:
         "scripts/kotlin/DiscordEventKeyPolicySmokeTest.kt",
         "scripts/kotlin/ChatModelCompatibilitySmokeTest.kt",
         "scripts/kotlin/DiscordContextResolverSmokeTest.kt",
+        "app/src/main/java/com/example/data/network/DiscordAwarenessDiagnosticsPolicy.kt",
+        "app/src/main/java/com/example/data/network/RestTimeoutReconciler.kt",
+        "app/src/main/java/com/example/data/network/PermissionAuditPolicy.kt",
         "app/src/test/java/com/example/data/network/GatewaySessionPolicyTest.kt",
+        "app/src/test/java/com/example/data/network/DiscordAwarenessDiagnosticsPolicyTest.kt",
+        "app/src/test/java/com/example/data/network/RestTimeoutReconcilerTest.kt",
+        "app/src/test/java/com/example/data/network/PermissionAuditPolicyTest.kt",
         "scripts/kotlin/RukaIntentClassifierSmokeTest.kt",
+        "scripts/kotlin/DiscordAwarenessDiagnosticsSmokeTest.kt",
+        "scripts/kotlin/RestTimeoutReconcilerSmokeTest.kt",
+        "scripts/kotlin/PermissionAuditPolicySmokeTest.kt",
         "docs/evidence/OMGS_SCREENSHOT_TRANSCRIPT.md",
         "docs/evidence/OMGS_FINDINGS.md",
         "app/src/main/java/com/example/service/DiscordGatewayService.kt",
@@ -460,6 +469,39 @@ def main() -> int:
             failures,
         )
 
+        inspector_screen = (ROOT / "app/src/main/java/com/example/ui/screens/BotInspectorScreen.kt").read_text(encoding="utf-8")
+        check(
+            "DiscordAwarenessDiagnosticsPolicy.evaluate(" in engine
+            and "DiscordAwarenessDiagnosticsPolicy.evaluate(" in viewmodel
+            and "awareness_run_live_check_button" in screen
+            and "[Awareness Coverage & Blind Spots]" in (ROOT / "app/src/main/java/com/example/data/network/DiscordAwarenessDiagnosticsPolicy.kt").read_text(encoding="utf-8"),
+            "Awareness diagnostics track channel coverage, probe errors and intent blind spots across UI and agent",
+            failures,
+        )
+        check(
+            "RestTimeoutReconciler.matchRecentMessage" in rest_source
+            and "RestTimeoutReconciler.matchCreatedChannel" in rest_source
+            and "RestTimeoutReconciler.matchCreatedRole" in rest_source
+            and "reconciledAfterTimeout" in engine
+            and "uncertainTimeout" in viewmodel,
+            "REST writes reconcile committed Discord side effects after HTTP timeouts",
+            failures,
+        )
+        check(
+            "PermissionAuditPolicy.auditServerAccess" in engine
+            and "PermissionAuditPolicy.auditServerAccess" in viewmodel
+            and "setChannelViewPermission" in rest_source
+            and "fetchAuditLog" in rest_source
+            and "fetchScheduledEvents" in rest_source
+            and "createScheduledEvent" in rest_source
+            and "cancelScheduledEvent" in rest_source
+            and "fetchAutoModRules" in rest_source
+            and "inspector_permission_audit_card" in inspector_screen
+            and "inspector_audit_and_events_card" in inspector_screen,
+            "Permission auditor, 1-tap @everyone hide, audit logs and scheduled events are wired across REST, agent and Inspector",
+            failures,
+        )
+
     metadata_path = ROOT / "metadata.json"
     try:
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -693,6 +735,46 @@ fun main() {
             else:
                 check(False, "Chat model compatibility policy compiles and passes runtime assertions", failures)
                 print(compiled.stderr[-4000:])
+
+        pass04_smoke_specs = [
+            (
+                "app/src/main/java/com/example/data/network/DiscordAwarenessDiagnosticsPolicy.kt",
+                "scripts/kotlin/DiscordAwarenessDiagnosticsSmokeTest.kt",
+                "Discord awareness diagnostics runtime assertions passed",
+                "Awareness diagnostics policy compiles and passes runtime assertions",
+            ),
+            (
+                "app/src/main/java/com/example/data/network/RestTimeoutReconciler.kt",
+                "scripts/kotlin/RestTimeoutReconcilerSmokeTest.kt",
+                "REST timeout reconciler runtime assertions passed",
+                "REST timeout reconciler compiles and passes runtime assertions",
+            ),
+            (
+                "app/src/main/java/com/example/data/network/PermissionAuditPolicy.kt",
+                "scripts/kotlin/PermissionAuditPolicySmokeTest.kt",
+                "Permission audit policy runtime assertions passed",
+                "Permission audit policy compiles and passes runtime assertions",
+            ),
+        ]
+        for policy_rel, harness_rel, expected_out, check_label in pass04_smoke_specs:
+            with tempfile.TemporaryDirectory(prefix="ruka-pass04-") as temp_dir:
+                temp = Path(temp_dir)
+                output_jar = temp / "pass04-tests.jar"
+                compiled = subprocess.run(
+                    [kotlinc, str(ROOT / policy_rel), str(ROOT / harness_rel), "-include-runtime", "-d", str(output_jar)],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                if compiled.returncode == 0:
+                    executed = subprocess.run([java, "-jar", str(output_jar)], capture_output=True, text=True, timeout=30)
+                    passed = executed.returncode == 0 and expected_out in executed.stdout
+                    check(passed, check_label, failures)
+                    if not passed:
+                        print((compiled.stderr + executed.stdout + executed.stderr)[-4000:])
+                else:
+                    check(False, check_label, failures)
+                    print(compiled.stderr[-4000:])
     else:
         if args.skip_kotlin:
             warn("Kotlin runtime assertions explicitly skipped by --skip-kotlin; run the individual smoke tests for executable policy coverage.")

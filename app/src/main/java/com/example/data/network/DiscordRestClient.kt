@@ -1,11 +1,15 @@
 package com.example.data.network
 
+import com.example.domain.model.DiscordAuditLogEntry
+import com.example.domain.model.DiscordAutoModerationRuleInfo
 import com.example.domain.model.DiscordBanInfo
 import com.example.domain.model.DiscordBotUser
 import com.example.domain.model.DiscordChannelInfo
 import com.example.domain.model.DiscordEmbedDraft
 import com.example.domain.model.DiscordGuildInfo
+import com.example.domain.model.DiscordPermissionOverwrite
 import com.example.domain.model.DiscordRoleInfo
+import com.example.domain.model.DiscordScheduledEventInfo
 import com.example.domain.model.DiscordWebhookInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -17,6 +21,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -28,7 +34,9 @@ data class DiscordApiResult<T>(
     val statusCode: Int,
     val data: T? = null,
     val errorMessage: String? = null,
-    val payloadJson: String = ""
+    val payloadJson: String = "",
+    val uncertainTimeout: Boolean = false,
+    val reconciledAfterTimeout: Boolean = false
 )
 
 class DiscordRestClient {
@@ -252,21 +260,12 @@ class DiscordRestClient {
                 val channels = buildList {
                     for (i in 0 until arr.length()) {
                         val c = arr.getJSONObject(i)
-                        add(
-                            DiscordChannelInfo(
-                                id = c.getString("id"),
-                                name = c.getString("name"),
-                                type = c.optInt("type", 0),
-                                parentId = if (c.isNull("parent_id")) null else c.optString("parent_id", "").ifBlank { null },
-                                position = c.optInt("position", 0),
-                                topic = if (c.isNull("topic")) null else c.optString("topic", "").ifBlank { null }
-                            )
-                        )
+                        add(parseChannelInfo(c))
                     }
                 }.sortedBy { it.position }
                 DiscordApiResult(success = true, statusCode = code, data = channels)
             } catch (e: Exception) {
-                DiscordApiResult(success = false, statusCode = 0, errorMessage = e.message)
+                DiscordApiResult(success = false, statusCode = 0, errorMessage = e.message, uncertainTimeout = isTimeoutException(e))
             }
         }
 
@@ -360,16 +359,34 @@ class DiscordRestClient {
             DiscordApiResult(
                 success = true,
                 statusCode = code,
-                data = DiscordChannelInfo(
-                    id = c.getString("id"),
-                    name = c.getString("name"),
-                    type = c.optInt("type", type),
-                    parentId = if (c.isNull("parent_id")) null else c.optString("parent_id", "").ifBlank { null },
-                    position = c.optInt("position", 0),
-                    topic = if (c.isNull("topic")) null else c.optString("topic", "").ifBlank { null }
-                )
+                data = parseChannelInfo(c, fallbackType = type)
             )
         } catch (e: Exception) {
+            if (isTimeoutException(e)) {
+                delay(350)
+                val existing = fetchAllChannels(token, guildId).data.orEmpty()
+                val matched = RestTimeoutReconciler.matchCreatedChannel(
+                    channels = existing.map { ReconcileChannelCandidate(it.id, it.name, it.type, it.parentId) },
+                    expectedName = name,
+                    expectedType = type,
+                    expectedParentId = parentId
+                )
+                val recovered = matched?.let { m -> existing.firstOrNull { it.id == m.id } }
+                if (recovered != null) {
+                    return@withContext DiscordApiResult(
+                        success = true,
+                        statusCode = 200,
+                        data = recovered,
+                        reconciledAfterTimeout = true
+                    )
+                }
+                return@withContext DiscordApiResult(
+                    success = false,
+                    statusCode = 0,
+                    errorMessage = "Request timed out; could not verify whether #$name was created.",
+                    uncertainTimeout = true
+                )
+            }
             DiscordApiResult(false, 0, errorMessage = e.message)
         }
     }
@@ -503,14 +520,15 @@ class DiscordRestClient {
                                 id = r.getString("id"),
                                 name = r.getString("name"),
                                 color = r.optInt("color", 0),
-                                position = r.optInt("position", 0)
+                                position = r.optInt("position", 0),
+                                permissions = r.optString("permissions", "0")
                             )
                         )
                     }
                 }.sortedByDescending { it.position }
                 DiscordApiResult(success = true, statusCode = code, data = roles)
             } catch (e: Exception) {
-                DiscordApiResult(false, 0, errorMessage = e.message)
+                DiscordApiResult(false, 0, errorMessage = e.message, uncertainTimeout = isTimeoutException(e))
             }
         }
 
@@ -551,10 +569,35 @@ class DiscordRestClient {
                     id = r.getString("id"),
                     name = r.getString("name"),
                     color = r.optInt("color", 0),
-                    position = r.optInt("position", 0)
+                    position = r.optInt("position", 0),
+                    permissions = r.optString("permissions", "0")
                 )
             )
         } catch (e: Exception) {
+            if (isTimeoutException(e)) {
+                delay(350)
+                val existing = fetchRoles(token, guildId).data.orEmpty()
+                val matched = RestTimeoutReconciler.matchCreatedRole(
+                    roles = existing.map { ReconcileRoleCandidate(it.id, it.name, it.color) },
+                    expectedName = name,
+                    expectedColor = colorInt
+                )
+                val recovered = matched?.let { m -> existing.firstOrNull { it.id == m.id } }
+                if (recovered != null) {
+                    return@withContext DiscordApiResult(
+                        success = true,
+                        statusCode = 200,
+                        data = recovered,
+                        reconciledAfterTimeout = true
+                    )
+                }
+                return@withContext DiscordApiResult(
+                    success = false,
+                    statusCode = 0,
+                    errorMessage = "Request timed out; could not verify whether role @$name was created.",
+                    uncertainTimeout = true
+                )
+            }
             DiscordApiResult(false, 0, errorMessage = e.message)
         }
     }
@@ -645,6 +688,7 @@ class DiscordRestClient {
     ): DiscordApiResult<String> = withContext(Dispatchers.IO) {
         val token = rawToken.trim().removePrefix("Bot ").trim()
         val payload = buildPayloadJson(draft, includeWebhookOverrides = false).toString()
+        val sentAtMs = System.currentTimeMillis()
         try {
             val req = Request.Builder()
                 .url("$baseUrl/channels/$channelId/messages")
@@ -663,6 +707,40 @@ class DiscordRestClient {
             val msgId = runCatching { JSONObject(raw).optString("id", "sent") }.getOrDefault("sent")
             DiscordApiResult(success = true, statusCode = code, data = msgId, payloadJson = payload)
         } catch (e: Exception) {
+            if (isTimeoutException(e)) {
+                delay(400)
+                val recent = fetchRecentMessages(token, channelId, limit = 10).data.orEmpty()
+                val matched = RestTimeoutReconciler.matchRecentMessage(
+                    messages = recent.map {
+                        ReconcileMessageCandidate(
+                            id = it.id,
+                            isBot = it.isBot,
+                            content = it.content,
+                            embedTitles = it.embedTitles,
+                            timestampMs = parseDiscordTimestampMs(it.timestamp) ?: 0L
+                        )
+                    },
+                    expectedContent = draft.content,
+                    expectedEmbedTitle = if (draft.hasEmbed) draft.title else "",
+                    sentAfterMs = sentAtMs
+                )
+                if (matched != null) {
+                    return@withContext DiscordApiResult(
+                        success = true,
+                        statusCode = 200,
+                        data = matched.id,
+                        payloadJson = payload,
+                        reconciledAfterTimeout = true
+                    )
+                }
+                return@withContext DiscordApiResult(
+                    success = false,
+                    statusCode = 0,
+                    errorMessage = "Timed out; delivery to #$channelId could not be confirmed — check channel before retrying.",
+                    payloadJson = payload,
+                    uncertainTimeout = true
+                )
+            }
             DiscordApiResult(success = false, statusCode = 0, errorMessage = e.message, payloadJson = payload)
         }
     }
@@ -674,12 +752,14 @@ class DiscordRestClient {
         replyToMessageId: String? = null
     ): DiscordApiResult<String> = withContext(Dispatchers.IO) {
         val token = rawToken.trim().removePrefix("Bot ").trim()
+        val clipped = text.take(1950)
         val body = JSONObject().apply {
-            put("content", text.take(1950))
+            put("content", clipped)
             if (!replyToMessageId.isNullOrBlank()) {
                 put("message_reference", JSONObject().put("message_id", replyToMessageId))
             }
         }.toString()
+        val sentAtMs = System.currentTimeMillis()
         try {
             val req = Request.Builder()
                 .url("$baseUrl/channels/$channelId/messages")
@@ -695,7 +775,41 @@ class DiscordRestClient {
                 payloadJson = body
             )
         } catch (e: Exception) {
-            DiscordApiResult(success = false, statusCode = 0, errorMessage = e.message)
+            if (isTimeoutException(e)) {
+                delay(400)
+                val recent = fetchRecentMessages(token, channelId, limit = 10).data.orEmpty()
+                val matched = RestTimeoutReconciler.matchRecentMessage(
+                    messages = recent.map {
+                        ReconcileMessageCandidate(
+                            id = it.id,
+                            isBot = it.isBot,
+                            content = it.content,
+                            embedTitles = it.embedTitles,
+                            timestampMs = parseDiscordTimestampMs(it.timestamp) ?: 0L
+                        )
+                    },
+                    expectedContent = clipped,
+                    expectedEmbedTitle = "",
+                    sentAfterMs = sentAtMs
+                )
+                if (matched != null) {
+                    return@withContext DiscordApiResult(
+                        success = true,
+                        statusCode = 200,
+                        data = matched.id,
+                        payloadJson = body,
+                        reconciledAfterTimeout = true
+                    )
+                }
+                return@withContext DiscordApiResult(
+                    success = false,
+                    statusCode = 0,
+                    errorMessage = "Timed out; reply delivery in #$channelId could not be verified.",
+                    payloadJson = body,
+                    uncertainTimeout = true
+                )
+            }
+            DiscordApiResult(success = false, statusCode = 0, errorMessage = e.message, payloadJson = body)
         }
     }
 
@@ -1182,6 +1296,15 @@ class DiscordRestClient {
                 for (i in 0 until arr.length()) {
                     val m = arr.getJSONObject(i)
                     val author = m.optJSONObject("author")
+                    val embedsArr = m.optJSONArray("embeds")
+                    val embedTitles = buildList {
+                        if (embedsArr != null) {
+                            for (eIdx in 0 until embedsArr.length()) {
+                                val t = embedsArr.optJSONObject(eIdx)?.optString("title", "").orEmpty().trim()
+                                if (t.isNotBlank()) add(t)
+                            }
+                        }
+                    }
                     add(
                         com.example.domain.model.DiscordChannelMessage(
                             id = m.getString("id"),
@@ -1191,14 +1314,15 @@ class DiscordRestClient {
                             timestamp = m.optString("timestamp", ""),
                             authorId = author?.optString("id", "") ?: "",
                             referenceMessageId = m.optJSONObject("message_reference")?.optString("message_id", "") ?: "",
-                            editedTimestamp = m.optString("edited_timestamp", "")
+                            editedTimestamp = m.optString("edited_timestamp", ""),
+                            embedTitles = embedTitles
                         )
                     )
                 }
             }
             DiscordApiResult(true, code, data = msgs)
         } catch (e: Exception) {
-            DiscordApiResult(false, 0, errorMessage = e.message)
+            DiscordApiResult(false, 0, errorMessage = e.message, uncertainTimeout = isTimeoutException(e))
         }
     }
 
@@ -1419,6 +1543,30 @@ class DiscordRestClient {
                 )
             )
         } catch (e: Exception) {
+            if (isTimeoutException(e)) {
+                delay(350)
+                val existing = fetchChannelWebhooks(token, channelId).data.orEmpty()
+                val matched = RestTimeoutReconciler.matchCreatedWebhook(
+                    webhooks = existing.map { ReconcileWebhookCandidate(it.id, it.name, it.channelId, it.url) },
+                    expectedName = name,
+                    expectedChannelId = channelId
+                )
+                val recovered = matched?.let { m -> existing.firstOrNull { it.id == m.id } }
+                if (recovered != null) {
+                    return@withContext DiscordApiResult(
+                        success = true,
+                        statusCode = 200,
+                        data = recovered,
+                        reconciledAfterTimeout = true
+                    )
+                }
+                return@withContext DiscordApiResult(
+                    success = false,
+                    statusCode = 0,
+                    errorMessage = "Timed out; could not verify whether webhook '$name' was created.",
+                    uncertainTimeout = true
+                )
+            }
             DiscordApiResult(false, 0, errorMessage = e.message)
         }
     }
@@ -1513,9 +1661,343 @@ class DiscordRestClient {
         }
     }
 
+    suspend fun setChannelViewPermission(
+        rawToken: String,
+        channelId: String,
+        roleOrGuildId: String,
+        hideFromTarget: Boolean
+    ): DiscordApiResult<Unit> = setChannelPermissionOverwrite(
+        rawToken = rawToken,
+        channelId = channelId,
+        targetId = roleOrGuildId,
+        targetType = 0,
+        allowBits = if (hideFromTarget) "0" else PermissionAuditPolicy.PERM_VIEW_CHANNEL.toString(),
+        denyBits = if (hideFromTarget) PermissionAuditPolicy.PERM_VIEW_CHANNEL.toString() else "0"
+    )
+
+    suspend fun setChannelPermissionOverwrite(
+        rawToken: String,
+        channelId: String,
+        targetId: String,
+        targetType: Int = 0,
+        allowBits: String = "0",
+        denyBits: String = "0"
+    ): DiscordApiResult<Unit> = withContext(Dispatchers.IO) {
+        val token = rawToken.trim().removePrefix("Bot ").trim()
+        val body = JSONObject().apply {
+            put("type", targetType.coerceIn(0, 1))
+            put("allow", allowBits.ifBlank { "0" })
+            put("deny", denyBits.ifBlank { "0" })
+        }.toString()
+        try {
+            val req = Request.Builder()
+                .url("$baseUrl/channels/$channelId/permissions/$targetId")
+                .header("Authorization", "Bot $token")
+                .put(body.toRequestBody(jsonMedia))
+                .build()
+            val (code, raw) = executeWithRateLimit(req)
+            DiscordApiResult(
+                success = code in 200..299,
+                statusCode = code,
+                data = if (code in 200..299) Unit else null,
+                errorMessage = if (code !in 200..299) parseDiscordError(raw, "Channel overwrite HTTP $code") else null
+            )
+        } catch (e: Exception) {
+            DiscordApiResult(false, 0, errorMessage = e.message, uncertainTimeout = isTimeoutException(e))
+        }
+    }
+
+    suspend fun fetchAuditLog(
+        rawToken: String,
+        guildId: String,
+        limit: Int = 15
+    ): DiscordApiResult<List<DiscordAuditLogEntry>> = withContext(Dispatchers.IO) {
+        val token = rawToken.trim().removePrefix("Bot ").trim()
+        try {
+            val req = Request.Builder()
+                .url("$baseUrl/guilds/$guildId/audit-logs?limit=${limit.coerceIn(1, 50)}")
+                .header("Authorization", "Bot $token")
+                .get()
+                .build()
+            val (code, raw) = executeWithRateLimit(req)
+            if (code !in 200..299) {
+                return@withContext DiscordApiResult(false, code, errorMessage = parseDiscordError(raw, "Audit log HTTP $code"))
+            }
+            val arr = JSONObject(raw).optJSONArray("audit_log_entries") ?: JSONArray()
+            val entries = buildList {
+                for (i in 0 until arr.length()) {
+                    val e = arr.optJSONObject(i) ?: continue
+                    val id = e.optString("id", "")
+                    if (id.isBlank()) continue
+                    val actionType = e.optInt("action_type", 0)
+                    val idMs = id.toLongOrNull()?.let { ((it ushr 22) + 1420070400000L) } ?: 0L
+                    add(
+                        DiscordAuditLogEntry(
+                            id = id,
+                            actionType = actionType,
+                            actionLabel = auditActionLabel(actionType),
+                            targetId = e.optString("target_id", ""),
+                            userId = e.optString("user_id", ""),
+                            reason = e.optString("reason", ""),
+                            timestampMs = idMs
+                        )
+                    )
+                }
+            }
+            DiscordApiResult(true, code, data = entries)
+        } catch (e: Exception) {
+            DiscordApiResult(false, 0, errorMessage = e.message)
+        }
+    }
+
+    suspend fun fetchScheduledEvents(
+        rawToken: String,
+        guildId: String
+    ): DiscordApiResult<List<DiscordScheduledEventInfo>> = withContext(Dispatchers.IO) {
+        val token = rawToken.trim().removePrefix("Bot ").trim()
+        try {
+            val req = Request.Builder()
+                .url("$baseUrl/guilds/$guildId/scheduled-events?with_user_count=true")
+                .header("Authorization", "Bot $token")
+                .get()
+                .build()
+            val (code, raw) = executeWithRateLimit(req)
+            if (code !in 200..299) {
+                return@withContext DiscordApiResult(false, code, errorMessage = parseDiscordError(raw, "Events HTTP $code"))
+            }
+            val arr = JSONArray(raw)
+            val events = buildList {
+                for (i in 0 until arr.length()) {
+                    val ev = arr.optJSONObject(i) ?: continue
+                    add(parseScheduledEvent(ev))
+                }
+            }
+            DiscordApiResult(true, code, data = events)
+        } catch (e: Exception) {
+            DiscordApiResult(false, 0, errorMessage = e.message)
+        }
+    }
+
+    suspend fun createScheduledEvent(
+        rawToken: String,
+        guildId: String,
+        name: String,
+        scheduledStartTimeIso: String,
+        scheduledEndTimeIso: String? = null,
+        description: String = "",
+        entityType: Int = 3,
+        channelId: String? = null,
+        location: String = "Discord Community"
+    ): DiscordApiResult<DiscordScheduledEventInfo> = withContext(Dispatchers.IO) {
+        val token = rawToken.trim().removePrefix("Bot ").trim()
+        val resolvedEntityType = if (!channelId.isNullOrBlank() && entityType in listOf(1, 2)) entityType else 3
+        val body = JSONObject().apply {
+            put("name", name.take(100).ifBlank { "Community Event" })
+            put("privacy_level", 2) // GUILD_ONLY
+            put("scheduled_start_time", scheduledStartTimeIso)
+            put("entity_type", resolvedEntityType)
+            if (description.isNotBlank()) put("description", description.take(1000))
+            if (resolvedEntityType == 3) {
+                val endIso = scheduledEndTimeIso?.takeIf { it.isNotBlank() }
+                    ?: offsetIsoHours(scheduledStartTimeIso, 2)
+                put("scheduled_end_time", endIso)
+                put("entity_metadata", JSONObject().put("location", location.take(100).ifBlank { "Discord" }))
+            } else if (!channelId.isNullOrBlank()) {
+                put("channel_id", channelId)
+                if (!scheduledEndTimeIso.isNullOrBlank()) put("scheduled_end_time", scheduledEndTimeIso)
+            }
+        }.toString()
+        try {
+            val req = Request.Builder()
+                .url("$baseUrl/guilds/$guildId/scheduled-events")
+                .header("Authorization", "Bot $token")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            val (code, raw) = executeWithRateLimit(req)
+            if (code !in 200..299) {
+                return@withContext DiscordApiResult(false, code, errorMessage = parseDiscordError(raw, "Create event HTTP $code"))
+            }
+            DiscordApiResult(true, code, data = parseScheduledEvent(JSONObject(raw)))
+        } catch (e: Exception) {
+            DiscordApiResult(false, 0, errorMessage = e.message, uncertainTimeout = isTimeoutException(e))
+        }
+    }
+
+    suspend fun cancelScheduledEvent(
+        rawToken: String,
+        guildId: String,
+        eventId: String
+    ): DiscordApiResult<Unit> = withContext(Dispatchers.IO) {
+        val token = rawToken.trim().removePrefix("Bot ").trim()
+        try {
+            val req = Request.Builder()
+                .url("$baseUrl/guilds/$guildId/scheduled-events/$eventId")
+                .header("Authorization", "Bot $token")
+                .delete()
+                .build()
+            val (code, raw) = executeWithRateLimit(req)
+            DiscordApiResult(
+                success = code in 200..299,
+                statusCode = code,
+                data = if (code in 200..299) Unit else null,
+                errorMessage = if (code !in 200..299) parseDiscordError(raw, "Cancel event HTTP $code") else null
+            )
+        } catch (e: Exception) {
+            DiscordApiResult(false, 0, errorMessage = e.message)
+        }
+    }
+
+    suspend fun fetchAutoModRules(
+        rawToken: String,
+        guildId: String
+    ): DiscordApiResult<List<DiscordAutoModerationRuleInfo>> = withContext(Dispatchers.IO) {
+        val token = rawToken.trim().removePrefix("Bot ").trim()
+        try {
+            val req = Request.Builder()
+                .url("$baseUrl/guilds/$guildId/auto-moderation/rules")
+                .header("Authorization", "Bot $token")
+                .get()
+                .build()
+            val (code, raw) = executeWithRateLimit(req)
+            if (code !in 200..299) {
+                return@withContext DiscordApiResult(false, code, errorMessage = parseDiscordError(raw, "AutoMod HTTP $code"))
+            }
+            val arr = JSONArray(raw)
+            val rules = buildList {
+                for (i in 0 until arr.length()) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    val triggerMeta = r.optJSONObject("trigger_metadata")
+                    val kwCount = triggerMeta?.optJSONArray("keyword_filter")?.length() ?: 0
+                    add(
+                        DiscordAutoModerationRuleInfo(
+                            id = r.optString("id", ""),
+                            name = r.optString("name", "Rule"),
+                            triggerType = r.optInt("trigger_type", 1),
+                            enabled = r.optBoolean("enabled", true),
+                            keywordCount = kwCount
+                        )
+                    )
+                }
+            }
+            DiscordApiResult(true, code, data = rules)
+        } catch (e: Exception) {
+            DiscordApiResult(false, 0, errorMessage = e.message)
+        }
+    }
+
     fun buildBotInviteUrl(applicationId: String, administrator: Boolean = true): String {
         val perms = if (administrator) "8" else "268437504"
         return "https://discord.com/oauth2/authorize?client_id=$applicationId&permissions=$perms&scope=bot%20applications.commands"
+    }
+
+    private fun parseChannelInfo(c: JSONObject, fallbackType: Int = 0): DiscordChannelInfo {
+        val overwritesArr = c.optJSONArray("permission_overwrites")
+        val overwrites = buildList {
+            if (overwritesArr != null) {
+                for (j in 0 until overwritesArr.length()) {
+                    val ow = overwritesArr.optJSONObject(j) ?: continue
+                    val owId = ow.optString("id", "")
+                    if (owId.isBlank()) continue
+                    add(
+                        DiscordPermissionOverwrite(
+                            id = owId,
+                            type = ow.optInt("type", 0),
+                            allow = ow.optString("allow", "0"),
+                            deny = ow.optString("deny", "0")
+                        )
+                    )
+                }
+            }
+        }
+        return DiscordChannelInfo(
+            id = c.getString("id"),
+            name = c.getString("name"),
+            type = c.optInt("type", fallbackType),
+            parentId = if (c.isNull("parent_id")) null else c.optString("parent_id", "").ifBlank { null },
+            position = c.optInt("position", 0),
+            topic = if (c.isNull("topic")) null else c.optString("topic", "").ifBlank { null },
+            permissionOverwrites = overwrites,
+            nsfw = c.optBoolean("nsfw", false),
+            slowmodeSeconds = c.optInt("rate_limit_per_user", 0)
+        )
+    }
+
+    private fun parseScheduledEvent(ev: JSONObject): DiscordScheduledEventInfo {
+        val meta = ev.optJSONObject("entity_metadata")
+        return DiscordScheduledEventInfo(
+            id = ev.optString("id", ""),
+            name = ev.optString("name", "Scheduled Event"),
+            description = ev.optString("description", ""),
+            scheduledStartTime = ev.optString("scheduled_start_time", ""),
+            scheduledEndTime = ev.optString("scheduled_end_time", ""),
+            status = ev.optInt("status", 1),
+            entityType = ev.optInt("entity_type", 3),
+            channelId = if (ev.isNull("channel_id")) "" else ev.optString("channel_id", ""),
+            location = meta?.optString("location", "").orEmpty(),
+            userCount = ev.optInt("user_count", 0)
+        )
+    }
+
+    private fun offsetIsoHours(startIso: String, hours: Int): String {
+        val baseMs = parseDiscordTimestampMs(startIso) ?: System.currentTimeMillis()
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return sdf.format(Date(baseMs + hours * 3_600_000L))
+    }
+
+    private fun auditActionLabel(code: Int): String = when (code) {
+        1 -> "Server Updated"
+        10 -> "Channel Created"
+        11 -> "Channel Updated"
+        12 -> "Channel Deleted"
+        13, 14, 15 -> "Channel Overwrite Changed"
+        20 -> "Member Kicked"
+        21 -> "Members Pruned"
+        22 -> "Member Banned"
+        23 -> "Member Unbanned"
+        24 -> "Member Updated"
+        25 -> "Member Roles Updated"
+        30 -> "Role Created"
+        31 -> "Role Updated"
+        32 -> "Role Deleted"
+        40 -> "Invite Created"
+        50 -> "Webhook Created"
+        72 -> "Message Deleted"
+        73 -> "Messages Bulk Deleted"
+        100 -> "Scheduled Event Created"
+        101 -> "Scheduled Event Updated"
+        102 -> "Scheduled Event Cancelled"
+        140 -> "AutoMod Rule Created"
+        else -> "Action #$code"
+    }
+
+    private fun isTimeoutException(t: Throwable): Boolean {
+        return t is SocketTimeoutException ||
+            t is InterruptedIOException ||
+            RestTimeoutReconciler.isTimeoutError(t::class.java.simpleName, t.message)
+    }
+
+    private fun parseDiscordTimestampMs(raw: String): Long? {
+        if (raw.isBlank()) return null
+        val normalized = raw.trim().replace(Regex("([+-]\\d{2}):(\\d{2})$"), "$1$2")
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSSSSZ",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }.parse(normalized)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
     }
 
     private fun parseDiscordError(raw: String, fallback: String): String {

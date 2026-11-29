@@ -59,6 +59,17 @@ Pass 03 follows directly from the user's priorities: long responses should not v
 
 Discord launched a Custom Typing Indicator for Nitro members on mobile on November 25, 2026. It lets a human account select up to three emoji, an animation and a preset status phrase; it is not arbitrary free-form text and it only appears when that person is the sole typist in the conversation. It is a client/account preference, not a bot API setting, so Ruka cannot configure it for her bot identity. Ruka's native bot typing refresh plus temporary editable progress message is the implemented bot-compatible approach. See [Discord's Custom Typing Indicator FAQ](https://support.discord.com/hc/en-us/articles/42962943077271-Custom-Typing-Indicator-FAQ).
 
+## Delivered product capabilities — Pass 04 (4 additional)
+
+Pass 04 delivers awareness transparency, timeout-safe Discord mutations, and active permission/governance inspection across both Ruka Agent and Bot Inspector. Supporting reconciler matching helpers and `metadataJson` field alignment fixes are included without double-counting.
+
+| # | Capability | User-visible result | Status |
+|---:|---|---|---|
+| 30 | Awareness coverage & intent diagnostics | `RukaAwarenessSheet` and `[Awareness Coverage & Blind Spots]` show per-channel health (`Observed`, `Stale`, `Blocked / No Access`, `No Events Yet`, `Not in Scope`), HTTP probe results via `Run Live Check`, and Message Content Intent / `4014` diagnostics. | Implemented; Android compile & JUnit policy tests pass |
+| 31 | REST timeout side-effect reconciliation | Timeouts on channel, role, webhook, and bot message creation query live Discord state before failing, confirming committed writes (`reconciledAfterTimeout`) or warning cleanly (`uncertainTimeout`) instead of blindly duplicating resources. | Implemented; Android compile & JUnit policy tests pass |
+| 32 | Server permission-overwrite & role risk auditor | `BotInspectorScreen` and `audit_server` inspect role bitfields and channel overwrites, flagging `@everyone` risks, unexpected admins, and exposed staff/private channels with 1-tap `Hide from @everyone`. | Implemented; Android compile & JUnit policy tests pass |
+| 33 | Audit logs, scheduled events & AutoMod operations | Ruka and Bot Inspector inspect Discord Audit Logs, list/create/cancel Guild Scheduled Events, list AutoMod rules, and update channel `@everyone`/role view permissions. | Implemented; Android compile passes; REST endpoints require live token |
+
 ## Expanded discovery queue — social, audio and live experiences
 
 These are future directions, not delivered features. Explore them alongside the existing 20 candidates above; do not count a candidate until it has a real working implementation.
@@ -94,12 +105,12 @@ These are candidates, not completed work. Continue exploring neighboring subsyst
 |---:|---|---|
 | 1 | Jump-to-source message references | Show direct Discord message links where available so a recap can lead back to the exact conversation. |
 | 2 | Topic continuity across channels | Track an ongoing subject as it moves between channels and threads without merging unrelated conversations. |
-| 3 | Awareness coverage diagnostics | Explain which channels are readable, not configured, stale, or blocked by Discord intents/permissions. |
+| 3 | *(Delivered in Pass 04 #30)* Awareness coverage diagnostics | Implemented via `DiscordAwarenessDiagnosticsPolicy` and `RukaAwarenessSheet`. |
 | 4 | Richer reply-chain reconstruction | Follow several levels of replies and mentions, not only the immediate referenced parent. |
 | 5 | Conversation follow-up resolution | Resolve “that one”, “the other channel”, “same thing there” against the current conversation and ask only when genuinely ambiguous. |
 | 6 | Forum post awareness | Include forum posts, tags, starter messages and active discussions in server context. |
 | 7 | Member context cards | Present visible, non-sensitive server context such as roles, join date and recent interactions. |
-| 8 | Message-content intent diagnostics | Detect missing Message Content Intent or insufficient channel access and explain the resulting blind spots in-app. |
+| 8 | *(Delivered in Pass 04 #30)* Message-content intent diagnostics | Implemented via `DiscordAwarenessDiagnosticsPolicy` (`LIKELY_DISABLED`, `GATEWAY_OFFLINE`, `VERIFIED_CONTENT`, `4014`). |
 
 ### B. Community operations
 
@@ -109,7 +120,7 @@ These are candidates, not completed work. Continue exploring neighboring subsyst
 | 10 | Self-serve role menus | Allow members to choose interest, game or notification roles. |
 | 11 | Announcement/template library | Reuse editable announcements with variables, channel defaults and distinct tones. |
 | 12 | Recurring community rituals | Schedule weekly prompts, game nights, QOTD and recurring check-ins. |
-| 13 | Event planner and reminders | Create Discord scheduled events, announce them and handle reminders/follow-ups. |
+| 13 | *(Partial in Pass 04 #33)* Event planner and reminders | Scheduled event listing/creation/cancellation is delivered; automated recurring reminders remain future work. |
 | 14 | Poll lifecycle assistant | Draft polls, report results and suggest follow-up actions from outcomes. |
 | 15 | Support/ticket triage | Route member help requests and track whether someone has answered. |
 | 16 | Voice-room coordination | Create temporary voice/event rooms and support host workflows. |
@@ -119,7 +130,7 @@ These are candidates, not completed work. Continue exploring neighboring subsyst
 | # | Candidate | Product value |
 |---:|---|---|
 | 17 | Server blueprint and structure diff | Save a reusable layout and compare it with current channels/categories/roles to reveal drift. |
-| 18 | Permission-overwrite auditor | Explain risky or inconsistent channel and role permissions in plain language. |
+| 18 | *(Delivered in Pass 04 #32)* Permission-overwrite auditor | Implemented via `PermissionAuditPolicy`, `audit_server`, and `BotInspectorScreen` with 1-tap `Hide from @everyone`. |
 | 19 | Moderation casebook and raid patterns | Group moderation actions into cases and detect abnormal bursts across observed activity. |
 | 20 | Visual automation recipes and memory lifecycle | Compose reusable event→action workflows and review, edit, scope, pin or expire saved memories. |
 

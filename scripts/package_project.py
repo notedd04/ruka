@@ -14,7 +14,9 @@ EXCLUDED_DIRS = {
     ".gradle",
     ".idea",
     ".kotlin",
+    ".build-outputs",
     "build",
+    "builds",
     ".venv",
     "__pycache__",
 }
@@ -49,7 +51,7 @@ def main() -> int:
     parser.add_argument(
         "--output",
         type=Path,
-        default=ROOT.parent.parent / "Ruka_Discord_Android_1.3.0_Persistent_Voice_Lounge_Pass_03.zip",
+        default=ROOT.parent.parent / "Ruka_Discord_Android_1.4.0_Diagnostics_Reconciliation_Audit_Pass_04.zip",
         help="Output ZIP path (default: sibling to the project folder)",
     )
     args = parser.parse_args()

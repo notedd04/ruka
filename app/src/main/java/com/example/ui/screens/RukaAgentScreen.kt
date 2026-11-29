@@ -109,6 +109,9 @@ import com.example.data.local.DiscordContextEventEntity
 import com.example.data.local.PersonaEntity
 import com.example.data.local.RukaMemoryEntity
 import com.example.data.local.ServerSnapshotEntity
+import com.example.data.network.ChannelCoverageStatus
+import com.example.data.network.DiscordAwarenessDiagnosticsPolicy
+import com.example.data.network.MessageContentIntentStatus
 import com.example.domain.model.ActionExecutionStep
 import com.example.domain.model.AiModelOption
 import com.example.domain.model.AiProviderType
@@ -119,6 +122,7 @@ import com.example.domain.model.DiscordRoleInfo
 import com.example.domain.model.ModelPriceTier
 import com.example.domain.model.ReasoningEffort
 import com.example.domain.model.RukaAgentMessage
+import com.example.ui.AwarenessDiagnosticsState
 import com.example.ui.RukaAgentUiState
 import com.example.ui.components.ModelSelectorSheet
 import com.example.ui.components.RukaField
@@ -175,6 +179,9 @@ fun RukaAgentScreen(
     onRegenerateLast: () -> Unit = {},
     onContinueInterrupted: (Long) -> Unit = {},
     onUseImageInStudio: (String) -> Unit = {},
+    awarenessDiagnostics: AwarenessDiagnosticsState = AwarenessDiagnosticsState(),
+    isGatewayOnline: Boolean = false,
+    onRunAwarenessCheck: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -385,6 +392,10 @@ fun RukaAgentScreen(
         }
 
         if (activeBot?.watchedGuildId?.isNotBlank() == true) {
+            val report = awarenessDiagnostics.coverageReport
+            val hasWarning = report?.intentStatus == MessageContentIntentStatus.LIKELY_DISABLED ||
+                (report?.unreadableChannelCount ?: 0) > 0
+            val pillAccent = if (hasWarning) DiscordDanger else DiscordCyan
             val visibleChannels = remember(awarenessEvents, liveChannels) {
                 awarenessEvents.mapNotNull { event ->
                     liveChannels.firstOrNull { it.id == event.channelId }?.name
@@ -407,21 +418,40 @@ fun RukaAgentScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Visibility,
-                        contentDescription = null,
-                        tint = DiscordCyan,
+                        contentDescription = "Server awareness summary",
+                        tint = pillAccent,
                         modifier = Modifier.size(17.dp)
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "RUKA'S SERVER AWARENESS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = pillAccent
+                            )
+                            if (report != null) {
+                                StatusPill(
+                                    label = if (report.intentStatus == MessageContentIntentStatus.LIKELY_DISABLED) {
+                                        "INTENT OFF?"
+                                    } else {
+                                        "${report.coveragePercent}% COV"
+                                    },
+                                    color = pillAccent
+                                )
+                            }
+                        }
                         Text(
-                            text = "RUKA'S SERVER AWARENESS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = DiscordCyan
-                        )
-                        Text(
-                            text = if (awarenessEvents.isEmpty()) {
-                                "No Gateway activity captured yet · tap for setup checks"
-                            } else {
-                                buildString {
+                            text = when {
+                                report != null && report.intentStatus == MessageContentIntentStatus.LIKELY_DISABLED ->
+                                    "Message Content Intent may be disabled · tap to diagnose"
+                                report != null && report.unreadableChannelCount > 0 ->
+                                    "${report.unreadableChannelCount} blocked channel(s) · ${awarenessEvents.size} events"
+                                awarenessEvents.isEmpty() ->
+                                    if (isGatewayOnline) "Gateway live · tap to run channel coverage check" else "Gateway offline · tap for coverage & setup checks"
+                                else -> buildString {
                                     append("${awarenessEvents.size} recent events")
                                     if (visibleChannels.isNotEmpty()) append(" · ${visibleChannels.joinToString { "#$it" }}")
                                 }
@@ -919,6 +949,9 @@ fun RukaAgentScreen(
             bot = activeBot,
             events = awarenessEvents,
             channels = liveChannels,
+            diagnostics = awarenessDiagnostics,
+            isGatewayOnline = isGatewayOnline,
+            onRunLiveCheck = onRunAwarenessCheck,
             onDismiss = { showAwarenessSheet = false }
         )
     }
@@ -964,6 +997,9 @@ private fun RukaAwarenessSheet(
     bot: BotProfileEntity?,
     events: List<DiscordContextEventEntity>,
     channels: List<DiscordChannelInfo>,
+    diagnostics: AwarenessDiagnosticsState,
+    isGatewayOnline: Boolean,
+    onRunLiveCheck: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val dateFmt = remember { SimpleDateFormat("MMM d · HH:mm:ss", Locale.getDefault()) }
@@ -972,6 +1008,7 @@ private fun RukaAwarenessSheet(
     val distinctChannels = events.mapNotNull { event ->
         channelNameById[event.channelId] ?: event.channelName.takeIf { it.isNotBlank() }
     }.distinct()
+    val report = diagnostics.coverageReport
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -995,26 +1032,134 @@ private fun RukaAwarenessSheet(
                     Text(bot?.watchedGuildName?.ifBlank { "Selected Discord server" } ?: "No server selected", style = MaterialTheme.typography.bodySmall, color = DiscordTextMuted)
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = DiscordTextMuted)
+                    Icon(Icons.Rounded.Close, contentDescription = "Close awareness diagnostics", tint = DiscordTextMuted)
                 }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AwarenessMetric(label = "EVENTS", value = events.size.toString(), modifier = Modifier.weight(1f))
-                AwarenessMetric(label = "CHANNELS", value = distinctChannels.size.toString(), modifier = Modifier.weight(1f))
                 AwarenessMetric(
-                    label = "LATEST",
-                    value = events.firstOrNull()?.let { dateFmt.format(Date(it.createdAt)).substringAfter("· ") } ?: "—",
+                    label = "COVERAGE",
+                    value = report?.let { "${it.coveragePercent}%" } ?: "${distinctChannels.size} ch",
+                    modifier = Modifier.weight(1f)
+                )
+                AwarenessMetric(
+                    label = if ((report?.unreadableChannelCount ?: 0) > 0) "BLOCKED" else "LATEST",
+                    value = if ((report?.unreadableChannelCount ?: 0) > 0) {
+                        report!!.unreadableChannelCount.toString()
+                    } else {
+                        events.firstOrNull()?.let { dateFmt.format(Date(it.createdAt)).substringAfter("· ") } ?: "—"
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            Text(
-                text = "This is the saved Gateway context Ruka can use across channels. Message text visibility depends on the bot's Discord Message Content Intent being enabled.",
-                style = MaterialTheme.typography.bodySmall,
-                color = DiscordTextSecondary
-            )
+            // Gateway & Message Content Intent Diagnostics Card
+            Surface(color = DiscordRail, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("Intent & Gateway Health", style = MaterialTheme.typography.titleSmall, color = DiscordTextPrimary)
+                            val intentColor = when (report?.intentStatus) {
+                                MessageContentIntentStatus.VERIFIED_CONTENT -> DiscordOnline
+                                MessageContentIntentStatus.LIKELY_DISABLED -> DiscordDanger
+                                MessageContentIntentStatus.GATEWAY_OFFLINE -> DiscordDanger
+                                else -> DiscordCyan
+                            }
+                            StatusPill(
+                                label = report?.intentStatus?.label ?: if (isGatewayOnline) "Gateway Online" else "Gateway Offline",
+                                color = intentColor
+                            )
+                        }
+                        Button(
+                            onClick = onRunLiveCheck,
+                            enabled = !diagnostics.isChecking && bot?.watchedGuildId?.isNotBlank() == true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = DiscordBlurple),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("awareness_run_live_check_button")
+                        ) {
+                            if (diagnostics.isChecking) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Probing...")
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Run Live Check")
+                            }
+                        }
+                    }
 
+                    Text(
+                        text = report?.intentSummary
+                            ?: "This is the saved Gateway context Ruka can use across channels. Tap Run Live Check to probe REST read permissions and Message Content Intent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DiscordTextSecondary
+                    )
+                    diagnostics.lastCheckedAtMs?.let { checkedAt ->
+                        Text(
+                            text = "Last REST probe: ${DiscordAwarenessDiagnosticsPolicy.formatRelativeTime(checkedAt)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DiscordTextMuted
+                        )
+                    }
+                    if (report != null && report.blindSpots.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Blind Spots", style = MaterialTheme.typography.labelLarge, color = DiscordTextPrimary)
+                            report.blindSpots.take(5).forEach { spot ->
+                                Text("• $spot", style = MaterialTheme.typography.bodySmall, color = DiscordTextSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (report != null && report.items.isNotEmpty()) {
+                Text("Channel Coverage (${report.items.size})", style = MaterialTheme.typography.titleSmall, color = DiscordTextPrimary)
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    report.items.take(16).forEach { item ->
+                        val statusColor = when (item.status) {
+                            ChannelCoverageStatus.OBSERVED -> DiscordOnline
+                            ChannelCoverageStatus.UNREADABLE -> DiscordDanger
+                            ChannelCoverageStatus.STALE -> DiscordBlurple
+                            ChannelCoverageStatus.QUIET -> DiscordCyan
+                            ChannelCoverageStatus.OUT_OF_SCOPE -> DiscordTextMuted
+                        }
+                        Surface(color = DiscordRail, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "#${item.channelName}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = DiscordTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    StatusPill(label = item.status.label, color = statusColor)
+                                }
+                                Text(
+                                    text = "${item.statusDetail} · Last: ${DiscordAwarenessDiagnosticsPolicy.formatRelativeTime(item.lastObservedAtMs)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DiscordTextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text("Recent Captured Events (${events.size})", style = MaterialTheme.typography.titleSmall, color = DiscordTextPrimary)
             if (events.isEmpty()) {
                 Surface(color = DiscordRail, shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {

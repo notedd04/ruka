@@ -1,3 +1,23 @@
+## 1.4.0 — 2026-11-29 — awareness diagnostics, REST timeout reconciliation and permission auditor
+
+### Awareness coverage & Message Content Intent diagnostics
+- Added `DiscordAwarenessDiagnosticsPolicy` to classify channels as `Observed`, `Stale` (>24h), `No Events Yet`, `Blocked / No Access` (HTTP 401/403 probe), or `Not in Scope`, and detect missing Message Content Intent from empty human messages or Gateway `4014` close codes.
+- Upgraded `RukaAgentScreen` with a live awareness status pill and expanded `RukaAwarenessSheet` (`Intent & Gateway Health`, `Blind Spots`, per-channel coverage breakdown, and a `Run Live Check` REST probe trigger).
+- Grounded `RukaAgentEngine` turns with live channel read probes and the `[Awareness Coverage & Blind Spots]` prompt block so Ruka accurately reports what she can and cannot observe.
+
+### REST side-effect reconciliation after HTTP timeouts
+- Added `RestTimeoutReconciler` and integrated post-timeout Discord state verification into `DiscordRestClient` for channel creation, role creation, webhook creation, and bot message/embed replies.
+- Surfaced `reconciledAfterTimeout` and `uncertainTimeout` outcomes across `RukaAgentEngine` step reporting and `RukaViewModel` banners to prevent blind duplicate sends or resource creation.
+
+### Permission auditor & native server operations
+- Added `PermissionAuditPolicy` bitfield and channel-overwrite auditor detecting dangerous `@everyone` bits, unexpected low-hierarchy Administrator roles, and sensitive-named channels (`#staff`, `#mod-log`, `#private`, `#tickets`, etc.) lacking an `@everyone` View Channel deny overwrite.
+- Wired `audit_server` and six new Discord actions (`set_channel_permission`, `fetch_audit_log`, `list_scheduled_events`, `create_scheduled_event`, `cancel_scheduled_event`, `list_automod_rules`) into `DiscordRestClient` and `RukaAgentEngine`.
+- Added expandable `Access & Permission Audit` (with 1-tap `Hide from @everyone`) and `Audit Log & Scheduled Events` (refresh & event cancellation) cards inside `BotInspectorScreen`.
+
+### Validation and boundaries
+- Android debug compilation (`compile_applet`) succeeded and JUnit network-policy unit tests (`gradle :app:testDebugUnitTest --tests "com.example.data.network.*"`, covering `GatewaySessionPolicyTest`, `DiscordAwarenessDiagnosticsPolicyTest`, `RestTimeoutReconcilerTest`, and `PermissionAuditPolicyTest`) passed. Note: `ExampleRobolectricTest` failed offline trying to download Android SDK jars from Maven Central.
+- Portable repository checks (`python3 scripts/verify_project.py`) passed; standalone `kotlinc` CLI smoke-test binaries were skipped because `kotlinc` is not on PATH, while the same policy suites executed under Gradle JUnit. Emulator/physical-device UI interaction remains unverified here.
+
 ## 1.3.0 — 2026-11-29 — persistent generation, Discord work presence and Ruka Lounge
 
 ### Generation continuity

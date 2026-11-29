@@ -100,6 +100,7 @@ fun RukaAppShell(
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val rukaMessages by viewModel.rukaMessages.collectAsStateWithLifecycle()
     val awarenessEvents by viewModel.awarenessEvents.collectAsStateWithLifecycle()
+    val awarenessDiagnostics by viewModel.awarenessDiagnostics.collectAsStateWithLifecycle()
     val memories by viewModel.memories.collectAsStateWithLifecycle()
     val snapshots by viewModel.snapshots.collectAsStateWithLifecycle()
     val scheduledPosts by viewModel.scheduledPosts.collectAsStateWithLifecycle()
@@ -223,6 +224,18 @@ fun RukaAppShell(
                         },
                         onUnbanMember = { userId ->
                             viewModel.unbanGuildMember(selectedBot, userId)
+                        },
+                        onHideChannelFromEveryone = { chId ->
+                            viewModel.hideChannelFromEveryone(selectedBot, chId, hide = true)
+                        },
+                        onFetchAuditLogs = {
+                            viewModel.fetchGuildAuditLogs(selectedBot)
+                        },
+                        onFetchScheduledEvents = {
+                            viewModel.fetchGuildScheduledEvents(selectedBot)
+                        },
+                        onCancelScheduledEvent = { eventId ->
+                            viewModel.cancelGuildScheduledEvent(selectedBot, eventId)
                         }
                     )
 
@@ -383,42 +396,50 @@ fun RukaAppShell(
                                             onStartAll = { viewModel.startAllBots(context) },
                                             onStopAll = { viewModel.stopAllBots(context) },
                                         )
-                                        RukaTab.RUKA -> RukaAgentScreen(
-                                            agentState = agentState,
-                                            messages = rukaMessages,
-                                            awarenessEvents = awarenessEvents,
-                                            bots = bots,
-                                            providerKeys = providerKeys,
-                                            personas = personas,
-                                            memories = memories,
-                                            snapshots = snapshots,
-                                            liveChannels = inspectorState.allChannels,
-                                            liveRoles = inspectorState.roles,
-                                            liveModelsByProvider = liveModelsByProvider,
-                                            onSelectBot = viewModel::selectAgentBot,
-                                            onSelectKey = viewModel::selectAgentKey,
-                                            onSelectModel = viewModel::selectAgentModel,
-                                            onFetchModelsForKey = viewModel::fetchModelsForKeyId,
-                                            onSelectPersona = viewModel::selectAgentPersona,
-                                            onToggleAutoExecute = viewModel::setAgentAutoExecute,
-                                            onSetReasoningEffort = viewModel::setAgentReasoningEffort,
-                                            onSendCommand = viewModel::sendRukaAgentCommand,
-                                            onClearChat = viewModel::clearAgentChat,
-                                            onSaveMemory = viewModel::saveRukaMemory,
-                                            onToggleMemoryPin = viewModel::toggleMemoryPin,
-                                            onDeleteMemory = viewModel::deleteMemory,
-                                            onRefreshServerMap = viewModel::loadActiveAgentServerStructure,
-                                            onCaptureSnapshot = viewModel::captureServerSnapshot,
-                                            onRestoreSnapshot = viewModel::restoreServerSnapshot,
-                                            onDeleteSnapshot = viewModel::deleteSnapshot,
-                                            onGoToBots = { viewModel.selectTab(RukaTab.BOTS) },
-                                            onGoToVault = { viewModel.selectTab(RukaTab.VAULT) },
-                                            onStopGeneration = viewModel::stopRukaAgentGeneration,
-                                            onRegenerateLast = viewModel::regenerateLastRukaReply,
-                                            onContinueInterrupted = viewModel::continueInterruptedRukaMessage,
-                                            onUseImageInStudio = { url -> viewModel.pushImageUrlToStudio(url, isThumbnail = false) },
-                                            onExecutePlannedActions = viewModel::executePlannedRukaMessage
-                                        )
+                                        RukaTab.RUKA -> {
+                                            val activeAgentBot = bots.firstOrNull { it.id == agentState.selectedBotId } ?: bots.firstOrNull()
+                                            val agentBotOnline = activeAgentBot != null &&
+                                                (activeGatewayIds.contains(activeAgentBot.id) || activeAgentBot.isOnline)
+                                            RukaAgentScreen(
+                                                agentState = agentState,
+                                                messages = rukaMessages,
+                                                awarenessEvents = awarenessEvents,
+                                                bots = bots,
+                                                providerKeys = providerKeys,
+                                                personas = personas,
+                                                memories = memories,
+                                                snapshots = snapshots,
+                                                liveChannels = inspectorState.allChannels,
+                                                liveRoles = inspectorState.roles,
+                                                liveModelsByProvider = liveModelsByProvider,
+                                                onSelectBot = viewModel::selectAgentBot,
+                                                onSelectKey = viewModel::selectAgentKey,
+                                                onSelectModel = viewModel::selectAgentModel,
+                                                onFetchModelsForKey = viewModel::fetchModelsForKeyId,
+                                                onSelectPersona = viewModel::selectAgentPersona,
+                                                onToggleAutoExecute = viewModel::setAgentAutoExecute,
+                                                onSetReasoningEffort = viewModel::setAgentReasoningEffort,
+                                                onSendCommand = viewModel::sendRukaAgentCommand,
+                                                onClearChat = viewModel::clearAgentChat,
+                                                onSaveMemory = viewModel::saveRukaMemory,
+                                                onToggleMemoryPin = viewModel::toggleMemoryPin,
+                                                onDeleteMemory = viewModel::deleteMemory,
+                                                onRefreshServerMap = viewModel::loadActiveAgentServerStructure,
+                                                onCaptureSnapshot = viewModel::captureServerSnapshot,
+                                                onRestoreSnapshot = viewModel::restoreServerSnapshot,
+                                                onDeleteSnapshot = viewModel::deleteSnapshot,
+                                                onGoToBots = { viewModel.selectTab(RukaTab.BOTS) },
+                                                onGoToVault = { viewModel.selectTab(RukaTab.VAULT) },
+                                                onStopGeneration = viewModel::stopRukaAgentGeneration,
+                                                onRegenerateLast = viewModel::regenerateLastRukaReply,
+                                                onContinueInterrupted = viewModel::continueInterruptedRukaMessage,
+                                                onUseImageInStudio = { url -> viewModel.pushImageUrlToStudio(url, isThumbnail = false) },
+                                                onExecutePlannedActions = viewModel::executePlannedRukaMessage,
+                                                awarenessDiagnostics = awarenessDiagnostics,
+                                                isGatewayOnline = agentBotOnline,
+                                                onRunAwarenessCheck = viewModel::runAwarenessCoverageCheck
+                                            )
+                                        }
                                         RukaTab.BOTS -> BotsScreen(
                                             bots = bots,
                                             providerKeys = providerKeys,

@@ -21,6 +21,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -843,7 +844,6 @@ private fun LoungeVoicePanel(
                     else if (!isRecording) {
                         var candidate: MediaRecorder? = null
                         try {
-                            val file = File(context.filesDir, "ruka_vocal_${System.currentTimeMillis()}.m4a")
                             val vocalDirectory = File(context.filesDir, "vocal_takes").apply { mkdirs() }
                             val file = File(vocalDirectory, "ruka_vocal_${System.currentTimeMillis()}.m4a")
                             val activeRecorder = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else MediaRecorder()

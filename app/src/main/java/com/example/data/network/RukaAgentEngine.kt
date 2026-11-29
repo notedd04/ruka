@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -178,12 +179,25 @@ class RukaAgentEngine(
             return if (parentName.isBlank()) "#$channelName" else "#$channelName (thread in #$parentName)"
         }
 
+        val channelProbes = mutableMapOf<String, ChannelReadProbe>()
         val liveServerChatText = if (!token.isNullOrBlank() && contextChannelIds.isNotEmpty()) {
             buildString {
                 contextChannelIds.forEach { channelId ->
                     val channelName = channelNameById[channelId] ?: "unknown-channel"
                     val msgsRes = discordRest.fetchRecentMessages(token, channelId, limit = 22)
-                    val messageList = msgsRes.data.orEmpty().filter { it.id != triggerMessageId }
+                    val allChannelMsgs = msgsRes.data.orEmpty()
+                    val humanMsgs = allChannelMsgs.filter { !it.isBot }
+                    channelProbes[channelId] = ChannelReadProbe(
+                        channelId = channelId,
+                        statusCode = msgsRes.statusCode,
+                        success = msgsRes.success,
+                        readableMessageCount = allChannelMsgs.size,
+                        humanNonEmptyCount = humanMsgs.count { it.content.isNotBlank() },
+                        humanEmptyCount = humanMsgs.count { it.content.isBlank() && it.embedTitles.isEmpty() },
+                        checkedAtMs = System.currentTimeMillis(),
+                        errorMessage = msgsRes.errorMessage.orEmpty()
+                    )
+                    val messageList = allChannelMsgs.filter { it.id != triggerMessageId }
                     append("Recent Live Discord Chat in ${channelContextLabel(channelId)} (id=$channelId):\n")
                     if (msgsRes.success && messageList.isNotEmpty()) {
                         messageList.reversed().forEach { msg ->
@@ -198,6 +212,27 @@ class RukaAgentEngine(
                 }
             }
         } else ""
+
+        val awarenessCoverage = DiscordAwarenessDiagnosticsPolicy.evaluate(
+            channels = contextChannels.map { AwarenessChannelInput(it.id, it.name, it.type, it.parentId) },
+            events = recentDiscordEvents.map { ev ->
+                AwarenessEventInput(
+                    channelId = ev.channelId,
+                    channelName = ev.channelName,
+                    eventType = ev.eventType,
+                    actorIsBot = ev.actorIsBot,
+                    content = ev.content,
+                    attachmentsCount = DiscordAwarenessDiagnosticsPolicy.extractIntMetadataField(ev.metadataJson, "attachments"),
+                    embedsCount = DiscordAwarenessDiagnosticsPolicy.extractIntMetadataField(ev.metadataJson, "embeds"),
+                    createdAt = ev.createdAt
+                )
+            },
+            watchedChannelIds = watchedChannelList.toSet(),
+            channelProbes = channelProbes,
+            hasBotToken = !token.isNullOrBlank(),
+            isGatewayOnline = bot.isOnline
+        )
+        val awarenessCoverageText = DiscordAwarenessDiagnosticsPolicy.formatForPrompt(awarenessCoverage)
 
         val discordTimelineText = if (recentDiscordEvents.isNotEmpty()) {
             buildString {
@@ -313,6 +348,7 @@ class RukaAgentEngine(
             if (liveServerChatText.isNotBlank()) {
                 append("\n$liveServerChatText\n")
             }
+            append("\n$awarenessCoverageText\n")
             if (discordTimelineText.isNotBlank()) {
                 append("\n$discordTimelineText\n")
             }
@@ -363,8 +399,8 @@ class RukaAgentEngine(
                       "reply": "Your chill, natural response to the user",
                       "actions": [
                         {
-                          "type": "create_category | create_channel | edit_channel | delete_channel | delete_category | clone_channel | lock_channel | unlock_channel | create_webhook | import_webhooks | send_webhook | update_webhook | create_role | edit_role | delete_role | assign_role | remove_role | rename_server | send_message | generate_image | send_dm | react_last_message | create_poll | create_thread | pin_last_message | purge_messages | summarize_channel | audit_server | create_invite | save_memory | timeout_member | kick_member | ban_member | unban_member | set_nickname",
-                          "name": "channel/category/role/webhook/thread/memory title",
+                          "type": "create_category | create_channel | edit_channel | delete_channel | delete_category | clone_channel | lock_channel | unlock_channel | set_channel_permission | create_webhook | import_webhooks | send_webhook | update_webhook | create_role | edit_role | delete_role | assign_role | remove_role | rename_server | send_message | generate_image | send_dm | react_last_message | create_poll | create_thread | pin_last_message | purge_messages | summarize_channel | audit_server | fetch_audit_log | list_scheduled_events | create_scheduled_event | cancel_scheduled_event | list_automod_rules | create_invite | save_memory | timeout_member | kick_member | ban_member | unban_member | set_nickname",
+                          "name": "channel/category/role/webhook/thread/event/memory title",
                           "new_name": "new name for edit/rename/webhook",
                           "channel_name": "target text channel name for channel/webhook/message actions",
                           "channel_type": "text | voice | announcement | forum",
@@ -374,9 +410,13 @@ class RukaAgentEngine(
                           "webhook_id": 0,
                           "username": "optional webhook sender profile name",
                           "avatar_url": "optional webhook sender avatar URL",
-                          "target_name": "existing channel/role/webhook/member username if ID omitted",
-                          "role_name": "role name for assign_role / remove_role",
+                          "target_name": "existing channel/role/webhook/event/member username if ID omitted",
+                          "role_name": "role name for assign_role / remove_role / set_channel_permission",
                           "user_id": "optional target discord user ID",
+                          "event_id": "optional scheduled event ID",
+                          "scheduled_start_time": "optional ISO-8601 UTC start time for scheduled events",
+                          "location": "optional scheduled event location",
+                          "allow_view": true,
                           "topic": "optional channel topic",
                           "slowmode": 0,
                           "color_hex": "#5865F2",
@@ -817,9 +857,9 @@ class RukaAgentEngine(
                 if (res.success && res.data != null) {
                     indexEntityName(categoryMap, name, res.data.id)
                     indexEntityName(categoryMap, res.data.name, res.data.id)
-                    ActionExecutionStep("Created category \"$name\"", true)
+                    ActionExecutionStep("Created category \"$name\"", true, stepDetailWithTimeout(res))
                 } else {
-                    ActionExecutionStep("Create category \"$name\"", false, res.errorMessage ?: "Failed")
+                    ActionExecutionStep("Create category \"$name\"", false, stepDetailWithTimeout(res, "Failed"))
                 }
             }
 
@@ -857,10 +897,10 @@ class RukaAgentEngine(
                     ActionExecutionStep(
                         "Created #${res.data.name}",
                         true,
-                        if (catName.isNotBlank()) "in $catName" else ""
+                        stepDetailWithTimeout(res, if (catName.isNotBlank()) "in $catName" else "")
                     )
                 } else {
-                    ActionExecutionStep("Create #$name", false, res.errorMessage ?: "Failed")
+                    ActionExecutionStep("Create #$name", false, stepDetailWithTimeout(res, "Failed"))
                 }
             }
 
@@ -944,9 +984,9 @@ class RukaAgentEngine(
                 val res = discordRest.createRole(token, guildId, name, colorInt, hoist, mentionable)
                 if (res.success && res.data != null) {
                     indexEntityName(roleMap, name, res.data.id)
-                    ActionExecutionStep("Created role @$name", true)
+                    ActionExecutionStep("Created role @$name", true, stepDetailWithTimeout(res))
                 } else {
-                    ActionExecutionStep("Create role @$name", false, res.errorMessage ?: "Failed")
+                    ActionExecutionStep("Create role @$name", false, stepDetailWithTimeout(res, "Failed"))
                 }
             }
 
@@ -1069,7 +1109,7 @@ class RukaAgentEngine(
                 ActionExecutionStep(
                     "$labelPrefix #${chName.ifBlank { channelId }}",
                     res.success,
-                    if (res.success) (content.ifBlank { draft.title.ifBlank { imgPrompt } }).take(48) else (res.errorMessage ?: "Failed")
+                    stepDetailWithTimeout(res, (content.ifBlank { draft.title.ifBlank { imgPrompt } }).take(48))
                 )
             }
 
@@ -1109,7 +1149,7 @@ class RukaAgentEngine(
                         discordRest.addReaction(token, channelId, msgId, numEmojis[idx])
                     }
                 }
-                ActionExecutionStep("Created poll in #${chName.ifBlank { channelId }}", res.success, question.take(40))
+                ActionExecutionStep("Created poll in #${chName.ifBlank { channelId }}", res.success, stepDetailWithTimeout(res, question.take(40)))
             }
 
             "create_thread" -> {
@@ -1281,9 +1321,9 @@ class RukaAgentEngine(
                         )
                     }
                     extraSummaryOut.append("**Webhook Created & Saved to Studio:** #$resolvedChName (${res.data.name} • sender: $senderUser)\n")
-                    ActionExecutionStep("Created & saved webhook #$resolvedChName", true, res.data.name)
+                    ActionExecutionStep("Created & saved webhook #$resolvedChName", true, stepDetailWithTimeout(res, res.data.name))
                 } else {
-                    ActionExecutionStep("Create webhook #$resolvedChName", false, res.errorMessage ?: "Failed (check Manage Webhooks permission)")
+                    ActionExecutionStep("Create webhook #$resolvedChName", false, stepDetailWithTimeout(res, "Failed (check Manage Webhooks permission)"))
                 }
             }
 
@@ -1424,7 +1464,28 @@ class RukaAgentEngine(
                 if (res.success && res.data != null) {
                     channelMap[normalizeKey(res.data.name)] = res.data.id
                 }
-                ActionExecutionStep("Cloned #${source.name} -> #$newName", res.success, res.errorMessage.orEmpty())
+                ActionExecutionStep("Cloned #${source.name} -> #$newName", res.success, stepDetailWithTimeout(res))
+            }
+
+            "set_channel_permission" -> {
+                val chName = obj.optString("channel_name", obj.optString("target_name", obj.optString("name", "")))
+                val channelId = obj.optString("channel_id", "").ifBlank { resolveFuzzy(channelMap, chName) ?: "" }
+                if (channelId.isBlank()) return ActionExecutionStep("Set channel permission", false, "Channel not found")
+                val roleName = obj.optString("role_name", "").trim()
+                val targetRoleId = if (roleName.isBlank() || roleName.equals("@everyone", ignoreCase = true) || roleName.equals("everyone", ignoreCase = true)) {
+                    guildId
+                } else {
+                    resolveFuzzy(roleMap, roleName) ?: guildId
+                }
+                val allowView = obj.optBoolean("allow_view", false)
+                val res = discordRest.setChannelViewPermission(
+                    rawToken = token,
+                    channelId = channelId,
+                    roleOrGuildId = targetRoleId,
+                    hideFromTarget = !allowView
+                )
+                val label = if (allowView) "Allowed View Channel" else "Hid channel from ${roleName.ifBlank { "@everyone" }}"
+                ActionExecutionStep("$label in #${channelIdToName[channelId] ?: chName}", res.success, stepDetailWithTimeout(res))
             }
 
             "send_dm" -> {
@@ -1461,6 +1522,22 @@ class RukaAgentEngine(
                 val uncat = nonCats.filter { it.parentId.isNullOrBlank() }
                 val emptyCats = cats.filter { c -> nonCats.none { it.parentId == c.id } }
                 val missingTopics = nonCats.filter { (it.type == 0 || it.type == 5) && it.topic.isNullOrBlank() }
+                val permReport = PermissionAuditPolicy.auditServerAccess(
+                    guildName = bot.watchedGuildName.ifBlank { guildId },
+                    channels = liveChannels.map { ch ->
+                        AuditChannelInput(
+                            id = ch.id,
+                            name = ch.name,
+                            type = ch.type,
+                            overwrites = ch.permissionOverwrites.map { ow ->
+                                AuditOverwriteInput(ow.id, ow.type, ow.allow, ow.deny)
+                            }
+                        )
+                    },
+                    roles = liveRoles.map { r ->
+                        AuditRoleInput(r.id, r.name, r.position, r.permissions)
+                    }
+                )
                 val report = buildString {
                     append("**Server Audit (${bot.watchedGuildName.ifBlank { guildId }}):**\n")
                     append("• ${cats.size} categories, ${nonCats.size} channels, ${liveRoles.size} roles\n")
@@ -1468,13 +1545,134 @@ class RukaAgentEngine(
                     if (uncat.isNotEmpty()) append(" (${uncat.take(5).joinToString { "#${it.name}" }})")
                     append("\n• Empty categories: ${emptyCats.size}\n")
                     append("• Text channels missing topics: ${missingTopics.size}\n")
-                    append("• Welcome card: ${if (bot.welcomeEnabled) "ON" else "OFF"} • Auto-Mod: ${if (bot.autoModEnabled) "ON" else "OFF"}")
+                    append("• Welcome card: ${if (bot.welcomeEnabled) "ON" else "OFF"} • Auto-Mod: ${if (bot.autoModEnabled) "ON" else "OFF"}\n\n")
+                    append(PermissionAuditPolicy.formatForAgent(permReport))
                 }
                 extraSummaryOut.append(report).append("\n")
-                ActionExecutionStep("Audited ${nonCats.size} channels & ${liveRoles.size} roles", true)
+                ActionExecutionStep(
+                    "Audited ${nonCats.size} channels & ${liveRoles.size} roles",
+                    true,
+                    "${permReport.highRiskCount} high-risk, ${permReport.mediumRiskCount} review"
+                )
+            }
+
+            "fetch_audit_log" -> {
+                val limit = obj.optInt("limit", 12).coerceIn(1, 30)
+                val res = discordRest.fetchAuditLog(token, guildId, limit)
+                if (res.success && res.data != null) {
+                    val entries = res.data
+                    extraSummaryOut.append("**Recent Discord Audit Log (${entries.size} entries):**\n")
+                    entries.take(12).forEach { e ->
+                        val reasonPart = if (e.reason.isNotBlank()) " (${e.reason})" else ""
+                        extraSummaryOut.append("• ${e.actionLabel} • target=${e.targetId.ifBlank { "n/a" }} by ${e.userId.ifBlank { "unknown" }}$reasonPart\n")
+                    }
+                    ActionExecutionStep("Fetched ${entries.size} audit log entries", true)
+                } else {
+                    ActionExecutionStep("Fetch audit log", false, res.errorMessage ?: "Requires View Audit Log permission")
+                }
+            }
+
+            "list_scheduled_events" -> {
+                val res = discordRest.fetchScheduledEvents(token, guildId)
+                if (res.success && res.data != null) {
+                    val events = res.data
+                    extraSummaryOut.append("**Scheduled Server Events (${events.size}):**\n")
+                    if (events.isEmpty()) {
+                        extraSummaryOut.append("• No upcoming scheduled events.\n")
+                    } else {
+                        events.take(12).forEach { ev ->
+                            val where = ev.location.ifBlank { ev.channelId.ifBlank { "Server" } }
+                            extraSummaryOut.append("• [${ev.id}] ${ev.name} @ ${ev.scheduledStartTime} ($where, ${ev.userCount} interested)\n")
+                        }
+                    }
+                    ActionExecutionStep("Listed ${events.size} scheduled events", true)
+                } else {
+                    ActionExecutionStep("List scheduled events", false, res.errorMessage ?: "Failed")
+                }
+            }
+
+            "create_scheduled_event" -> {
+                val eventName = obj.optString("name", obj.optString("title", "Community Event")).ifBlank { "Community Event" }
+                val startIso = obj.optString("scheduled_start_time", "").trim().ifBlank {
+                    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }.format(Date(System.currentTimeMillis() + 3_600_000L))
+                }
+                val chName = obj.optString("channel_name", "").trim()
+                val chId = obj.optString("channel_id", "").ifBlank {
+                    if (chName.isNotBlank()) resolveFuzzy(channelMap, chName) else null
+                }?.ifBlank { null }
+                val targetChannel = chId?.let { id -> liveChannels.firstOrNull { it.id == id } }
+                val entityType = when (targetChannel?.type) {
+                    13 -> 1 // STAGE_INSTANCE
+                    2 -> 2  // VOICE
+                    else -> 3 // EXTERNAL
+                }
+                val location = obj.optString("location", "Discord Community").ifBlank { "Discord Community" }
+                val desc = obj.optString("content", obj.optString("topic", "")).trim()
+                val res = discordRest.createScheduledEvent(
+                    rawToken = token,
+                    guildId = guildId,
+                    name = eventName,
+                    scheduledStartTimeIso = startIso,
+                    description = desc,
+                    entityType = entityType,
+                    channelId = if (entityType == 3) null else targetChannel?.id,
+                    location = location
+                )
+                if (res.success && res.data != null) {
+                    extraSummaryOut.append("**Scheduled Event Created:** ${res.data.name} (id=${res.data.id}, start=${res.data.scheduledStartTime})\n")
+                    ActionExecutionStep("Created event \"${res.data.name}\"", true, stepDetailWithTimeout(res, startIso))
+                } else {
+                    ActionExecutionStep("Create event \"$eventName\"", false, stepDetailWithTimeout(res, "Failed"))
+                }
+            }
+
+            "cancel_scheduled_event" -> {
+                var eventId = obj.optString("event_id", "").trim()
+                val targetName = obj.optString("target_name", obj.optString("name", "")).trim()
+                if (eventId.isBlank() && targetName.isNotBlank()) {
+                    val existing = discordRest.fetchScheduledEvents(token, guildId).data.orEmpty()
+                    eventId = existing.firstOrNull {
+                        it.name.equals(targetName, ignoreCase = true) ||
+                            it.name.contains(targetName, ignoreCase = true)
+                    }?.id.orEmpty()
+                }
+                if (eventId.isBlank()) {
+                    return ActionExecutionStep("Cancel scheduled event", false, "Scheduled event not found")
+                }
+                val res = discordRest.cancelScheduledEvent(token, guildId, eventId)
+                ActionExecutionStep("Cancelled scheduled event ${targetName.ifBlank { eventId }}", res.success, res.errorMessage.orEmpty())
+            }
+
+            "list_automod_rules" -> {
+                val res = discordRest.fetchAutoModRules(token, guildId)
+                if (res.success && res.data != null) {
+                    val rules = res.data
+                    extraSummaryOut.append("**Discord AutoMod Rules (${rules.size}):**\n")
+                    if (rules.isEmpty()) {
+                        extraSummaryOut.append("• No native Discord AutoMod rules configured on this server.\n")
+                    } else {
+                        rules.take(15).forEach { r ->
+                            extraSummaryOut.append("• ${r.name} (${if (r.enabled) "ON" else "OFF"}, keywords=${r.keywordCount})\n")
+                        }
+                    }
+                    ActionExecutionStep("Listed ${rules.size} AutoMod rules", true)
+                } else {
+                    ActionExecutionStep("List AutoMod rules", false, res.errorMessage ?: "Requires Manage Server permission")
+                }
             }
 
             else -> ActionExecutionStep("Unsupported action: $type", false)
+        }
+    }
+
+    private fun stepDetailWithTimeout(res: DiscordApiResult<*>, baseDetail: String = ""): String {
+        return when {
+            res.reconciledAfterTimeout -> if (baseDetail.isNotBlank()) "$baseDetail · Confirmed & reconciled after timeout" else "Confirmed & reconciled after timeout"
+            res.uncertainTimeout -> "Timed out with uncertain outcome — verify live server state before retrying"
+            res.success -> baseDetail
+            else -> res.errorMessage ?: baseDetail.ifBlank { "Failed" }
         }
     }
 

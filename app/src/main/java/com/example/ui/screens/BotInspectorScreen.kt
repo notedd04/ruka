@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -110,6 +111,7 @@ import com.example.data.local.BotProfileEntity
 import com.example.data.local.ModRuleEntity
 import com.example.data.local.PersonaEntity
 import com.example.data.local.SlashCommandEntity
+import com.example.data.network.AuditSeverity
 import com.example.domain.model.AiModelOption
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.AutoModRuleEvaluator
@@ -197,6 +199,10 @@ fun BotInspectorScreen(
     onSetMemberNickname: (DiscordMemberInfo, String) -> Unit = { _, _ -> },
     onFetchGuildBans: () -> Unit = {},
     onUnbanMember: (String) -> Unit = {},
+    onHideChannelFromEveryone: (String) -> Unit = {},
+    onFetchAuditLogs: () -> Unit = {},
+    onFetchScheduledEvents: () -> Unit = {},
+    onCancelScheduledEvent: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -331,7 +337,11 @@ fun BotInspectorScreen(
                 onBanMember = onBanMember,
                 onSetMemberNickname = onSetMemberNickname,
                 onFetchGuildBans = onFetchGuildBans,
-                onUnbanMember = onUnbanMember
+                onUnbanMember = onUnbanMember,
+                onHideChannelFromEveryone = onHideChannelFromEveryone,
+                onFetchAuditLogs = onFetchAuditLogs,
+                onFetchScheduledEvents = onFetchScheduledEvents,
+                onCancelScheduledEvent = onCancelScheduledEvent
             )
             2 -> AutoModSection(
                 bot = bot,
@@ -892,7 +902,11 @@ private fun ServerMapSection(
     onBanMember: (DiscordMemberInfo) -> Unit,
     onSetMemberNickname: (DiscordMemberInfo, String) -> Unit,
     onFetchGuildBans: () -> Unit,
-    onUnbanMember: (String) -> Unit
+    onUnbanMember: (String) -> Unit,
+    onHideChannelFromEveryone: (String) -> Unit,
+    onFetchAuditLogs: () -> Unit,
+    onFetchScheduledEvents: () -> Unit,
+    onCancelScheduledEvent: (String) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     var showCreateChannel by remember { mutableStateOf(false) }
@@ -905,6 +919,8 @@ private fun ServerMapSection(
     var nickMemberTarget by remember { mutableStateOf<DiscordMemberInfo?>(null) }
     var confirmBanTarget by remember { mutableStateOf<DiscordMemberInfo?>(null) }
     var showBansPanel by remember { mutableStateOf(false) }
+    var showPermissionAuditPanel by remember { mutableStateOf(false) }
+    var showAuditAndEventsPanel by remember { mutableStateOf(false) }
 
     val allChannels = inspectorState.allChannels
     val categories = remember(allChannels) { allChannels.filter { it.type == 4 }.sortedBy { it.position } }
@@ -1244,6 +1260,256 @@ private fun ServerMapSection(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Access & Permission Risk Auditor
+            item {
+                val auditReport = inspectorState.permissionAuditReport
+                Surface(
+                    color = DiscordSurface,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showPermissionAuditPanel = !showPermissionAuditPanel }
+                        .testTag("inspector_permission_audit_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Security,
+                                    contentDescription = "Access and permission audit",
+                                    tint = if ((auditReport?.highRiskCount ?: 0) > 0) DiscordDanger else DiscordOnline,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text("Access & Permission Audit", style = MaterialTheme.typography.titleSmall, color = DiscordTextPrimary)
+                                    Text(
+                                        text = auditReport?.summaryLine ?: "Refresh server structure to audit roles & channel overwrites.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DiscordTextMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (auditReport != null) {
+                                    StatusPill(
+                                        label = if (auditReport.highRiskCount > 0) "${auditReport.highRiskCount} HIGH" else "CLEAR",
+                                        color = if (auditReport.highRiskCount > 0) DiscordDanger else DiscordOnline
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (showPermissionAuditPanel) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = if (showPermissionAuditPanel) "Collapse audit" else "Expand audit",
+                                    tint = DiscordTextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        if (showPermissionAuditPanel && auditReport != null) {
+                            if (auditReport.findings.isEmpty()) {
+                                Surface(color = DiscordRail, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "No risky @everyone grants or exposed private channels detected.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DiscordOnline,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    auditReport.findings.take(10).forEach { finding ->
+                                        val sevColor = when (finding.severity) {
+                                            AuditSeverity.HIGH -> DiscordDanger
+                                            AuditSeverity.MEDIUM -> DiscordBlurple
+                                            AuditSeverity.INFO -> DiscordCyan
+                                        }
+                                        Surface(color = DiscordRail, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = finding.title,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = DiscordTextPrimary,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    StatusPill(label = finding.severity.label, color = sevColor)
+                                                }
+                                                Text(
+                                                    text = finding.detail,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = DiscordTextSecondary
+                                                )
+                                                val targetChId = finding.targetChannelId
+                                                if (finding.canHideFromEveryone && !targetChId.isNullOrBlank()) {
+                                                    OutlinedButton(
+                                                        onClick = { onHideChannelFromEveryone(targetChId) },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("audit_hide_everyone_$targetChId")
+                                                    ) {
+                                                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = DiscordDanger, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text("Hide from @everyone", color = DiscordDanger)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live Discord Audit Log & Scheduled Events
+            item {
+                Surface(
+                    color = DiscordSurface,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showAuditAndEventsPanel = !showAuditAndEventsPanel
+                            if (showAuditAndEventsPanel) {
+                                if (inspectorState.auditLogs.isEmpty()) onFetchAuditLogs()
+                                if (inspectorState.scheduledEvents.isEmpty()) onFetchScheduledEvents()
+                            }
+                        }
+                        .testTag("inspector_audit_and_events_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.Timer, contentDescription = "Audit log and scheduled events", tint = DiscordCyan, modifier = Modifier.size(18.dp))
+                                Column {
+                                    Text("Audit Log & Scheduled Events", style = MaterialTheme.typography.titleSmall, color = DiscordTextPrimary)
+                                    Text(
+                                        text = "${inspectorState.auditLogs.size} audit entries • ${inspectorState.scheduledEvents.size} events",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = DiscordTextMuted
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (showAuditAndEventsPanel) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = if (showAuditAndEventsPanel) "Collapse audit logs and events" else "Expand audit logs and events",
+                                tint = DiscordTextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        if (showAuditAndEventsPanel) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = onFetchAuditLogs,
+                                    enabled = !inspectorState.isLoadingAuditLogs,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("inspector_refresh_audit_log")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (inspectorState.isLoadingAuditLogs) "Loading..." else "Audit Log")
+                                }
+                                OutlinedButton(
+                                    onClick = onFetchScheduledEvents,
+                                    enabled = !inspectorState.isLoadingScheduledEvents,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("inspector_refresh_events")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (inspectorState.isLoadingScheduledEvents) "Loading..." else "Events")
+                                }
+                            }
+
+                            if (inspectorState.scheduledEvents.isNotEmpty()) {
+                                Text("Scheduled Events", style = MaterialTheme.typography.labelLarge, color = DiscordCyan)
+                                inspectorState.scheduledEvents.take(8).forEach { ev ->
+                                    Surface(color = DiscordRail, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(ev.name, style = MaterialTheme.typography.labelLarge, color = DiscordTextPrimary)
+                                                Text(
+                                                    text = "${ev.scheduledStartTime} • ${ev.location.ifBlank { ev.channelId.ifBlank { "Server" } }} • ${ev.userCount} going",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = DiscordTextMuted,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onCancelScheduledEvent(ev.id) },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("inspector_cancel_event_${ev.id}")
+                                            ) {
+                                                Text("Cancel", color = DiscordDanger)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (inspectorState.auditLogs.isNotEmpty()) {
+                                Text("Recent Audit Entries", style = MaterialTheme.typography.labelLarge, color = DiscordTextSecondary)
+                                inspectorState.auditLogs.take(10).forEach { entry ->
+                                    Surface(color = DiscordRail, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(entry.actionLabel, style = MaterialTheme.typography.labelLarge, color = DiscordTextPrimary)
+                                            Text(
+                                                text = "Actor ${entry.userId.ifBlank { "unknown" }} -> Target ${entry.targetId.ifBlank { "n/a" }}${if (entry.reason.isNotBlank()) " • ${entry.reason}" else ""}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = DiscordTextMuted,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (!inspectorState.isLoadingAuditLogs && !inspectorState.isLoadingScheduledEvents && inspectorState.scheduledEvents.isEmpty()) {
+                                Text(
+                                    text = "Tap Audit Log or Events above to inspect live Discord records.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = DiscordTextMuted
+                                )
                             }
                         }
                     }

@@ -22,10 +22,21 @@ import com.example.data.local.StepsCodec
 import com.example.data.local.TemplateEntity
 import com.example.data.local.WebhookEntity
 import com.example.data.network.AgentStreamingPreview
+import com.example.data.network.AuditChannelInput
+import com.example.data.network.AuditOverwriteInput
+import com.example.data.network.AuditRoleInput
+import com.example.data.network.AwarenessChannelInput
+import com.example.data.network.AwarenessCoverageReport
+import com.example.data.network.AwarenessEventInput
+import com.example.data.network.ChannelReadProbe
+import com.example.data.network.DiscordAwarenessDiagnosticsPolicy
+import com.example.data.network.PermissionAuditPolicy
+import com.example.data.network.PermissionAuditReport
 import com.example.domain.model.ActionExecutionStep
 import com.example.domain.model.AiModelOption
 import com.example.domain.model.AiProviderType
 import com.example.domain.model.BuiltInStudioPresets
+import com.example.domain.model.DiscordAuditLogEntry
 import com.example.domain.model.DiscordBanInfo
 import com.example.domain.model.DiscordBotUser
 import com.example.domain.model.DiscordChannelInfo
@@ -34,6 +45,7 @@ import com.example.domain.model.DiscordEmbedDraft
 import com.example.domain.model.DiscordGuildInfo
 import com.example.domain.model.DiscordMemberInfo
 import com.example.domain.model.DiscordRoleInfo
+import com.example.domain.model.DiscordScheduledEventInfo
 import com.example.domain.model.EmbedFieldDraft
 import com.example.domain.model.GatewayTelemetry
 import com.example.domain.model.ModActionType
@@ -94,6 +106,13 @@ data class StudioState(
     val lastAiSummary: String = ""
 )
 
+data class AwarenessDiagnosticsState(
+    val isChecking: Boolean = false,
+    val lastCheckedAtMs: Long? = null,
+    val probeByChannelId: Map<String, ChannelReadProbe> = emptyMap(),
+    val coverageReport: AwarenessCoverageReport? = null
+)
+
 data class BotInspectorState(
     val selectedBotId: Long? = null,
     val verifiedUser: DiscordBotUser? = null,
@@ -109,7 +128,12 @@ data class BotInspectorState(
     val isSearchingMembers: Boolean = false,
     val isLoadingDiscord: Boolean = false,
     val sandboxMessages: List<SandboxMessage> = emptyList(),
-    val isSandboxThinking: Boolean = false
+    val isSandboxThinking: Boolean = false,
+    val permissionAuditReport: PermissionAuditReport? = null,
+    val auditLogs: List<DiscordAuditLogEntry> = emptyList(),
+    val isLoadingAuditLogs: Boolean = false,
+    val scheduledEvents: List<DiscordScheduledEventInfo> = emptyList(),
+    val isLoadingScheduledEvents: Boolean = false
 )
 
 data class RukaAgentUiState(
@@ -175,6 +199,9 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _awarenessEvents = MutableStateFlow<List<DiscordContextEventEntity>>(emptyList())
     val awarenessEvents: StateFlow<List<DiscordContextEventEntity>> = _awarenessEvents.asStateFlow()
+
+    private val _awarenessDiagnostics = MutableStateFlow(AwarenessDiagnosticsState())
+    val awarenessDiagnostics: StateFlow<AwarenessDiagnosticsState> = _awarenessDiagnostics.asStateFlow()
 
     private val _currentTab = MutableStateFlow(RukaTab.HOME)
     val currentTab: StateFlow<RukaTab> = _currentTab.asStateFlow()
@@ -248,13 +275,152 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
         _rukaAgentState.update { it.copy(selectedBotId = botId) }
         awarenessEventsJob?.cancel()
         _awarenessEvents.value = emptyList()
+        _awarenessDiagnostics.update {
+            it.copy(probeByChannelId = emptyMap(), coverageReport = null, lastCheckedAtMs = null)
+        }
         awarenessEventsJob = viewModelScope.launch {
             val bot = repo.getBot(botId) ?: return@launch
             loadGuildStructureIntoInspector(bot)
+            refreshAwarenessReport(bot)
             if (bot.watchedGuildId.isNotBlank()) {
                 repo.observeDiscordContextEvents(bot.id, bot.watchedGuildId).collect { events ->
                     _awarenessEvents.value = events
+                    refreshAwarenessReport(bot)
                 }
+            }
+        }
+    }
+
+    private suspend fun refreshAwarenessReport(botOverride: BotProfileEntity? = null) {
+        val activeBot = botOverride
+            ?: bots.value.firstOrNull { it.id == _rukaAgentState.value.selectedBotId }
+            ?: bots.value.firstOrNull()
+        if (activeBot == null || activeBot.watchedGuildId.isBlank()) {
+            _awarenessDiagnostics.update { it.copy(coverageReport = null) }
+            return
+        }
+        val hasToken = !repo.getBotToken(activeBot.id).isNullOrBlank()
+        val isOnline = activeBot.isOnline || app.gatewayManager.isBotActive(activeBot.id)
+        val watchedIds = activeBot.watchedChannelIds
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val gatewayErrs = logs.value
+            .filter { it.category == "GATEWAY" && !it.isSuccess }
+            .take(8)
+            .map { "${it.title} ${it.detail}" }
+
+        val channels = _inspectorState.value.allChannels
+        val events = _awarenessEvents.value
+        val probes = _awarenessDiagnostics.value.probeByChannelId
+        val report = DiscordAwarenessDiagnosticsPolicy.evaluate(
+            channels = channels.map { AwarenessChannelInput(it.id, it.name, it.type, it.parentId) },
+            events = events.map { ev ->
+                AwarenessEventInput(
+                    channelId = ev.channelId,
+                    channelName = ev.channelName,
+                    eventType = ev.eventType,
+                    actorIsBot = ev.actorIsBot,
+                    content = ev.content,
+                    attachmentsCount = DiscordAwarenessDiagnosticsPolicy.extractIntMetadataField(ev.metadataJson, "attachments"),
+                    embedsCount = DiscordAwarenessDiagnosticsPolicy.extractIntMetadataField(ev.metadataJson, "embeds"),
+                    createdAt = ev.createdAt
+                )
+            },
+            watchedChannelIds = watchedIds,
+            channelProbes = probes,
+            hasBotToken = hasToken,
+            isGatewayOnline = isOnline,
+            recentGatewayErrors = gatewayErrs
+        )
+        _awarenessDiagnostics.update { it.copy(coverageReport = report) }
+    }
+
+    fun runAwarenessCoverageCheck() {
+        val activeBot = bots.value.firstOrNull { it.id == _rukaAgentState.value.selectedBotId }
+            ?: bots.value.firstOrNull()
+        if (activeBot == null || activeBot.watchedGuildId.isBlank()) {
+            showBanner("Select a bot and server before checking awareness coverage", isError = true)
+            return
+        }
+        viewModelScope.launch {
+            val token = repo.getBotToken(activeBot.id)
+            if (token.isNullOrBlank()) {
+                refreshAwarenessReport(activeBot)
+                showBanner("No bot token stored for ${activeBot.name}", isError = true)
+                return@launch
+            }
+            _awarenessDiagnostics.update { it.copy(isChecking = true) }
+            val allCh = rest.fetchAllChannels(token, activeBot.watchedGuildId).data.orEmpty()
+            val threads = rest.fetchActiveGuildThreads(token, activeBot.watchedGuildId).data.orEmpty()
+            val roles = rest.fetchRoles(token, activeBot.watchedGuildId).data.orEmpty()
+            val combinedChannels = (allCh + threads).distinctBy { it.id }
+
+            if (allCh.isNotEmpty()) {
+                val permAudit = PermissionAuditPolicy.auditServerAccess(
+                    guildName = activeBot.watchedGuildName.ifBlank { activeBot.watchedGuildId },
+                    channels = allCh.map { ch ->
+                        AuditChannelInput(
+                            id = ch.id,
+                            name = ch.name,
+                            type = ch.type,
+                            overwrites = ch.permissionOverwrites.map { ow ->
+                                AuditOverwriteInput(ow.id, ow.type, ow.allow, ow.deny)
+                            }
+                        )
+                    },
+                    roles = roles.map { r -> AuditRoleInput(r.id, r.name, r.position, r.permissions) }
+                )
+                _inspectorState.update {
+                    it.copy(
+                        allChannels = allCh,
+                        channels = allCh.filter { ch -> ch.type == 0 || ch.type == 5 },
+                        roles = roles,
+                        permissionAuditReport = permAudit
+                    )
+                }
+            }
+
+            val watchedIds = activeBot.watchedChannelIds
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val readableTargets = combinedChannels
+                .filter { it.type == 0 || it.type == 5 || it.type == 11 || it.type == 12 }
+                .sortedByDescending { watchedIds.isEmpty() || watchedIds.contains(it.id) }
+                .take(10)
+
+            val probes = mutableMapOf<String, ChannelReadProbe>()
+            val nowMs = System.currentTimeMillis()
+            readableTargets.forEach { ch ->
+                val res = rest.fetchRecentMessages(token, ch.id, limit = 5)
+                val msgs = res.data.orEmpty()
+                val human = msgs.filter { !it.isBot }
+                probes[ch.id] = ChannelReadProbe(
+                    channelId = ch.id,
+                    statusCode = res.statusCode,
+                    success = res.success,
+                    readableMessageCount = msgs.size,
+                    humanNonEmptyCount = human.count { it.content.isNotBlank() },
+                    humanEmptyCount = human.count { it.content.isBlank() && it.embedTitles.isEmpty() },
+                    checkedAtMs = nowMs,
+                    errorMessage = res.errorMessage.orEmpty()
+                )
+            }
+
+            _awarenessDiagnostics.update {
+                it.copy(
+                    isChecking = false,
+                    lastCheckedAtMs = nowMs,
+                    probeByChannelId = probes
+                )
+            }
+            refreshAwarenessReport(activeBot)
+            val report = _awarenessDiagnostics.value.coverageReport
+            if (report != null) {
+                showBanner("Awareness check: ${report.coveragePercent}% observed • ${report.intentStatus.label}")
             }
         }
     }
@@ -679,13 +845,100 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
         val allChRes = rest.fetchAllChannels(token, bot.watchedGuildId)
         val rolesRes = rest.fetchRoles(token, bot.watchedGuildId)
         val all = allChRes.data.orEmpty()
+        val roles = rolesRes.data.orEmpty()
+        val permAudit = if (all.isNotEmpty() || roles.isNotEmpty()) {
+            PermissionAuditPolicy.auditServerAccess(
+                guildName = bot.watchedGuildName.ifBlank { bot.watchedGuildId },
+                channels = all.map { ch ->
+                    AuditChannelInput(
+                        id = ch.id,
+                        name = ch.name,
+                        type = ch.type,
+                        overwrites = ch.permissionOverwrites.map { ow ->
+                            AuditOverwriteInput(ow.id, ow.type, ow.allow, ow.deny)
+                        }
+                    )
+                },
+                roles = roles.map { r -> AuditRoleInput(r.id, r.name, r.position, r.permissions) }
+            )
+        } else null
         _inspectorState.update {
             it.copy(
                 isLoadingDiscord = false,
                 allChannels = all,
                 channels = all.filter { ch -> ch.type == 0 || ch.type == 5 },
-                roles = rolesRes.data.orEmpty()
+                roles = roles,
+                permissionAuditReport = permAudit
             )
+        }
+        if (bot.id == _rukaAgentState.value.selectedBotId) {
+            refreshAwarenessReport(bot)
+        }
+    }
+
+    fun hideChannelFromEveryone(bot: BotProfileEntity, channelId: String, hide: Boolean = true) {
+        if (bot.watchedGuildId.isBlank()) return
+        viewModelScope.launch {
+            val token = repo.getBotToken(bot.id) ?: return@launch
+            val res = rest.setChannelViewPermission(token, channelId, bot.watchedGuildId, hideFromTarget = hide)
+            if (res.success) {
+                loadGuildStructureIntoInspector(bot)
+                showBanner(if (hide) "Hid channel from @everyone" else "Restored @everyone view access")
+            } else {
+                showBanner(res.errorMessage ?: "Permission overwrite update failed", isError = true)
+            }
+        }
+    }
+
+    fun fetchGuildAuditLogs(bot: BotProfileEntity) {
+        if (bot.watchedGuildId.isBlank()) return
+        viewModelScope.launch {
+            val token = repo.getBotToken(bot.id) ?: return@launch
+            _inspectorState.update { it.copy(isLoadingAuditLogs = true) }
+            val res = rest.fetchAuditLog(token, bot.watchedGuildId, limit = 15)
+            _inspectorState.update {
+                it.copy(
+                    isLoadingAuditLogs = false,
+                    auditLogs = res.data.orEmpty()
+                )
+            }
+            if (!res.success) {
+                showBanner(res.errorMessage ?: "Could not load audit logs", isError = true)
+            }
+        }
+    }
+
+    fun fetchGuildScheduledEvents(bot: BotProfileEntity) {
+        if (bot.watchedGuildId.isBlank()) return
+        viewModelScope.launch {
+            val token = repo.getBotToken(bot.id) ?: return@launch
+            _inspectorState.update { it.copy(isLoadingScheduledEvents = true) }
+            val res = rest.fetchScheduledEvents(token, bot.watchedGuildId)
+            _inspectorState.update {
+                it.copy(
+                    isLoadingScheduledEvents = false,
+                    scheduledEvents = res.data.orEmpty()
+                )
+            }
+            if (!res.success) {
+                showBanner(res.errorMessage ?: "Could not load scheduled events", isError = true)
+            }
+        }
+    }
+
+    fun cancelGuildScheduledEvent(bot: BotProfileEntity, eventId: String) {
+        if (bot.watchedGuildId.isBlank() || eventId.isBlank()) return
+        viewModelScope.launch {
+            val token = repo.getBotToken(bot.id) ?: return@launch
+            val res = rest.cancelScheduledEvent(token, bot.watchedGuildId, eventId)
+            if (res.success) {
+                _inspectorState.update { cur ->
+                    cur.copy(scheduledEvents = cur.scheduledEvents.filterNot { it.id == eventId })
+                }
+                showBanner("Cancelled scheduled event")
+            } else {
+                showBanner(res.errorMessage ?: "Could not cancel scheduled event", isError = true)
+            }
         }
     }
 
@@ -1011,9 +1264,15 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
             val res = rest.createChannel(token, bot.watchedGuildId, name.trim(), typeInt, parentId)
             if (res.success) {
                 loadGuildStructureIntoInspector(bot)
-                showBanner("Created #${res.data?.name ?: name}")
+                val reconciledNote = if (res.reconciledAfterTimeout) " (confirmed after timeout)" else ""
+                showBanner("Created #${res.data?.name ?: name}$reconciledNote")
             } else {
-                showBanner(res.errorMessage ?: "Failed to create channel", isError = true)
+                val msg = if (res.uncertainTimeout) {
+                    res.errorMessage ?: "Channel creation timed out — refresh before retrying."
+                } else {
+                    res.errorMessage ?: "Failed to create channel"
+                }
+                showBanner(msg, isError = true)
             }
         }
     }
@@ -1038,9 +1297,15 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
             val res = rest.createRole(token, bot.watchedGuildId, name.trim(), colorInt)
             if (res.success) {
                 loadGuildStructureIntoInspector(bot)
-                showBanner("Created role @${res.data?.name ?: name}")
+                val reconciledNote = if (res.reconciledAfterTimeout) " (confirmed after timeout)" else ""
+                showBanner("Created role @${res.data?.name ?: name}$reconciledNote")
             } else {
-                showBanner(res.errorMessage ?: "Failed to create role", isError = true)
+                val msg = if (res.uncertainTimeout) {
+                    res.errorMessage ?: "Role creation timed out — refresh before retrying."
+                } else {
+                    res.errorMessage ?: "Failed to create role"
+                }
+                showBanner(msg, isError = true)
             }
         }
     }
@@ -1124,10 +1389,20 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
             val token = repo.getBotToken(bot.id) ?: return@launch
             val res = rest.sendBotTextReply(token, channelId, text.trim())
             if (res.success) {
-                showBanner("Message posted to channel")
+                val msg = if (res.reconciledAfterTimeout) {
+                    "Message posted & reconciled after timeout!"
+                } else {
+                    "Message posted to channel"
+                }
+                showBanner(msg)
                 fetchChannelFeed(bot, channelId)
             } else {
-                showBanner(res.errorMessage ?: "Failed to post", isError = true)
+                val err = if (res.uncertainTimeout) {
+                    res.errorMessage ?: "Send timed out — check channel feed before retrying."
+                } else {
+                    res.errorMessage ?: "Failed to post"
+                }
+                showBanner(err, isError = true)
             }
         }
     }
@@ -2343,17 +2618,36 @@ class RukaViewModel(application: Application) : AndroidViewModel(application) {
                     pinned = rest.pinMessage(token, channelId, res.data).success
                 }
                 _studioState.update { it.copy(isSending = false) }
+                val reconcileTag = if (res.reconciledAfterTimeout) " (confirmed after timeout)" else ""
                 repo.logActivity(
                     category = "DISPATCH",
                     title = draft.title.ifBlank { "Bot Channel Message" },
                     targetLabel = "${bot.name} • #${state.selectedChannelName.ifBlank { channelId }}",
-                    detail = if (res.success) (if (pinned) "Delivered & pinned by ${bot.name}" else "Delivered by ${bot.name}") else (res.errorMessage ?: "Failed"),
+                    detail = if (res.success) {
+                        (if (pinned) "Delivered & pinned by ${bot.name}$reconcileTag" else "Delivered by ${bot.name}$reconcileTag")
+                    } else {
+                        res.errorMessage ?: "Failed"
+                    },
                     statusCode = res.statusCode,
                     isSuccess = res.success,
                     payloadJson = EmbedCodec.toJson(draft)
                 )
-                if (res.success) showBanner(if (pinned) "Sent & pinned via ${bot.name}!" else "Sent via ${bot.name}!")
-                else showBanner(res.errorMessage ?: "Channel send failed", isError = true)
+                if (res.success) {
+                    showBanner(
+                        when {
+                            res.reconciledAfterTimeout -> "Confirmed & reconciled after timeout via ${bot.name}!"
+                            pinned -> "Sent & pinned via ${bot.name}!"
+                            else -> "Sent via ${bot.name}!"
+                        }
+                    )
+                } else {
+                    val errMsg = if (res.uncertainTimeout) {
+                        res.errorMessage ?: "Send timed out with uncertain outcome — verify channel before retrying."
+                    } else {
+                        res.errorMessage ?: "Channel send failed"
+                    }
+                    showBanner(errMsg, isError = true)
+                }
             }
         }
     }

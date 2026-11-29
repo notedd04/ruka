@@ -80,13 +80,23 @@ data class DiscordGuildInfo(
     val iconUrl: String?
 )
 
+data class DiscordPermissionOverwrite(
+    val id: String,
+    val type: Int,
+    val allow: String = "0",
+    val deny: String = "0"
+)
+
 data class DiscordChannelInfo(
     val id: String,
     val name: String,
     val type: Int,
     val parentId: String? = null,
     val position: Int = 0,
-    val topic: String? = null
+    val topic: String? = null,
+    val permissionOverwrites: List<DiscordPermissionOverwrite> = emptyList(),
+    val nsfw: Boolean = false,
+    val slowmodeSeconds: Int = 0
 )
 
 data class DiscordRoleInfo(
@@ -143,7 +153,8 @@ data class DiscordChannelMessage(
     val timestamp: String,
     val authorId: String = "",
     val referenceMessageId: String = "",
-    val editedTimestamp: String = ""
+    val editedTimestamp: String = "",
+    val embedTitles: List<String> = emptyList()
 )
 
 data class DiscordWebhookInfo(
