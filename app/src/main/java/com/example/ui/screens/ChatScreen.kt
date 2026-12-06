@@ -217,7 +217,6 @@ fun ChatScreen(
     onExportMarkdown: (ConversationEntity, List<MessageEntity>) -> String,
     onDismissError: () -> Unit,
     onOpenArkInStudio: (ArkProject) -> Unit = {},
-    onRunLanguageCode: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -809,8 +808,7 @@ fun ChatScreen(
                                     MarkdownMessageContent(
                                         markdown = msg.content,
                                         isStreaming = false,
-                                        onOpenArkInStudio = onOpenArkInStudio,
-                                        onRunLanguageCode = onRunLanguageCode
+                                        onOpenArkInStudio = onOpenArkInStudio
                                     )
                                     CitationsChipRow(citations = citations)
 
@@ -898,8 +896,7 @@ fun ChatScreen(
                                     MarkdownMessageContent(
                                         markdown = streamingContent,
                                         isStreaming = true,
-                                        onOpenArkInStudio = onOpenArkInStudio,
-                                        onRunLanguageCode = onRunLanguageCode
+                                        onOpenArkInStudio = onOpenArkInStudio
                                     )
                                 }
                             }

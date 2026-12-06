@@ -872,7 +872,6 @@ fun FloatingStudiosSheet(
             StudioSheetEntry("dev", "Ark Studio", "Build games, stories & micro-apps", "Builder & Labs", StudioIconKind.ARK),
             StudioSheetEntry("knowledge", "Knowledge Map", "Interactive graph of saved concepts", "Builder & Labs", StudioIconKind.KNOWLEDGE),
             StudioSheetEntry("workflows", "Workflows", "Multi-step model automation runs", "Builder & Labs", StudioIconKind.WORKFLOW),
-            StudioSheetEntry("language", "Language", "Symbolic .aio AI workflow DSL", "Builder & Labs", StudioIconKind.LANGUAGE),
             StudioSheetEntry("extensions", "Extensions", "Custom endpoints & monitors", "Preferences", StudioIconKind.EXTENSIONS),
             StudioSheetEntry("settings", "Settings", "Voice, overlay, visuals & keys", "Preferences", StudioIconKind.SETTINGS)
         )
@@ -1315,7 +1314,7 @@ private fun StudioBentoSpotlightTile(
 
     // Industry color tint per route
     val badgeColor = when (entry.route) {
-        "dev", "language" -> Color(0xFF2563EB) // Cobalt
+        "dev" -> Color(0xFF2563EB) // Cobalt
         "creative" -> Color(0xFFD97706) // Amber
         "research", "extensions" -> Color(0xFF0D9488) // Teal
         "knowledge", "workspaces" -> Color(0xFF7C3AED) // Violet
@@ -1400,7 +1399,7 @@ private fun StudioLauncherTile(
     val primary = MaterialTheme.colorScheme.primary
 
     val badgeColor = when (entry.route) {
-        "dev", "language" -> Color(0xFF2563EB)
+        "dev" -> Color(0xFF2563EB)
         "creative" -> Color(0xFFD97706)
         "research", "extensions" -> Color(0xFF0D9488)
         "knowledge", "workspaces" -> Color(0xFF7C3AED)

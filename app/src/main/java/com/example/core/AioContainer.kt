@@ -10,7 +10,6 @@ import com.example.ai.OpenRouterAdapter
 import com.example.ai.PollinationsAdapter
 import com.example.ai.ProviderId
 import com.example.ai.ProviderRegistry
-import com.example.ai.PuterWebViewBridge
 import com.example.core.security.EncryptedKeyVault
 import com.example.core.security.SecretProviderKey
 import com.example.data.local.AioDatabase
@@ -76,7 +75,6 @@ class AioContainer(context: Context) {
             }
         }
     )
-    val puterAdapter = PuterWebViewBridge(appContext, keyVault)
     val deepSeekAdapter = OpenAiCompatibleAdapter(
         providerId = ProviderId.DEEPSEEK,
         baseUrl = "https://api.deepseek.com",
@@ -111,8 +109,7 @@ class AioContainer(context: Context) {
             deepSeekAdapter,
             xaiAdapter,
             anthropicAdapter,
-            openAiAdapter,
-            puterAdapter
+            openAiAdapter
         )
     )
 

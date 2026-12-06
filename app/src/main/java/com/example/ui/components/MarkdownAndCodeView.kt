@@ -149,8 +149,7 @@ fun MarkdownMessageContent(
     markdown: String,
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
-    onOpenArkInStudio: (ArkProject) -> Unit = {},
-    onRunLanguageCode: (String) -> Unit = {}
+    onOpenArkInStudio: (ArkProject) -> Unit = {}
 ) {
     val blocks = remember(markdown, isStreaming) { parseMarkdownBlocks(markdown, isStreaming) }
     Column(
@@ -219,8 +218,7 @@ fun MarkdownMessageContent(
                 is MarkdownBlock.CodeFence -> {
                     CodeBlockCard(
                         language = block.language,
-                        code = block.code,
-                        onRunLanguageCode = onRunLanguageCode
+                        code = block.code
                     )
                 }
                 is MarkdownBlock.MathBlock -> {
@@ -686,16 +684,11 @@ private fun InteractiveFlashcardDeckCard(
 fun CodeBlockCard(
     language: String,
     code: String,
-    modifier: Modifier = Modifier,
-    onRunLanguageCode: (String) -> Unit = {}
+    modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     var copied by remember { mutableStateOf(false) }
-    val isAioScript = remember(language) {
-        val norm = language.trim().lowercase()
-        norm == "aio" || norm == "aio-lang" || norm == "language"
-    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -730,39 +723,6 @@ fun CodeBlockCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isAioScript) {
-                        Surface(
-                            color = tokens.glowPrimary.copy(alpha = 0.24f),
-                            border = BorderStroke(1.dp, tokens.glowPrimary.copy(alpha = 0.55f)),
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRunLanguageCode(code)
-                                }
-                                .testTag("run_aio_code_block_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.PlayArrow,
-                                    contentDescription = "Run in Language Studio",
-                                    tint = tokens.highlightRim,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Run .aio",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.highlightRim
-                                )
-                            }
-                        }
-                    }
                     Surface(
                         color = if (copied) tokens.glowPrimary.copy(alpha = 0.28f) else tokens.glassSurfaceElevated,
                         border = BorderStroke(1.dp, if (copied) tokens.highlightRim else tokens.glassBorderBottom),

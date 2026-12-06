@@ -29,10 +29,6 @@ enum class VoiceNaturalnessMode(val label: String, val description: String) {
     OPENAI_TTS(
         label = "OpenAI Cloud TTS",
         description = "Studio OpenAI TTS-1 voice using your configured OpenAI API key."
-    ),
-    PUTER_NEURAL(
-        label = "Puter Cloud (Optional)",
-        description = "Optional cloud speech via an active Puter.js session when accessible."
     )
 }
 
@@ -48,7 +44,6 @@ data class AppPreferences(
     val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.AUTO_NEURAL_DEVICE,
     val voiceSpeechRate: Float = 1.0f,
     val voicePitch: Float = 1.0f,
-    val puterVoicePreset: String = "openai:alloy",
     val systemOverlayEnabled: Boolean = true,
     val extendedVisuals: Boolean = true,
     val selectedModelId: String = "gemini-3.8-flash",
@@ -93,7 +88,6 @@ class UserPreferencesStore(context: Context) {
             voiceNaturalnessMode = voiceMode,
             voiceSpeechRate = (prefs[KEY_VOICE_RATE] ?: 1.0f).coerceIn(0.65f, 1.55f),
             voicePitch = (prefs[KEY_VOICE_PITCH] ?: 1.0f).coerceIn(0.70f, 1.35f),
-            puterVoicePreset = prefs[KEY_PUTER_VOICE_PRESET] ?: "openai:alloy",
             systemOverlayEnabled = prefs[KEY_SYSTEM_OVERLAY] ?: true,
             extendedVisuals = prefs[KEY_EXTENDED_VISUALS] ?: true,
             selectedModelId = com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(storedModelId),
@@ -144,10 +138,6 @@ class UserPreferencesStore(context: Context) {
         }
     }
 
-    suspend fun setPuterVoicePreset(preset: String) {
-        store.edit { it[KEY_PUTER_VOICE_PRESET] = preset }
-    }
-
     suspend fun setSystemOverlayEnabled(enabled: Boolean) {
         store.edit { it[KEY_SYSTEM_OVERLAY] = enabled }
     }
@@ -177,7 +167,6 @@ class UserPreferencesStore(context: Context) {
         val KEY_VOICE_MODE = stringPreferencesKey("voice_naturalness_mode")
         val KEY_VOICE_RATE = floatPreferencesKey("voice_speech_rate")
         val KEY_VOICE_PITCH = floatPreferencesKey("voice_speech_pitch")
-        val KEY_PUTER_VOICE_PRESET = stringPreferencesKey("puter_voice_preset")
         val KEY_SYSTEM_OVERLAY = booleanPreferencesKey("system_overlay_enabled")
         val KEY_EXTENDED_VISUALS = booleanPreferencesKey("extended_visuals_enabled")
         val KEY_SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")

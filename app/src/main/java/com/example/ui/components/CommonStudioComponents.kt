@@ -69,7 +69,6 @@ fun ProviderBadge(
         ProviderId.POLLINATIONS -> MaterialTheme.colorScheme.tertiaryContainer
         ProviderId.OPENROUTER, ProviderId.GROQ, ProviderId.CEREBRAS, ProviderId.CLOUDFLARE ->
             MaterialTheme.colorScheme.secondaryContainer
-        ProviderId.PUTER -> MaterialTheme.colorScheme.surfaceContainerHighest
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val contentColor = when (providerId) {
@@ -77,7 +76,6 @@ fun ProviderBadge(
         ProviderId.POLLINATIONS -> MaterialTheme.colorScheme.onTertiaryContainer
         ProviderId.OPENROUTER, ProviderId.GROQ, ProviderId.CEREBRAS, ProviderId.CLOUDFLARE ->
             MaterialTheme.colorScheme.onSecondaryContainer
-        ProviderId.PUTER -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
@@ -301,7 +299,6 @@ fun ModelPickerBottomSheet(
                 .thenByDescending { it.providerId == ProviderId.GEMINI }
                 .thenByDescending { it.providerId == ProviderId.POLLINATIONS }
                 .thenByDescending { it.providerId in connectedProviderIds }
-                .thenBy { it.providerId == ProviderId.PUTER && ProviderId.PUTER !in connectedProviderIds }
                 .thenByDescending { it.isFree }
         )
     }

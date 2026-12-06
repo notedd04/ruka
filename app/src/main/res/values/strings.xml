@@ -1,8 +1,7 @@
 <resources>
     <string name="app_name">AIO Mobile</string>
-    <string name="tagline_intelligence_workstation">Multi-Provider AI, Voice &amp; Symbolic Language Workstation</string>
-    <string name="aio_clarity_notice">AIO Mobile is your unified mobile AI workstation. Gemini, Pollinations, OpenRouter (:free), DeepSeek, Claude, and Grok run cleanly in-app.</string>
-    <string name="language_studio_notice">Language runs symbolic AI workflows (.aio scripts) natively on-device across connected models, web grounding, and your Knowledge Graph.</string>
+    <string name="tagline_intelligence_workstation">Multi-Provider AI, Voice &amp; Ark Game Workstation</string>
+    <string name="aio_clarity_notice">AIO Mobile is your unified mobile AI workstation. Gemini, Pollinations, OpenRouter (:free), Groq, Cerebras, DeepSeek, Claude, and Grok run cleanly in-app.</string>
     <string name="cd_aio_banner">AIO Mobile Cobalt Obsidian emblem</string>
     <string name="cd_open_drawer">Open studio navigation drawer</string>
     <string name="cd_pick_model">Select intelligence model</string>

@@ -177,8 +177,7 @@ fun ModelLibraryScreen(
                                 providerHealth
                                     .filter { it.providerId != ProviderId.CUSTOM }
                                     .sortedWith(
-                                        compareBy<ProviderHealth> { it.providerId == ProviderId.PUTER }
-                                            .thenByDescending { it.providerId == ProviderId.GEMINI }
+                                        compareByDescending<ProviderHealth> { it.providerId == ProviderId.GEMINI }
                                             .thenByDescending { it.providerId == ProviderId.POLLINATIONS }
                                             .thenByDescending { it.providerId == ProviderId.OPENROUTER }
                                             .thenByDescending { it.configured }
@@ -223,11 +222,7 @@ fun ModelLibraryScreen(
                                                     fontWeight = FontWeight.SemiBold
                                                 )
                                                 Text(
-                                                    text = when {
-                                                        ph.configured -> "Connected · Setup"
-                                                        ph.providerId == ProviderId.PUTER -> "Optional"
-                                                        else -> "Tap to Setup"
-                                                    },
+                                                    text = if (ph.configured) "Connected · Setup" else "Tap to Setup",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = if (ph.configured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                                 )

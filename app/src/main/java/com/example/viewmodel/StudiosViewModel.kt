@@ -15,12 +15,9 @@ import com.example.data.local.DevFileEntity
 import com.example.data.local.KnowledgeEdgeEntity
 import com.example.data.local.KnowledgeNodeEntity
 import com.example.data.local.WorkflowEntity
-import com.example.engine.AiLanguageEngine
 import com.example.engine.ArkAuditEngine
 import com.example.engine.ArkAuditReport
 import com.example.engine.ArkSdkCatalog
-import com.example.engine.LanguageExecutionState
-import com.example.engine.LanguageTemplate
 import com.example.engine.WorkflowCodec
 import com.example.engine.WorkflowEdge
 import com.example.engine.WorkflowNode
@@ -81,24 +78,6 @@ class StudiosViewModel(
 
     private val _isResearching = MutableStateFlow(false)
     val isResearching: StateFlow<Boolean> = _isResearching.asStateFlow()
-
-    // AIO Symbolic Language Studio (.aio)
-    private val _languageSource = MutableStateFlow(AiLanguageEngine.STARTER_TEMPLATES.first().source)
-    val languageSource: StateFlow<String> = _languageSource.asStateFlow()
-
-    private val _languageInput = MutableStateFlow("Design an offline-first mobile AI voice pipeline with zero credential setup")
-    val languageInput: StateFlow<String> = _languageInput.asStateFlow()
-
-    private val _languageExecution = MutableStateFlow(LanguageExecutionState())
-    val languageExecution: StateFlow<LanguageExecutionState> = _languageExecution.asStateFlow()
-
-    private val _isLanguageRunning = MutableStateFlow(false)
-    val isLanguageRunning: StateFlow<Boolean> = _isLanguageRunning.asStateFlow()
-
-    private val _isLanguageSynthesizing = MutableStateFlow(false)
-    val isLanguageSynthesizing: StateFlow<Boolean> = _isLanguageSynthesizing.asStateFlow()
-
-    private var activeLanguageJob: Job? = null
 
     // Knowledge Graph
     val knowledgeNodes: StateFlow<List<KnowledgeNodeEntity>> = container.database.knowledgeDao().observeNodes()
@@ -326,110 +305,6 @@ class StudiosViewModel(
                 throw e
             } finally {
                 _isResearching.value = false
-            }
-        }
-    }
-
-    // --- AIO Symbolic Language Studio (.aio) ---
-    fun setLanguageSource(source: String) {
-        _languageSource.value = source
-    }
-
-    fun setLanguageInput(input: String) {
-        _languageInput.value = input
-    }
-
-    fun loadLanguageTemplate(template: LanguageTemplate) {
-        _languageSource.value = template.source
-        _languageExecution.value = LanguageExecutionState()
-    }
-
-    fun openScriptInLanguage(code: String) {
-        _languageSource.value = code.trim()
-        _languageExecution.value = LanguageExecutionState()
-    }
-
-    fun runLanguageScript(workspaceId: String, catalog: List<CatalogModel>) {
-        activeLanguageJob?.cancel()
-        activeLanguageJob = viewModelScope.launch {
-            _isLanguageRunning.value = true
-            _languageExecution.value = LanguageExecutionState()
-            try {
-                AiLanguageEngine.executeStream(
-                    source = _languageSource.value,
-                    initialInput = _languageInput.value,
-                    workspaceId = workspaceId,
-                    catalog = catalog,
-                    providerRegistry = container.providerRegistry,
-                    database = container.database
-                ).collect { state ->
-                    _languageExecution.value = state
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                _isLanguageRunning.value = false
-            }
-        }
-    }
-
-    fun stopLanguageScript() {
-        activeLanguageJob?.cancel()
-        activeLanguageJob = null
-        _isLanguageRunning.value = false
-    }
-
-    fun synthesizeLanguageScript(goalPrompt: String, model: CatalogModel) {
-        if (goalPrompt.isBlank()) return
-        viewModelScope.launch {
-            _isLanguageSynthesizing.value = true
-            try {
-                val adapter = container.providerRegistry.get(model.providerId) ?: container.geminiAdapter
-                val sys = """
-                    You write concise, valid scripts in the AIO Symbolic Language (.aio).
-                    Syntax primitives ONLY:
-                    @flow "Flow Name"
-                    #goal "Goal string"
-                    @agent alias = auto:fast | auto:reasoning | auto:coding | gemini-3.8-flash | claude-sonnet-4 | deepseek-chat
-                    var := @alias :: "Prompt with ${'$'}input or ${'$'}var or ${'$'}last"
-                    par := <||>(@a :: "...", @b :: "...")
-                    res := par |>> @alias :: "Synthesize ${'$'}last"
-                    ?[contains("keyword")] -> { ... } : { ... }
-                    ~loop(max: 2, until: "done") { ... }
-                    #mem.pin var DECISION
-                    raw := web.search("${'$'}input")
-                    emit => { fieldA: String, fieldB: String }
-                    Return ONLY raw .aio source code (no prose, no markdown fences).
-                """.trimIndent()
-                val sb = StringBuilder()
-                adapter.streamChat(
-                    NormalizedChatRequest(
-                        model = model,
-                        messages = listOf(ChatTurn("user", "Compose an .aio workflow script for: ${goalPrompt.trim()}")),
-                        systemPrompt = sys
-                    )
-                ).collect { ev ->
-                    when (ev) {
-                        is NormalizedStreamEvent.Delta -> sb.append(ev.textDelta)
-                        is NormalizedStreamEvent.Completed -> if (sb.isEmpty()) sb.append(ev.fullText)
-                        is NormalizedStreamEvent.Error -> {
-                            _languageExecution.value = LanguageExecutionState(isComplete = true, error = ev.message)
-                        }
-                    }
-                }
-                val cleaned = sb.toString()
-                    .trim()
-                    .removePrefix("```aio")
-                    .removePrefix("```")
-                    .removeSuffix("```")
-                    .trim()
-                if (cleaned.isNotBlank()) {
-                    _languageSource.value = cleaned
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                _isLanguageSynthesizing.value = false
             }
         }
     }

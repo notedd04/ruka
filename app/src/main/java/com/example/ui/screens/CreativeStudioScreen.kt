@@ -90,7 +90,6 @@ import com.example.core.security.SecretProviderKey
 import com.example.data.local.CreativeAssetEntity
 import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.ErrorBanner
-import com.example.ui.components.PuterInteractiveSignInDialog
 import com.example.ui.components.SegmentedPillRow
 import com.example.ui.components.ShimmerWaveLoader
 import com.example.ui.components.StudioCard
@@ -114,13 +113,12 @@ fun CreativeStudioScreen(
     assets: List<CreativeAssetEntity>,
     isRecordingMic: Boolean,
     playingFilePath: String? = null,
-    onGenerateOrEditImage: (prompt: String, engine: CreativeImageEngine, puterModelId: String, resolution: String, aspectRatio: String, source: Bitmap?) -> Unit,
-    onSynthesizeTts: (text: String, styleLabel: String, voiceEngine: CreativeVoiceEngine, puterPreset: String) -> Unit,
+    onGenerateOrEditImage: (prompt: String, engine: CreativeImageEngine, resolution: String, aspectRatio: String, source: Bitmap?) -> Unit,
+    onSynthesizeTts: (text: String, styleLabel: String, voiceEngine: CreativeVoiceEngine) -> Unit,
     onTogglePlayAudio: (filePath: String) -> Unit = {},
     onStartMic: () -> Unit,
     onStopAndTranscribeMic: () -> Unit,
     onSaveTranscript: (String) -> Unit = {},
-    onSavePuterToken: (String) -> Unit = {},
     onDeleteAsset: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -133,19 +131,16 @@ fun CreativeStudioScreen(
     var imagePrompt by remember { mutableStateOf("") }
     var selectedStylePreset by remember { mutableStateOf<String?>(null) }
     var selectedImageEngine by remember { mutableStateOf(CreativeImageEngine.POLLINATIONS_FLUX) }
-    var selectedPuterImageModel by remember { mutableStateOf("auto") }
     var selectedRes by remember { mutableStateOf("1K") }
     var selectedImageAspect by remember { mutableStateOf("1:1") }
     var sourceImageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var lightboxFilePath by remember { mutableStateOf<String?>(null) }
     var lightboxTitle by remember { mutableStateOf("") }
-    var showPuterAuthDialog by remember { mutableStateOf(false) }
 
     // Voice & TTS state
     var ttsInput by remember { mutableStateOf("") }
     var ttsStyle by remember { mutableStateOf("Natural") }
     var selectedVoiceEngine by remember { mutableStateOf(CreativeVoiceEngine.GEMINI_NEURAL) }
-    var selectedPuterVoicePreset by remember { mutableStateOf("openai:nova") }
     var transcriptSavedNotice by remember { mutableStateOf(false) }
 
     // Vault filter state
@@ -211,15 +206,6 @@ fun CreativeStudioScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ErrorBanner(message = opState.message)
-                    if (opState.offerPuterSignIn) {
-                        OutlinedButton(
-                            onClick = { showPuterAuthDialog = true },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("creative_puter_signin_recovery_btn")
-                        ) {
-                            Text("Activate Puter Session In-App")
-                        }
-                    }
                 }
             }
             else -> {}
@@ -233,7 +219,7 @@ fun CreativeStudioScreen(
                     val tokens = LocalAioVisualTokens.current
                     val effectiveEngine = if (
                         sourceImageBitmap != null &&
-                        (selectedImageEngine == CreativeImageEngine.POLLINATIONS_FLUX || selectedImageEngine == CreativeImageEngine.PUTER_FREE)
+                        selectedImageEngine == CreativeImageEngine.POLLINATIONS_FLUX
                     ) {
                         CreativeImageEngine.GEMINI_FAST
                     } else selectedImageEngine
@@ -243,7 +229,6 @@ fun CreativeStudioScreen(
                                 title = "Image Forge",
                                 subtitle = when (effectiveEngine) {
                                     CreativeImageEngine.POLLINATIONS_FLUX -> "Keyless free Flux image generation · No API key required"
-                                    CreativeImageEngine.PUTER_FREE -> "Optional Puter Cloud Forge (if accessible in your network)"
                                     CreativeImageEngine.GEMINI_PRO -> "Firebase AI Logic Pro 4K · High-res artwork & photo remixing"
                                     CreativeImageEngine.GEMINI_FAST -> "Firebase AI Logic · Image generation & photo remixing (project billing)"
                                 },
@@ -293,7 +278,7 @@ fun CreativeStudioScreen(
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             CreativeImageEngine.entries.forEach { engineOption ->
                                                 val disabledForEdit = sourceImageBitmap != null &&
-                                                    (engineOption == CreativeImageEngine.POLLINATIONS_FLUX || engineOption == CreativeImageEngine.PUTER_FREE)
+                                                    engineOption == CreativeImageEngine.POLLINATIONS_FLUX
                                                 FilterChip(
                                                     selected = effectiveEngine == engineOption,
                                                     onClick = { if (!disabledForEdit) selectedImageEngine = engineOption },
@@ -319,24 +304,6 @@ fun CreativeStudioScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                             )
-                                        }
-                                    } else if (effectiveEngine == CreativeImageEngine.PUTER_FREE) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text("Puter Model (Optional)", style = MaterialTheme.typography.labelMedium)
-                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                listOf(
-                                                    "auto" to "Auto Free",
-                                                    "dall-e-3" to "DALL·E 3",
-                                                    "gpt-image-1" to "GPT Image"
-                                                ).forEach { (id, label) ->
-                                                    FilterChip(
-                                                        selected = selectedPuterImageModel == id,
-                                                        onClick = { selectedPuterImageModel = id },
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        label = { Text(label) }
-                                                    )
-                                                }
-                                            }
                                         }
                                     } else {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -405,7 +372,6 @@ fun CreativeStudioScreen(
                                             onGenerateOrEditImage(
                                                 finalPrompt,
                                                 effectiveEngine,
-                                                selectedPuterImageModel,
                                                 if (effectiveEngine == CreativeImageEngine.GEMINI_PRO) selectedRes else "1K",
                                                 selectedImageAspect,
                                                 sourceImageBitmap
@@ -554,27 +520,7 @@ fun CreativeStudioScreen(
                                         )
                                     }
                                 }
-                                if (selectedVoiceEngine == CreativeVoiceEngine.PUTER_CLOUD) {
-                                    Row(
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        listOf(
-                                            "openai:nova" to "Nova (Warm)",
-                                            "openai:alloy" to "Alloy",
-                                            "openai:coral" to "Coral",
-                                            "openai:onyx" to "Onyx (Deep)",
-                                            "aws-polly:Joanna" to "Joanna (Polly)",
-                                            "aws-polly:Matthew" to "Matthew (Polly)"
-                                        ).forEach { (presetId, label) ->
-                                            FilterChip(
-                                                selected = selectedPuterVoicePreset == presetId,
-                                                onClick = { selectedPuterVoicePreset = presetId },
-                                                label = { Text(label) }
-                                            )
-                                        }
-                                    }
-                                } else if (selectedVoiceEngine == CreativeVoiceEngine.GEMINI_NEURAL) {
+                                if (selectedVoiceEngine == CreativeVoiceEngine.GEMINI_NEURAL) {
                                     Row(
                                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -604,8 +550,7 @@ fun CreativeStudioScreen(
                                         onSynthesizeTts(
                                             ttsInput,
                                             ttsStyle,
-                                            selectedVoiceEngine,
-                                            selectedPuterVoicePreset
+                                            selectedVoiceEngine
                                         )
                                     },
                                     enabled = ttsInput.isNotBlank() && opState !is CreativeOpState.Loading,
@@ -1097,15 +1042,6 @@ fun CreativeStudioScreen(
                 }
             }
         }
-    }
-
-    if (showPuterAuthDialog) {
-        PuterInteractiveSignInDialog(
-            onTokenExtracted = { token ->
-                if (token.isNotBlank()) onSavePuterToken(token)
-            },
-            onDismiss = { showPuterAuthDialog = false }
-        )
     }
 }
 

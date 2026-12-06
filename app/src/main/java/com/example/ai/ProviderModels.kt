@@ -18,7 +18,6 @@ enum class ProviderId(
     XAI("xai", "xAI (Grok)", "Official xAI API Key (separate from consumer plan)", true),
     ANTHROPIC("anthropic", "Anthropic (Claude)", "Official Anthropic API Key", false),
     OPENAI("openai", "OpenAI", "Official OpenAI API Key", true),
-    PUTER("puter", "Puter", "Optional Puter.js v2 WebView session", true),
     CUSTOM("custom", "Custom Extension Provider", "Configured via Extension Registry", true)
 }
 

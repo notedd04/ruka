@@ -161,7 +161,6 @@ class ChatViewModel(
                 container.voiceSessionCoordinator.updateState { st ->
                     st.copy(
                         voiceNaturalnessMode = prefs.voiceNaturalnessMode,
-                        puterVoicePreset = prefs.puterVoicePreset,
                         voiceSpeechRate = prefs.voiceSpeechRate,
                         voicePitch = prefs.voicePitch,
                         isUsingGeminiNaturalVoice = geminiNatural,
@@ -424,12 +423,6 @@ class ChatViewModel(
         }
     }
 
-    fun setPuterVoicePreset(preset: String) {
-        viewModelScope.launch {
-            container.preferencesStore.setPuterVoicePreset(preset)
-        }
-    }
-
     fun setVoiceTuning(rate: Float, pitch: Float) {
         container.universalVoiceEngine.setVoiceTuning(rate, pitch)
         viewModelScope.launch {
@@ -467,7 +460,6 @@ class ChatViewModel(
             val playedCloud = speakCloudAudioIfSelected(
                 cleanSpeech = sampleText,
                 mode = prefs.voiceNaturalnessMode,
-                puterPreset = prefs.puterVoicePreset,
                 awaitPlayback = false
             )
             if (!playedCloud) {
@@ -485,7 +477,6 @@ class ChatViewModel(
             val playedCloud = speakCloudAudioIfSelected(
                 cleanSpeech = clean,
                 mode = prefs.voiceNaturalnessMode,
-                puterPreset = prefs.puterVoicePreset,
                 awaitPlayback = false
             )
             if (!playedCloud) {
@@ -497,19 +488,12 @@ class ChatViewModel(
     private suspend fun speakCloudAudioIfSelected(
         cleanSpeech: String,
         mode: VoiceNaturalnessMode,
-        puterPreset: String,
         awaitPlayback: Boolean
     ): Boolean {
         val audioBytes: ByteArray? = when (mode) {
             VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> null
             VoiceNaturalnessMode.GEMINI_NATURAL ->
                 container.geminiAdapter.synthesizeSpeech(cleanSpeech).getOrNull()
-            VoiceNaturalnessMode.PUTER_NEURAL -> {
-                val parts = puterPreset.split(':', limit = 2)
-                val prov = parts.getOrNull(0)?.ifBlank { "openai" } ?: "openai"
-                val voice = parts.getOrNull(1)?.ifBlank { "alloy" } ?: "alloy"
-                container.puterAdapter.synthesizeSpeechViaPuter(cleanSpeech, prov, voice).getOrNull()
-            }
             VoiceNaturalnessMode.OPENAI_TTS ->
                 container.openAiAdapter.synthesizeSpeechWithOpenAi(cleanSpeech).getOrNull()
         }
@@ -1241,7 +1225,6 @@ class ChatViewModel(
                         val playedCloud = speakCloudAudioIfSelected(
                             cleanSpeech = cleanSpeech,
                             mode = voiceMode,
-                            puterPreset = prefs.puterVoicePreset,
                             awaitPlayback = true
                         )
                         if (!playedCloud && isActive) {

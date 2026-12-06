@@ -1,21 +1,33 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# ProGuard / R8 rules for AIO Mobile
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve Room entities, DAOs, and database
+-keep class androidx.room.** { *; }
+-dontwarn androidx.room.**
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve Moshi adapters and JSON models
+-keep class com.squareup.moshi.** { *; }
+-dontwarn com.squareup.moshi.**
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keepclassmembers class * {
+    @com.squareup.moshi.Json *;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Preserve App models, DAOs, ViewModel state, and database entities
+-keep class com.example.data.local.** { *; }
+-keep class com.example.data.remote.** { *; }
+-keep class com.example.ai.** { *; }
+-keep class com.example.core.** { *; }
+-keep class com.example.engine.** { *; }
+-keep class com.example.voice.** { *; }
+-keep class com.example.viewmodel.** { *; }
+-keep class com.example.ui.** { *; }
+
+# OkHttp & Okio
+-dontwarn okhttp3.**
+-dontwarn okio.**
+
+# Firebase & Google Services
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.gms.**
+-dontwarn androidx.credentials.**
+-keepattributes SourceFile,LineNumberTable

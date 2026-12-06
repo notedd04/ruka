@@ -111,24 +111,8 @@ class MainWorkspaceViewModel(
     private val _lastRoutingDecision = MutableStateFlow<RoutingDecision?>(null)
     val lastRoutingDecision: StateFlow<RoutingDecision?> = _lastRoutingDecision.asStateFlow()
 
-    private val _puterDiagnostics = MutableStateFlow<com.example.ai.PuterBridgeDiagnostics?>(null)
-    val puterDiagnostics: StateFlow<com.example.ai.PuterBridgeDiagnostics?> = _puterDiagnostics.asStateFlow()
-
-    private val _isProbingPuter = MutableStateFlow(false)
-    val isProbingPuter: StateFlow<Boolean> = _isProbingPuter.asStateFlow()
-
     init {
         refreshCatalog(forceRefresh = false)
-    }
-
-    fun probePuterBridge(forceReload: Boolean = false) {
-        viewModelScope.launch {
-            _isProbingPuter.value = true
-            val diag = container.puterAdapter.probeBridgeStatus(forceReload = forceReload)
-            _puterDiagnostics.value = diag
-            _isProbingPuter.value = false
-            refreshCatalog(forceRefresh = false)
-        }
     }
 
     fun refreshCatalog(forceRefresh: Boolean = true) {
@@ -351,10 +335,6 @@ class MainWorkspaceViewModel(
         viewModelScope.launch { container.preferencesStore.setVoiceTuning(rate, pitch) }
     }
 
-    fun setPuterVoicePreset(preset: String) {
-        viewModelScope.launch { container.preferencesStore.setPuterVoicePreset(preset) }
-    }
-
     val availableDeviceVoices: StateFlow<List<com.example.engine.NaturalVoiceOption>> =
         container.universalVoiceEngine.availableVoices
 
@@ -375,23 +355,6 @@ class MainWorkspaceViewModel(
         viewModelScope.launch {
             container.audioMediaHelper.stopPlayback()
             container.universalVoiceEngine.auditionVoice(sampleText)
-        }
-    }
-
-    fun auditionPuterVoice(
-        preset: String,
-        sampleText: String = "Hello from AIO Mobile. Free Puter neural voice is ready."
-    ) {
-        viewModelScope.launch {
-            val (provider, voice) = preset.split(':', limit = 2).let {
-                it.getOrElse(0) { "openai" }.ifBlank { "openai" } to it.getOrElse(1) { "nova" }.ifBlank { "nova" }
-            }
-            val bytes = container.puterAdapter.synthesizeSpeechViaPuter(sampleText, provider, voice).getOrNull()
-            if (bytes != null && bytes.isNotEmpty()) {
-                container.audioMediaHelper.playAudioBytes(bytes)
-            } else {
-                container.universalVoiceEngine.auditionVoice(sampleText)
-            }
         }
     }
 

@@ -58,16 +58,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ai.ProviderHealth
 import com.example.ai.ProviderId
-import com.example.ai.PuterBridgeDiagnostics
 import com.example.core.security.KeySourceStatus
 import com.example.core.security.SecretProviderKey
-import org.json.JSONObject
 
 /**
  * Unified OpenRouter-style provider setup modal supporting:
  * - Gemini (Firebase App Check + Optional Personal AI Studio API Key)
- * - Puter (100% In-App Puter.js v2 SDK probe + Multi-Window In-App Sign-In + Auth Token Vault)
- * - OpenRouter / DeepSeek / xAI / Anthropic / OpenAI (AES-256 Encrypted Vault key setup)
+ * - Pollinations (Keyless free text & Flux image gateway)
+ * - OpenRouter / Groq / Cerebras / Cloudflare / DeepSeek / xAI / Anthropic / OpenAI (AES-256 Encrypted Vault key setup)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,16 +73,12 @@ fun ProviderSetupSheet(
     providerId: ProviderId,
     health: ProviderHealth?,
     keyStatuses: List<KeySourceStatus>,
-    puterDiagnostics: PuterBridgeDiagnostics?,
-    isProbingPuter: Boolean,
-    onProbePuter: (forceReload: Boolean) -> Unit,
     onSaveApiKey: (SecretProviderKey, String) -> Unit,
     onClearApiKey: (SecretProviderKey) -> Unit,
     onRefreshCatalog: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showPuterAuthDialog by remember { mutableStateOf(false) }
 
     val secretKey = remember(providerId) {
         when (providerId) {
@@ -98,7 +92,6 @@ fun ProviderSetupSheet(
             ProviderId.XAI -> SecretProviderKey.XAI
             ProviderId.ANTHROPIC -> SecretProviderKey.ANTHROPIC
             ProviderId.OPENAI -> SecretProviderKey.OPENAI
-            ProviderId.PUTER -> SecretProviderKey.PUTER_TOKEN
             ProviderId.CUSTOM -> SecretProviderKey.OPENROUTER
         }
     }
@@ -106,12 +99,6 @@ fun ProviderSetupSheet(
 
     var inputKey by remember(providerId) { mutableStateOf("") }
     var revealKey by remember { mutableStateOf(false) }
-
-    LaunchedEffect(providerId) {
-        if (providerId == ProviderId.PUTER) {
-            onProbePuter(false)
-        }
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -158,11 +145,7 @@ fun ProviderSetupSheet(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = if (providerId == ProviderId.PUTER) {
-                                "Optional in-app Puter.js v2 bridge (only needed if Puter is reachable)"
-                            } else {
-                                providerId.authDescription
-                            },
+                            text = providerId.authDescription,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -202,67 +185,6 @@ fun ProviderSetupSheet(
                 }
             }
 
-            if (providerId == ProviderId.PUTER) {
-                StudioCard {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("Optional Puter.js v2 Bridge", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "Optional community bridge if Puter is accessible on your network. Gemini (via Firebase AI Logic) and OpenRouter (:free) work without Puter.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        val diag = puterDiagnostics
-                        if (isProbingPuter) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text("Probing js.puter.com/v2/ SDK...", style = MaterialTheme.typography.bodySmall)
-                            }
-                        } else if (diag != null) {
-                            Text(
-                                text = buildString {
-                                    append("• Script Loaded: ${if (diag.scriptLoaded) "Yes" else "No"}\n")
-                                    append("• puter.ai Ready: ${if (diag.aiReady) "Yes" else "No"}\n")
-                                    append("• In-App Session: ${if (diag.signedIn) "Signed in${if (diag.username.isNotBlank()) " (${diag.username})" else ""}" else "Guest mode"}")
-                                    if (diag.hasStoredToken) append(" · Vault Token Saved")
-                                    if (diag.errorDetail.isNotBlank()) append("\n• Detail: ${diag.errorDetail}")
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
-                                onClick = { showPuterAuthDialog = true },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("puter_sign_in_btn")
-                            ) {
-                                Icon(Icons.Outlined.AccountCircle, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(6.dp))
-                                Text("Sign In In-App")
-                            }
-                            OutlinedButton(
-                                onClick = { onProbePuter(true) },
-                                enabled = !isProbingPuter,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("puter_reprobe_btn")
-                            ) {
-                                Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(6.dp))
-                                Text("Verify SDK")
-                            }
-                        }
-                    }
-                }
-            }
-
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (providerId) {
                     ProviderId.GEMINI -> {
@@ -283,17 +205,6 @@ fun ProviderSetupSheet(
                         )
                         Text(
                             text = "Pollinations works immediately without an API key for free OpenAI/DeepSeek routing and Flux image generation. Saving an OpenRouter or OpenAI key also boosts priority automatically.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    ProviderId.PUTER -> {
-                        Text(
-                            text = "Optional Puter Auth Token",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Text(
-                            text = "Auto-saved if you sign in above, or paste a token if you already have a Puter account.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -334,12 +245,7 @@ fun ProviderSetupSheet(
                     onValueChange = { inputKey = it },
                     label = {
                         Text(
-                            when {
-                                providerId == ProviderId.PUTER && keyStatus?.isConfigured == true -> "Replace Puter token"
-                                providerId == ProviderId.PUTER -> "Paste Puter auth token (optional)"
-                                keyStatus?.isConfigured == true -> "Replace key"
-                                else -> "Paste API key"
-                            }
+                            if (keyStatus?.isConfigured == true) "Replace key" else "Paste API key"
                         )
                     },
                     singleLine = true,
@@ -371,7 +277,7 @@ fun ProviderSetupSheet(
                             .weight(1f)
                             .testTag("provider_setup_save_btn")
                     ) {
-                        Text(if (providerId == ProviderId.PUTER) "Save Token" else "Save Key")
+                        Text("Save Key")
                     }
                     if (keyStatus?.isConfigured == true) {
                         OutlinedButton(
@@ -395,158 +301,6 @@ fun ProviderSetupSheet(
                 }
                 TextButton(onClick = onDismiss) {
                     Text("Done")
-                }
-            }
-        }
-    }
-
-    if (showPuterAuthDialog) {
-        PuterInteractiveSignInDialog(
-            onTokenExtracted = { token ->
-                if (token.isNotBlank()) {
-                    onSaveApiKey(SecretProviderKey.PUTER_TOKEN, token)
-                }
-            },
-            onDismiss = {
-                showPuterAuthDialog = false
-                onProbePuter(true)
-            }
-        )
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun PuterInteractiveSignInDialog(
-    onTokenExtracted: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var mainWebView by remember { mutableStateOf<WebView?>(null) }
-    var popupWebView by remember { mutableStateOf<WebView?>(null) }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(14.dp)
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("In-App Puter Account", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Sign in cleanly inside AIO Mobile, then tap Done.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (popupWebView != null) {
-                            TextButton(onClick = {
-                                popupWebView?.destroy()
-                                popupWebView = null
-                            }) {
-                                Text("Back")
-                            }
-                        }
-                        Button(
-                            onClick = {
-                                CookieManager.getInstance().flush()
-                                val wv = mainWebView
-                                if (wv != null) {
-                                    wv.evaluateJavascript(
-                                        "(function(){try{return localStorage.getItem('puter.auth.token')||localStorage.getItem('auth_token')||'';}catch(e){return '';}})()"
-                                    ) { raw ->
-                                        val clean = runCatching {
-                                            JSONObject("{\"v\":$raw}").optString("v", "")
-                                        }.getOrElse { raw?.trim('"').orEmpty() }
-                                        if (clean.isNotBlank() && clean != "null") {
-                                            onTokenExtracted(clean)
-                                        }
-                                        onDismiss()
-                                    }
-                                } else {
-                                    onDismiss()
-                                }
-                            },
-                            modifier = Modifier.testTag("puter_auth_done_btn")
-                        ) {
-                            Text("Done")
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            WebView(ctx).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.javaScriptCanOpenWindowsAutomatically = true
-                                settings.setSupportMultipleWindows(true)
-                                settings.allowFileAccess = false
-                                settings.allowContentAccess = false
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                webViewClient = WebViewClient()
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onCreateWindow(
-                                        view: WebView?,
-                                        isDialog: Boolean,
-                                        isUserGesture: Boolean,
-                                        resultMsg: Message?
-                                    ): Boolean {
-                                        val child = WebView(ctx).apply {
-                                            settings.javaScriptEnabled = true
-                                            settings.domStorageEnabled = true
-                                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                            webViewClient = WebViewClient()
-                                            webChromeClient = object : WebChromeClient() {
-                                                override fun onCloseWindow(window: WebView?) {
-                                                    popupWebView = null
-                                                    window?.destroy()
-                                                }
-                                            }
-                                        }
-                                        popupWebView = child
-                                        val transport = resultMsg?.obj as? WebView.WebViewTransport
-                                        transport?.webView = child
-                                        resultMsg?.sendToTarget()
-                                        return true
-                                    }
-
-                                    override fun onCloseWindow(window: WebView?) {
-                                        popupWebView = null
-                                    }
-                                }
-                                loadUrl("https://puter.com/")
-                                mainWebView = this
-                            }
-                        }
-                    )
-
-                    popupWebView?.let { activePopup ->
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize(),
-                            factory = { activePopup }
-                        )
-                    }
                 }
             }
         }

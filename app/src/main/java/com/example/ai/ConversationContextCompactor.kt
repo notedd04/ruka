@@ -38,8 +38,6 @@ object ConversationContextCompactor {
             ultraCompact -> 3_200
             model.providerId == ProviderId.OPENROUTER && model.isFree ->
                 (model.contextLength * 0.45).toInt().coerceIn(3_200, 10_000)
-            model.providerId == ProviderId.PUTER ->
-                (model.contextLength * 0.50).toInt().coerceIn(4_000, 14_000)
             else ->
                 (model.contextLength * 0.65).toInt().coerceIn(6_000, 48_000)
         }

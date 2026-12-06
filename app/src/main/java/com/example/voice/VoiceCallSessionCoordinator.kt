@@ -70,7 +70,6 @@ data class VoiceCallUiState(
     val modelName: String = "Continuous Voice",
     val activeVoiceLabel: String = "Device Neural",
     val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.AUTO_NEURAL_DEVICE,
-    val puterVoicePreset: String = "openai:alloy",
     val voiceSpeechRate: Float = 1.0f,
     val voicePitch: Float = 1.0f,
     val isUsingGeminiNaturalVoice: Boolean = false,
@@ -93,7 +92,6 @@ data class VoiceCallUiState(
     val activeTtsEngineDisplay: String
         get() = when (voiceNaturalnessMode) {
             VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> activeVoiceLabel
-            VoiceNaturalnessMode.PUTER_NEURAL -> "Puter (${puterVoicePreset.substringAfter(':')})"
             VoiceNaturalnessMode.GEMINI_NATURAL -> "Gemini Natural Voice"
             VoiceNaturalnessMode.OPENAI_TTS -> "OpenAI TTS-1"
         }

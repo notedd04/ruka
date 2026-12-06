@@ -133,20 +133,8 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `model router excludes unconfigured puter and prioritizes gemini and connected openrouter free`() {
+    fun `model router prioritizes gemini and connected openrouter free models`() {
         val router = com.example.ai.ModelRouter()
-        val puterModel = com.example.ai.CatalogModel(
-            id = "gpt-4o-mini",
-            providerId = com.example.ai.ProviderId.PUTER,
-            displayName = "Puter GPT-4o Mini",
-            description = "Puter bridged",
-            contextLength = 128_000,
-            promptPricePerMillion = 0.0,
-            completionPricePerMillion = 0.0,
-            isFree = true,
-            isAvailable = true,
-            capabilities = setOf(com.example.ai.ModelCapability.TEXT, com.example.ai.ModelCapability.CODING)
-        )
         val openRouterFree = com.example.ai.CatalogModel(
             id = "openrouter/free",
             providerId = com.example.ai.ProviderId.OPENROUTER,
@@ -172,19 +160,18 @@ class ExampleRobolectricTest {
             capabilities = setOf(com.example.ai.ModelCapability.TEXT, com.example.ai.ModelCapability.FAST)
         )
 
-        val puterOnlyDecision = router.routeTask(
+        val openRouterDecision = router.routeTask(
             intent = com.example.ai.TaskRoutingIntent.GENERAL,
-            catalog = listOf(puterModel, openRouterFree),
+            catalog = listOf(openRouterFree),
             preferFreeOnly = true,
             connectedProviderIds = setOf(com.example.ai.ProviderId.OPENROUTER)
         )
-        assertNotNull(puterOnlyDecision)
-        assertEquals("openrouter/free", puterOnlyDecision!!.selectedModel.id)
-        assertTrue(puterOnlyDecision.alternatives.none { it.providerId == com.example.ai.ProviderId.PUTER })
+        assertNotNull(openRouterDecision)
+        assertEquals("openrouter/free", openRouterDecision!!.selectedModel.id)
 
         val geminiDecision = router.routeTask(
             intent = com.example.ai.TaskRoutingIntent.GENERAL,
-            catalog = listOf(puterModel, openRouterFree, geminiFlash),
+            catalog = listOf(openRouterFree, geminiFlash),
             preferFreeOnly = true,
             connectedProviderIds = setOf(com.example.ai.ProviderId.GEMINI, com.example.ai.ProviderId.OPENROUTER)
         )
@@ -193,17 +180,17 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `aio container provider registry puts gemini first pollinations second and puter last`() {
+    fun `aio container provider registry puts gemini first and pollinations second without puter`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val container = com.example.core.AioContainer.getInstance(context)
         val orderedIds = container.providerRegistry.allAdapters().map { it.providerId }
         assertEquals(com.example.ai.ProviderId.GEMINI, orderedIds.first())
         assertEquals(com.example.ai.ProviderId.POLLINATIONS, orderedIds[1])
-        assertEquals(com.example.ai.ProviderId.PUTER, orderedIds.last())
+        assertTrue(orderedIds.none { it.name.contains("PUTER", ignoreCase = true) })
     }
 
     @Test
-    fun `model router includes pollinations alongside gemini and openrouter free without puter`() {
+    fun `model router includes keyless pollinations free models`() {
         val router = com.example.ai.ModelRouter()
         val pollinationsModel = com.example.ai.CatalogModel(
             id = "openai",
@@ -217,29 +204,16 @@ class ExampleRobolectricTest {
             isAvailable = true,
             capabilities = setOf(com.example.ai.ModelCapability.TEXT, com.example.ai.ModelCapability.FAST)
         )
-        val puterModel = com.example.ai.CatalogModel(
-            id = "gpt-4o-mini",
-            providerId = com.example.ai.ProviderId.PUTER,
-            displayName = "Puter GPT-4o Mini",
-            description = "Puter bridged",
-            contextLength = 128_000,
-            promptPricePerMillion = 0.0,
-            completionPricePerMillion = 0.0,
-            isFree = true,
-            isAvailable = true,
-            capabilities = setOf(com.example.ai.ModelCapability.TEXT, com.example.ai.ModelCapability.CODING)
-        )
 
         val decision = router.routeTask(
             intent = com.example.ai.TaskRoutingIntent.GENERAL,
-            catalog = listOf(puterModel, pollinationsModel),
+            catalog = listOf(pollinationsModel),
             preferFreeOnly = true,
             connectedProviderIds = setOf(com.example.ai.ProviderId.GEMINI, com.example.ai.ProviderId.POLLINATIONS)
         )
         assertNotNull(decision)
         assertEquals("openai", decision!!.selectedModel.id)
         assertEquals(com.example.ai.ProviderId.POLLINATIONS, decision.selectedModel.providerId)
-        assertTrue(decision.alternatives.none { it.providerId == com.example.ai.ProviderId.PUTER })
     }
 
     @Test
@@ -349,7 +323,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `aio container registers groq cerebras cloudflare ahead of puter and validates cloudflare credential format`() = runBlocking {
+    fun `aio container registers groq cerebras cloudflare and validates cloudflare credential format`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val container = com.example.core.AioContainer.getInstance(context)
         val orderedIds = container.providerRegistry.allAdapters().map { it.providerId }
@@ -357,9 +331,6 @@ class ExampleRobolectricTest {
         assertTrue(orderedIds.contains(com.example.ai.ProviderId.GROQ))
         assertTrue(orderedIds.contains(com.example.ai.ProviderId.CEREBRAS))
         assertTrue(orderedIds.contains(com.example.ai.ProviderId.CLOUDFLARE))
-        assertTrue(orderedIds.indexOf(com.example.ai.ProviderId.GROQ) < orderedIds.indexOf(com.example.ai.ProviderId.PUTER))
-        assertTrue(orderedIds.indexOf(com.example.ai.ProviderId.CEREBRAS) < orderedIds.indexOf(com.example.ai.ProviderId.PUTER))
-        assertTrue(orderedIds.indexOf(com.example.ai.ProviderId.CLOUDFLARE) < orderedIds.indexOf(com.example.ai.ProviderId.PUTER))
 
         var fakeRawCredential = "token_without_account_id"
         val cfAdapter = com.example.ai.OpenAiCompatibleAdapter(
@@ -392,20 +363,8 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `model router ranks connected groq cerebras cloudflare ahead of puter`() {
+    fun `model router selects connected groq model for coding intent`() {
         val router = com.example.ai.ModelRouter()
-        val puterModel = com.example.ai.CatalogModel(
-            id = "gpt-4o-mini",
-            providerId = com.example.ai.ProviderId.PUTER,
-            displayName = "Puter GPT-4o Mini",
-            description = "Puter bridged",
-            contextLength = 128_000,
-            promptPricePerMillion = 0.0,
-            completionPricePerMillion = 0.0,
-            isFree = true,
-            isAvailable = true,
-            capabilities = setOf(com.example.ai.ModelCapability.TEXT, com.example.ai.ModelCapability.CODING)
-        )
         val groqModel = com.example.ai.CatalogModel(
             id = "llama-3.3-70b-versatile",
             providerId = com.example.ai.ProviderId.GROQ,
@@ -421,9 +380,9 @@ class ExampleRobolectricTest {
 
         val decision = router.routeTask(
             intent = com.example.ai.TaskRoutingIntent.CODING,
-            catalog = listOf(puterModel, groqModel),
+            catalog = listOf(groqModel),
             preferFreeOnly = true,
-            connectedProviderIds = setOf(com.example.ai.ProviderId.GROQ, com.example.ai.ProviderId.PUTER)
+            connectedProviderIds = setOf(com.example.ai.ProviderId.GROQ)
         )
         assertNotNull(decision)
         assertEquals(com.example.ai.ProviderId.GROQ, decision!!.selectedModel.providerId)

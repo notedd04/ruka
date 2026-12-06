@@ -106,9 +106,7 @@ fun WorkflowScreen(
     val tokens = LocalAioVisualTokens.current
 
     val eligibleModels = remember(catalog, connectedProviderIds, selectedModelId, selectedProviderId) {
-        catalog.filter {
-            it.providerId != ProviderId.PUTER || ProviderId.PUTER in connectedProviderIds
-        }.ifEmpty { catalog }
+        catalog
             .sortedWith(
                 compareByDescending<CatalogModel> { it.id == selectedModelId && it.providerId == selectedProviderId }
                     .thenByDescending { it.providerId == ProviderId.GEMINI }

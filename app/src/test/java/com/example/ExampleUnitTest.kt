@@ -12,13 +12,12 @@ import com.example.ai.TaskRoutingIntent
 import com.example.core.security.SecretProviderKey
 import com.example.data.local.DevFileEntity
 import com.example.data.local.VoiceNaturalnessMode
-import com.example.engine.AiLanguageEngine
 import com.example.engine.ArkCategory
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.DeviceActionHelper
-import com.example.engine.DiagnosticSeverity
-import com.example.engine.LanguageStmt
-import com.example.engine.TokenKind
+import com.example.engine.GameEngineType
+import com.example.engine.GameShowcasePreset
+import com.example.engine.PointscapeEngine
 import com.example.data.remote.FsConversation
 import com.example.data.remote.FsKnowledgeNode
 import com.example.data.remote.FsModelCollection
@@ -52,47 +51,11 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `ai language lexer and parser build ast cleanly from symbolic dsl`() {
-        val src = AiLanguageEngine.STARTER_TEMPLATES.first().source
-        val tokens = AiLanguageEngine.tokenize(src)
-        assertTrue(tokens.any { it.kind == TokenKind.DIRECTIVE && it.lexeme == "@flow" })
-        assertTrue(tokens.any { it.kind == TokenKind.SYMBOLIC_OP && it.lexeme == "<||>" })
-        assertTrue(tokens.any { it.kind == TokenKind.SYMBOLIC_OP && it.lexeme == "|>>" })
-
-        val (ast, diagnostics) = AiLanguageEngine.parse(src)
-        assertFalse(diagnostics.any { it.severity == DiagnosticSeverity.ERROR })
-        assertEquals("Adversarial Architecture Review", ast.flowName)
-        assertEquals(2, ast.agents.size)
-        assertTrue(ast.statements.any { it is LanguageStmt.EmitSchema })
-        assertTrue(ast.statements.any { it is LanguageStmt.ConditionalBlock })
-    }
-
-    @Test
-    fun `ai language diagnostics flag unbound agent aliases and resolve model tiers`() {
-        val badScript = """
-            @flow "Missing Alias Test"
-            @agent known = auto:fast
-            out := @ghost :: "Try running with unknown alias"
-        """.trimIndent()
-        val (_, diagnostics) = AiLanguageEngine.parse(badScript)
-        assertTrue(diagnostics.any { it.severity == DiagnosticSeverity.WARNING && it.message.contains("@ghost") })
-
-        val claudeModel = CatalogModel(
-            id = "claude-sonnet-4",
-            providerId = ProviderId.PUTER,
-            displayName = "Claude Sonnet 4",
-            description = "Puter free Claude",
-            contextLength = 200_000,
-            promptPricePerMillion = 0.0,
-            completionPricePerMillion = 0.0,
-            isFree = true,
-            capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING)
-        )
-        val catalog = listOf(claudeModel) + DefaultSeedCatalogs.deepSeek
-        val resolvedClaude = AiLanguageEngine.resolveModel("claude-sonnet-4", catalog)
-        assertEquals("claude-sonnet-4", resolvedClaude.id)
-        val resolvedReasoning = AiLanguageEngine.resolveModel("auto:reasoning", catalog)
-        assertEquals("deepseek-reasoner", resolvedReasoning.id)
+    fun `pointscape 3d engine builds playable html runtime without custom dsl`() {
+        val prompt = PointscapeEngine.buildGameGeneratorSystemPrompt(GameEngineType.POINTSCAPE, isEdit = false)
+        assertTrue(prompt.isNotBlank())
+        val presetHtml = GameShowcasePreset.POINTSCAPE_ROOM.htmlContent
+        assertTrue(presetHtml.contains("<canvas"))
     }
 
     @Test
@@ -189,18 +152,11 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `voice ui state displays all four tts engines cleanly`() {
-        assertEquals(4, VoiceNaturalnessMode.entries.size)
+    fun `voice ui state displays all three tts engines cleanly`() {
+        assertEquals(3, VoiceNaturalnessMode.entries.size)
         assertEquals(
             "Device Neural",
             VoiceCallUiState(voiceNaturalnessMode = VoiceNaturalnessMode.AUTO_NEURAL_DEVICE).activeTtsEngineDisplay
-        )
-        assertEquals(
-            "Puter (alloy)",
-            VoiceCallUiState(
-                voiceNaturalnessMode = VoiceNaturalnessMode.PUTER_NEURAL,
-                puterVoicePreset = "openai:alloy"
-            ).activeTtsEngineDisplay
         )
         assertEquals(
             "Gemini Natural Voice",
@@ -213,10 +169,11 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `puter in-app auth token key is registered in secret vault enum`() {
-        val puterKey = SecretProviderKey.PUTER_TOKEN
-        assertEquals("PUTER_AUTH_TOKEN", puterKey.envVarName)
-        assertTrue(SecretProviderKey.entries.contains(puterKey))
+    fun `secret vault enum excludes removed puter token and keeps active providers`() {
+        assertTrue(SecretProviderKey.entries.none { it.name.contains("PUTER", ignoreCase = true) })
+        assertTrue(ProviderId.entries.none { it.name.contains("PUTER", ignoreCase = true) })
+        assertTrue(SecretProviderKey.entries.contains(SecretProviderKey.OPENROUTER))
+        assertTrue(SecretProviderKey.entries.contains(SecretProviderKey.GROQ))
     }
 
     @Test

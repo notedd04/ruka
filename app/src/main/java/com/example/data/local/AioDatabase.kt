@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import com.example.engine.AiLanguageEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -64,21 +63,10 @@ object SeedDataInitializer {
                 WorkspaceEntity(
                     id = "ws_aio_dev",
                     name = "AIO Core",
-                    description = "General multi-provider intelligence workspace across Gemini, Claude, DeepSeek, OpenRouter, and Puter Cloud.",
+                    description = "General multi-provider intelligence workspace across Gemini, Pollinations, OpenRouter, Groq, Cerebras, DeepSeek, and Claude.",
                     systemInstructions = "You are operating inside AIO Mobile. Deliver direct, verified, well-structured responses.",
                     createdAtMillis = now,
                     updatedAtMillis = now
-                )
-            )
-            db.workspaceDao().upsert(
-                WorkspaceEntity(
-                    id = "ws_language_lab",
-                    name = "Language Lab",
-                    description = "Symbolic .aio AI scripting workspace for parallel agent fan-out, search pipelines, and structured emissions.",
-                    systemInstructions = "Focus on clean symbolic .aio pipeline scripts, parallel synthesis, and Knowledge Graph memory pinning.",
-                    projectTarget = "aio-dsl-v1",
-                    createdAtMillis = now - 1000,
-                    updatedAtMillis = now - 1000
                 )
             )
             db.workspaceDao().upsert(
@@ -129,50 +117,26 @@ object SeedDataInitializer {
             )
             db.devFileDao().upsert(
                 DevFileEntity(
-                    id = "file_aio_critique",
-                    workspaceId = "ws_language_lab",
-                    path = "adversarial_critique.aio",
-                    language = "aio",
-                    content = AiLanguageEngine.STARTER_TEMPLATES.first().source,
+                    id = "file_pointscape_demo",
+                    workspaceId = "ws_ark_studio",
+                    path = "pointscape_3d_field.html",
+                    language = "html",
+                    content = com.example.engine.GameShowcasePreset.POINTSCAPE_ROOM.htmlContent,
                     updatedAtMillis = now
                 )
             )
-            db.devFileDao().upsert(
-                DevFileEntity(
-                    id = "file_aio_grounded",
-                    workspaceId = "ws_language_lab",
-                    path = "grounded_brief.aio",
-                    language = "aio",
-                    content = AiLanguageEngine.STARTER_TEMPLATES[1].source,
-                    updatedAtMillis = now - 500
-                )
-            )
 
-            // Seed starter Knowledge Graph linking AIO Architecture & Language runtime
+            // Seed starter Knowledge Graph linking AIO Architecture & zero-cost guardrails
             db.knowledgeDao().upsertNode(
                 KnowledgeNodeEntity(
                     id = "kn_aio_boundary",
                     workspaceId = "ws_aio_dev",
                     kind = "DECISION",
                     title = "Provider Abstraction Boundary",
-                    body = "AIO Mobile isolates Gemini, Puter Cloud (Claude/DeepSeek/Polly/txt2img), OpenRouter, DeepSeek, and Grok behind a normalized ProviderAdapter interface.",
+                    body = "AIO Mobile isolates Gemini, Pollinations, OpenRouter, Groq, Cerebras, Cloudflare AI, DeepSeek, Claude, OpenAI, and Grok behind a normalized ProviderAdapter interface.",
                     sourceOrigin = "Architecture Specification",
                     verificationStatus = "VERIFIED",
                     tagsCsv = "architecture,providers,aio",
-                    createdAtMillis = now,
-                    updatedAtMillis = now
-                )
-            )
-            db.knowledgeDao().upsertNode(
-                KnowledgeNodeEntity(
-                    id = "kn_aio_language",
-                    workspaceId = "ws_language_lab",
-                    kind = "DOCUMENT",
-                    title = "Symbolic .aio Scripting Semantics",
-                    body = "Supports declarative @agent bindings, coroutine fan-out <||>(...), pipeline piping |>>, bounded ~loop, Knowledge pinning #mem.pin, and schema emission emit => {}.",
-                    sourceOrigin = "AIO Language Runtime",
-                    verificationStatus = "VERIFIED",
-                    tagsCsv = "language,dsl,orchestration",
                     createdAtMillis = now,
                     updatedAtMillis = now
                 )
@@ -183,7 +147,7 @@ object SeedDataInitializer {
                     workspaceId = "ws_aio_dev",
                     kind = "FACT",
                     title = "Zero-Cost Routing Guardrail",
-                    body = "Free-tier routing across Puter Cloud and OpenRouter :free endpoints never silently falls back to billed API tiers.",
+                    body = "Free-tier routing across Gemini, Pollinations, and OpenRouter :free endpoints never silently falls back to billed API tiers.",
                     sourceOrigin = "Observed API Specification",
                     verificationStatus = "OBSERVED",
                     tagsCsv = "free,guardrail,routing",
@@ -198,15 +162,6 @@ object SeedDataInitializer {
                     fromNodeId = "kn_aio_boundary",
                     toNodeId = "kn_openrouter_free_rule",
                     relationLabel = "enforces"
-                )
-            )
-            db.knowledgeDao().upsertEdge(
-                KnowledgeEdgeEntity(
-                    id = "edge_2",
-                    workspaceId = "ws_aio_dev",
-                    fromNodeId = "kn_aio_boundary",
-                    toNodeId = "kn_aio_language",
-                    relationLabel = "powers"
                 )
             )
 
@@ -226,19 +181,6 @@ object SeedDataInitializer {
             )
 
             // Seed built-in Modular Extensions
-            db.extensionDao().upsertExtension(
-                ExtensionEntity(
-                    id = "ext_aio_language",
-                    name = "AIO Language Runtime (.aio)",
-                    version = "1.0.0",
-                    description = "Executes symbolic multi-agent .aio scripts with parallel fan-out, search grounding, and live trace logging.",
-                    category = "WORKFLOW_NODE",
-                    permissionsCsv = "RUN_LANGUAGE_AST,MODEL_ORCHESTRATION,WRITE_KNOWLEDGE",
-                    operationsCsv = "tokenize_aio,parse_ast,execute_parallel_flow",
-                    enabled = true,
-                    builtIn = true
-                )
-            )
             db.extensionDao().upsertExtension(
                 ExtensionEntity(
                     id = "ext_ark_engine",
@@ -294,8 +236,8 @@ object SeedDataInitializer {
                 ModelCollectionEntity(
                     id = "col_best_free",
                     name = "Best Free Models",
-                    description = "Zero-cost models across Gemini, Puter Cloud (Claude & DeepSeek), and OpenRouter :free",
-                    modelIdsCsv = "claude-sonnet-4,deepseek-chat,deepseek-reasoner,gemini-3.8-flash,openrouter/free,gpt-4o-mini",
+                    description = "Zero-cost models across Gemini, Pollinations, Groq, and OpenRouter :free",
+                    modelIdsCsv = "gemini-3.8-flash,openrouter/free,pollinations/openai,llama-3.3-70b-versatile",
                     createdAtMillis = now,
                     updatedAtMillis = now
                 ),

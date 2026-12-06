@@ -20,10 +20,7 @@ class ModelRouter {
     ): RoutingDecision? {
         if (catalog.isEmpty()) return null
 
-        // Never recommend Puter unless the user has explicitly connected a Puter session
-        val accessibleCatalog = catalog.filter { model ->
-            model.isAvailable && (model.providerId != ProviderId.PUTER || ProviderId.PUTER in connectedProviderIds)
-        }.ifEmpty { catalog.filter { it.providerId != ProviderId.PUTER }.ifEmpty { catalog } }
+        val accessibleCatalog = catalog.filter { it.isAvailable }.ifEmpty { catalog }
 
         val connectedPool = accessibleCatalog.filter {
             it.providerId in connectedProviderIds ||

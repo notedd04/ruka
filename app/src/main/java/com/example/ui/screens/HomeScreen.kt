@@ -119,9 +119,7 @@ fun HomeScreen(
             ?: catalog.firstOrNull()
     }
     val quickConnectedModels = remember(catalog, connectedProviderIds) {
-        val eligible = catalog.filter {
-            it.providerId != ProviderId.PUTER || ProviderId.PUTER in connectedProviderIds
-        }
+        val eligible = catalog
         val curated = listOfNotNull(
             eligible.firstOrNull { it.id == "gemini-3.8-flash" },
             eligible.firstOrNull { it.providerId == ProviderId.POLLINATIONS && it.id == "openai" },
@@ -137,8 +135,7 @@ fun HomeScreen(
     val studioShortcuts = remember {
         listOf(
             StudioShortcut("chat", "Conversation", "Chat, Voice Orb & Ark", StudioIconKind.CHAT),
-            StudioShortcut("dev", "Ark Studio", "Playable Apps, Games & Code", StudioIconKind.ARK),
-            StudioShortcut("language", "Language", "Symbolic .aio AI DSL", StudioIconKind.LANGUAGE),
+            StudioShortcut("dev", "Ark Studio", "HTML5 & Pointscape Games", StudioIconKind.ARK),
             StudioShortcut("models", "AI Models", "Catalog & Provider Setup", StudioIconKind.MODELS),
             StudioShortcut("creative", "Creative Studio", "Images & Neural Voice", StudioIconKind.CREATIVE),
             StudioShortcut("research", "Web Research", "Grounded Search & Sources", StudioIconKind.RESEARCH),
@@ -416,7 +413,6 @@ fun HomeScreen(
                     val routedModel = remember(catalog, selectedIntent, freeOnlyRoute, connectedProviderIds, activeModel) {
                         val basePool = catalog.filter { m ->
                             (!freeOnlyRoute || m.isFree) &&
-                                (m.providerId != ProviderId.PUTER || ProviderId.PUTER in connectedProviderIds) &&
                                 (m.providerId in connectedProviderIds || m.providerId == ProviderId.GEMINI || (m.providerId == ProviderId.OPENROUTER && m.isFree))
                         }.ifEmpty { catalog.filter { it.providerId == ProviderId.GEMINI } }
                         when (selectedIntent) {

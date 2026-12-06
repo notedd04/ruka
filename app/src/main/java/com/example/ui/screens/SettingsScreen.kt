@@ -29,8 +29,12 @@ import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.FolderCopy
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.VideogameAsset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,9 +50,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,12 +78,16 @@ import com.example.core.security.SecretProviderKey
 import com.example.core.security.onGoogleSignInClicked
 import com.example.core.security.signOutGoogle
 import com.example.data.local.AppPreferences
+import com.example.data.local.DevFileEntity
 import com.example.data.local.VoiceNaturalnessMode
+import com.example.data.local.WorkspaceEntity
 import com.example.engine.NaturalVoiceOption
 import com.example.ui.components.AioStudioIcon
+import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.LauncherCostumeEmblem
 import com.example.ui.components.NeumorphicGlassIconBadge
+import com.example.ui.components.SegmentedPillRow
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioGradientStyle
 import com.example.ui.components.StudioIconKind
@@ -119,7 +129,6 @@ fun SettingsScreen(
     onSetVoiceMode: (VoiceNaturalnessMode) -> Unit = {},
     onSelectDeviceVoice: (String) -> Unit = {},
     onSetVoiceTuning: (Float, Float) -> Unit = { _, _ -> },
-    onSetPuterVoicePreset: (String) -> Unit = {},
     onSetSystemOverlayEnabled: (Boolean) -> Unit = {},
     onOpenOverlayPermission: () -> Unit = {},
     onLoadDeviceVoices: () -> Unit = {},
@@ -127,33 +136,63 @@ fun SettingsScreen(
     selectedModelId: String = "gemini-3.8-flash",
     selectedProviderId: ProviderId = ProviderId.GEMINI,
     onOpenModelLibrary: () -> Unit = {},
+    workspaces: List<WorkspaceEntity> = emptyList(),
+    devFiles: List<DevFileEntity> = emptyList(),
+    onSelectWorkspace: (String) -> Unit = {},
+    onOpenArkStudio: () -> Unit = {},
+    onOpenWorkspaces: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
 
+    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0: General, 1: Providers, 2: Workspace
     var authError by remember { mutableStateOf<String?>(null) }
     var editingKey by remember { mutableStateOf<SecretProviderKey?>(null) }
     var keyDraft by remember { mutableStateOf("") }
     var remoteUrlDraft by remember(preferences.remoteCompanionUrl) { mutableStateOf(preferences.remoteCompanionUrl) }
 
+    val configuredKeyCount = remember(keyStatuses) { keyStatuses.count { it.isConfigured } }
+    val activeWorkspace = remember(workspaces, preferences.activeWorkspaceId) {
+        workspaces.firstOrNull { it.id == preferences.activeWorkspaceId } ?: workspaces.firstOrNull()
+    }
+    val orderedFiles = remember(devFiles, preferences.activeWorkspaceId) {
+        devFiles.sortedWith(
+            compareByDescending<DevFileEntity> { it.workspaceId == preferences.activeWorkspaceId }
+                .thenByDescending { it.updatedAtMillis }
+        )
+    }
+
     LaunchedEffect(Unit) {
         onLoadDeviceVoices()
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 840.dp)
-                .align(Alignment.TopCenter),
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
+    Column(modifier = modifier.fillMaxSize()) {
+        SegmentedPillRow(
+            items = listOf(
+                "general" to "General",
+                "providers" to "Providers",
+                "workspace" to "Workspace (${devFiles.size})"
+            ),
+            selectedIndex = activeTab,
+            onSelect = { activeTab = it },
+            testTagPrefix = "settings_tab"
+        )
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 840.dp)
+                    .align(Alignment.TopCenter),
+                contentPadding = PaddingValues(20.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+        if (activeTab == 0) {
         item {
             VibrantStudioHeroBanner(
-                title = "Settings & Privacy",
+                title = "General & Privacy",
                 subtitle = if (currentUser != null) "Backed up as ${currentUser.email ?: currentUser.displayName ?: "Google Account"}"
                 else "All chats and keys stay encrypted locally on this device.",
                 badge = "AIO MOBILE",
@@ -646,30 +685,6 @@ fun SettingsScreen(
                             onValueChange = { onSetVoiceTuning(preferences.voiceSpeechRate, it) },
                             valueRange = 0.75f..1.30f
                         )
-                    } else if (preferences.voiceNaturalnessMode == VoiceNaturalnessMode.PUTER_NEURAL) {
-                        Text(
-                            text = "Optional Puter Cloud Voice Preset",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(
-                                "openai:alloy" to "OpenAI Alloy",
-                                "openai:nova" to "OpenAI Nova",
-                                "aws-polly:Joanna" to "Polly Joanna",
-                                "elevenlabs:Rachel" to "ElevenLabs Rachel"
-                            ).forEach { (presetKey, label) ->
-                                FilterChip(
-                                    selected = preferences.puterVoicePreset == presetKey,
-                                    onClick = { onSetPuterVoicePreset(presetKey) },
-                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.testTag("puter_voice_preset_${presetKey.replace(':', '_')}")
-                                )
-                            }
-                        }
                     }
 
                     Row(
@@ -874,6 +889,19 @@ fun SettingsScreen(
             }
         }
 
+        } // end General tab
+
+        if (activeTab == 1) {
+        item {
+            VibrantStudioHeroBanner(
+                title = "AI Providers",
+                subtitle = "$configuredKeyCount vault keys active · Gemini & Pollinations ready without extra keys.",
+                badge = "ENCRYPTED VAULT",
+                studioIconKind = StudioIconKind.KEY_SHIELD,
+                style = StudioGradientStyle.INDIGO
+            )
+        }
+
         // Provider Setup & Encrypted Keys
         item {
             val providerTokens = LocalAioVisualTokens.current
@@ -909,15 +937,14 @@ fun SettingsScreen(
                             ProviderId.DEEPSEEK,
                             ProviderId.XAI,
                             ProviderId.ANTHROPIC,
-                            ProviderId.OPENAI,
-                            ProviderId.PUTER
+                            ProviderId.OPENAI
                         ).forEach { pid ->
                             OutlinedButton(
                                 onClick = { onOpenProviderSetup(pid) },
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier.testTag("settings_setup_provider_${pid.id}")
                             ) {
-                                Text(if (pid == ProviderId.PUTER) "Puter (Optional)" else "Setup ${pid.displayName}")
+                                Text("Setup ${pid.displayName}")
                             }
                         }
                     }
@@ -1006,7 +1033,242 @@ fun SettingsScreen(
                 }
             }
         }
-    }
+        } // end Providers tab
+
+        if (activeTab == 2) {
+            item {
+                VibrantStudioHeroBanner(
+                    title = activeWorkspace?.name ?: "Workspace & Apps",
+                    subtitle = "${orderedFiles.size} saved apps & files across ${workspaces.size.coerceAtLeast(1)} workspaces. HTML5 & Pointscape games launch directly in Ark Studio.",
+                    badge = "ARK WORKSPACE",
+                    studioIconKind = StudioIconKind.ARK,
+                    style = StudioGradientStyle.OCEAN
+                )
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onOpenArkStudio,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("settings_workspace_open_ark_btn")
+                    ) {
+                        Icon(Icons.Outlined.VideogameAsset, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Ark Studio")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenWorkspaces,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("settings_workspace_manage_btn")
+                    ) {
+                        Icon(Icons.Outlined.FolderCopy, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Manage Projects")
+                    }
+                }
+            }
+
+            item {
+                val wsTokens = LocalAioVisualTokens.current
+                StudioCard {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Apps & Games Created with AIO",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontFamily = SpaceGroteskFamily
+                            )
+                            Text(
+                                text = "${orderedFiles.size}",
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (orderedFiles.isEmpty()) {
+                            EmptyStudioState(
+                                icon = Icons.Outlined.Code,
+                                title = "No Apps Saved Yet",
+                                subtitle = "Ask AIO in Chat to build a game or micro-app, or create an HTML5 / Pointscape 3D file in Ark Studio."
+                            )
+                        } else {
+                            orderedFiles.forEach { file ->
+                                val wsName = workspaces.firstOrNull { it.id == file.workspaceId }?.name ?: "Default"
+                                val isRunnable = file.language.equals("html", ignoreCase = true) ||
+                                    file.path.endsWith(".html", ignoreCase = true) ||
+                                    file.language.equals("typescript", ignoreCase = true) ||
+                                    file.path.endsWith(".ts", ignoreCase = true)
+                                val updatedLabel = remember(file.updatedAtMillis) {
+                                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(file.updatedAtMillis))
+                                }
+                                Surface(
+                                    color = wsTokens.glassSurfaceElevated,
+                                    border = BorderStroke(1.dp, wsTokens.glassBorderTop),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable {
+                                            if (file.workspaceId != preferences.activeWorkspaceId) {
+                                                onSelectWorkspace(file.workspaceId)
+                                            }
+                                            onOpenArkStudio()
+                                        }
+                                        .testTag("settings_workspace_file_${file.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = if (isRunnable) Icons.Outlined.VideogameAsset else Icons.Outlined.Code,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = file.path,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "$wsName · ${file.language.uppercase()} · ${(file.content.length / 1024f).let { kb -> if (kb < 1f) "${file.content.length} B" else "${"%.1f".format(kb)} KB" }} · $updatedLabel",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (file.workspaceId != preferences.activeWorkspaceId) {
+                                                    onSelectWorkspace(file.workspaceId)
+                                                }
+                                                onOpenArkStudio()
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (isRunnable) "Play" else "Open", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                val wsTokens = LocalAioVisualTokens.current
+                StudioCard {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Workspaces",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = SpaceGroteskFamily
+                        )
+                        workspaces.forEach { ws ->
+                            val isActive = ws.id == preferences.activeWorkspaceId
+                            val fileCount = devFiles.count { it.workspaceId == ws.id }
+                            Surface(
+                                color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+                                else wsTokens.glassSurfaceElevated,
+                                border = BorderStroke(
+                                    width = if (isActive) 1.5.dp else 1.dp,
+                                    color = if (isActive) MaterialTheme.colorScheme.primary else wsTokens.glassBorderTop
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onSelectWorkspace(ws.id) }
+                                    .testTag("settings_workspace_row_${ws.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = ws.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
+                                        )
+                                        if (ws.description.isNotBlank()) {
+                                            Text(
+                                                text = ws.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = "$fileCount ${if (fileCount == 1) "file" else "files"}",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 10.sp,
+                                            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CheckCircle,
+                                            contentDescription = "Active workspace",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } // end Workspace tab
+            }
+        }
     }
 
     editingKey?.let { providerKey ->

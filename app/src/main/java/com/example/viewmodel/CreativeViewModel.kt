@@ -24,20 +24,18 @@ sealed interface CreativeOpState {
     data class ImageReady(val bitmap: Bitmap, val modelId: String, val savedPath: String) : CreativeOpState
     data class AudioReady(val filePath: String, val modelId: String, val label: String) : CreativeOpState
     data class TranscriptReady(val text: String) : CreativeOpState
-    data class Error(val message: String, val offerPuterSignIn: Boolean = false) : CreativeOpState
+    data class Error(val message: String) : CreativeOpState
 }
 
 enum class CreativeImageEngine(val label: String, val badge: String) {
     POLLINATIONS_FLUX("Pollinations Flux", "KEYLESS FREE"),
     GEMINI_FAST("Gemini Fast Image", "FIREBASE AI LOGIC"),
-    GEMINI_PRO("Gemini Pro 4K", "PRO TIER"),
-    PUTER_FREE("Puter Cloud (Optional)", "OPTIONAL CLOUD")
+    GEMINI_PRO("Gemini Pro 4K", "PRO TIER")
 }
 
 enum class CreativeVoiceEngine(val label: String, val badge: String) {
     GEMINI_NEURAL("Gemini Natural TTS", "GEMINI 3.1 TTS"),
-    DEVICE_NEURAL("Device HD Neural", "ON-DEVICE FREE"),
-    PUTER_CLOUD("Puter Cloud (Optional)", "OPTIONAL CLOUD TTS")
+    DEVICE_NEURAL("Device HD Neural", "ON-DEVICE FREE")
 }
 
 class CreativeViewModel(
@@ -59,7 +57,6 @@ class CreativeViewModel(
         workspaceId: String,
         prompt: String,
         engine: CreativeImageEngine,
-        puterModelId: String = "auto",
         resolution: String = "1K",
         aspectRatio: String = "1:1",
         sourceBitmap: Bitmap? = null
@@ -77,39 +74,7 @@ class CreativeViewModel(
                     },
                     onFailure = { pollErr ->
                         _opState.value = CreativeOpState.Error(
-                            message = pollErr.localizedMessage ?: "Pollinations Flux synthesis failed. Try Gemini Fast or check network.",
-                            offerPuterSignIn = false
-                        )
-                    }
-                )
-            }
-            return
-        }
-
-        if (engine == CreativeImageEngine.PUTER_FREE && sourceBitmap == null) {
-            viewModelScope.launch {
-                _opState.value = CreativeOpState.Loading("Forging optional cloud artwork via Puter ($puterModelId)...")
-                val puterRes = container.puterAdapter.generateImageViaPuter(cleanPrompt, puterModelId)
-                puterRes.fold(
-                    onSuccess = { bmp ->
-                        val modelLabel = if (puterModelId == "auto") "puter-txt2img-free" else "puter-$puterModelId"
-                        saveGeneratedBitmap(workspaceId, cleanPrompt, modelLabel, bmp, "puter-free", aspectRatio)
-                    },
-                    onFailure = { puterErr ->
-                        val msg = puterErr.localizedMessage.orEmpty()
-                        val authHint = msg.contains("auth", true) || msg.contains("sign in", true)
-                        // Fall back cleanly to keyless Pollinations Flux first
-                        val fluxFallback = container.pollinationsAdapter.generateImage(cleanPrompt, "flux")
-                        fluxFallback.fold(
-                            onSuccess = { bmp ->
-                                saveGeneratedBitmap(workspaceId, cleanPrompt, "pollinations-flux", bmp, "1K", aspectRatio)
-                            },
-                            onFailure = {
-                                _opState.value = CreativeOpState.Error(
-                                    message = msg.ifBlank { "Optional Puter image forge is unavailable right now. Use Pollinations Flux or Gemini Fast." },
-                                    offerPuterSignIn = authHint
-                                )
-                            }
+                            message = pollErr.localizedMessage ?: "Pollinations Flux synthesis failed. Try Gemini Fast or check network."
                         )
                     }
                 )
@@ -167,8 +132,7 @@ class CreativeViewModel(
         workspaceId: String,
         text: String,
         styleLabel: String = "",
-        voiceEngine: CreativeVoiceEngine = CreativeVoiceEngine.GEMINI_NEURAL,
-        puterPreset: String = "openai:nova"
+        voiceEngine: CreativeVoiceEngine = CreativeVoiceEngine.GEMINI_NEURAL
     ) {
         if (text.isBlank()) return
         val cleanText = text.trim()
@@ -178,69 +142,6 @@ class CreativeViewModel(
                 _opState.value = CreativeOpState.Loading("Speaking via Device HD Neural voice...")
                 container.universalVoiceEngine.auditionVoice(cleanText)
                 _opState.value = CreativeOpState.Idle
-            }
-            return
-        }
-
-        if (voiceEngine == CreativeVoiceEngine.PUTER_CLOUD) {
-            viewModelScope.launch {
-                val (provider, voice) = puterPreset.split(":", limit = 2).let {
-                    it.getOrElse(0) { "openai" } to it.getOrElse(1) { "nova" }
-                }
-                _opState.value = CreativeOpState.Loading("Synthesizing free neural voice ($provider:$voice)...")
-                val res = container.puterAdapter.synthesizeSpeechViaPuter(cleanText, provider, voice)
-                res.fold(
-                    onSuccess = { bytes ->
-                        val id = "tts_${UUID.randomUUID().toString().take(8)}"
-                        val playRes = container.audioMediaHelper.playAudioBytes(bytes, "$id.mp3")
-                        val path = playRes.getOrNull()?.absolutePath
-                            ?: container.audioMediaHelper.saveBinaryAsset(bytes, "$id.mp3").absolutePath
-                        container.database.creativeAssetDao().upsert(
-                            CreativeAssetEntity(
-                                id = id,
-                                workspaceId = workspaceId,
-                                mediaType = "AUDIO",
-                                title = cleanText.take(40),
-                                prompt = cleanText,
-                                modelId = "puter-$provider-$voice",
-                                filePath = path,
-                                metadataJson = """{"engine":"puter","preset":"$puterPreset"}"""
-                            )
-                        )
-                        _opState.value = CreativeOpState.AudioReady(path, "puter-$voice", "Puter neural voice ready")
-                    },
-                    onFailure = {
-                        // Seamless fallback to Gemini TTS or local HD Neural
-                        val gRes = container.geminiAdapter.synthesizeSpeech(cleanText)
-                        gRes.fold(
-                            onSuccess = { bytes ->
-                                val id = "tts_${UUID.randomUUID().toString().take(8)}"
-                                val playRes = container.audioMediaHelper.playAudioBytes(bytes, "$id.wav")
-                                val path = playRes.getOrNull()?.absolutePath
-                                    ?: container.audioMediaHelper.saveBinaryAsset(bytes, "$id.wav").absolutePath
-                                container.database.creativeAssetDao().upsert(
-                                    CreativeAssetEntity(
-                                        id = id,
-                                        workspaceId = workspaceId,
-                                        mediaType = "AUDIO",
-                                        title = cleanText.take(40),
-                                        prompt = cleanText,
-                                        modelId = "gemini-3.1-flash-tts-preview",
-                                        filePath = path,
-                                        metadataJson = ""
-                                    )
-                                )
-                                _opState.value = CreativeOpState.AudioReady(path, "gemini-3.1-flash-tts-preview", "Speech synthesized")
-                            },
-                            onFailure = { err ->
-                                _opState.value = CreativeOpState.Error(
-                                    err.localizedMessage ?: "Cloud TTS failed.",
-                                    offerPuterSignIn = false
-                                )
-                            }
-                        )
-                    }
-                )
             }
             return
         }

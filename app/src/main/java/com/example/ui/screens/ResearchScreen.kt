@@ -73,9 +73,7 @@ fun ResearchScreen(
     var savedBanner by remember { mutableStateOf(false) }
 
     val researchCandidates = remember(catalog, connectedProviderIds, selectedModelId, selectedProviderId) {
-        val eligible = catalog.filter {
-            it.providerId != ProviderId.PUTER || ProviderId.PUTER in connectedProviderIds
-        }.ifEmpty { catalog }
+        val eligible = catalog
         eligible.filter {
             ModelCapability.SEARCH_GROUNDING in it.capabilities ||
                 it.providerId == ProviderId.GEMINI ||

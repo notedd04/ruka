@@ -505,7 +505,6 @@ fun UniversalVoiceCallOverlay(
     onToggleFallbackRecording: (Boolean) -> Unit,
     onToggleNaturalVoice: () -> Unit = {},
     onSelectVoiceMode: (VoiceNaturalnessMode) -> Unit = {},
-    onSelectPuterVoice: (String) -> Unit = {},
     onSelectDeviceVoice: (String) -> Unit = {},
     onSetVoiceTuning: (rate: Float, pitch: Float) -> Unit = { _, _ -> },
     onAuditionVoice: () -> Unit = {},
@@ -711,8 +710,6 @@ fun UniversalVoiceCallOverlay(
                     // Compact Voice Settings Pill
                     val compactEngineTag = when {
                         state.mode == VoiceCallMode.GEMINI_LIVE -> "Live"
-                        state.voiceNaturalnessMode == VoiceNaturalnessMode.PUTER_NEURAL ->
-                            state.puterVoicePreset.substringAfter(":").replaceFirstChar { it.uppercase() }
                         state.voiceNaturalnessMode == VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> "HD"
                         else -> "Voice"
                     }
@@ -1577,30 +1574,6 @@ fun UniversalVoiceCallOverlay(
                                             label = { Text(engineMode.label, style = MaterialTheme.typography.labelSmall) },
                                             modifier = Modifier.testTag("vc_tts_engine_${engineMode.name.lowercase()}")
                                         )
-                                    }
-                                }
-
-                                if (state.voiceNaturalnessMode == VoiceNaturalnessMode.PUTER_NEURAL) {
-                                    Text("Optional Cloud Neural Voices (Puter)", style = MaterialTheme.typography.labelMedium, color = tokens.highlightRim)
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        listOf(
-                                            "openai:nova" to "Nova (Warm)",
-                                            "openai:alloy" to "Alloy (Balanced)",
-                                            "openai:coral" to "Coral (Crisp)",
-                                            "openai:onyx" to "Onyx (Deep)",
-                                            "aws-polly:Joanna" to "Polly Joanna",
-                                            "aws-polly:Matthew" to "Polly Matthew"
-                                        ).forEach { (presetKey, label) ->
-                                            FilterChip(
-                                                selected = state.puterVoicePreset == presetKey,
-                                                onClick = { onSelectPuterVoice(presetKey) },
-                                                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                                                modifier = Modifier.testTag("vc_puter_voice_${presetKey.replace(':', '_')}")
-                                            )
-                                        }
                                     }
                                 }
 

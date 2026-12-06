@@ -136,7 +136,6 @@ import com.example.ui.screens.DevToolkitScreen
 import com.example.ui.screens.ExtensionsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.KnowledgeScreen
-import com.example.ui.screens.LanguageStudioScreen
 import com.example.ui.screens.ModelLibraryScreen
 import com.example.ui.screens.ResearchScreen
 import com.example.ui.screens.SettingsScreen
@@ -212,7 +211,6 @@ fun AioAppShell(
             StudioNavDestination("research", "Web Research", "Research", Icons.Outlined.Biotech, true),
             StudioNavDestination("dev", "Ark Studio", "Ark", Icons.Outlined.Code, true),
             StudioNavDestination("workspaces", "Projects", "Projects", Icons.Outlined.FolderCopy),
-            StudioNavDestination("language", "Language", "Lang", Icons.Outlined.Code, true),
             StudioNavDestination("knowledge", "Knowledge Graph", "Graph", Icons.Outlined.Hub),
             StudioNavDestination("workflows", "Workflows", "Flows", Icons.Outlined.AccountTree, true),
             StudioNavDestination("extensions", "Extensions", "Add-ons", Icons.Outlined.Extension),
@@ -257,8 +255,6 @@ fun AioAppShell(
     val syncStatus by mainViewModel.syncStatus.collectAsStateWithLifecycle()
     val availableDeviceVoices by mainViewModel.availableDeviceVoices.collectAsStateWithLifecycle()
     val activeVoiceLabel by mainViewModel.activeVoiceLabel.collectAsStateWithLifecycle()
-    val puterDiagnostics by mainViewModel.puterDiagnostics.collectAsStateWithLifecycle()
-    val isProbingPuter by mainViewModel.isProbingPuter.collectAsStateWithLifecycle()
 
     val currentUser by remember { com.example.core.security.safeFirebaseUserFlow(context) }.collectAsStateWithLifecycle(com.example.core.security.safeCurrentFirebaseUser(context))
     var lastAutoSyncedUid by rememberSaveable { mutableStateOf<String?>(null) }
@@ -306,11 +302,6 @@ fun AioAppShell(
     val researchReport by studiosViewModel.researchReport.collectAsStateWithLifecycle()
     val researchCitations by studiosViewModel.researchCitations.collectAsStateWithLifecycle()
     val isResearching by studiosViewModel.isResearching.collectAsStateWithLifecycle()
-    val languageSource by studiosViewModel.languageSource.collectAsStateWithLifecycle()
-    val languageInput by studiosViewModel.languageInput.collectAsStateWithLifecycle()
-    val languageExecution by studiosViewModel.languageExecution.collectAsStateWithLifecycle()
-    val isLanguageRunning by studiosViewModel.isLanguageRunning.collectAsStateWithLifecycle()
-    val isLanguageSynthesizing by studiosViewModel.isLanguageSynthesizing.collectAsStateWithLifecycle()
     val knowledgeNodes by studiosViewModel.knowledgeNodes.collectAsStateWithLifecycle()
     val knowledgeEdges by studiosViewModel.knowledgeEdges.collectAsStateWithLifecycle()
     val workflows by studiosViewModel.workflows.collectAsStateWithLifecycle()
@@ -537,10 +528,6 @@ fun AioAppShell(
                                     content = proj.htmlContent
                                 )
                                 navigateTo("dev")
-                            },
-                            onRunLanguageCode = { code ->
-                                studiosViewModel.openScriptInLanguage(code)
-                                navigateTo("language")
                             }
                         )
                     }
@@ -688,33 +675,28 @@ fun AioAppShell(
                                 assets = creativeAssets,
                                 isRecordingMic = isRecordingCreativeMic,
                                 playingFilePath = creativePlayingPath,
-                                onGenerateOrEditImage = { prompt, engine, puterModel, res, ar, src ->
+                                onGenerateOrEditImage = { prompt, engine, res, ar, src ->
                                     creativeViewModel.generateOrEditImage(
                                         workspaceId = preferences.activeWorkspaceId,
                                         prompt = prompt,
                                         engine = engine,
-                                        puterModelId = puterModel,
                                         resolution = res,
                                         aspectRatio = ar,
                                         sourceBitmap = src
                                     )
                                 },
-                                onSynthesizeTts = { text, style, voiceEngine, puterPreset ->
+                                onSynthesizeTts = { text, style, voiceEngine ->
                                     creativeViewModel.synthesizeTts(
                                         workspaceId = preferences.activeWorkspaceId,
                                         text = text,
                                         styleLabel = style,
-                                        voiceEngine = voiceEngine,
-                                        puterPreset = puterPreset
+                                        voiceEngine = voiceEngine
                                     )
                                 },
                                 onStartMic = { creativeViewModel.startMicTranscription() },
                                 onStopAndTranscribeMic = { creativeViewModel.stopAndTranscribeMic() },
                                 onTogglePlayAudio = { creativeViewModel.togglePlayAudioPath(it) },
                                 onSaveTranscript = { creativeViewModel.saveTranscriptToVault(preferences.activeWorkspaceId, it) },
-                                onSavePuterToken = { token ->
-                                    mainViewModel.saveApiKey(com.example.core.security.SecretProviderKey.PUTER_TOKEN, token)
-                                },
                                 onDeleteAsset = { creativeViewModel.deleteAsset(it) }
                             )
                         }
@@ -779,55 +761,6 @@ fun AioAppShell(
                                         verificationStatus = "PROPOSED",
                                         tagsCsv = "research,grounded"
                                     )
-                                }
-                            )
-                        }
-                    }
-
-                    composable("language") {
-                        StudioScreenFrame(
-                            title = "Language",
-                            isVoiceCallMinimized = voiceCallState.isOpen && voiceCallState.isMinimized,
-                            isVoiceMuted = voiceCallState.isMuted,
-                            onExpandVoiceCall = { chatViewModel.setVoiceCallMinimized(false) },
-                            onBackToChat = { navigateTo("chat") },
-                            onOpenStudios = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showStudiosSheet = true
-                            }
-                        ) {
-                            LanguageStudioScreen(
-                                source = languageSource,
-                                initialInput = languageInput,
-                                executionState = languageExecution,
-                                isRunning = isLanguageRunning,
-                                isSynthesizing = isLanguageSynthesizing,
-                                catalog = catalog,
-                                selectedModelId = selectedModelId,
-                                selectedProviderId = selectedProviderId,
-                                connectedProviderIds = connectedProviderIds,
-                                onSelectModel = { model ->
-                                    chatViewModel.selectModel(model)
-                                    mainViewModel.recordRecentModel(model)
-                                },
-                                onSourceChange = { studiosViewModel.setLanguageSource(it) },
-                                onInputChange = { studiosViewModel.setLanguageInput(it) },
-                                onLoadTemplate = { studiosViewModel.loadLanguageTemplate(it) },
-                                onRunScript = {
-                                    studiosViewModel.runLanguageScript(preferences.activeWorkspaceId, catalog)
-                                },
-                                onStopScript = { studiosViewModel.stopLanguageScript() },
-                                onSynthesizeScript = { goal, model ->
-                                    studiosViewModel.synthesizeLanguageScript(goal, model)
-                                },
-                                onSaveScriptToFiles = { name, code ->
-                                    studiosViewModel.createDevFile(
-                                        workspaceId = preferences.activeWorkspaceId,
-                                        path = name,
-                                        language = "aio",
-                                        content = code
-                                    )
-                                    navigateTo("dev")
                                 }
                             )
                         }
@@ -967,7 +900,6 @@ fun AioAppShell(
                                 onSetVoiceMode = { mainViewModel.setVoiceNaturalnessMode(it) },
                                 onSelectDeviceVoice = { mainViewModel.selectDeviceVoice(it) },
                                 onSetVoiceTuning = { r, p -> mainViewModel.setVoiceTuning(r, p) },
-                                onSetPuterVoicePreset = { mainViewModel.setPuterVoicePreset(it) },
                                 onSetSystemOverlayEnabled = { mainViewModel.setSystemOverlayEnabled(it) },
                                 onOpenOverlayPermission = {
                                     context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
@@ -976,7 +908,12 @@ fun AioAppShell(
                                 onReplayIntro = { showIntro = true },
                                 selectedModelId = selectedModelId,
                                 selectedProviderId = selectedProviderId,
-                                onOpenModelLibrary = { navigateTo("models") }
+                                onOpenModelLibrary = { navigateTo("models") },
+                                workspaces = workspaces,
+                                devFiles = devFiles,
+                                onSelectWorkspace = { mainViewModel.setActiveWorkspace(it) },
+                                onOpenArkStudio = { navigateTo("dev") },
+                                onOpenWorkspaces = { navigateTo("workspaces") }
                             )
                         }
                     }
@@ -1011,7 +948,6 @@ fun AioAppShell(
                 onToggleFallbackRecording = { finish -> chatViewModel.triggerFallbackVoiceRecording(finish) },
                 onToggleNaturalVoice = { chatViewModel.toggleVoiceNaturalnessMode() },
                 onSelectVoiceMode = { chatViewModel.setVoiceNaturalnessMode(it) },
-                onSelectPuterVoice = { chatViewModel.setPuterVoicePreset(it) },
                 onSelectDeviceVoice = { chatViewModel.selectDeviceVoice(it) },
                 onSetVoiceTuning = { rate, pitch -> chatViewModel.setVoiceTuning(rate, pitch) },
                 onAuditionVoice = { chatViewModel.auditionActiveVoice() },
@@ -1081,15 +1017,12 @@ fun AioAppShell(
             )
         }
 
-        // Unified OpenRouter-style Provider Setup Sheet (Gemini, Puter, OpenRouter, etc.)
+        // Unified OpenRouter-style Provider Setup Sheet (Gemini, Pollinations, OpenRouter, etc.)
         setupProviderTarget?.let { targetProvider ->
             ProviderSetupSheet(
                 providerId = targetProvider,
                 health = providerHealth.firstOrNull { it.providerId == targetProvider },
                 keyStatuses = keyStatuses,
-                puterDiagnostics = puterDiagnostics,
-                isProbingPuter = isProbingPuter,
-                onProbePuter = { force -> mainViewModel.probePuterBridge(force) },
                 onSaveApiKey = { key, raw -> mainViewModel.saveApiKey(key, raw) },
                 onClearApiKey = { key -> mainViewModel.clearApiKey(key) },
                 onRefreshCatalog = { mainViewModel.refreshCatalog(true) },

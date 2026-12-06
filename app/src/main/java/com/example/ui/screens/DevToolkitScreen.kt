@@ -193,9 +193,7 @@ fun DevToolkitScreen(
     var remoteUrl by remember(remoteDefaultUrl) { mutableStateOf(remoteDefaultUrl) }
 
     val codingModels = remember(catalog, connectedProviderIds) {
-        val eligible = catalog.filter {
-            it.providerId != ProviderId.PUTER || ProviderId.PUTER in connectedProviderIds
-        }.ifEmpty { catalog }
+        val eligible = catalog
         eligible.filter { ModelCapability.CODING in it.capabilities || it.isFree }
             .ifEmpty { eligible }
             .sortedWith(
