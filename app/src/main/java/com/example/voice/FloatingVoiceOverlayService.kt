@@ -18,6 +18,7 @@ import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
@@ -29,6 +30,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -36,6 +38,7 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.core.AioContainer
+import com.example.engine.DeviceActionHelper
 import com.example.ui.theme.ThemeProfile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,18 +60,20 @@ class FloatingVoiceOverlayService : Service() {
 
     private var stateJob: Job? = null
     private var overlayContainer: LinearLayout? = null
-    private var topRowContainer: LinearLayout? = null
+    private var orbRowContainer: LinearLayout? = null
     private var orbCanvasView: SystemFloatingOrbView? = null
-    private var quickMenuLayout: LinearLayout? = null
+    private var orbStatusPill: TextView? = null
+    private var expandedPanelCard: LinearLayout? = null
+    private var panelBadgeText: TextView? = null
+    private var panelStatusChip: TextView? = null
+    private var panelCaptionText: TextView? = null
     private var muteButtonView: SystemOrbMuteView? = null
-    private var transcriptButtonView: SystemOrbTranscriptView? = null
-    private var transcriptPeekCard: LinearLayout? = null
-    private var transcriptPeekText: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var edgeSnapAnimator: ValueAnimator? = null
 
-    private var isQuickMenuExpanded = false
-    private var isTranscriptPeekExpanded = false
+    private var isPanelExpanded = false
+    private var transientStatusLine: String? = null
+    private var transientStatusUntilMillis: Long = 0L
     private var anchoredRight = true
 
     override fun onCreate() {
@@ -143,17 +148,42 @@ class FloatingVoiceOverlayService : Service() {
                         themeProfile = voiceState.themeProfile
                     )
                     muteButtonView?.setMuted(voiceState.isMuted)
-                    transcriptButtonView?.setActive(isTranscriptPeekExpanded)
-                    val peekBody = when {
+
+                    val shortStatus = when {
+                        voiceState.isMuted -> "MUTED"
+                        voiceState.phase == VoiceCallPhase.SPEAKING -> "SPEAK"
+                        voiceState.phase == VoiceCallPhase.LISTENING -> "LIVE"
+                        voiceState.phase == VoiceCallPhase.THINKING -> "THINK"
+                        voiceState.phase == VoiceCallPhase.CONNECTING -> "SYNC"
+                        voiceState.phase == VoiceCallPhase.ERROR -> "ERR"
+                        else -> "AIO"
+                    }
+                    orbStatusPill?.text = shortStatus
+                    panelStatusChip?.text = shortStatus
+                    val statusTint = when {
+                        voiceState.phase == VoiceCallPhase.ERROR -> "#FCA5A5"
+                        voiceState.isMuted -> "#94A3B8"
+                        voiceState.phase == VoiceCallPhase.SPEAKING -> "#9EC5FF"
+                        else -> "#6EE7B7"
+                    }
+                    panelStatusChip?.setTextColor(Color.parseColor(statusTint))
+                    panelBadgeText?.text = voiceState.activeVoiceBadge
+
+                    val now = System.currentTimeMillis()
+                    val activeTransient = transientStatusLine?.takeIf { now < transientStatusUntilMillis }
+                    val captionBody = when {
+                        activeTransient != null -> activeTransient
+                        !voiceState.activeActionReceipt.isNullOrBlank() -> voiceState.activeActionReceipt
                         voiceState.liveUserPartial.isNotBlank() -> "You: ${voiceState.liveUserPartial}"
                         voiceState.currentReplyPartial.isNotBlank() -> voiceState.currentReplyPartial
                         voiceState.transcriptTurns.isNotEmpty() -> {
                             val last = voiceState.transcriptTurns.last()
-                            "${if (last.isUser) "You" else voiceState.modelName}: ${last.text}"
+                            "${if (last.isUser) "You" else "AIO"}: ${last.text}"
                         }
-                        else -> "Listening live — tap to expand call."
+                        voiceState.isMuted -> "Microphone muted — tap Mute to resume."
+                        else -> "AIO is listening live across apps."
                     }
-                    transcriptPeekText?.text = peekBody
+                    panelCaptionText?.text = captionBody
                 } else {
                     removeOverlayView()
                 }
@@ -166,18 +196,15 @@ class FloatingVoiceOverlayService : Service() {
         if (overlayContainer != null) return
 
         val density = resources.displayMetrics.density
-        val orbDiameterPx = (72 * density).toInt()
-        val actionPillSizePx = (42 * density).toInt()
-        val quickMenuWidthPx = (184 * density).toInt()
+        val orbDiameterPx = (66 * density).toInt()
+        val panelWidthPx = (272 * density).toInt()
         val gapPx = (8 * density).toInt()
-        val expandedRowWidthPx = orbDiameterPx + gapPx + quickMenuWidthPx
         val marginPx = (14 * density).toInt()
         val screenWidth = resources.displayMetrics.widthPixels
         val screenHeight = resources.displayMetrics.heightPixels
 
         anchoredRight = true
-        isQuickMenuExpanded = false
-        isTranscriptPeekExpanded = false
+        isPanelExpanded = false
 
         val windowType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -196,7 +223,7 @@ class FloatingVoiceOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = screenWidth - orbDiameterPx - marginPx
-            y = (screenHeight * 0.28f).toInt()
+            y = (screenHeight * 0.26f).toInt()
         }
         layoutParams = params
 
@@ -205,111 +232,219 @@ class FloatingVoiceOverlayService : Service() {
             gravity = Gravity.END
         }
 
-        val topRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val orbColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
         }
-        topRowContainer = topRow
 
         val orbView = SystemFloatingOrbView(this).apply {
             layoutParams = LinearLayout.LayoutParams(orbDiameterPx, orbDiameterPx)
-            contentDescription = "Floating AIO Voice Call Orb. Tap for quick menu."
+            contentDescription = "Floating AIO Voice Orb. Tap to open command panel."
         }
         orbCanvasView = orbView
 
-        val quickMenu = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(quickMenuWidthPx, (50 * density).toInt()).apply {
-                marginStart = 0
-                marginEnd = 0
-            }
-            setPadding((6 * density).toInt(), (4 * density).toInt(), (6 * density).toInt(), (4 * density).toInt())
+        val microStatus = TextView(this).apply {
+            text = "LIVE"
+            setTextColor(Color.parseColor("#E6EEFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            letterSpacing = 0.08f
+            setPadding((8 * density).toInt(), (2 * density).toInt(), (8 * density).toInt(), (2 * density).toInt())
             background = GradientDrawable().apply {
                 cornerRadius = 999f * density
-                setColor(Color.parseColor("#EE0E131D"))
-                setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#557AA2FF"))
+                setColor(Color.parseColor("#F00A0F1A"))
+                setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#665B9BFF"))
             }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (3 * density).toInt()
+            }
+        }
+        orbStatusPill = microStatus
+
+        orbColumn.addView(orbView)
+        orbColumn.addView(microStatus)
+
+        val orbRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            addView(orbColumn)
+        }
+        orbRowContainer = orbRow
+
+        // Sleek OLED dark glass floating command panel
+        val panelCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(panelWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = gapPx
+            }
+            setPadding((14 * density).toInt(), (12 * density).toInt(), (14 * density).toInt(), (12 * density).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 22f * density
+                setColor(Color.parseColor("#F50B101C"))
+                setStroke((1.1f * density).toInt().coerceAtLeast(1), Color.parseColor("#594D8EFF"))
+            }
+            elevation = 16f * density
             visibility = View.GONE
         }
-        quickMenuLayout = quickMenu
+
+        // Panel Header: Mini AIO vector badge + "AIO" + active voice badge + live status chip
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val miniBadge = MiniAioEmblemView(this).apply {
+            layoutParams = LinearLayout.LayoutParams((24 * density).toInt(), (24 * density).toInt()).apply {
+                marginEnd = (8 * density).toInt()
+            }
+        }
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val titleText = TextView(this).apply {
+            text = "AIO"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            letterSpacing = 0.04f
+        }
+        val voiceBadge = TextView(this).apply {
+            text = "AIO · Aoede"
+            setTextColor(Color.parseColor("#9EC5FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            typeface = Typeface.MONOSPACE
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        panelBadgeText = voiceBadge
+        titleCol.addView(titleText)
+        titleCol.addView(voiceBadge)
+
+        val statusChip = TextView(this).apply {
+            text = "LIVE"
+            setTextColor(Color.parseColor("#6EE7B7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setPadding((8 * density).toInt(), (3 * density).toInt(), (8 * density).toInt(), (3 * density).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 999f * density
+                setColor(Color.parseColor("#1A5B9BFF"))
+                setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#449EC5FF"))
+            }
+        }
+        panelStatusChip = statusChip
+
+        headerRow.addView(miniBadge)
+        headerRow.addView(titleCol)
+        headerRow.addView(statusChip)
+
+        // Subtle live caption / action receipt box (tappable to expand full call)
+        val captionBox = TextView(this).apply {
+            text = "AIO is listening live across apps."
+            setTextColor(Color.parseColor("#E2EAFF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setLineSpacing(2f * density, 1f)
+            setPadding((10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 14f * density
+                setColor(Color.parseColor("#141C2E"))
+                setStroke((0.8f * density).toInt().coerceAtLeast(1), Color.parseColor("#2A9EC5FF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (9 * density).toInt()
+                bottomMargin = (10 * density).toInt()
+            }
+            setOnClickListener {
+                isPanelExpanded = false
+                coordinator.requestExpandFromSystem()
+                launchMainActivity(expandVoice = true)
+            }
+        }
+        panelCaptionText = captionBox
+
+        // Control action row: Mute · Play/Pause · Diagnostics · Expand · End
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val btnSizePx = (44 * density).toInt()
+        fun pillBg(fillHex: String, strokeHex: String) = GradientDrawable().apply {
+            cornerRadius = 14f * density
+            setColor(Color.parseColor(fillHex))
+            setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor(strokeHex))
+        }
+
+        fun makeActionLp(isLast: Boolean = false) = LinearLayout.LayoutParams(0, btnSizePx, 1f).apply {
+            if (!isLast) marginEnd = (6 * density).toInt()
+        }
 
         val muteBtn = SystemOrbMuteView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(actionPillSizePx, actionPillSizePx)
-            contentDescription = "Toggle Microphone Mute"
+            layoutParams = makeActionLp()
+            background = pillBg("#151D30", "#33FFFFFF")
+            contentDescription = "Mute or unmute microphone"
             setOnClickListener {
                 coordinator.requestToggleMute()
             }
         }
         muteButtonView = muteBtn
 
-        val peekTextView = TextView(this).apply {
-            setTextColor(Color.parseColor("#EEF2FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            maxLines = 4
-            ellipsize = TextUtils.TruncateAt.END
-            text = "Listening live..."
-        }
-        transcriptPeekText = peekTextView
-
-        val peekTitleView = TextView(this).apply {
-            setTextColor(Color.parseColor("#9EC5FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            text = "LIVE CAPTION · TAP TO EXPAND"
-            setPadding(0, 0, 0, (4 * density).toInt())
-        }
-
-        val peekCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(expandedRowWidthPx, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = gapPx
-            }
-            setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = 18f * density
-                setColor(Color.parseColor("#EE0E131D"))
-                setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#557AA2FF"))
-            }
-            visibility = View.GONE
-            addView(peekTitleView)
-            addView(peekTextView)
+        val mediaBtn = SystemOrbMediaView(this).apply {
+            layoutParams = makeActionLp()
+            background = pillBg("#151D30", "#33FFFFFF")
+            contentDescription = "Play or pause media"
             setOnClickListener {
-                isQuickMenuExpanded = false
-                isTranscriptPeekExpanded = false
-                coordinator.requestExpandFromSystem()
-                launchMainActivity(expandVoice = true)
+                val res = DeviceActionHelper.controlMedia(applicationContext, "toggle")
+                showTransientPanelLine(res.summary)
             }
         }
-        transcriptPeekCard = peekCard
 
-        val transcriptBtn = SystemOrbTranscriptView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(actionPillSizePx, actionPillSizePx)
-            contentDescription = "Toggle Transcript Peek"
+        val healthBtn = SystemOrbHealthView(this).apply {
+            layoutParams = makeActionLp()
+            background = pillBg("#151D30", "#33FFFFFF")
+            contentDescription = "Check device health diagnostics"
             setOnClickListener {
-                isTranscriptPeekExpanded = !isTranscriptPeekExpanded
-                setActive(isTranscriptPeekExpanded)
-                peekCard.visibility = if (isQuickMenuExpanded && isTranscriptPeekExpanded) View.VISIBLE else View.GONE
-                layoutParams?.let { p ->
-                    runCatching { windowManager.updateViewLayout(container, p) }
-                }
+                val snap = DeviceActionHelper.collectDeviceDiagnostics(applicationContext)
+                val ramPct = if (snap.totalRamMb > 0) (snap.availableRamMb * 100 / snap.totalRamMb) else 0
+                showTransientPanelLine(
+                    "RAM free: ${snap.availableRamMb}MB ($ramPct%) · Bat ${snap.batteryPercent}% · Free ${snap.freeStorageGb}GB"
+                )
             }
         }
-        transcriptButtonView = transcriptBtn
 
         val expandBtn = SystemOrbExpandView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(actionPillSizePx, actionPillSizePx)
-            contentDescription = "Expand Voice Call"
+            layoutParams = makeActionLp()
+            background = pillBg("#172542", "#555B9BFF")
+            contentDescription = "Open full voice call"
             setOnClickListener {
-                isQuickMenuExpanded = false
-                isTranscriptPeekExpanded = false
+                isPanelExpanded = false
                 coordinator.requestExpandFromSystem()
                 launchMainActivity(expandVoice = true)
             }
         }
 
         val closeBtn = SystemOrbCloseView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(actionPillSizePx, actionPillSizePx)
-            contentDescription = "End Voice Call"
+            layoutParams = makeActionLp(isLast = true)
+            background = pillBg("#2B1218", "#77EF4444")
+            contentDescription = "End voice call"
             setOnClickListener {
                 coordinator.requestEndCall()
                 removeOverlayView()
@@ -317,38 +452,32 @@ class FloatingVoiceOverlayService : Service() {
             }
         }
 
-        quickMenu.addView(muteBtn)
-        quickMenu.addView(transcriptBtn)
-        quickMenu.addView(expandBtn)
-        quickMenu.addView(closeBtn)
+        actionRow.addView(muteBtn)
+        actionRow.addView(mediaBtn)
+        actionRow.addView(healthBtn)
+        actionRow.addView(expandBtn)
+        actionRow.addView(closeBtn)
 
-        fun applyMenuPlacement() {
-            topRow.removeAllViews()
-            val menuLp = quickMenu.layoutParams as LinearLayout.LayoutParams
-            if (anchoredRight) {
-                menuLp.marginStart = 0
-                menuLp.marginEnd = gapPx
-                topRow.addView(quickMenu)
-                topRow.addView(orbView)
-                container.gravity = Gravity.END
-            } else {
-                menuLp.marginStart = gapPx
-                menuLp.marginEnd = 0
-                topRow.addView(orbView)
-                topRow.addView(quickMenu)
-                container.gravity = Gravity.START
-            }
-            quickMenu.layoutParams = menuLp
-            quickMenu.visibility = if (isQuickMenuExpanded) View.VISIBLE else View.GONE
-            peekCard.visibility = if (isQuickMenuExpanded && isTranscriptPeekExpanded) View.VISIBLE else View.GONE
+        panelCard.addView(headerRow)
+        panelCard.addView(captionBox)
+        panelCard.addView(actionRow)
+        expandedPanelCard = panelCard
+
+        fun applyPanelPlacement() {
+            container.gravity = if (anchoredRight) Gravity.END else Gravity.START
+            orbRow.gravity = if (anchoredRight) Gravity.END else Gravity.START
+            panelCard.visibility = if (isPanelExpanded) View.VISIBLE else View.GONE
 
             layoutParams?.let { p ->
-                val activeW = if (isQuickMenuExpanded) expandedRowWidthPx else orbDiameterPx
+                val activeW = if (isPanelExpanded) panelWidthPx else orbDiameterPx
                 p.x = if (anchoredRight) {
                     (screenWidth - activeW - marginPx).coerceAtLeast(marginPx)
                 } else {
                     marginPx
                 }
+                val maxY = (screenHeight - (if (isPanelExpanded) (240 * density).toInt() else orbDiameterPx) - (36 * density).toInt())
+                    .coerceAtLeast((36 * density).toInt())
+                p.y = p.y.coerceIn((36 * density).toInt(), maxY)
                 runCatching { windowManager.updateViewLayout(container, p) }
             }
         }
@@ -358,7 +487,7 @@ class FloatingVoiceOverlayService : Service() {
         var startX = 0
         var startY = 0
         var isDragging = false
-        val touchSlop = (10 * density)
+        val touchSlop = 10f * density
 
         orbView.setOnTouchListener { _, event ->
             val currentParams = layoutParams ?: return@setOnTouchListener false
@@ -377,16 +506,15 @@ class FloatingVoiceOverlayService : Service() {
                     val dy = event.rawY - downRawY
                     if (!isDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         isDragging = true
-                        if (isQuickMenuExpanded) {
-                            isQuickMenuExpanded = false
-                            isTranscriptPeekExpanded = false
-                            applyMenuPlacement()
+                        if (isPanelExpanded) {
+                            isPanelExpanded = false
+                            applyPanelPlacement()
                             startX = currentParams.x
                         }
                     }
                     if (isDragging) {
                         val maxX = (screenWidth - orbDiameterPx - marginPx).coerceAtLeast(marginPx)
-                        val maxY = (screenHeight - orbDiameterPx - (46 * density).toInt()).coerceAtLeast(64)
+                        val maxY = (screenHeight - orbDiameterPx - (56 * density).toInt()).coerceAtLeast(64)
                         currentParams.x = (startX + dx.toInt()).coerceIn(marginPx, maxX)
                         currentParams.y = (startY + dy.toInt()).coerceIn((36 * density).toInt(), maxY)
                         runCatching { windowManager.updateViewLayout(container, currentParams) }
@@ -395,9 +523,8 @@ class FloatingVoiceOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (!isDragging && event.actionMasked == MotionEvent.ACTION_UP) {
-                        isQuickMenuExpanded = !isQuickMenuExpanded
-                        if (!isQuickMenuExpanded) isTranscriptPeekExpanded = false
-                        applyMenuPlacement()
+                        isPanelExpanded = !isPanelExpanded
+                        applyPanelPlacement()
                     } else {
                         anchoredRight = currentParams.x + orbDiameterPx / 2 >= screenWidth / 2
                         val targetX = if (anchoredRight) {
@@ -413,12 +540,16 @@ class FloatingVoiceOverlayService : Service() {
             }
         }
 
-        topRow.addView(quickMenu)
-        topRow.addView(orbView)
-        container.addView(topRow)
-        container.addView(peekCard)
+        container.addView(orbRow)
+        container.addView(panelCard)
         overlayContainer = container
         runCatching { windowManager.addView(container, params) }
+    }
+
+    private fun showTransientPanelLine(message: String) {
+        transientStatusLine = message
+        transientStatusUntilMillis = System.currentTimeMillis() + 5_500L
+        panelCaptionText?.text = message
     }
 
     private fun animateOverlaySnap(view: View, params: WindowManager.LayoutParams, targetX: Int) {
@@ -439,12 +570,13 @@ class FloatingVoiceOverlayService : Service() {
         edgeSnapAnimator = null
         orbCanvasView?.stopAnimation()
         orbCanvasView = null
-        topRowContainer = null
-        quickMenuLayout = null
+        orbStatusPill = null
+        orbRowContainer = null
+        expandedPanelCard = null
+        panelBadgeText = null
+        panelStatusChip = null
+        panelCaptionText = null
         muteButtonView = null
-        transcriptButtonView = null
-        transcriptPeekCard = null
-        transcriptPeekText = null
         overlayContainer?.let { view ->
             runCatching { windowManager.removeView(view) }
         }
@@ -514,7 +646,7 @@ class FloatingVoiceOverlayService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("${state.modelName} · Voice Call")
+            .setContentTitle("${state.activeVoiceBadge} · Voice Call")
             .setContentText("$status · Tap to open call")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -546,8 +678,9 @@ class FloatingVoiceOverlayService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     /**
-     * Sculpted Miniature 3D Contour Wave Orb matching Reference 2:
-     * Multi-layer twisted contour loops over a dark glass core + reactive audio aura.
+     * Modern AIO orbital app-icon floating orb matching ic_launcher_foreground.xml:
+     * Dark obsidian glass disc, subtle rim, expanding audio ripple, rotating white outer ring,
+     * flexing orbital cubic arcs (#FFFFFF & #DCEBFF), and a gliding luminous energy node.
      */
     private class SystemFloatingOrbView(context: Context) : View(context) {
         private var currentPhase = VoiceCallPhase.LISTENING
@@ -555,23 +688,32 @@ class FloatingVoiceOverlayService : Service() {
         private var muted = false
         private var extended = true
         private var activeProfile = ThemeProfile.COBALT_OBSIDIAN
-        private var pulseProgress = 0f
+        private var animProgress = 0f
 
         private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val spherePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val contourPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-        private val contourPath = Path()
+        private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val nodePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val arc1Path = Path()
+        private val arc2Path = Path()
 
         private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2400L
+            duration = 3400L
             repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
             addUpdateListener {
-                pulseProgress = it.animatedValue as Float
+                animProgress = it.animatedValue as Float
                 invalidate()
             }
             start()
@@ -602,101 +744,198 @@ class FloatingVoiceOverlayService : Service() {
             val cy = height / 2f
             val minDim = minOf(width, height).toFloat()
             val density = resources.displayMetrics.density
-            val sphereR = minDim * 0.39f
+            val discR = minDim * 0.41f
 
             val (profilePrimary, profileHighlight) = when (activeProfile) {
-                ThemeProfile.COBALT_OBSIDIAN -> Color.parseColor("#5B9BFF") to Color.parseColor("#9EC5FF")
-                ThemeProfile.CYBERPUNK_NEON -> Color.parseColor("#F43F9E") to Color.parseColor("#10F5B5")
-                ThemeProfile.SUNSET_LUXE -> Color.parseColor("#F59E0B") to Color.parseColor("#FB7185")
-                ThemeProfile.MATRIX_AMBER -> Color.parseColor("#FBBF24") to Color.parseColor("#34D399")
-                ThemeProfile.ARCTIC_AURORA -> Color.parseColor("#38BDF8") to Color.parseColor("#2DD4BF")
+                ThemeProfile.COBALT_OBSIDIAN -> Color.parseColor("#4D8EFF") to Color.parseColor("#DCEBFF")
+                ThemeProfile.CYBERPUNK_NEON -> Color.parseColor("#F43F9E") to Color.parseColor("#A7F3D0")
+                ThemeProfile.SUNSET_LUXE -> Color.parseColor("#F59E0B") to Color.parseColor("#FDE68A")
+                ThemeProfile.MATRIX_AMBER -> Color.parseColor("#FBBF24") to Color.parseColor("#A7F3D0")
+                ThemeProfile.ARCTIC_AURORA -> Color.parseColor("#38BDF8") to Color.parseColor("#CCFBF1")
             }
 
-            val ringPrimary = when {
+            val accentColor = when {
                 currentPhase == VoiceCallPhase.ERROR -> Color.parseColor("#EF4444")
                 muted -> Color.parseColor("#64748B")
                 else -> profilePrimary
             }
-            val ringHighlight = when {
+            val arcSecondary = when {
                 currentPhase == VoiceCallPhase.ERROR -> Color.parseColor("#FCA5A5")
-                muted -> Color.parseColor("#94A3B8")
+                muted -> Color.parseColor("#64748B")
                 else -> profileHighlight
             }
 
+            // Ambient radial halo
             if (extended && !muted) {
-                val haloR = minDim * (0.48f + currentAmp * 0.04f)
-                val haloCore = Color.argb(
-                    (88 + currentAmp * 70).toInt().coerceIn(0, 165),
-                    Color.red(ringPrimary),
-                    Color.green(ringPrimary),
-                    Color.blue(ringPrimary)
-                )
+                val haloR = minDim * (0.49f + currentAmp * 0.03f)
+                val haloAlpha = (72 + currentAmp * 85).toInt().coerceIn(0, 165)
                 haloPaint.shader = RadialGradient(
                     cx, cy, haloR,
-                    intArrayOf(haloCore, Color.TRANSPARENT),
-                    floatArrayOf(0.45f, 1f),
+                    intArrayOf(
+                        Color.argb(haloAlpha, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0.55f, 1f),
                     Shader.TileMode.CLAMP
                 )
                 canvas.drawCircle(cx, cy, haloR, haloPaint)
             }
 
-            spherePaint.shader = RadialGradient(
-                cx - sphereR * 0.25f,
-                cy - sphereR * 0.25f,
-                sphereR * 1.4f,
+            // Expanding audio ripple ring while listening / speaking / thinking
+            if (!muted && (currentPhase == VoiceCallPhase.LISTENING || currentPhase == VoiceCallPhase.SPEAKING || currentPhase == VoiceCallPhase.THINKING)) {
+                val ripple = (animProgress * 1.5f) % 1f
+                rimPaint.color = accentColor
+                rimPaint.alpha = ((1f - ripple) * 145).toInt().coerceIn(0, 150)
+                rimPaint.strokeWidth = 1.3f * density
+                canvas.drawCircle(cx, cy, discR * (1.02f + ripple * 0.16f), rimPaint)
+            }
+
+            // Obsidian dark glass disc (#0B0F1A)
+            discPaint.shader = RadialGradient(
+                cx - discR * 0.22f,
+                cy - discR * 0.26f,
+                discR * 1.38f,
                 intArrayOf(
-                    Color.parseColor("#1D2634"),
-                    Color.parseColor("#0C1018"),
-                    Color.parseColor("#06090F")
+                    Color.parseColor("#182134"),
+                    Color.parseColor("#0B0F1A"),
+                    Color.parseColor("#060911")
                 ),
-                floatArrayOf(0f, 0.58f, 1f),
+                floatArrayOf(0f, 0.62f, 1f),
                 Shader.TileMode.CLAMP
             )
-            canvas.drawCircle(cx, cy, sphereR, spherePaint)
+            canvas.drawCircle(cx, cy, discR, discPaint)
 
-            if (!muted && (currentPhase == VoiceCallPhase.LISTENING || currentPhase == VoiceCallPhase.SPEAKING)) {
-                rimPaint.color = ringHighlight
-                rimPaint.alpha = ((1f - pulseProgress) * 145).toInt().coerceIn(20, 150)
-                rimPaint.strokeWidth = 1.4f * density
-                canvas.drawCircle(cx, cy, sphereR * (1.03f + pulseProgress * 0.16f), rimPaint)
+            // Subtle glass rim
+            rimPaint.color = if (muted) Color.parseColor("#5564748B") else accentColor
+            rimPaint.alpha = if (muted) 115 else 195
+            rimPaint.strokeWidth = 1.35f * density
+            canvas.drawCircle(cx, cy, discR - 0.7f * density, rimPaint)
+
+            // Soft interior aura (#9EC5FF alpha ~0.12 mirroring ic_launcher_foreground.xml)
+            val breath = if (muted) 0.94f else (1f + 0.04f * sin(animProgress * 2.0 * PI).toFloat())
+            val r = discR * (0.62f * breath + if (muted) 0f else currentAmp * 0.08f)
+            auraPaint.color = Color.argb(
+                if (muted) 14 else (32 + currentAmp * 34).toInt().coerceIn(24, 72),
+                158, 197, 255
+            )
+            canvas.drawCircle(cx, cy, r * 1.06f, auraPaint)
+
+            // Exact normalized ic_launcher_foreground.xml geometry (108x108 viewport, center=54, r=24.5)
+            val strokeW = (r * 0.175f).coerceIn(2.0f * density, 3.4f * density)
+            ringPaint.strokeWidth = strokeW
+            ringPaint.color = when {
+                currentPhase == VoiceCallPhase.ERROR -> Color.parseColor("#F87171")
+                muted -> Color.argb(95, 255, 255, 255)
+                else -> Color.WHITE
+            }
+            arcPaint.strokeWidth = strokeW
+            arcPaint.color = arcSecondary
+            arcPaint.alpha = if (muted) 75 else 242
+
+            val flex = if (muted) 0f else (sin(animProgress * 4.0 * PI).toFloat() * (0.04f + currentAmp * 0.12f))
+            val rotDeg = when {
+                muted -> 0f
+                currentPhase == VoiceCallPhase.THINKING -> animProgress * 360f
+                currentPhase == VoiceCallPhase.SPEAKING -> animProgress * 120f
+                else -> animProgress * 52f
             }
 
-            // 9 twisted 3D contour loops
-            val phaseRad = (pulseProgress * 2.0 * PI).toFloat()
-            val layers = 9
-            val verts = 38
-            val energy = when {
-                muted -> 0.03f
-                currentPhase == VoiceCallPhase.SPEAKING -> 0.14f + currentAmp * 0.10f
-                else -> 0.08f + currentAmp * 0.08f
-            }
-            contourPaint.strokeWidth = 1.1f * density
+            canvas.save()
+            canvas.rotate(rotDeg, cx, cy)
 
-            for (layer in 0 until layers) {
-                val t = layer.toFloat() / (layers - 1).toFloat()
-                val rBase = sphereR * (0.34f + t * 0.62f)
-                val twist = phaseRad * (if (layer % 2 == 0) 1f else -0.8f) + t * 2.4f
-                contourPath.reset()
-                for (v in 0 until verts) {
-                    val theta = (2.0 * PI * v / verts).toFloat()
-                    val mod = 1f + energy * (0.5f + t * 0.5f) *
-                        (sin(theta * 3f + twist) + 0.5f * cos(theta * 4f - twist))
-                    val r = rBase * mod
-                    val px = cx + cos(theta) * r
-                    val py = cy + sin(theta) * r
-                    if (v == 0) contourPath.moveTo(px, py) else contourPath.lineTo(px, py)
-                }
-                contourPath.close()
-                contourPaint.color = if (layer % 2 == 0) Color.parseColor("#DDE7EE") else ringPrimary
-                contourPaint.alpha = ((0.26f + t * 0.58f) * 255).toInt().coerceIn(40, 225)
-                canvas.drawPath(contourPath, contourPaint)
+            // Outer orbital circle
+            canvas.drawCircle(cx, cy, r, ringPaint)
+
+            // Sweeping orbital cubic arc 1 (M40.5,33.5 C41.5,54.5 55.0,63.0 76.3,64.2)
+            arc1Path.reset()
+            arc1Path.moveTo(cx - 0.551f * r, cy - 0.837f * r)
+            arc1Path.cubicTo(
+                cx - (0.510f - flex) * r, cy + (0.020f + flex) * r,
+                cx + (0.041f + flex) * r, cy + (0.367f + flex * 0.5f) * r,
+                cx + 0.910f * r, cy + 0.416f * r
+            )
+            canvas.drawPath(arc1Path, ringPaint)
+
+            // Intersecting orbital cubic arc 2 (M70.4,35.8 C43.5,42.0 38.0,58.0 45.7,77.0)
+            arc2Path.reset()
+            arc2Path.moveTo(cx + 0.669f * r, cy - 0.743f * r)
+            arc2Path.cubicTo(
+                cx - (0.429f + flex) * r, cy - (0.490f - flex) * r,
+                cx - (0.653f + flex * 0.5f) * r, cy + (0.163f + flex) * r,
+                cx - 0.339f * r, cy + 0.939f * r
+            )
+            canvas.drawPath(arc2Path, arcPaint)
+
+            // Gliding luminous energy node along outer ring
+            if (!muted) {
+                val theta = (animProgress * 2.0 * PI).toFloat()
+                val nx = cx + cos(theta) * r
+                val ny = cy + sin(theta) * r
+                nodePaint.color = Color.WHITE
+                canvas.drawCircle(nx, ny, (2.1f + currentAmp * 1.1f) * density, nodePaint)
             }
+
+            canvas.restore()
+
+            // Crisp muted diagonal slash overlay if mic muted
+            if (muted) {
+                rimPaint.color = Color.parseColor("#F87171")
+                rimPaint.alpha = 235
+                rimPaint.strokeWidth = 2.0f * density
+                val arm = r * 0.55f
+                canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, rimPaint)
+            }
+        }
+    }
+
+    /** Compact static AIO orbital emblem for the floating panel header. */
+    private class MiniAioEmblemView(context: Context) : View(context) {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#131D33")
+            style = Paint.Style.FILL
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val path = Path()
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val fullR = minOf(width, height) * 0.48f
+            val r = fullR * 0.62f
+            canvas.drawCircle(cx, cy, fullR, bgPaint)
+
+            strokePaint.strokeWidth = (r * 0.22f).coerceAtLeast(1.8f)
+            strokePaint.color = Color.WHITE
+            canvas.drawCircle(cx, cy, r, strokePaint)
+
+            path.reset()
+            path.moveTo(cx - 0.55f * r, cy - 0.835f * r)
+            path.cubicTo(
+                cx - 0.51f * r, cy + 0.02f * r,
+                cx + 0.04f * r, cy + 0.37f * r,
+                cx + 0.91f * r, cy + 0.415f * r
+            )
+            canvas.drawPath(path, strokePaint)
+
+            strokePaint.color = Color.parseColor("#9EC5FF")
+            path.reset()
+            path.moveTo(cx + 0.67f * r, cy - 0.742f * r)
+            path.cubicTo(
+                cx - 0.43f * r, cy - 0.49f * r,
+                cx - 0.65f * r, cy + 0.16f * r,
+                cx - 0.34f * r, cy + 0.940f * r
+            )
+            canvas.drawPath(path, strokePaint)
         }
     }
 
     private class SystemOrbMuteView(context: Context) : View(context) {
         private var muted = false
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             style = Paint.Style.STROKE
@@ -720,21 +959,16 @@ class FloatingVoiceOverlayService : Service() {
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = height / 2f
-            val r = minOf(width, height) * 0.44f
+            val r = minOf(width, height) * 0.40f
             val density = resources.displayMetrics.density
-
-            if (muted) {
-                bgPaint.color = Color.parseColor("#33F87171")
-                canvas.drawCircle(cx, cy, r, bgPaint)
-            }
 
             glyphPaint.strokeWidth = 1.6f * density
             glyphPaint.color = if (muted) Color.parseColor("#FCA5A5") else Color.WHITE
 
             val capW = r * 0.25f
-            val capRect = RectF(cx - capW, cy - r * 0.36f, cx + capW, cy + r * 0.05f)
+            val capRect = RectF(cx - capW, cy - r * 0.38f, cx + capW, cy + r * 0.05f)
             canvas.drawRoundRect(capRect, capW, capW, glyphPaint)
-            val arcW = r * 0.44f
+            val arcW = r * 0.45f
             val arcRect = RectF(cx - arcW, cy - r * 0.12f, cx + arcW, cy + r * 0.28f)
             canvas.drawArc(arcRect, 0f, 180f, false, glyphPaint)
             canvas.drawLine(cx, cy + r * 0.28f, cx, cy + r * 0.42f, glyphPaint)
@@ -742,46 +976,64 @@ class FloatingVoiceOverlayService : Service() {
 
             if (muted) {
                 slashPaint.strokeWidth = 1.8f * density
-                canvas.drawLine(cx - r * 0.38f, cy - r * 0.38f, cx + r * 0.38f, cy + r * 0.38f, slashPaint)
+                canvas.drawLine(cx - r * 0.40f, cy - r * 0.40f, cx + r * 0.40f, cy + r * 0.40f, slashPaint)
             }
         }
     }
 
-    private class SystemOrbTranscriptView(context: Context) : View(context) {
-        private var active = false
-        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#335B9BFF")
-            style = Paint.Style.FILL
-        }
-        private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private class SystemOrbMediaView(context: Context) : View(context) {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
-
-        fun setActive(isActive: Boolean) {
-            if (active != isActive) {
-                active = isActive
-                invalidate()
-            }
-        }
+        private val tri = Path()
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = height / 2f
-            val r = minOf(width, height) * 0.44f
+            val r = minOf(width, height) * 0.24f
             val density = resources.displayMetrics.density
+            fillPaint.strokeWidth = 1.6f * density
 
-            if (active) canvas.drawCircle(cx, cy, r, bgPaint)
+            // Play triangle + pause bar
+            tri.reset()
+            tri.moveTo(cx - r * 0.85f, cy - r * 0.72f)
+            tri.lineTo(cx + r * 0.15f, cy)
+            tri.lineTo(cx - r * 0.85f, cy + r * 0.72f)
+            tri.close()
+            canvas.drawPath(tri, fillPaint)
+            canvas.drawLine(cx + r * 0.55f, cy - r * 0.65f, cx + r * 0.55f, cy + r * 0.65f, fillPaint)
+            canvas.drawLine(cx + r * 0.95f, cy - r * 0.65f, cx + r * 0.95f, cy + r * 0.65f, fillPaint)
+        }
+    }
 
-            glyphPaint.strokeWidth = 1.6f * density
-            glyphPaint.color = if (active) Color.parseColor("#9EC5FF") else Color.WHITE
+    private class SystemOrbHealthView(context: Context) : View(context) {
+        private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#6EE7B7")
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val wave = Path()
 
-            val boxRect = RectF(cx - r * 0.42f, cy - r * 0.32f, cx + r * 0.42f, cy + r * 0.32f)
-            canvas.drawRoundRect(boxRect, 4f * density, 4f * density, glyphPaint)
-            canvas.drawLine(cx - r * 0.24f, cy - r * 0.08f, cx + r * 0.24f, cy - r * 0.08f, glyphPaint)
-            canvas.drawLine(cx - r * 0.24f, cy + r * 0.12f, cx + r * 0.10f, cy + r * 0.12f, glyphPaint)
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = minOf(width, height) * 0.28f
+            val density = resources.displayMetrics.density
+            pulsePaint.strokeWidth = 1.6f * density
+            wave.reset()
+            wave.moveTo(cx - r, cy)
+            wave.lineTo(cx - r * 0.45f, cy)
+            wave.lineTo(cx - r * 0.18f, cy - r * 0.72f)
+            wave.lineTo(cx + r * 0.16f, cy + r * 0.68f)
+            wave.lineTo(cx + r * 0.44f, cy)
+            wave.lineTo(cx + r, cy)
+            canvas.drawPath(wave, pulsePaint)
         }
     }
 
@@ -797,19 +1049,17 @@ class FloatingVoiceOverlayService : Service() {
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = height / 2f
-            val r = minOf(width, height) * 0.36f
+            val r = minOf(width, height) * 0.27f
             val density = resources.displayMetrics.density
             glyphPaint.strokeWidth = 1.7f * density
 
-            // Top-right expand arrow
-            canvas.drawLine(cx + r * 0.10f, cy - r * 0.10f, cx + r * 0.72f, cy - r * 0.72f, glyphPaint)
-            canvas.drawLine(cx + r * 0.28f, cy - r * 0.72f, cx + r * 0.72f, cy - r * 0.72f, glyphPaint)
-            canvas.drawLine(cx + r * 0.72f, cy - r * 0.72f, cx + r * 0.72f, cy - r * 0.28f, glyphPaint)
+            canvas.drawLine(cx + r * 0.12f, cy - r * 0.12f, cx + r * 0.85f, cy - r * 0.85f, glyphPaint)
+            canvas.drawLine(cx + r * 0.32f, cy - r * 0.85f, cx + r * 0.85f, cy - r * 0.85f, glyphPaint)
+            canvas.drawLine(cx + r * 0.85f, cy - r * 0.85f, cx + r * 0.85f, cy - r * 0.32f, glyphPaint)
 
-            // Bottom-left expand arrow
-            canvas.drawLine(cx - r * 0.10f, cy + r * 0.10f, cx - r * 0.72f, cy + r * 0.72f, glyphPaint)
-            canvas.drawLine(cx - r * 0.28f, cy + r * 0.72f, cx - r * 0.72f, cy + r * 0.72f, glyphPaint)
-            canvas.drawLine(cx - r * 0.72f, cy + r * 0.72f, cx - r * 0.72f, cy + r * 0.28f, glyphPaint)
+            canvas.drawLine(cx - r * 0.12f, cy + r * 0.12f, cx - r * 0.85f, cy + r * 0.85f, glyphPaint)
+            canvas.drawLine(cx - r * 0.32f, cy + r * 0.85f, cx - r * 0.85f, cy + r * 0.85f, glyphPaint)
+            canvas.drawLine(cx - r * 0.85f, cy + r * 0.85f, cx - r * 0.85f, cy + r * 0.32f, glyphPaint)
         }
     }
 
@@ -824,11 +1074,10 @@ class FloatingVoiceOverlayService : Service() {
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = height / 2f
-            val r = minOf(width, height) * 0.44f
+            val arm = minOf(width, height) * 0.16f
             val density = resources.displayMetrics.density
 
             crossPaint.strokeWidth = 1.9f * density
-            val arm = r * 0.34f
             canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, crossPaint)
             canvas.drawLine(cx + arm, cy - arm, cx - arm, cy + arm, crossPaint)
         }

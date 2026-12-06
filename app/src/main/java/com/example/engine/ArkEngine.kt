@@ -75,6 +75,29 @@ object ArkEngineBuilder {
             var reason = e.reason ? (e.reason.message || String(e.reason)) : 'Promise rejected';
             console.error('[Ark Async] ' + reason);
           });
+          var lastBootW = window.innerWidth || 0;
+          var lastBootH = window.innerHeight || 0;
+          function notifyViewportIfChanged() {
+            var nw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0) || 0;
+            var nh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0) || 0;
+            if (nw > 0 && nh > 0 && (nw !== lastBootW || nh !== lastBootH)) {
+              lastBootW = nw;
+              lastBootH = nh;
+              try { window.dispatchEvent(new Event('resize')); } catch (_) {}
+            }
+          }
+          if (typeof ResizeObserver !== 'undefined') {
+            try {
+              var ro = new ResizeObserver(notifyViewportIfChanged);
+              if (document.documentElement) ro.observe(document.documentElement);
+            } catch (_) {}
+          }
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(function() {
+              notifyViewportIfChanged();
+              requestAnimationFrame(notifyViewportIfChanged);
+            });
+          }
         })();
         </script>
         <script>
@@ -341,15 +364,24 @@ object ArkEngineBuilder {
                   <div class="hint" id="hintLbl">Drag anywhere or use D-Pad · Tap / A to boost</div>
                   <script>
                     const canvas = document.getElementById('gameCanvas');
-                    const ctx = canvas.getContext('2d');
+                    const ctx = canvas.getContext('2d', { alpha: false });
+                    const scoreEl = document.getElementById('scoreLbl');
+                    const bestEl = document.getElementById('bestLbl');
+                    const levelEl = document.getElementById('levelLbl');
+                    let lastScoreTxt = '';
+                    let lastBestTxt = '';
+                    let lastLevelTxt = '';
+                    let stageW = 360;
+                    let stageH = 640;
+                    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
                     let score = 0;
                     let best = 0;
                     try { best = Number(localStorage.getItem('aio_ark_best_score') || '0') || 0; } catch (_) {}
                     let level = 1;
                     let paused = false;
                     let keys = { left: false, right: false, up: false };
-                    let paddle = { x: 180, y: 520, w: 86, h: 12, speed: 7.0 };
-                    let orb = { x: 180, y: 320, vx: 3.1, vy: -3.7, r: 9 };
+                    let paddle = { x: 180, y: 520, w: 86, h: 12, speed: 420 };
+                    let orb = { x: 180, y: 320, vx: 186, vy: -222, r: 9 };
                     let bricks = [];
                     let particles = [];
                     let pulse = 0;
@@ -357,13 +389,13 @@ object ArkEngineBuilder {
                     function layoutBricks(preserveAlive) {
                       const prev = preserveAlive ? bricks.map((b) => b.alive) : [];
                       bricks = [];
-                      const cols = Math.max(5, Math.min(9, Math.floor(canvas.width / 58)));
+                      const cols = Math.max(5, Math.min(9, Math.floor(stageW / 58)));
                       const rows = 3 + Math.min(3, level - 1);
-                      const gap = Math.max(5, Math.round(canvas.width * 0.016));
-                      const padX = Math.max(12, Math.round(canvas.width * 0.04));
-                      const bw = (canvas.width - padX * 2 - gap * (cols - 1)) / cols;
-                      const bh = Math.max(13, Math.min(22, Math.round(canvas.height * 0.028)));
-                      const startY = Math.max(46, Math.round(canvas.height * 0.11));
+                      const gap = Math.max(5, Math.round(stageW * 0.016));
+                      const padX = Math.max(12, Math.round(stageW * 0.04));
+                      const bw = (stageW - padX * 2 - gap * (cols - 1)) / cols;
+                      const bh = Math.max(13, Math.min(22, Math.round(stageH * 0.028)));
+                      const startY = Math.max(46, Math.round(stageH * 0.11));
                       let idx = 0;
                       for (let r = 0; r < rows; r++) {
                         for (let c = 0; c < cols; c++) {
@@ -380,17 +412,36 @@ object ArkEngineBuilder {
                       }
                     }
 
-                    function resizeStage(isInitial) {
-                      const w = Math.max(240, Math.round(window.innerWidth || 360));
-                      const h = Math.max(240, Math.round(window.innerHeight || 640));
-                      const rx = canvas.width > 0 ? paddle.x / canvas.width : 0.5;
-                      canvas.width = w;
-                      canvas.height = h;
+                    function measureViewport() {
+                      const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { width: 0, height: 0 };
+                      const rawW = window.innerWidth || rect.width || (document.documentElement ? document.documentElement.clientWidth : 0) || 0;
+                      const rawH = window.innerHeight || rect.height || (document.documentElement ? document.documentElement.clientHeight : 0) || 0;
+                      return {
+                        w: Math.max(240, Math.round(rawW || 360)),
+                        h: Math.max(240, Math.round(rawH || 640))
+                      };
+                    }
+
+                    function resizeStage(isInitial, forceDpr) {
+                      const dim = measureViewport();
+                      const w = dim.w;
+                      const h = dim.h;
+                      const nextDpr = forceDpr || Math.min(window.devicePixelRatio || 1, 1.5);
+                      if (!isInitial && w === stageW && h === stageH && nextDpr === dpr) return;
+                      const rx = stageW > 0 ? paddle.x / stageW : 0.5;
+                      stageW = w;
+                      stageH = h;
+                      dpr = nextDpr;
+                      canvas.width = Math.round(w * dpr);
+                      canvas.height = Math.round(h * dpr);
+                      canvas.style.width = w + 'px';
+                      canvas.style.height = h + 'px';
+                      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
                       paddle.w = Math.max(68, Math.min(130, Math.round(w * 0.24)));
                       paddle.h = Math.max(10, Math.min(15, Math.round(h * 0.018)));
                       paddle.y = Math.round(h * 0.80);
                       paddle.x = Math.max(paddle.w / 2, Math.min(w - paddle.w / 2, rx * w));
-                      paddle.speed = Math.max(5.5, w * 0.019);
+                      paddle.speed = Math.max(330, w * 1.12);
                       orb.r = Math.max(7, Math.min(12, Math.round(Math.min(w, h) * 0.024)));
                       if (isInitial) {
                         orb.x = w * 0.5;
@@ -408,15 +459,16 @@ object ArkEngineBuilder {
 
                     function spawnBurst(x, y, col) {
                       for (let i = 0; i < 8; i++) {
+                        if (particles.length >= 64) particles.shift();
                         const a = (Math.PI * 2 * i) / 8;
-                        particles.push({ x, y, vx: Math.cos(a) * 2.4, vy: Math.sin(a) * 2.4, life: 1.0, col });
+                        particles.push({ x, y, vx: Math.cos(a) * 145, vy: Math.sin(a) * 145, life: 1.0, col });
                       }
                     }
 
                     function movePaddleTo(clientX) {
                       const rect = canvas.getBoundingClientRect();
-                      const scaleX = canvas.width / rect.width;
-                      paddle.x = Math.max(paddle.w / 2, Math.min(canvas.width - paddle.w / 2, (clientX - rect.left) * scaleX));
+                      if (!rect || rect.width <= 0) return;
+                      paddle.x = Math.max(paddle.w / 2, Math.min(stageW - paddle.w / 2, ((clientX - rect.left) / rect.width) * stageW));
                     }
                     canvas.addEventListener('touchstart', (e) => { e.preventDefault(); if (e.touches && e.touches.length) movePaddleTo(e.touches[0].clientX); }, { passive: false });
                     canvas.addEventListener('touchmove', (e) => { e.preventDefault(); if (e.touches && e.touches.length) movePaddleTo(e.touches[0].clientX); }, { passive: false });
@@ -426,8 +478,8 @@ object ArkEngineBuilder {
                       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
                       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
                       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') keys.up = true;
-                      if (e.key === ' ') { orb.vy *= 1.08; pulse = 1.0; }
-                      if (e.key === 'Enter') { paused = !paused; }
+                      if (e.key === ' ') { orb.vy = Math.sign(orb.vy || -1) * Math.min(430, Math.abs(orb.vy) * 1.08); pulse = 1.0; }
+                      if (e.key === 'Enter') { paused = !paused; updateHud(); }
                     });
                     window.addEventListener('keyup', (e) => {
                       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
@@ -440,34 +492,53 @@ object ArkEngineBuilder {
                         best = score;
                         try { localStorage.setItem('aio_ark_best_score', String(best)); } catch (_) {}
                       }
-                      document.getElementById('scoreLbl').innerText = 'SCORE ' + score;
-                      document.getElementById('bestLbl').innerText = 'BEST ' + best;
-                      document.getElementById('levelLbl').innerText = paused ? 'PAUSED' : ('LVL ' + level);
+                      const sTxt = 'SCORE ' + score;
+                      const bTxt = 'BEST ' + best;
+                      const lTxt = paused ? 'PAUSED' : ('LVL ' + level);
+                      if (scoreEl && sTxt !== lastScoreTxt) { scoreEl.textContent = sTxt; lastScoreTxt = sTxt; }
+                      if (bestEl && bTxt !== lastBestTxt) { bestEl.textContent = bTxt; lastBestTxt = bTxt; }
+                      if (levelEl && lTxt !== lastLevelTxt) { levelEl.textContent = lTxt; lastLevelTxt = lTxt; }
                     }
-                    let __fpsFrames = 0, __fpsLast = performance.now();
+                    updateHud();
+                    let __fpsFrames = 0;
+                    let __fpsLast = performance.now();
+                    let __prevNow = __fpsLast;
 
-                    function loop() {
+                    function loop(nowArg) {
+                      const now = typeof nowArg === 'number' ? nowArg : performance.now();
+                      const dt = Math.max(0.001, Math.min(0.05, (now - __prevNow) / 1000 || 0.016));
+                      __prevNow = now;
+                      const curW = window.innerWidth || 0;
+                      const curH = window.innerHeight || 0;
+                      if (curW > 0 && curH > 0 && (Math.max(240, Math.round(curW)) !== stageW || Math.max(240, Math.round(curH)) !== stageH)) {
+                        resizeStage(false);
+                      }
+
                       if (!paused) {
-                        if (keys.left) paddle.x -= paddle.speed;
-                        if (keys.right) paddle.x += paddle.speed;
-                        paddle.x = Math.max(paddle.w / 2, Math.min(canvas.width - paddle.w / 2, paddle.x));
+                        let moveDir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+                        const stickX = Number(window.__aioStickX || 0);
+                        if (Math.abs(stickX) > 0.08) moveDir = stickX;
+                        if (moveDir !== 0) paddle.x += moveDir * paddle.speed * dt;
+                        paddle.x = Math.max(paddle.w / 2, Math.min(stageW - paddle.w / 2, paddle.x));
 
-                        orb.x += orb.vx;
-                        orb.y += orb.vy;
+                        orb.x += orb.vx * dt;
+                        orb.y += orb.vy * dt;
                         if (orb.x < orb.r) { orb.x = orb.r; orb.vx = Math.abs(orb.vx); }
-                        if (orb.x > canvas.width - orb.r) { orb.x = canvas.width - orb.r; orb.vx = -Math.abs(orb.vx); }
+                        if (orb.x > stageW - orb.r) { orb.x = stageW - orb.r; orb.vx = -Math.abs(orb.vx); }
                         if (orb.y < orb.r) { orb.y = orb.r; orb.vy = Math.abs(orb.vy); }
 
                         if (orb.y + orb.r >= paddle.y && orb.y - orb.r <= paddle.y + paddle.h &&
                             orb.x >= paddle.x - paddle.w / 2 - 4 && orb.x <= paddle.x + paddle.w / 2 + 4 && orb.vy > 0) {
                           const offset = (orb.x - paddle.x) / (paddle.w / 2);
-                          orb.vx = offset * (4.4 + level * 0.25);
-                          orb.vy = -Math.min(6.6, Math.abs(orb.vy) * 1.02 + (keys.up ? 0.45 : 0));
+                          orb.vx = offset * (264 + level * 15);
+                          orb.vy = -Math.min(410, Math.abs(orb.vy) * 1.02 + (keys.up ? 28 : 0));
                           pulse = 1.0;
                         }
 
                         let remaining = 0;
-                        for (const b of bricks) {
+                        let scoreChanged = false;
+                        for (let i = 0; i < bricks.length; i++) {
+                          const b = bricks[i];
                           if (!b.alive) continue;
                           remaining++;
                           if (orb.x + orb.r > b.x && orb.x - orb.r < b.x + b.w &&
@@ -475,50 +546,61 @@ object ArkEngineBuilder {
                             b.alive = false;
                             orb.vy *= -1;
                             score += 15;
+                            scoreChanged = true;
                             spawnBurst(b.x + b.w / 2, b.y + b.h / 2, b.hue);
                             remaining--;
                           }
                         }
                         if (remaining === 0) {
                           level++;
-                          orb = { x: paddle.x, y: Math.round(canvas.height * 0.54), vx: 2.8, vy: -(3.4 + level * 0.2), r: orb.r };
+                          scoreChanged = true;
+                          orb = { x: paddle.x, y: Math.round(stageH * 0.54), vx: 168, vy: -(204 + level * 12), r: orb.r };
                           initBricks();
                         }
 
-                        if (orb.y > canvas.height + 22) {
+                        if (orb.y > stageH + 22) {
                           score = Math.max(0, score - 10);
-                          orb = { x: canvas.width * 0.5, y: Math.round(canvas.height * 0.52), vx: (Math.random() > 0.5 ? 2.6 : -2.6), vy: -3.2, r: orb.r };
+                          scoreChanged = true;
+                          orb = { x: stageW * 0.5, y: Math.round(stageH * 0.52), vx: (Math.random() > 0.5 ? 156 : -156), vy: -192, r: orb.r };
                         }
+                        if (scoreChanged) updateHud();
                       }
 
                       ctx.fillStyle = '#0B101B';
-                      ctx.fillRect(0, 0, canvas.width, canvas.height);
+                      ctx.fillRect(0, 0, stageW, stageH);
 
+                      // Single batched background grid draw call
                       ctx.strokeStyle = 'rgba(91, 155, 255, 0.08)';
                       ctx.lineWidth = 1;
-                      for (let g = 34; g < canvas.width; g += 34) {
-                        ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, canvas.height); ctx.stroke();
+                      ctx.beginPath();
+                      for (let g = 34; g < stageW; g += 34) {
+                        ctx.moveTo(g, 0); ctx.lineTo(g, stageH);
                       }
-                      for (let g = 38; g < canvas.height; g += 38) {
-                        ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(canvas.width, g); ctx.stroke();
+                      for (let g = 38; g < stageH; g += 38) {
+                        ctx.moveTo(0, g); ctx.lineTo(stageW, g);
                       }
+                      ctx.stroke();
 
-                      for (const b of bricks) {
+                      let lastHue = '';
+                      for (let i = 0; i < bricks.length; i++) {
+                        const b = bricks[i];
                         if (!b.alive) continue;
-                        ctx.fillStyle = b.hue;
+                        if (b.hue !== lastHue) { ctx.fillStyle = b.hue; lastHue = b.hue; }
                         ctx.beginPath();
                         if (ctx.roundRect) ctx.roundRect(b.x, b.y, b.w, b.h, 5);
                         else ctx.rect(b.x, b.y, b.w, b.h);
                         ctx.fill();
                       }
 
-                      for (let i = particles.length - 1; i >= 0; i--) {
-                        const p = particles[i];
-                        p.x += p.vx; p.y += p.vy; p.life -= 0.05;
-                        if (p.life <= 0) { particles.splice(i, 1); continue; }
-                        ctx.globalAlpha = p.life;
-                        ctx.fillStyle = p.col;
-                        ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2); ctx.fill();
+                      if (particles.length > 0) {
+                        for (let i = particles.length - 1; i >= 0; i--) {
+                          const p = particles[i];
+                          p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt * 3.0;
+                          if (p.life <= 0) { particles.splice(i, 1); continue; }
+                          ctx.globalAlpha = p.life;
+                          ctx.fillStyle = p.col;
+                          ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2); ctx.fill();
+                        }
                         ctx.globalAlpha = 1;
                       }
 
@@ -527,28 +609,26 @@ object ArkEngineBuilder {
                       if (ctx.roundRect) ctx.roundRect(paddle.x - paddle.w / 2, paddle.y, paddle.w, paddle.h, 6);
                       else ctx.rect(paddle.x - paddle.w / 2, paddle.y, paddle.w, paddle.h);
                       ctx.fill();
-                      pulse *= 0.88;
+                      pulse *= Math.exp(-7.5 * dt);
 
-                      const grad = ctx.createRadialGradient(orb.x, orb.y, 1, orb.x, orb.y, orb.r * 3.0);
-                      grad.addColorStop(0, '#FFFFFF');
-                      grad.addColorStop(0.45, '#5B9BFF');
-                      grad.addColorStop(1, 'rgba(91,155,255,0)');
-                      ctx.fillStyle = grad;
-                      ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 3.0, 0, Math.PI * 2); ctx.fill();
-
+                      // Fast two-ring glow instead of per-frame radial gradient allocation
+                      ctx.fillStyle = 'rgba(91, 155, 255, 0.22)';
+                      ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 2.5, 0, Math.PI * 2); ctx.fill();
+                      ctx.fillStyle = 'rgba(147, 197, 253, 0.48)';
+                      ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 1.45, 0, Math.PI * 2); ctx.fill();
                       ctx.fillStyle = '#FFFFFF';
-                      ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 0.68, 0, Math.PI * 2); ctx.fill();
+                      ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 0.72, 0, Math.PI * 2); ctx.fill();
 
-                      updateHud();
                       __fpsFrames++;
-                      const __now = performance.now();
-                      if (__now - __fpsLast >= 700) {
-                        console.log('__AIO_FPS__:' + Math.round((__fpsFrames * 1000) / (__now - __fpsLast)));
-                        __fpsFrames = 0; __fpsLast = __now;
+                      if (now - __fpsLast >= 700) {
+                        const fps = Math.round((__fpsFrames * 1000) / Math.max(1, now - __fpsLast));
+                        console.log('__AIO_FPS__:' + fps);
+                        if (fps < 40 && dpr > 1.0) resizeStage(false, 1.0);
+                        __fpsFrames = 0; __fpsLast = now;
                       }
                       requestAnimationFrame(loop);
                     }
-                    loop();
+                    requestAnimationFrame(loop);
                   </script>
                 </body>
                 </html>

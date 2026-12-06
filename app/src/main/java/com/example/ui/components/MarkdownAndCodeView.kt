@@ -906,8 +906,26 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
     if (cleanLang != "aio-action" && cleanLang != "aio-widget" && cleanLang != "aio-ark") {
         return null
     }
+    val trimmed = rawBody.trim()
+    if (cleanLang == "aio-ark" && !trimmed.startsWith("{")) {
+        if (trimmed.isBlank()) return null
+        val isHtml = trimmed.contains("<html", ignoreCase = true) ||
+            trimmed.contains("<!doctype", ignoreCase = true) ||
+            trimmed.contains("<canvas", ignoreCase = true)
+        val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
+            .find(trimmed)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            .ifBlank { if (isHtml) "HTML5 Interactive Stage" else "Ark Creation" }
+        val bundle = ArkEngineBuilder.buildHtmlBundle(
+            kindRaw = if (trimmed.contains("pointflow", true) || trimmed.contains("pointscape", true)) "open_world" else "game",
+            title = extractedTitle,
+            subtitle = if (isHtml) "HTML5 Canvas Stage" else "Ark Engine Build",
+            rawCode = trimmed,
+            langHint = if (isHtml) "html" else ""
+        )
+        return MarkdownBlock.ArkBlock(bundle)
+    }
     return runCatching {
-        val obj = JSONObject(rawBody.trim())
+        val obj = JSONObject(trimmed)
         val type = obj.optString("type").lowercase()
         when {
             cleanLang == "aio-ark" -> {

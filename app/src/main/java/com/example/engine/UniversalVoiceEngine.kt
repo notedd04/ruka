@@ -95,10 +95,48 @@ class UniversalVoiceEngine(context: Context) {
     fun isOnDeviceSpeechAvailable(): Boolean =
         SpeechRecognizer.isRecognitionAvailable(appContext)
 
+    private val forceFlushVad = AtomicBoolean(false)
+
+    @SuppressLint("MissingPermission")
+    private fun openBestAudioRecord(sampleRate: Int, bufferBytes: Int, preferRawMic: Boolean = false): AudioRecord? {
+        val sources = if (preferRawMic) {
+            listOf(
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            )
+        } else {
+            // VOICE_RECOGNITION avoids aggressive hardware attenuation from VOICE_COMMUNICATION outside telecom mode.
+            listOf(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            )
+        }
+        for (src in sources) {
+            val rec = try {
+                AudioRecord(
+                    src,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes
+                )
+            } catch (_: Exception) {
+                null
+            }
+            if (rec != null && rec.state == AudioRecord.STATE_INITIALIZED) {
+                return rec
+            }
+            runCatching { rec?.release() }
+        }
+        return null
+    }
+
     /**
-     * Opens ONE persistent 16kHz AudioRecord session with hardware AcousticEchoCanceler &
-     * NoiseSuppressor (when supported). Stays continuously alive across turns without
-     * stop/start restarts or system microphone chimes.
+     * Opens ONE persistent 16kHz AudioRecord session with sensitive speech onset detection,
+     * peak-relative trailing silence release, and automatic fallback to raw MIC if near-zero
+     * audio is detected.
      */
     @SuppressLint("MissingPermission")
     fun startContinuousVadSession(): ReceiveChannel<ByteArray>? {
@@ -110,41 +148,32 @@ class UniversalVoiceEngine(context: Context) {
             AudioFormat.ENCODING_PCM_16BIT
         ).coerceAtLeast(3200)
 
-        val record = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                sampleRate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf * 2
-            )
-        } catch (_: Exception) {
-            null
-        }
-
-        if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { record?.release() }
-            return null
-        }
-
-        if (AcousticEchoCanceler.isAvailable()) {
-            aec = runCatching {
-                AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
-            }.getOrNull()
-        }
-        if (NoiseSuppressor.isAvailable()) {
-            noiseSuppressor = runCatching {
-                NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
-            }.getOrNull()
-        }
+        val initialRecord = openBestAudioRecord(sampleRate, minBuf * 2, preferRawMic = false) ?: return null
 
         val ch = Channel<ByteArray>(Channel.BUFFERED)
         utteranceChannel = ch
-        continuousRecord = record
+        continuousRecord = initialRecord
         continuousMicMuted.set(false)
         continuousBotSpeaking.set(false)
+        forceFlushVad.set(false)
 
         continuousCaptureJob = audioScope.launch {
+            var activeRecord = initialRecord
+            var triedRawMicFallback = false
+
+            fun attachEffects(rec: AudioRecord) {
+                runCatching { aec?.release() }
+                runCatching { noiseSuppressor?.release() }
+                aec = if (AcousticEchoCanceler.isAvailable()) {
+                    runCatching { AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull()
+                } else null
+                noiseSuppressor = if (NoiseSuppressor.isAvailable()) {
+                    runCatching { NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true } }.getOrNull()
+                } else null
+            }
+
+            attachEffects(activeRecord)
+
             val frameShorts = 320 // 20ms at 16kHz
             val readBuf = ShortArray(frameShorts)
             val preRoll = ArrayDeque<ByteArray>(16)
@@ -152,21 +181,26 @@ class UniversalVoiceEngine(context: Context) {
             var inSpeech = false
             var consecutiveVoiceFrames = 0
             var silentFramesAfterSpeech = 0
-            var noiseFloor = 0.014f
+            var noiseFloor = 0.0045f
+            var peakSpeechRms = 0f
+            var nearZeroFrames = 0
 
             try {
-                record.startRecording()
+                activeRecord.startRecording()
                 while (isActive) {
-                    val read = record.read(readBuf, 0, frameShorts)
+                    val read = activeRecord.read(readBuf, 0, frameShorts)
                     if (read <= 0) continue
 
                     if (continuousMicMuted.get() || continuousBotSpeaking.get()) {
                         _rmsLevel.value = 0f
+                        forceFlushVad.set(false)
                         if (inSpeech) {
                             inSpeech = false
                             consecutiveVoiceFrames = 0
                             silentFramesAfterSpeech = 0
+                            peakSpeechRms = 0f
                             speechBytes.reset()
+                            _partialText.value = ""
                         }
                         preRoll.clear()
                         continue
@@ -178,47 +212,76 @@ class UniversalVoiceEngine(context: Context) {
                         sumSq += norm * norm
                     }
                     val rms = sqrt(sumSq / read).toFloat()
-                    val normalizedUi = (rms * 5.2f).coerceIn(0f, 1f)
-                    _rmsLevel.value = (_rmsLevel.value * 0.55f + normalizedUi * 0.45f).coerceIn(0f, 1f)
+
+                    // Auto-recover if selected audio source is muted/attenuated by OEM HAL
+                    if (rms < 0.00035f) {
+                        nearZeroFrames++
+                        if (!triedRawMicFallback && nearZeroFrames >= 100) {
+                            triedRawMicFallback = true
+                            nearZeroFrames = 0
+                            val replacement = openBestAudioRecord(sampleRate, minBuf * 2, preferRawMic = true)
+                            if (replacement != null) {
+                                runCatching { activeRecord.stop() }
+                                runCatching { activeRecord.release() }
+                                activeRecord = replacement
+                                continuousRecord = replacement
+                                attachEffects(replacement)
+                                replacement.startRecording()
+                                continue
+                            }
+                        }
+                    } else {
+                        nearZeroFrames = 0
+                    }
+
+                    val normalizedUi = (rms * 8.5f).coerceIn(0f, 1f)
+                    _rmsLevel.value = (_rmsLevel.value * 0.50f + normalizedUi * 0.50f).coerceIn(0f, 1f)
 
                     val frameBytes = shortsToLittleEndianBytes(readBuf, read)
-                    val triggerThreshold = (noiseFloor * 2.6f).coerceIn(0.022f, 0.095f)
+                    val triggerThreshold = (noiseFloor * 2.15f).coerceIn(0.0065f, 0.055f)
 
                     if (!inSpeech) {
-                        noiseFloor = (noiseFloor * 0.97f + rms * 0.03f).coerceIn(0.008f, 0.045f)
-                        if (preRoll.size >= 12) preRoll.removeFirst()
+                        noiseFloor = (noiseFloor * 0.96f + rms * 0.04f).coerceIn(0.002f, 0.032f)
+                        if (preRoll.size >= 14) preRoll.removeFirst()
                         preRoll.addLast(frameBytes)
 
                         if (rms >= triggerThreshold) {
                             consecutiveVoiceFrames++
-                            if (consecutiveVoiceFrames >= 6) { // ~120ms onset prevents clicks/pops
+                            if (consecutiveVoiceFrames >= 3) { // ~60ms crisp onset so short words aren't missed
                                 inSpeech = true
                                 silentFramesAfterSpeech = 0
+                                peakSpeechRms = rms
                                 speechBytes.reset()
                                 preRoll.forEach { speechBytes.write(it) }
                                 preRoll.clear()
+                                _partialText.value = "Hearing you…"
                             }
                         } else {
                             consecutiveVoiceFrames = 0
                         }
                     } else {
                         speechBytes.write(frameBytes)
-                        if (rms >= triggerThreshold * 0.72f) {
+                        if (rms > peakSpeechRms) peakSpeechRms = rms
+                        // Dynamic release threshold lets noisy rooms still finalize turns cleanly
+                        val releaseThreshold = maxOf(triggerThreshold * 0.68f, peakSpeechRms * 0.24f)
+                        if (rms >= releaseThreshold) {
                             silentFramesAfterSpeech = 0
                         } else {
                             silentFramesAfterSpeech++
                         }
 
-                        // End utterance after ~900ms trailing silence OR 18s max single turn
-                        val maxFramesReached = speechBytes.size() >= sampleRate * 2 * 18
-                        if (silentFramesAfterSpeech >= 45 || maxFramesReached) {
+                        val flushedManually = forceFlushVad.getAndSet(false)
+                        val maxFramesReached = speechBytes.size() >= sampleRate * 2 * 16
+                        if (flushedManually || silentFramesAfterSpeech >= 32 || maxFramesReached) {
                             val pcm = speechBytes.toByteArray()
                             inSpeech = false
                             consecutiveVoiceFrames = 0
                             silentFramesAfterSpeech = 0
+                            peakSpeechRms = 0f
                             speechBytes.reset()
-                            // Only emit turns > ~0.4s of audio
-                            if (pcm.size > sampleRate * 2 * 4 / 10) {
+                            _partialText.value = ""
+                            // Emit turns >= ~0.26s so short phrases ("hey", "yes", "pause") still work
+                            if (pcm.size > sampleRate * 2 * 26 / 100) {
                                 ch.trySend(wrapPcm16kMonoAsWav(pcm))
                             }
                         }
@@ -228,8 +291,9 @@ class UniversalVoiceEngine(context: Context) {
                 // Capture ends gracefully
             } finally {
                 _rmsLevel.value = 0f
-                runCatching { record.stop() }
-                runCatching { record.release() }
+                _partialText.value = ""
+                runCatching { activeRecord.stop() }
+                runCatching { activeRecord.release() }
                 runCatching { aec?.release() }
                 runCatching { noiseSuppressor?.release() }
                 aec = null
@@ -239,6 +303,27 @@ class UniversalVoiceEngine(context: Context) {
             }
         }
         return ch
+    }
+
+    /** Manually flushes any active speech buffer or commits pending live partial immediately. */
+    fun commitPendingSpeechNow(): Boolean {
+        if (continuousRecord != null) {
+            forceFlushVad.set(true)
+            return true
+        }
+        val pending = _partialText.value.trim()
+        val deferred = activeRecognitionDeferred
+        if (pending.isNotBlank() && deferred != null && !deferred.isCompleted) {
+            _partialText.value = ""
+            deferred.complete(SpeechTurnResult.FinalText(pending))
+            mainHandler.post { runCatching { speechRecognizer?.stopListening() } }
+            return true
+        }
+        if (speechRecognizer != null) {
+            mainHandler.post { runCatching { speechRecognizer?.stopListening() } }
+            return true
+        }
+        return false
     }
 
     fun setContinuousMicMuted(muted: Boolean) {
@@ -252,6 +337,7 @@ class UniversalVoiceEngine(context: Context) {
     }
 
     fun stopContinuousVadSession() {
+        forceFlushVad.set(false)
         continuousCaptureJob?.cancel()
         continuousCaptureJob = null
         utteranceChannel?.close()
@@ -290,15 +376,15 @@ class UniversalVoiceEngine(context: Context) {
 
                 recognizer.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
-                        _rmsLevel.value = 0.08f
+                        _rmsLevel.value = 0.10f
                     }
 
                     override fun onBeginningOfSpeech() {
-                        _rmsLevel.value = 0.28f
+                        _rmsLevel.value = 0.30f
                     }
 
                     override fun onRmsChanged(rmsdB: Float) {
-                        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                        val normalized = ((rmsdB + 2f) / 11f).coerceIn(0f, 1f)
                         _rmsLevel.value = normalized
                     }
 
@@ -310,15 +396,21 @@ class UniversalVoiceEngine(context: Context) {
 
                     override fun onError(error: Int) {
                         _rmsLevel.value = 0f
-                        val outcome = when (error) {
-                            SpeechRecognizer.ERROR_NO_MATCH,
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> SpeechTurnResult.RecoverableSilence(error)
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                                SpeechTurnResult.Failure(error, "Microphone permission is required for voice calls.")
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> SpeechTurnResult.RecoverableSilence(error)
-                            else -> SpeechTurnResult.Failure(error, mapSpeechError(error))
-                        }
+                        val recovered = resolveSpokenTurnText(null, _partialText.value)
+                        _partialText.value = ""
                         if (!resultDeferred.isCompleted) {
+                            if (recovered != null && error != SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                resultDeferred.complete(SpeechTurnResult.FinalText(recovered))
+                                return
+                            }
+                            val outcome = when (error) {
+                                SpeechRecognizer.ERROR_NO_MATCH,
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> SpeechTurnResult.RecoverableSilence(error)
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                                    SpeechTurnResult.Failure(error, "Microphone permission is required for voice calls.")
+                                else -> SpeechTurnResult.Failure(error, mapSpeechError(error))
+                            }
                             resultDeferred.complete(outcome)
                         }
                     }
@@ -328,12 +420,11 @@ class UniversalVoiceEngine(context: Context) {
                         val best = results
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
-                            ?.trim()
-                            .orEmpty()
+                        val resolved = resolveSpokenTurnText(best, _partialText.value)
                         _partialText.value = ""
                         if (!resultDeferred.isCompleted) {
-                            if (best.isNotBlank()) {
-                                resultDeferred.complete(SpeechTurnResult.FinalText(best))
+                            if (resolved != null) {
+                                resultDeferred.complete(SpeechTurnResult.FinalText(resolved))
                             } else {
                                 resultDeferred.complete(SpeechTurnResult.RecoverableSilence(SpeechRecognizer.ERROR_NO_MATCH))
                             }
@@ -359,6 +450,9 @@ class UniversalVoiceEngine(context: Context) {
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L)
                 }
                 recognizer.startListening(intent)
             } catch (e: Exception) {
@@ -372,7 +466,23 @@ class UniversalVoiceEngine(context: Context) {
                 }
             }
         }
-        return resultDeferred.await()
+        // Guard against OEM SpeechRecognizer services that silently hang without firing onError/onResults
+        val awaited = kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+            resultDeferred.await()
+        }
+        if (awaited != null) return awaited
+
+        val recovered = resolveSpokenTurnText(null, _partialText.value)
+        mainHandler.post {
+            cancelActiveRecognizerInternal()
+            _partialText.value = ""
+            _rmsLevel.value = 0f
+        }
+        return if (recovered != null) {
+            SpeechTurnResult.FinalText(recovered)
+        } else {
+            SpeechTurnResult.RecoverableSilence(SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+        }
     }
 
     fun stopListening() {
@@ -647,6 +757,31 @@ class UniversalVoiceEngine(context: Context) {
     }
 
     companion object {
+        private val INTERNAL_STATUS_PARTIALS = setOf(
+            "hearing you…",
+            "hearing you...",
+            "listening…",
+            "listening...",
+            "transcribing speech..."
+        )
+
+        /**
+         * Returns the best non-blank spoken text from a final recognizer result,
+         * falling back to the last live partial transcript when Android fires
+         * ERROR_NO_MATCH or ERROR_SPEECH_TIMEOUT right after hearing words.
+         */
+        fun resolveSpokenTurnText(finalResult: String?, lastPartial: String?): String? {
+            val cleanFinal = finalResult?.trim().orEmpty()
+            if (cleanFinal.isNotBlank() && cleanFinal.lowercase() !in INTERNAL_STATUS_PARTIALS) {
+                return cleanFinal
+            }
+            val cleanPartial = lastPartial?.trim().orEmpty()
+            if (cleanPartial.isNotBlank() && cleanPartial.lowercase() !in INTERNAL_STATUS_PARTIALS) {
+                return cleanPartial
+            }
+            return null
+        }
+
         fun sanitizeSpeechText(input: String): String {
             return input
                 .replace(Regex("```[\\s\\S]*?```"), " ")

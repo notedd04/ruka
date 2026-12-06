@@ -1247,77 +1247,151 @@ class GeminiFirebaseAdapter(
         }
     }
 
-    suspend fun synthesizeSpeech(textToSpeak: String): Result<ByteArray> = withContext(Dispatchers.IO) {
+    suspend fun synthesizeSpeech(
+        textToSpeak: String,
+        voiceName: String = DEFAULT_GEMINI_VOICE
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        val cleanText = textToSpeak.trim()
+        if (cleanText.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Empty speech text."))
+        }
+        val safeVoice = normalizeGeminiVoiceName(voiceName)
+        val hasPersonalKey = !keyVault?.getKey(SecretProviderKey.GEMINI).isNullOrBlank()
+
+        // When user connected a personal Gemini key (AI Studio AIza... or Vertex Express AQ....),
+        // prefer direct REST first if Firebase AI Logic is unavailable, so TTS works with zero wasted delay.
+        if (hasPersonalKey && !isFirebaseAiReady()) {
+            return@withContext synthesizeSpeechViaRestFallback(cleanText, safeVoice)
+                ?: Result.failure(IllegalStateException("Gemini API key missing for TTS."))
+        }
+
         try {
             val config = generationConfig {
                 responseModalities = listOf(ResponseModality.AUDIO)
             }
-            val model = requireAi().generativeModel(
-                modelName = "gemini-3.1-flash-tts-preview",
-                generationConfig = config
-            )
-            val response = withTimeout(45_000L) {
-                model.generateContent("Read the following aloud naturally:\n\n$textToSpeak")
+            val candidateFirebaseModels = listOf("gemini-2.5-flash-preview-tts", "gemini-3.1-flash-tts-preview")
+            var lastErr: Exception? = null
+            for (modelName in candidateFirebaseModels) {
+                try {
+                    val model = requireAi().generativeModel(
+                        modelName = modelName,
+                        generationConfig = config
+                    )
+                    val response = withTimeout(30_000L) {
+                        model.generateContent("Read the following aloud naturally in a warm, human, conversational assistant tone. Speak only the words below:\n\n$cleanText")
+                    }
+                    val audioPart = response.candidates.firstOrNull()
+                        ?.content?.parts?.filterIsInstance<InlineDataPart>()
+                        ?.firstOrNull { it.mimeType.startsWith("audio/") && it.inlineData.isNotEmpty() }
+                    if (audioPart != null) {
+                        return@withContext Result.success(
+                            ensurePlayableWavOrEncoded(audioPart.inlineData, audioPart.mimeType)
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastErr = e
+                }
             }
-            val audioPart = response.candidates.firstOrNull()
-                ?.content?.parts?.filterIsInstance<InlineDataPart>()
-                ?.firstOrNull { it.mimeType.startsWith("audio/") }
-            if (audioPart != null) {
-                Result.success(audioPart.inlineData)
-            } else {
-                synthesizeSpeechViaRestFallback(textToSpeak)
-                    ?: Result.failure(IllegalStateException("TTS model returned no audio payload."))
-            }
+            synthesizeSpeechViaRestFallback(cleanText, safeVoice)
+                ?: Result.failure(lastErr ?: IllegalStateException("Gemini TTS returned no audio payload."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firebase TTS failed, trying personal Gemini REST key if available", e)
-            synthesizeSpeechViaRestFallback(textToSpeak) ?: Result.failure(e)
+            Log.w(TAG, "Firebase TTS failed, trying personal Gemini REST key")
+            synthesizeSpeechViaRestFallback(cleanText, safeVoice) ?: Result.failure(e)
         }
     }
 
-    private fun synthesizeSpeechViaRestFallback(textToSpeak: String): Result<ByteArray>? {
+    private fun isFirebaseAiReady(): Boolean {
+        return try {
+            com.google.firebase.FirebaseApp.getInstance() != null
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun synthesizeSpeechViaRestFallback(
+        textToSpeak: String,
+        voiceName: String = DEFAULT_GEMINI_VOICE
+    ): Result<ByteArray>? {
         val apiKey = keyVault?.getKey(SecretProviderKey.GEMINI).orEmpty().trim()
         if (apiKey.isBlank()) return null
         return try {
-            val payload = JSONObject().apply {
+            fun buildPayload(includeSpeechConfig: Boolean): String = JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", "Read the following aloud naturally:\n\n$textToSpeak")))
+                    put("parts", JSONArray().put(
+                        JSONObject().put(
+                            "text",
+                            "Speak the following reply aloud naturally, warmly, and expressively like a real human assistant. Output only the spoken reply:\n\n$textToSpeak"
+                        )
+                    ))
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("responseModalities", JSONArray().put("AUDIO"))
+                    if (includeSpeechConfig) {
+                        put("speechConfig", JSONObject().apply {
+                            put("voiceConfig", JSONObject().apply {
+                                put("prebuiltVoiceConfig", JSONObject().apply {
+                                    put("voiceName", voiceName)
+                                })
+                            })
+                        })
+                    }
                 })
-            }
-            val candidateModels = listOf("gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts")
+            }.toString()
+
+            val candidateModels = listOf(
+                "gemini-2.5-flash-preview-tts",
+                "gemini-3.1-flash-tts-preview",
+                "gemini-2.5-pro-preview-tts"
+            )
+            val bodyWithVoice = buildPayload(includeSpeechConfig = true)
+            val bodyNoVoice = buildPayload(includeSpeechConfig = false)
             var lastError = "Gemini REST TTS returned no audio payload."
+
             for (targetModel in candidateModels) {
                 for (endpointUrl in buildRestEndpointUrls(apiKey, targetModel, "generateContent")) {
-                    val req = Request.Builder()
-                        .url(endpointUrl)
-                        .header("Content-Type", "application/json")
-                        .header("x-goog-api-key", apiKey)
-                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                        .build()
-                    restClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            val err = extractGoogleApiError(resp.body?.string().orEmpty()).ifBlank { resp.message }
-                            lastError = "Gemini TTS HTTP ${resp.code} ($targetModel): $err"
-                            if (resp.code in listOf(400, 401, 403, 404)) return@use
-                            return Result.failure(IllegalStateException(lastError))
-                        }
-                        val root = JSONObject(resp.body?.string().orEmpty())
-                        val parts = root.optJSONArray("candidates")
-                            ?.optJSONObject(0)
-                            ?.optJSONObject("content")
-                            ?.optJSONArray("parts")
-                        if (parts != null) {
-                            for (i in 0 until parts.length()) {
-                                val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
-                                val mime = inline.optString("mimeType", "")
-                                val data = inline.optString("data", "")
-                                if (mime.startsWith("audio/") && data.isNotBlank()) {
-                                    return Result.success(Base64.decode(data, Base64.DEFAULT))
+                    var tryWithoutVoice = false
+                    for (attempt in 0..1) {
+                        val payloadStr = if (attempt == 0) bodyWithVoice else bodyNoVoice
+                        if (attempt == 1 && !tryWithoutVoice) break
+                        val req = Request.Builder()
+                            .url(endpointUrl)
+                            .header("Content-Type", "application/json")
+                            .header("x-goog-api-key", apiKey)
+                            .post(payloadStr.toRequestBody("application/json".toMediaType()))
+                            .build()
+                        restClient.newCall(req).execute().use { resp ->
+                            val rawBody = resp.body?.string().orEmpty()
+                            if (!resp.isSuccessful) {
+                                val err = extractGoogleApiError(rawBody).ifBlank { resp.message }
+                                lastError = "Gemini TTS HTTP ${resp.code} ($targetModel): $err"
+                                if (resp.code == 400 && attempt == 0 && err.contains("speech", ignoreCase = true)) {
+                                    tryWithoutVoice = true
+                                    return@use
+                                }
+                                if (resp.code in listOf(400, 401, 403, 404, 429)) return@use
+                                return Result.failure(IllegalStateException(lastError))
+                            }
+                            val root = JSONObject(rawBody)
+                            val parts = root.optJSONArray("candidates")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                            if (parts != null) {
+                                for (i in 0 until parts.length()) {
+                                    val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                                    val mime = inline.optString("mimeType", "")
+                                    val data = inline.optString("data", "")
+                                    if (mime.startsWith("audio/") && data.isNotBlank()) {
+                                        val decoded = Base64.decode(data, Base64.DEFAULT)
+                                        if (decoded.isNotEmpty()) {
+                                            return Result.success(ensurePlayableWavOrEncoded(decoded, mime))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1333,13 +1407,18 @@ class GeminiFirebaseAdapter(
     }
 
     suspend fun transcribeAudio(audioWavBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
+        val hasPersonalKey = !keyVault?.getKey(SecretProviderKey.GEMINI).isNullOrBlank()
+        if (hasPersonalKey && !isFirebaseAiReady()) {
+            return@withContext transcribeAudioViaRestFallback(audioWavBytes)
+                ?: Result.failure(IllegalStateException("Gemini API key missing for transcription."))
+        }
         try {
-            val model = requireAi().generativeModel("gemini-3.8-flash")
-            val response = withTimeout(60_000L) {
+            val model = requireAi().generativeModel("gemini-2.5-flash")
+            val response = withTimeout(45_000L) {
                 model.generateContent(
                     content {
                         inlineData(audioWavBytes, "audio/wav")
-                        text("Transcribe the spoken words accurately. Return only the transcript with no extra commentary.")
+                        text("Transcribe the spoken words accurately. If there is only silence or background noise with no speech, return an empty response. Return ONLY the transcript.")
                     }
                 )
             }
@@ -1353,7 +1432,7 @@ class GeminiFirebaseAdapter(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Firebase audio transcription failed, trying personal Gemini REST key if available", e)
+            Log.w(TAG, "Firebase audio transcription failed, trying personal Gemini REST key")
             transcribeAudioViaRestFallback(audioWavBytes) ?: Result.failure(e)
         }
     }
@@ -1369,7 +1448,12 @@ class GeminiFirebaseAdapter(
                         put("data", Base64.encodeToString(audioWavBytes, Base64.NO_WRAP))
                     })
                 })
-                put(JSONObject().put("text", "Transcribe the spoken words accurately. Return only the transcript with no extra commentary."))
+                put(
+                    JSONObject().put(
+                        "text",
+                        "Transcribe the spoken words accurately. If there is only silence or noise with no intelligible speech, output nothing. Return ONLY the transcript with no extra commentary."
+                    )
+                )
             }
             val payload = JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
@@ -1377,8 +1461,15 @@ class GeminiFirebaseAdapter(
                     put("parts", parts)
                 }))
             }
-            val candidateModels = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash")
+            val candidateModels = listOf(
+                "gemini-4-hydrogen",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite",
+                "gemini-2.0-flash",
+                "gemini-3.8-flash"
+            )
             var lastError = "Gemini REST STT returned empty text."
+            var receivedValidEmpty = false
             for (targetModel in candidateModels) {
                 for (endpointUrl in buildRestEndpointUrls(apiKey, targetModel, "generateContent")) {
                     val req = Request.Builder()
@@ -1388,13 +1479,14 @@ class GeminiFirebaseAdapter(
                         .post(payload.toString().toRequestBody("application/json".toMediaType()))
                         .build()
                     restClient.newCall(req).execute().use { resp ->
+                        val rawBody = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
-                            val err = extractGoogleApiError(resp.body?.string().orEmpty()).ifBlank { resp.message }
+                            val err = extractGoogleApiError(rawBody).ifBlank { resp.message }
                             lastError = "Gemini STT HTTP ${resp.code} ($targetModel): $err"
-                            if (resp.code in listOf(400, 401, 403, 404)) return@use
+                            if (resp.code in listOf(400, 401, 403, 404, 429)) return@use
                             return Result.failure(IllegalStateException(lastError))
                         }
-                        val root = JSONObject(resp.body?.string().orEmpty())
+                        val root = JSONObject(rawBody)
                         val respParts = root.optJSONArray("candidates")
                             ?.optJSONObject(0)
                             ?.optJSONObject("content")
@@ -1408,10 +1500,14 @@ class GeminiFirebaseAdapter(
                             }
                         }.trim()
                         if (text.isNotBlank()) return Result.success(text)
+                        receivedValidEmpty = true
                     }
+                    if (receivedValidEmpty) break
                 }
+                if (receivedValidEmpty) break
             }
-            Result.failure(IllegalStateException(lastError))
+            if (receivedValidEmpty) Result.success("")
+            else Result.failure(IllegalStateException(lastError))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1420,12 +1516,15 @@ class GeminiFirebaseAdapter(
     }
 
     @OptIn(PublicPreviewAPI::class)
-    suspend fun startLiveVoiceSession(modelName: String = "gemini-3.8-live"): Result<LiveSession> =
+    suspend fun startLiveVoiceSession(
+        modelName: String = "gemini-3.8-live",
+        voiceName: String = DEFAULT_GEMINI_VOICE
+    ): Result<LiveSession> =
         withContext(Dispatchers.IO) {
             try {
                 val liveConfig = liveGenerationConfig {
                     responseModality = ResponseModality.AUDIO
-                    speechConfig = SpeechConfig(voice = Voice("FENRIR"))
+                    speechConfig = SpeechConfig(voice = Voice(normalizeGeminiVoiceName(voiceName).uppercase()))
                 }
                 val liveModel = requireAi().liveModel(
                     modelName = modelName,
@@ -1441,7 +1540,75 @@ class GeminiFirebaseAdapter(
             }
         }
 
+    data class GeminiVoicePersona(
+        val id: String,
+        val label: String,
+        val tone: String
+    )
+
     companion object {
+        const val DEFAULT_GEMINI_VOICE = "Aoede"
+
+        val GEMINI_VOICE_OPTIONS: List<GeminiVoicePersona> = listOf(
+            GeminiVoicePersona("Aoede", "Aoede", "Warm · AIO"),
+            GeminiVoicePersona("Kore", "Kore", "Crisp · Clear"),
+            GeminiVoicePersona("Zephyr", "Zephyr", "Bright · Light"),
+            GeminiVoicePersona("Leda", "Leda", "Calm · Soft"),
+            GeminiVoicePersona("Puck", "Puck", "Upbeat"),
+            GeminiVoicePersona("Charon", "Charon", "Deep · Steady")
+        )
+
+        fun normalizeGeminiVoiceName(raw: String): String {
+            val clean = raw.trim()
+            return GEMINI_VOICE_OPTIONS.firstOrNull { it.id.equals(clean, ignoreCase = true) }?.id
+                ?: DEFAULT_GEMINI_VOICE
+        }
+
+        fun parsePcmSampleRate(mimeType: String, defaultRate: Int = 24_000): Int {
+            val match = Regex("rate\\s*=\\s*(\\d{4,6})", RegexOption.IGNORE_CASE).find(mimeType)
+            return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(8_000, 96_000) ?: defaultRate
+        }
+
+        /**
+         * Wraps raw little-endian 16-bit PCM (`audio/L16;codec=pcm;rate=24000`, `audio/pcm`) into
+         * a standard 44-byte RIFF/WAVE container so Android MediaPlayer plays it at the exact rate.
+         * Leaves already-containerized audio (WAV/RIFF, MP3/ID3, FLAC, OGG, M4A) untouched.
+         */
+        fun ensurePlayableWavOrEncoded(bytes: ByteArray, mimeType: String): ByteArray {
+            if (bytes.size >= 4) {
+                val h4 = String(bytes, 0, 4, Charsets.US_ASCII)
+                val h3 = String(bytes, 0, 3, Charsets.US_ASCII)
+                val isMp3Sync = (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xE0) == 0xE0
+                if (h4 == "RIFF" || h3 == "ID3" || h4 == "fLaC" || h4 == "OggS" || isMp3Sync) {
+                    return bytes
+                }
+            }
+            val lower = mimeType.lowercase()
+            val needsWavWrap = lower.contains("pcm") || lower.contains("l16") || lower.contains("raw") || lower == "audio/wav"
+            if (!needsWavWrap && lower.contains("mpeg")) return bytes
+            val sampleRate = parsePcmSampleRate(mimeType, defaultRate = 24_000)
+            val channels = if (lower.contains("channels=2")) 2 else 1
+            val bitsPerSample = 16
+            val byteRate = sampleRate * channels * bitsPerSample / 8
+            val blockAlign = (channels * bitsPerSample / 8).toShort()
+            val header = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray(Charsets.US_ASCII))
+                putInt(bytes.size + 36)
+                put("WAVE".toByteArray(Charsets.US_ASCII))
+                put("fmt ".toByteArray(Charsets.US_ASCII))
+                putInt(16)
+                putShort(1.toShort()) // PCM
+                putShort(channels.toShort())
+                putInt(sampleRate)
+                putInt(byteRate)
+                putShort(blockAlign)
+                putShort(bitsPerSample.toShort())
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(bytes.size)
+            }.array()
+            return header + bytes
+        }
+
         fun normalizeLegacyModelId(id: String): String = when (id.trim().removePrefix("models/")) {
             // Preserve live Gemini 4 family IDs untouched so direct API users can select gemini-4-hydrogen/neon/carbon/argon
             "gemini-4-hydrogen" -> "gemini-4-hydrogen"

@@ -345,17 +345,22 @@ export function drawVehicle(ctx: CanvasRenderingContext2D, v: VehicleLike, elaps
   const hl: number = v.length * 0.5;
   const hw: number = v.width * 0.5;
 
-  // Headlight cones at dusk/night
+  // Fast dual-pass headlight cones at dusk/night (avoids per-frame gradient allocation)
   if (isNight && (v.occupied || v.isPolice || v.speed > 15)) {
-    const beam = ctx.createLinearGradient(hl, 0, hl + 150, 0);
-    beam.addColorStop(0, 'rgba(254, 249, 195, 0.36)');
-    beam.addColorStop(1, 'rgba(254, 249, 195, 0)');
-    ctx.fillStyle = beam;
+    ctx.fillStyle = 'rgba(254, 249, 195, 0.13)';
     ctx.beginPath();
     ctx.moveTo(hl, -hw + 2);
-    ctx.lineTo(hl + 150, -hw - 36);
-    ctx.lineTo(hl + 150, hw + 36);
+    ctx.lineTo(hl + 148, -hw - 36);
+    ctx.lineTo(hl + 148, hw + 36);
     ctx.lineTo(hl, hw - 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(254, 249, 195, 0.18)';
+    ctx.beginPath();
+    ctx.moveTo(hl, -hw + 3);
+    ctx.lineTo(hl + 72, -hw - 16);
+    ctx.lineTo(hl + 72, hw + 16);
+    ctx.lineTo(hl, hw - 3);
     ctx.closePath();
     ctx.fill();
   }
@@ -624,7 +629,7 @@ import { GAME_ID, WORLD_SEED, CITY_COLS, CITY_ROWS, BLOCK_SIZE, ROAD_WIDTH, MAX_
 import { spawnTraffic, spawnPoliceUnit, spawnPedestrians, spawnPickups, createNextMission, stepAiVehicle, drawVehicle, SkidMark } from './entities';
 import { drawGrandMetroHud } from './hud';
 
-const stage = createStage('gameCanvas', { fullscreen: true, maxDpr: 2 });
+const stage = createStage('gameCanvas', { fullscreen: true, maxDpr: 1.5 });
 const input = createInput(stage.canvas);
 const audio = createAudio();
 const particles = createParticles(320);
@@ -955,33 +960,53 @@ loop((dt: number, elapsed: number) => {
   cam.begin(ctx, w, h, shake.x, shake.y);
   drawCity25D(ctx, city, cam, w, h, elapsed);
 
-  // Skid marks
-  ctx.lineWidth = 3.5;
-  for (let i = 0; i < skids.length; i++) {
-    const sk = skids[i];
-    ctx.strokeStyle = 'rgba(15, 18, 25, ' + sk.alpha.toFixed(2) + ')';
-    ctx.beginPath(); ctx.moveTo(sk.x1, sk.y1); ctx.lineTo(sk.x2, sk.y2); ctx.stroke();
+  const viewPadX: number = (w * 0.62) / cam.zoom + 90;
+  const viewPadY: number = (h * 0.62) / cam.zoom + 90;
+  const minVX: number = cam.x - viewPadX;
+  const maxVX: number = cam.x + viewPadX;
+  const minVY: number = cam.y - viewPadY;
+  const maxVY: number = cam.y + viewPadY;
+
+  // Batched, frustum-culled skid marks (single stroke call)
+  if (skids.length > 0) {
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = 'rgba(15, 18, 25, 0.38)';
+    ctx.beginPath();
+    let anySkid: boolean = false;
+    for (let i = 0; i < skids.length; i++) {
+      const sk = skids[i];
+      if ((sk.x1 < minVX && sk.x2 < minVX) || (sk.x1 > maxVX && sk.x2 > maxVX) ||
+          (sk.y1 < minVY && sk.y2 < minVY) || (sk.y1 > maxVY && sk.y2 > maxVY)) continue;
+      ctx.moveTo(sk.x1, sk.y1);
+      ctx.lineTo(sk.x2, sk.y2);
+      anySkid = true;
+    }
+    if (anySkid) ctx.stroke();
   }
 
-  // Mission pulsing beacon
-  const pulse: number = 32 + Math.sin(elapsed * 5.2) * 8;
-  ctx.strokeStyle = '#FACC15';
-  ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(mission.x, mission.y, pulse, 0, Math.PI * 2); ctx.stroke();
-  ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
-  ctx.fill();
+  // Mission pulsing beacon (culled when offscreen)
+  if (mission.x >= minVX && mission.x <= maxVX && mission.y >= minVY && mission.y <= maxVY) {
+    const pulse: number = 32 + Math.sin(elapsed * 5.2) * 8;
+    ctx.strokeStyle = '#FACC15';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(mission.x, mission.y, pulse, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.18)';
+    ctx.fill();
+  }
 
-  // Pickups
+  // Frustum-culled pickups
   for (let i = 0; i < pickups.length; i++) {
     const it = pickups[i];
     if (!it.alive) continue;
+    if (it.x < minVX || it.x > maxVX || it.y < minVY || it.y > maxVY) continue;
     ctx.fillStyle = it.kind === 'cash' ? '#22C55E' : (it.kind === 'nitro' ? '#38BDF8' : '#F43F5E');
     ctx.beginPath(); ctx.arc(it.x, it.y, 9 + Math.sin(elapsed * 4 + i) * 1.5, 0, Math.PI * 2); ctx.fill();
   }
 
-  // Pedestrians
+  // Frustum-culled pedestrians
   for (let i = 0; i < peds.length; i++) {
     const p = peds[i];
+    if (p.x < minVX || p.x > maxVX || p.y < minVY || p.y > maxVY) continue;
     ctx.fillStyle = p.shirt;
     ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#FDE68A';
@@ -989,9 +1014,15 @@ loop((dt: number, elapsed: number) => {
   }
 
   const isNight: boolean = timeOfDay < 6.5 || timeOfDay > 18.2;
-  // Vehicles
+  // Frustum-culled vehicles (extra margin for night headlight cones)
+  const carMinX: number = minVX - 120;
+  const carMaxX: number = maxVX + 120;
+  const carMinY: number = minVY - 120;
+  const carMaxY: number = maxVY + 120;
   for (let i = 0; i < vehicles.length; i++) {
-    drawVehicle(ctx, vehicles[i], elapsed, isNight);
+    const v = vehicles[i];
+    if (v.x < carMinX || v.x > carMaxX || v.y < carMinY || v.y > carMaxY) continue;
+    drawVehicle(ctx, v, elapsed, isNight);
   }
 
   // Player on foot

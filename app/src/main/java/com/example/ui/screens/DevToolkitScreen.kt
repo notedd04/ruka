@@ -2,8 +2,10 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -308,7 +310,7 @@ fun DevToolkitScreen(
                                     arkProject = ArkEngineBuilder.buildHtmlBundle(
                                         kindRaw = "open_world",
                                         title = GameShowcasePreset.POINTSCAPE_ROOM.title,
-                                        subtitle = "3D WebGL Pointscape Engine",
+                                        subtitle = "PointFlow 2D→3D Surface Field",
                                         rawCode = GameShowcasePreset.POINTSCAPE_ROOM.htmlContent,
                                         langHint = "html"
                                     )
@@ -317,8 +319,27 @@ fun DevToolkitScreen(
                                     exportNotice = null
                                     stageReloadNonce++
                                 },
-                                label = { Text("Pointscape 3D") },
+                                label = { Text("PointFlow Room 3D") },
                                 modifier = Modifier.testTag("ark_preset_pointscape")
+                            )
+                            FilterChip(
+                                selected = activePresetKey == "pointscape_pt",
+                                onClick = {
+                                    activePresetKey = "pointscape_pt"
+                                    arkProject = ArkEngineBuilder.buildHtmlBundle(
+                                        kindRaw = "open_world",
+                                        title = GameShowcasePreset.POINTSCAPE_PT_HORROR.title,
+                                        subtitle = "PointFlow 2D→3D Looping Corridor",
+                                        rawCode = GameShowcasePreset.POINTSCAPE_PT_HORROR.htmlContent,
+                                        langHint = "html"
+                                    )
+                                    consoleLogs.clear()
+                                    liveFps = 0
+                                    exportNotice = null
+                                    stageReloadNonce++
+                                },
+                                label = { Text("Corridor P.T. (3D)") },
+                                modifier = Modifier.testTag("ark_preset_pointscape_pt")
                             )
                             FilterChip(
                                 selected = activePresetKey == "ts_orbital",
@@ -443,16 +464,31 @@ fun DevToolkitScreen(
                                         shape = RoundedCornerShape(14.dp),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                     ) {
-                                        ArkWebStageView(
-                                            project = arkProject,
-                                            reloadNonce = stageReloadNonce,
-                                            onConsoleLog = { entry ->
-                                                if (consoleLogs.size >= 80) consoleLogs.removeAt(0)
-                                                consoleLogs.add(entry)
-                                            },
-                                            onFpsUpdate = { liveFps = it },
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                        if (showFullscreenStage) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "Running in fullscreen stage",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        } else {
+                                            ArkWebStageView(
+                                                project = arkProject,
+                                                reloadNonce = stageReloadNonce,
+                                                onConsoleLog = { entry ->
+                                                    if (consoleLogs.size >= 80) consoleLogs.removeAt(0)
+                                                    consoleLogs.add(entry)
+                                                },
+                                                onFpsUpdate = { liveFps = it },
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
                                     }
                                 }
 

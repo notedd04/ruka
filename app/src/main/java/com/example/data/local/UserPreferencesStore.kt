@@ -24,11 +24,26 @@ enum class VoiceNaturalnessMode(val label: String, val description: String) {
     ),
     GEMINI_NATURAL(
         label = "Gemini Natural",
-        description = "Expressive Gemini Flash TTS powered via Firebase AI Logic or your personal Gemini key."
+        description = "AIO's expressive human voice via Gemini Flash TTS (uses your connected Gemini API key; falls back offline if unreachable)."
     ),
     OPENAI_TTS(
         label = "OpenAI Cloud TTS",
         description = "Studio OpenAI TTS-1 voice using your configured OpenAI API key."
+    )
+}
+
+enum class VoiceInputEngine(val label: String, val description: String) {
+    AUTO_LIVE_SPEECH(
+        label = "Auto Live Speech",
+        description = "Instant live captions via Android Speech with automatic continuous cloud VAD fallback."
+    ),
+    CONTINUOUS_CLOUD_VAD(
+        label = "Cloud VAD Mic",
+        description = "Zero-chime continuous AudioRecord sent to Gemini/Whisper when you pause."
+    ),
+    MANUAL_TAP(
+        label = "Tap to Speak",
+        description = "Tap the center orb to start and finish each spoken turn."
     )
 }
 
@@ -41,7 +56,9 @@ data class AppPreferences(
     val requirePaidApproval: Boolean = true,
     val activeWorkspaceId: String = "ws_aio_dev",
     val remoteCompanionUrl: String = "",
-    val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.AUTO_NEURAL_DEVICE,
+    val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.GEMINI_NATURAL,
+    val geminiVoiceName: String = "Aoede",
+    val voiceInputEngine: VoiceInputEngine = VoiceInputEngine.AUTO_LIVE_SPEECH,
     val voiceSpeechRate: Float = 1.0f,
     val voicePitch: Float = 1.0f,
     val systemOverlayEnabled: Boolean = true,
@@ -69,11 +86,19 @@ class UserPreferencesStore(context: Context) {
         val launcherIconCostume = LauncherIconCostume.entries.firstOrNull { it.name == launcherCostumeStr }
             ?: LauncherIconCostume.OBSIDIAN_PRISM
 
-        val voiceStr = prefs[KEY_VOICE_MODE] ?: VoiceNaturalnessMode.AUTO_NEURAL_DEVICE.name
+        val voiceStr = prefs[KEY_VOICE_MODE] ?: VoiceNaturalnessMode.GEMINI_NATURAL.name
         val voiceMode = VoiceNaturalnessMode.entries.firstOrNull { it.name == voiceStr }
-            ?: VoiceNaturalnessMode.AUTO_NEURAL_DEVICE
+            ?: VoiceNaturalnessMode.GEMINI_NATURAL
 
-        val storedModelId = prefs[KEY_SELECTED_MODEL_ID]?.takeIf { it.isNotBlank() } ?: "gemini-3.8-flash"
+        val geminiVoiceName = com.example.ai.GeminiFirebaseAdapter.normalizeGeminiVoiceName(
+            prefs[KEY_GEMINI_VOICE_NAME] ?: com.example.ai.GeminiFirebaseAdapter.DEFAULT_GEMINI_VOICE
+        )
+
+        val inputEngineStr = prefs[KEY_VOICE_INPUT_ENGINE] ?: VoiceInputEngine.AUTO_LIVE_SPEECH.name
+        val voiceInputEngine = VoiceInputEngine.entries.firstOrNull { it.name == inputEngineStr }
+            ?: VoiceInputEngine.AUTO_LIVE_SPEECH
+
+        val storedModelId = prefs[KEY_SELECTED_MODEL_ID]?.takeIf { it.isNotBlank() } ?: "gemini-4-hydrogen"
         val storedProviderId = prefs[KEY_SELECTED_PROVIDER_ID]?.takeIf { it.isNotBlank() } ?: "gemini"
 
         AppPreferences(
@@ -86,6 +111,8 @@ class UserPreferencesStore(context: Context) {
             activeWorkspaceId = prefs[KEY_ACTIVE_WORKSPACE] ?: "ws_aio_dev",
             remoteCompanionUrl = prefs[KEY_REMOTE_URL] ?: "",
             voiceNaturalnessMode = voiceMode,
+            geminiVoiceName = geminiVoiceName,
+            voiceInputEngine = voiceInputEngine,
             voiceSpeechRate = (prefs[KEY_VOICE_RATE] ?: 1.0f).coerceIn(0.65f, 1.55f),
             voicePitch = (prefs[KEY_VOICE_PITCH] ?: 1.0f).coerceIn(0.70f, 1.35f),
             systemOverlayEnabled = prefs[KEY_SYSTEM_OVERLAY] ?: true,
@@ -131,6 +158,16 @@ class UserPreferencesStore(context: Context) {
         store.edit { it[KEY_VOICE_MODE] = mode.name }
     }
 
+    suspend fun setGeminiVoiceName(voiceName: String) {
+        store.edit {
+            it[KEY_GEMINI_VOICE_NAME] = com.example.ai.GeminiFirebaseAdapter.normalizeGeminiVoiceName(voiceName)
+        }
+    }
+
+    suspend fun setVoiceInputEngine(engine: VoiceInputEngine) {
+        store.edit { it[KEY_VOICE_INPUT_ENGINE] = engine.name }
+    }
+
     suspend fun setVoiceTuning(rate: Float, pitch: Float) {
         store.edit {
             it[KEY_VOICE_RATE] = rate.coerceIn(0.65f, 1.55f)
@@ -165,6 +202,8 @@ class UserPreferencesStore(context: Context) {
         val KEY_ACTIVE_WORKSPACE = stringPreferencesKey("active_workspace_id")
         val KEY_REMOTE_URL = stringPreferencesKey("remote_companion_url")
         val KEY_VOICE_MODE = stringPreferencesKey("voice_naturalness_mode")
+        val KEY_GEMINI_VOICE_NAME = stringPreferencesKey("gemini_voice_name")
+        val KEY_VOICE_INPUT_ENGINE = stringPreferencesKey("voice_input_engine")
         val KEY_VOICE_RATE = floatPreferencesKey("voice_speech_rate")
         val KEY_VOICE_PITCH = floatPreferencesKey("voice_speech_pitch")
         val KEY_SYSTEM_OVERLAY = booleanPreferencesKey("system_overlay_enabled")

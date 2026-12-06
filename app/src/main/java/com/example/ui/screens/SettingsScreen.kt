@@ -77,8 +77,10 @@ import com.example.core.security.KeySourceStatus
 import com.example.core.security.SecretProviderKey
 import com.example.core.security.onGoogleSignInClicked
 import com.example.core.security.signOutGoogle
+import com.example.ai.GeminiFirebaseAdapter
 import com.example.data.local.AppPreferences
 import com.example.data.local.DevFileEntity
+import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.data.local.WorkspaceEntity
 import com.example.engine.NaturalVoiceOption
@@ -127,13 +129,17 @@ fun SettingsScreen(
     onClearApiKey: (SecretProviderKey) -> Unit,
     onTriggerCloudSync: () -> Unit,
     onSetVoiceMode: (VoiceNaturalnessMode) -> Unit = {},
+    onSetGeminiVoice: (String) -> Unit = {},
+    onSetVoiceInputEngine: (VoiceInputEngine) -> Unit = {},
     onSelectDeviceVoice: (String) -> Unit = {},
     onSetVoiceTuning: (Float, Float) -> Unit = { _, _ -> },
+    onAuditionVoice: () -> Unit = {},
+    voiceTestStatus: String? = null,
     onSetSystemOverlayEnabled: (Boolean) -> Unit = {},
     onOpenOverlayPermission: () -> Unit = {},
     onLoadDeviceVoices: () -> Unit = {},
     onReplayIntro: () -> Unit = {},
-    selectedModelId: String = "gemini-3.8-flash",
+    selectedModelId: String = "gemini-4-hydrogen",
     selectedProviderId: ProviderId = ProviderId.GEMINI,
     onOpenModelLibrary: () -> Unit = {},
     workspaces: List<WorkspaceEntity> = emptyList(),
@@ -647,6 +653,60 @@ fun SettingsScreen(
                         }
                     }
 
+                    if (preferences.voiceNaturalnessMode == VoiceNaturalnessMode.GEMINI_NATURAL) {
+                        val geminiConfigured = remember(keyStatuses) {
+                            keyStatuses.firstOrNull { it.providerKey == SecretProviderKey.GEMINI }?.isConfigured == true
+                        }
+                        Text(
+                            text = if (geminiConfigured) {
+                                "Gemini key connected — AIO speaks with native expressive Gemini Flash TTS."
+                            } else {
+                                "Connect a Gemini key (AIza… or AQ.…) in Providers for natural voice, or AIO falls back offline."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (geminiConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                        )
+                        Text(
+                            text = "AIO Voice Persona",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GeminiFirebaseAdapter.GEMINI_VOICE_OPTIONS.forEach { persona ->
+                                val selected = preferences.geminiVoiceName.equals(persona.id, ignoreCase = true)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSetGeminiVoice(persona.id) },
+                                    label = {
+                                        Text(
+                                            text = "${persona.label} · ${persona.tone}",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("gemini_voice_chip_${persona.id.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+
+                    if (preferences.voiceNaturalnessMode == VoiceNaturalnessMode.OPENAI_TTS) {
+                        val openaiConfigured = remember(keyStatuses) {
+                            keyStatuses.firstOrNull { it.providerKey == SecretProviderKey.OPENAI }?.isConfigured == true
+                        }
+                        Text(
+                            text = if (openaiConfigured) {
+                                "OpenAI key connected — using OpenAI TTS-1 cloud voice."
+                            } else {
+                                "Add an OpenAI key in Providers tab to activate OpenAI TTS-1."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (openaiConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+
                     if (preferences.voiceNaturalnessMode == VoiceNaturalnessMode.AUTO_NEURAL_DEVICE) {
                         Text(
                             text = "Active phone voice: $voiceLabel",
@@ -693,6 +753,62 @@ fun SettingsScreen(
                             onValueChange = { onSetVoiceTuning(preferences.voiceSpeechRate, it) },
                             valueRange = 0.75f..1.30f
                         )
+                    }
+
+                    Text(
+                        text = "Voice Call Speech Input",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = preferences.voiceInputEngine.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VoiceInputEngine.entries.forEach { engine ->
+                            FilterChip(
+                                selected = preferences.voiceInputEngine == engine,
+                                onClick = { onSetVoiceInputEngine(engine) },
+                                label = { Text(engine.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("voice_input_chip_${engine.name.lowercase()}")
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedButton(
+                            onClick = onAuditionVoice,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("settings_test_aio_voice_btn")
+                        ) {
+                            Icon(Icons.Outlined.PlayCircle, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Test AIO Voice")
+                        }
+                        if (!voiceTestStatus.isNullOrBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = voiceTestStatus,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
 
                     Row(

@@ -5,6 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 @Database(
@@ -125,6 +126,16 @@ object SeedDataInitializer {
                     updatedAtMillis = now
                 )
             )
+            db.devFileDao().upsert(
+                DevFileEntity(
+                    id = "file_pointscape_corridor",
+                    workspaceId = "ws_ark_studio",
+                    path = "pointscape_corridor_pt.html",
+                    language = "html",
+                    content = com.example.engine.GameShowcasePreset.POINTSCAPE_PT_HORROR.htmlContent,
+                    updatedAtMillis = now
+                )
+            )
 
             // Seed starter Knowledge Graph linking AIO Architecture & zero-cost guardrails
             db.knowledgeDao().upsertNode(
@@ -221,6 +232,31 @@ object SeedDataInitializer {
                     lastSummary = "Paused (requires user activation)"
                 )
             )
+        } else {
+            val existingFiles = db.devFileDao().observeAll().first()
+            val legacyPointscape = existingFiles.firstOrNull { it.id == "file_pointscape_demo" }
+            if (legacyPointscape != null &&
+                legacyPointscape.content.contains("const rx = x * cosY - z * sinY;")
+            ) {
+                db.devFileDao().upsert(
+                    legacyPointscape.copy(
+                        content = com.example.engine.GameShowcasePreset.POINTSCAPE_ROOM.htmlContent,
+                        updatedAtMillis = now
+                    )
+                )
+                if (existingFiles.none { it.id == "file_pointscape_corridor" }) {
+                    db.devFileDao().upsert(
+                        DevFileEntity(
+                            id = "file_pointscape_corridor",
+                            workspaceId = legacyPointscape.workspaceId,
+                            path = "pointscape_corridor_pt.html",
+                            language = "html",
+                            content = com.example.engine.GameShowcasePreset.POINTSCAPE_PT_HORROR.htmlContent,
+                            updatedAtMillis = now
+                        )
+                    )
+                }
+            }
         }
 
         if (db.modelCatalogDao().collectionCount() == 0) {

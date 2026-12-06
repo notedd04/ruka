@@ -26,7 +26,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 class AioContainer(context: Context) {
-    private val appContext = context.applicationContext
+    val appContext: Context = context.applicationContext
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val database: AioDatabase = AioDatabase.getInstance(appContext)

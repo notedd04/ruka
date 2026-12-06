@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.UUID
 
+import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.ui.theme.ThemeProfile
 
@@ -67,12 +68,16 @@ data class VoiceCallUiState(
     val mode: VoiceCallMode = VoiceCallMode.UNIVERSAL,
     val pipelineMode: VoicePipelineMode = VoicePipelineMode.CONTINUOUS_VAD,
     val phase: VoiceCallPhase = VoiceCallPhase.IDLE,
-    val modelName: String = "Continuous Voice",
+    val modelName: String = "AIO Voice",
     val activeVoiceLabel: String = "Device Neural",
-    val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.AUTO_NEURAL_DEVICE,
+    val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.GEMINI_NATURAL,
+    val geminiVoiceName: String = "Aoede",
+    val voiceInputEngine: VoiceInputEngine = VoiceInputEngine.AUTO_LIVE_SPEECH,
     val voiceSpeechRate: Float = 1.0f,
     val voicePitch: Float = 1.0f,
-    val isUsingGeminiNaturalVoice: Boolean = false,
+    val isUsingGeminiNaturalVoice: Boolean = true,
+    val lastTtsNotice: String? = null,
+    val activeActionReceipt: String? = null,
     val isMuted: Boolean = false,
     val extendedVisuals: Boolean = true,
     val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
@@ -94,6 +99,13 @@ data class VoiceCallUiState(
             VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> activeVoiceLabel
             VoiceNaturalnessMode.GEMINI_NATURAL -> "Gemini Natural Voice"
             VoiceNaturalnessMode.OPENAI_TTS -> "OpenAI TTS-1"
+        }
+
+    val activeVoiceBadge: String
+        get() = when (voiceNaturalnessMode) {
+            VoiceNaturalnessMode.GEMINI_NATURAL -> "AIO · $geminiVoiceName"
+            VoiceNaturalnessMode.OPENAI_TTS -> "OpenAI · Nova"
+            VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> activeVoiceLabel
         }
 }
 

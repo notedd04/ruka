@@ -467,38 +467,17 @@ object ArkAuditEngine {
                 continue
             }
 
-            if (c == '(' && looksLikeParamList(source, i)) {
+            if (c == '(') {
                 val closeIdx = findMatchingParen(source, i)
-                if (closeIdx > i) {
+                val kind = if (closeIdx > i) classifyParamList(source, i, closeIdx) else ParamListKind.NONE
+                if (kind != ParamListKind.NONE) {
                     val paramInner = source.substring(i + 1, closeIdx)
                     out.append('(').append(cleanParamInner(paramInner)).append(')')
                     i = closeIdx + 1
-                    val rest = source.substring(i, (i + 16).coerceAtMost(n))
-                    val retMatch = Regex("""^\s*:\s*""").find(rest)
-                    if (retMatch != null) {
-                        var j = i + retMatch.value.length
-                        var b = 0; var p = 0; var br = 0; var ang = 0
-                        while (j < n) {
-                            val rc = source[j]
-                            if (rc == '<') ang++
-                            else if (rc == '>' && source.getOrNull(j - 1) != '=' && ang > 0) ang--
-                            else if (rc == '{') {
-                                if (b == 0 && p == 0 && br == 0 && ang == 0) break
-                                b++
-                            } else if (rc == '}' && b > 0) b--
-                            else if (rc == '(') p++
-                            else if (rc == ')' && p > 0) p--
-                            else if (rc == '[') br++
-                            else if (rc == ']' && br > 0) br--
-                            else if (rc == '=' && source.getOrNull(j + 1) == '>' && b == 0 && p == 0 && br == 0 && ang == 0) {
-                                break
-                            }
-                            j++
-                        }
-                        if (j < n) {
-                            out.append(' ')
-                            i = j
-                        }
+                    val retEnd = findReturnTypeEnd(source, i, kind)
+                    if (retEnd > i) {
+                        out.append(' ')
+                        i = retEnd
                     }
                     continue
                 }
@@ -509,22 +488,148 @@ object ArkAuditEngine {
         return out.toString()
     }
 
-    private fun looksLikeParamList(source: String, openIdx: Int): Boolean {
-        val closeIdx = findMatchingParen(source, openIdx)
-        if (closeIdx <= openIdx) return false
-        var j = closeIdx + 1
-        while (j < source.length && source[j].isWhitespace()) j++
-        if (j < source.length && source[j] == ':') return true
-        if (j + 1 < source.length && source[j] == '=' && source[j + 1] == '>') return true
-        val before = source.substring((openIdx - 60).coerceAtLeast(0), openIdx)
-        if (j < source.length && source[j] == '{') {
-            if (Regex("""\bfunction\s+[A-Za-z_$][A-Za-z0-9_$]*\s*$""").containsMatchIn(before)) return true
-            if (Regex("""\bconstructor\s*$""").containsMatchIn(before)) return true
-            if (Regex("""(?m)^\s*(?:async\s+|static\s+|get\s+|set\s+)*[A-Za-z_$][A-Za-z0-9_$]*\s*$""").containsMatchIn(before) &&
-                !Regex("""\b(?:if|for|while|switch|catch|with)\s*$""").containsMatchIn(before)
-            ) return true
+    private enum class ParamListKind { NONE, DECL, ARROW }
+
+    private fun isInsideTernaryTrueBranch(source: String, openIdx: Int): Boolean {
+        var i = openIdx - 1
+        var paren = 0
+        var bracket = 0
+        var brace = 0
+        var colonCount = 0
+        while (i >= 0) {
+            val ch = source[i]
+            when (ch) {
+                ')' -> paren++
+                '(' -> if (paren > 0) paren-- else return false
+                ']' -> bracket++
+                '[' -> if (bracket > 0) bracket-- else return false
+                '}' -> brace++
+                '{' -> if (brace > 0) brace-- else return false
+                ';' -> if (paren == 0 && bracket == 0 && brace == 0) return false
+                ':' -> if (paren == 0 && bracket == 0 && brace == 0) colonCount++
+                '?' -> if (paren == 0 && bracket == 0 && brace == 0) {
+                    val next = source.getOrNull(i + 1)
+                    val prev = source.getOrNull(i - 1)
+                    // Skip optional chaining `?.` and nullish coalescing `??`
+                    if (next != '.' && next != '?' && prev != '?') {
+                        if (colonCount == 0) return true
+                        colonCount--
+                    }
+                }
+            }
+            i--
         }
         return false
+    }
+
+    private fun isFunctionOrMethodHeader(source: String, openIdx: Int): Boolean {
+        val lineStart = source.lastIndexOf('\n', (openIdx - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val beforeOnLine = source.substring(lineStart, openIdx)
+        if (Regex("""\bfunction\s*\*?(?:\s+[A-Za-z_$][A-Za-z0-9_$]*)?\s*$""").containsMatchIn(beforeOnLine)) {
+            return true
+        }
+        if (Regex("""\bconstructor\s*$""").containsMatchIn(beforeOnLine)) {
+            return true
+        }
+        val methodHeader = Regex("""^\s*(?:export\s+|default\s+|async\s+|static\s+|get\s+|set\s+|public\s+|private\s+|protected\s+|override\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*$""").find(beforeOnLine)
+        if (methodHeader != null) {
+            val name = methodHeader.groupValues[1]
+            val keywords = setOf("if", "for", "while", "switch", "catch", "with", "return", "throw", "new", "typeof", "await", "yield", "delete", "void", "case")
+            if (name !in keywords) return true
+        }
+        return false
+    }
+
+    private fun canBeArrowParamStart(source: String, openIdx: Int): Boolean {
+        var i = openIdx - 1
+        while (i >= 0 && (source[i] == ' ' || source[i] == '\t')) i--
+        if (i < 0) return true
+        val prev = source[i]
+        if (prev.isLetterOrDigit() || prev == '_' || prev == '$') {
+            val slice = source.substring((i - 10).coerceAtLeast(0), i + 1)
+            return Regex("""(?:^|[^A-Za-z0-9_$])async$""").containsMatchIn(slice) ||
+                Regex("""(?:^|[^A-Za-z0-9_$])return$""").containsMatchIn(slice)
+        }
+        return prev in setOf('=', '(', ',', ':', '?', '{', '}', ';', '\n', '[', '>', '&', '|')
+    }
+
+    private fun findReturnTypeEnd(source: String, afterCloseIdx: Int, kind: ParamListKind): Int {
+        val n = source.length
+        var j = afterCloseIdx
+        while (j < n && (source[j] == ' ' || source[j] == '\t')) j++
+        if (j >= n || source[j] != ':') return -1
+        j++
+        var b = 0; var p = 0; var br = 0; var ang = 0
+        var expectTypeStart = true
+        while (j < n) {
+            val rc = source[j]
+            if (rc == '\'' || rc == '"' || rc == '`') {
+                j = scanQuotedEnd(source, j)
+                expectTypeStart = false
+                continue
+            }
+            if (rc == '<') { ang++; expectTypeStart = true }
+            else if (rc == '>' && source.getOrNull(j - 1) != '=' && ang > 0) { ang--; expectTypeStart = false }
+            else if (rc == '{') {
+                if (kind == ParamListKind.DECL && !expectTypeStart && b == 0 && p == 0 && br == 0 && ang == 0) return j
+                b++
+                expectTypeStart = false
+            } else if (rc == '}') {
+                if (b == 0) return -1
+                b--
+                if (b == 0) expectTypeStart = false
+            } else if (rc == '(') { p++; expectTypeStart = true }
+            else if (rc == ')') {
+                if (p == 0) return -1
+                p--
+                if (p == 0) expectTypeStart = false
+            } else if (rc == '[') { br++; expectTypeStart = false }
+            else if (rc == ']') {
+                if (br == 0) return -1
+                br--
+                if (br == 0) expectTypeStart = false
+            } else if (b == 0 && p == 0 && br == 0 && ang == 0) {
+                if (rc == '=' && source.getOrNull(j + 1) == '>') {
+                    return if (kind == ParamListKind.ARROW && !expectTypeStart) j else -1
+                }
+                if (rc == ';' || rc == ',' || rc == '\n') {
+                    return -1
+                }
+                if (rc == '|' || rc == '&') {
+                    expectTypeStart = true
+                } else if (!rc.isWhitespace()) {
+                    expectTypeStart = false
+                }
+            }
+            j++
+        }
+        return -1
+    }
+
+    private fun classifyParamList(source: String, openIdx: Int, closeIdx: Int): ParamListKind {
+        var j = closeIdx + 1
+        while (j < source.length && source[j].isWhitespace()) j++
+        if (j >= source.length) return ParamListKind.NONE
+
+        if (j + 1 < source.length && source[j] == '=' && source[j + 1] == '>') {
+            return if (canBeArrowParamStart(source, openIdx)) ParamListKind.ARROW else ParamListKind.NONE
+        }
+        if (source[j] == '{') {
+            return if (isFunctionOrMethodHeader(source, openIdx)) ParamListKind.DECL else ParamListKind.NONE
+        }
+        if (source[j] == ':') {
+            if (isFunctionOrMethodHeader(source, openIdx)) {
+                return if (findReturnTypeEnd(source, closeIdx + 1, ParamListKind.DECL) > closeIdx) {
+                    ParamListKind.DECL
+                } else ParamListKind.NONE
+            }
+            if (!isInsideTernaryTrueBranch(source, openIdx) && canBeArrowParamStart(source, openIdx)) {
+                return if (findReturnTypeEnd(source, closeIdx + 1, ParamListKind.ARROW) > closeIdx) {
+                    ParamListKind.ARROW
+                } else ParamListKind.NONE
+            }
+        }
+        return ParamListKind.NONE
     }
 
     private fun cleanParamInner(inner: String): String {

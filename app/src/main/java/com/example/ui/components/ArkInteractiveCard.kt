@@ -1,258 +1,195 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.GameWindowActivity
 import com.example.engine.ArkProject
-import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.LocalAioVisualTokens
+import java.io.File
+import java.io.FileOutputStream
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArkInteractiveCard(
     project: ArkProject,
-    onOpenInStudio: (ArkProject) -> Unit,
-    modifier: Modifier = Modifier
+    onOpenInStudio: (ArkProject) -> Unit
 ) {
-    var isExpanded by remember { mutableStateOf(false) }
-    var showFullscreenArcade by remember { mutableStateOf(false) }
-    var showConsole by remember { mutableStateOf(false) }
-    var reloadNonce by remember { mutableIntStateOf(0) }
-    val consoleLogs = remember(project.id) { mutableStateListOf<StageConsoleEntry>() }
-    val context = LocalContext.current
-    val tokens = LocalAioVisualTokens.current
+    ArkInteractiveCard(
+        title = project.title,
+        description = project.description,
+        genre = project.category.label,
+        htmlPayload = project.htmlContent,
+        isStandaloneGame = true,
+        onLaunchMiniPlayer = { _, _ -> onOpenInStudio(project) }
+    )
+}
 
-    StudioCard(
-        highlighted = isExpanded,
-        modifier = modifier.fillMaxWidth()
+@Composable
+fun ArkInteractiveCard(
+    title: String,
+    description: String,
+    genre: String = "AAA 3D / Voxel Engine",
+    htmlPayload: String,
+    isStandaloneGame: Boolean = true,
+    onLaunchMiniPlayer: (String, String) -> Unit
+) {
+    val context = LocalContext.current
+    var showPreviewDialog by remember { mutableStateOf(false) }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), RoundedCornerShape(20.dp)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                 ) {
-                    NeumorphicGlassIconBadge(
-                        size = 40.dp,
-                        cornerRadius = 12.dp,
-                        highlighted = isExpanded,
-                        studioIconKind = StudioIconKind.ARK,
-                        iconSize = 20.dp
-                    )
-                    Column {
-                        Text(project.title, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            text = "${project.category.label} · Ark Engine",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                    Text(
+                        text = genre.uppercase(),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                    }
-                }
-                OutlinedButton(
-                    onClick = { isExpanded = !isExpanded },
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.testTag("ark_toggle_play_btn")
-                ) {
-                    Icon(
-                        imageVector = if (isExpanded) Icons.Outlined.Close else Icons.Outlined.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (isExpanded) "Hide" else "Play")
                 }
+
+                Text(
+                    text = if (isStandaloneGame) "AAA Window Ready" else "Arcade Mini",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
 
+            Spacer(modifier = Modifier.height(12.dp))
+
             Text(
-                text = project.description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
 
-            AnimatedVisibility(visible = isExpanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(360.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, tokens.glowPrimary.copy(alpha = 0.28f))
-                    ) {
-                        ArkWebStageView(
-                            project = project,
-                            reloadNonce = reloadNonce,
-                            onConsoleLog = { entry ->
-                                if (consoleLogs.size >= 60) consoleLogs.removeAt(0)
-                                consoleLogs.add(entry)
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+            Spacer(modifier = Modifier.height(4.dp))
 
-                    val errorCount = consoleLogs.count { it.level == "ERROR" }
-                    AnimatedVisibility(visible = showConsole || errorCount > 0) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(
-                                1.dp,
-                                if (errorCount > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-                                else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (errorCount > 0) "Runtime Diagnostics ($errorCount errors)" else "Console (${consoleLogs.size})",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (errorCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                    )
-                                    TextButton(onClick = {
-                                        consoleLogs.clear()
-                                        showConsole = false
-                                    }) { Text("Clear") }
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = {
+                        try {
+                            val cacheDir = context.cacheDir
+                            val gameDir = File(cacheDir, "game_windows").apply { mkdirs() }
+                            val htmlFile = File(gameDir, "game_${System.currentTimeMillis()}.html")
+                            FileOutputStream(htmlFile).use { it.write(htmlPayload.toByteArray(Charsets.UTF_8)) }
+
+                            if (isStandaloneGame) {
+                                val intent = Intent(context, GameWindowActivity::class.java).apply {
+                                    putExtra("EXTRA_GAME_PATH", htmlFile.absolutePath)
+                                    putExtra("EXTRA_GAME_TITLE", title)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
                                 }
-                                consoleLogs.takeLast(5).forEach { entry ->
-                                    Text(
-                                        text = "[${entry.level} L${entry.line}] ${entry.message}",
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 10.sp,
-                                        color = if (entry.level == "ERROR") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                context.startActivity(intent)
+                            } else {
+                                onLaunchMiniPlayer(title, htmlFile.absolutePath)
                             }
+                        } catch (e: Exception) {
+                            onLaunchMiniPlayer(title, "")
                         }
-                    }
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (isStandaloneGame) "Launch Full App" else "Play Arcade")
+                }
 
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        IconButton(
-                            onClick = {
-                                consoleLogs.clear()
-                                reloadNonce++
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "Reset Stage")
-                        }
-                        IconButton(
-                            onClick = { showFullscreenArcade = true },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("ark_fullscreen_arcade_btn")
-                        ) {
-                            Icon(Icons.Outlined.Fullscreen, contentDescription = "Fullscreen Arcade Mode")
-                        }
-                        IconButton(
-                            onClick = { showConsole = !showConsole },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                Icons.Outlined.BugReport,
-                                contentDescription = "Toggle Stage Console",
-                                tint = if (errorCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                com.example.engine.ArkProjectBundler.exportStandaloneHtml(
-                                    context = context,
-                                    title = project.title,
-                                    htmlContent = project.htmlContent
-                                ).onSuccess { uri ->
-                                    runCatching {
-                                        com.example.engine.ArkProjectBundler.shareExportedUri(
-                                            context = context,
-                                            uri = uri,
-                                            mimeType = "text/html",
-                                            chooserTitle = "Export Ark HTML",
-                                            subject = "${project.title}.html"
-                                        )
-                                    }
-                                }
-                            },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Outlined.Share, contentDescription = "Share HTML")
-                        }
-                        Button(
-                            onClick = { onOpenInStudio(project) },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("ark_open_studio_btn")
-                        ) {
-                            Text("Ark Studio")
-                        }
-                    }
+                OutlinedButton(
+                    onClick = { showPreviewDialog = true },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+                ) {
+                    Text("Inspect")
                 }
             }
         }
     }
 
-    if (showFullscreenArcade) {
-        FullscreenArcadeDialog(
-            project = project,
-            reloadNonce = reloadNonce,
-            onReload = {
-                consoleLogs.clear()
-                reloadNonce++
+    if (showPreviewDialog) {
+        AlertDialog(
+            onDismissRequest = { showPreviewDialog = false },
+            title = { Text(title) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text("Engine Specifications & Code Manifest:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp)
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                            .padding(8.dp)
+                    ) {
+                        val previewText = if (htmlPayload.length > 1500) {
+                            htmlPayload.take(1500) + "\n[truncated]"
+                        } else {
+                            htmlPayload
+                        }
+                        Text(
+                            text = previewText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             },
-            onDismiss = { showFullscreenArcade = false }
+            confirmButton = {
+                TextButton(onClick = { showPreviewDialog = false }) {
+                    Text("Close")
+                }
+            }
         )
     }
 }

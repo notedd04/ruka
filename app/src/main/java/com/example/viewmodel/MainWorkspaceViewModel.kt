@@ -1,5 +1,7 @@
 package com.example.viewmodel
 
+import kotlinx.coroutines.flow.first
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -327,7 +329,17 @@ class MainWorkspaceViewModel(
     }
 
     fun setVoiceNaturalnessMode(mode: com.example.data.local.VoiceNaturalnessMode) {
+        _voiceTestStatus.value = null
         viewModelScope.launch { container.preferencesStore.setVoiceNaturalnessMode(mode) }
+    }
+
+    fun setGeminiVoiceName(voiceName: String) {
+        _voiceTestStatus.value = null
+        viewModelScope.launch { container.preferencesStore.setGeminiVoiceName(voiceName) }
+    }
+
+    fun setVoiceInputEngine(engine: com.example.data.local.VoiceInputEngine) {
+        viewModelScope.launch { container.preferencesStore.setVoiceInputEngine(engine) }
     }
 
     fun setVoiceTuning(rate: Float, pitch: Float) {
@@ -341,6 +353,9 @@ class MainWorkspaceViewModel(
     val activeVoiceLabel: StateFlow<String> =
         container.universalVoiceEngine.activeVoiceLabel
 
+    private val _voiceTestStatus = MutableStateFlow<String?>(null)
+    val voiceTestStatus: StateFlow<String?> = _voiceTestStatus.asStateFlow()
+
     fun loadAvailableDeviceVoices() {
         viewModelScope.launch { container.universalVoiceEngine.ensureTtsReady() }
     }
@@ -350,11 +365,53 @@ class MainWorkspaceViewModel(
     }
 
     fun auditionSelectedVoice(
-        sampleText: String = "AIO Mobile voice check. Clear, natural neural speech is active."
+        sampleText: String = "Hey, I'm AIO. My natural voice is active and ready whenever you need me."
     ) {
         viewModelScope.launch {
             container.audioMediaHelper.stopPlayback()
-            container.universalVoiceEngine.auditionVoice(sampleText)
+            container.universalVoiceEngine.stopSpeaking()
+            val prefs = container.preferencesStore.preferences.first()
+            when (prefs.voiceNaturalnessMode) {
+                com.example.data.local.VoiceNaturalnessMode.GEMINI_NATURAL -> {
+                    _voiceTestStatus.value = "Synthesizing Gemini Natural (${prefs.geminiVoiceName})…"
+                    val res = container.geminiAdapter.synthesizeSpeech(sampleText, prefs.geminiVoiceName)
+                    res.fold(
+                        onSuccess = { audio ->
+                            val played = container.audioMediaHelper.playAudioBytes(audio)
+                            _voiceTestStatus.value = if (played.isSuccess) {
+                                "Playing Gemini Natural · ${prefs.geminiVoiceName}"
+                            } else {
+                                "Playback failed — fell back to phone voice."
+                            }
+                            if (played.isFailure) container.universalVoiceEngine.auditionVoice(sampleText)
+                        },
+                        onFailure = { err ->
+                            val msg = err.localizedMessage?.take(110) ?: "Gemini TTS unavailable"
+                            _voiceTestStatus.value = "Fallback to phone voice: $msg"
+                            container.universalVoiceEngine.auditionVoice(sampleText)
+                        }
+                    )
+                }
+                com.example.data.local.VoiceNaturalnessMode.OPENAI_TTS -> {
+                    _voiceTestStatus.value = "Synthesizing OpenAI TTS-1…"
+                    val res = container.openAiAdapter.synthesizeSpeechWithOpenAi(sampleText)
+                    res.fold(
+                        onSuccess = { audio ->
+                            container.audioMediaHelper.playAudioBytes(audio)
+                            _voiceTestStatus.value = "Playing OpenAI TTS-1 · Nova"
+                        },
+                        onFailure = { err ->
+                            val msg = err.localizedMessage?.take(110) ?: "OpenAI TTS unavailable"
+                            _voiceTestStatus.value = "Fallback to phone voice: $msg"
+                            container.universalVoiceEngine.auditionVoice(sampleText)
+                        }
+                    )
+                }
+                com.example.data.local.VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> {
+                    _voiceTestStatus.value = "Playing phone voice · ${activeVoiceLabel.value}"
+                    container.universalVoiceEngine.auditionVoice(sampleText)
+                }
+            }
         }
     }
 

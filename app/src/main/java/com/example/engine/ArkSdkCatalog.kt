@@ -113,7 +113,8 @@ object ArkSdkCatalog {
   function createStage(canvasId, opts) {
     var o = opts || {};
     var fullscreen = o.fullscreen === true || (!o.width && !o.height);
-    var dpr = Math.min(window.devicePixelRatio || 1, o.maxDpr || 2);
+    var maxDpr = typeof o.maxDpr === 'number' ? Math.min(o.maxDpr, 2) : 1.5;
+    var activeDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     var canvas = document.getElementById(canvasId || 'gameCanvas');
     if (!canvas) {
       canvas = document.createElement('canvas');
@@ -121,31 +122,63 @@ object ArkSdkCatalog {
       document.body.appendChild(canvas);
     }
     var ctx = canvas.getContext('2d', { alpha: o.alpha === true });
-    var stage = { canvas: canvas, ctx: ctx, width: 340, height: 380, dpr: dpr, resize: null };
-    function applySize() {
-      var logicalW = fullscreen ? Math.max(300, window.innerWidth) : (o.width || 340);
-      var logicalH = fullscreen ? Math.max(240, window.innerHeight) : (o.height || 380);
+    var stage = { canvas: canvas, ctx: ctx, width: 340, height: 380, dpr: activeDpr, resize: null };
+    function readViewport() {
+      var rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : null;
+      var parent = canvas.parentElement;
+      var pw = parent ? parent.clientWidth : 0;
+      var ph = parent ? parent.clientHeight : 0;
+      var dw = document.documentElement ? document.documentElement.clientWidth : 0;
+      var dh = document.documentElement ? document.documentElement.clientHeight : 0;
+      var w = window.innerWidth || (rect && rect.width > 0 ? rect.width : 0) || pw || dw || 360;
+      var h = window.innerHeight || (rect && rect.height > 0 ? rect.height : 0) || ph || dh || 480;
+      return { w: Math.max(200, Math.round(w)), h: Math.max(180, Math.round(h)) };
+    }
+    function applySize(forcedDpr) {
+      if (typeof forcedDpr === 'number' && forcedDpr >= 0.75) {
+        activeDpr = Math.min(forcedDpr, maxDpr);
+      }
+      var vp = fullscreen ? readViewport() : { w: o.width || 340, h: o.height || 380 };
+      var logicalW = vp.w;
+      var logicalH = vp.h;
+      var targetW = fullscreen ? Math.floor(logicalW * activeDpr) : logicalW;
+      var targetH = fullscreen ? Math.floor(logicalH * activeDpr) : logicalH;
+      if (stage.width === logicalW && stage.height === logicalH && canvas.width === targetW && canvas.height === targetH && stage.dpr === activeDpr) {
+        return;
+      }
       stage.width = logicalW;
       stage.height = logicalH;
+      stage.dpr = activeDpr;
       if (fullscreen) {
         canvas.style.width = logicalW + 'px';
         canvas.style.height = logicalH + 'px';
         canvas.style.borderRadius = '0';
         canvas.style.border = 'none';
         canvas.style.maxHeight = '100vh';
-        canvas.width = Math.floor(logicalW * dpr);
-        canvas.height = Math.floor(logicalH * dpr);
-        if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        canvas.width = targetW;
+        canvas.height = targetH;
+        if (ctx) ctx.setTransform(activeDpr, 0, 0, activeDpr, 0, 0);
       } else {
-        canvas.width = logicalW;
-        canvas.height = logicalH;
+        canvas.width = targetW;
+        canvas.height = targetH;
         if (ctx) ctx.setTransform(1, 0, 0, 1, 0, 0);
       }
     }
     stage.resize = applySize;
     applySize();
     if (fullscreen) {
-      window.addEventListener('resize', applySize);
+      window.__aioActiveStage = stage;
+      window.addEventListener('resize', function() { applySize(); });
+      if (typeof ResizeObserver !== 'undefined') {
+        try {
+          var ro = new ResizeObserver(function() { applySize(); });
+          if (canvas.parentElement) ro.observe(canvas.parentElement);
+          else if (document.documentElement) ro.observe(document.documentElement);
+        } catch (_) {}
+      }
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(function() { applySize(); });
+      }
     }
     return stage;
   }
@@ -268,6 +301,9 @@ object ArkSdkCatalog {
         fpsFrames = 0;
         fpsLast = now;
         window.__aioFps = currentFps;
+        if (currentFps < 40 && window.__aioActiveStage && window.__aioActiveStage.dpr > 1.0 && window.__aioActiveStage.resize) {
+          window.__aioActiveStage.resize(1.0);
+        }
         if (typeof console !== 'undefined' && console.debug) {
           console.debug('__AIO_FPS__:' + currentFps);
         }
@@ -473,34 +509,46 @@ object ArkSdkCatalog {
   }
   function createSpatialGrid(cellSize) {
     var cs = Math.max(32, cellSize || 160);
+    var invCs = 1 / cs;
     var cells = Object.create(null);
+    var stamp = 1;
+    function cellKey(gx, gy) {
+      return ((gx & 0xFFFF) << 16) | (gy & 0xFFFF);
+    }
     return {
       clear: function() { cells = Object.create(null); },
       insertRect: function(item) {
-        var x0 = Math.floor(item.x / cs);
-        var y0 = Math.floor(item.y / cs);
-        var x1 = Math.floor((item.x + item.w) / cs);
-        var y1 = Math.floor((item.y + item.h) / cs);
+        var x0 = Math.floor(item.x * invCs);
+        var y0 = Math.floor(item.y * invCs);
+        var x1 = Math.floor((item.x + item.w) * invCs);
+        var y1 = Math.floor((item.y + item.h) * invCs);
         for (var gx = x0; gx <= x1; gx++) {
           for (var gy = y0; gy <= y1; gy++) {
-            var key = gx + ',' + gy;
-            if (!cells[key]) cells[key] = [];
-            cells[key].push(item);
+            var key = cellKey(gx, gy);
+            var bucket = cells[key];
+            if (!bucket) { bucket = []; cells[key] = bucket; }
+            bucket.push(item);
           }
         }
       },
       queryCircle: function(cx, cy, r) {
-        var x0 = Math.floor((cx - r) / cs);
-        var y0 = Math.floor((cy - r) / cs);
-        var x1 = Math.floor((cx + r) / cs);
-        var y1 = Math.floor((cy + r) / cs);
+        var x0 = Math.floor((cx - r) * invCs);
+        var y0 = Math.floor((cy - r) * invCs);
+        var x1 = Math.floor((cx + r) * invCs);
+        var y1 = Math.floor((cy + r) * invCs);
         var seen = [];
+        stamp = (stamp + 1) | 0;
+        if (stamp === 0) stamp = 1;
         for (var gx = x0; gx <= x1; gx++) {
           for (var gy = y0; gy <= y1; gy++) {
-            var bucket = cells[gx + ',' + gy];
+            var bucket = cells[cellKey(gx, gy)];
             if (!bucket) continue;
             for (var i = 0; i < bucket.length; i++) {
-              if (seen.indexOf(bucket[i]) < 0) seen.push(bucket[i]);
+              var it = bucket[i];
+              if (it.__sgStamp !== stamp) {
+                it.__sgStamp = stamp;
+                seen.push(it);
+              }
             }
           }
         }
@@ -686,42 +734,56 @@ object ArkSdkCatalog {
     return { x: c * city.cell + city.roadW * 0.5, y: r * city.cell + city.roadW * 0.5 };
   }
   function drawCity25D(ctx, city, cam, viewW, viewH, elapsed) {
-    var left = cam.x - viewW * 0.65 / cam.zoom;
-    var right = cam.x + viewW * 0.65 / cam.zoom;
-    var top = cam.y - viewH * 0.65 / cam.zoom;
-    var bottom = cam.y + viewH * 0.65 / cam.zoom;
+    var halfW = (viewW * 0.65) / cam.zoom;
+    var halfH = (viewH * 0.65) / cam.zoom;
+    var left = cam.x - halfW;
+    var right = cam.x + halfW;
+    var top = cam.y - halfH;
+    var bottom = cam.y + halfH;
 
-    // Asphalt base
-    ctx.fillStyle = '#151922';
-    ctx.fillRect(0, 0, city.width, city.height);
+    // Frustum-clamped asphalt base
+    var visX0 = Math.max(0, left - 24);
+    var visY0 = Math.max(0, top - 24);
+    var visX1 = Math.min(city.width, right + 24);
+    var visY1 = Math.min(city.height, bottom + 24);
+    if (visX1 > visX0 && visY1 > visY0) {
+      ctx.fillStyle = '#151922';
+      ctx.fillRect(visX0, visY0, visX1 - visX0, visY1 - visY0);
+    }
 
-    // Dashed road lane markings
+    // Batched, frustum-clamped dashed road lane markings (single stroke)
+    var dashStartY = Math.max(0, Math.floor((top - 36) / 36) * 36);
+    var dashEndY = Math.min(city.height, bottom + 36);
+    var dashStartX = Math.max(0, Math.floor((left - 36) / 36) * 36);
+    var dashEndX = Math.min(city.width, right + 36);
     ctx.strokeStyle = 'rgba(250, 204, 21, 0.34)';
     ctx.lineWidth = 2.5;
     ctx.setLineDash([18, 18]);
+    ctx.beginPath();
     for (var c = 0; c <= city.cols; c++) {
       var rx = c * city.cell + city.roadW * 0.5;
-      if (rx < left - 80 || rx > right + 80) continue;
-      ctx.beginPath(); ctx.moveTo(rx, 0); ctx.lineTo(rx, city.height); ctx.stroke();
+      if (rx < left - 40 || rx > right + 40) continue;
+      ctx.moveTo(rx, dashStartY); ctx.lineTo(rx, dashEndY);
     }
     for (var r = 0; r <= city.rows; r++) {
       var ry = r * city.cell + city.roadW * 0.5;
-      if (ry < top - 80 || ry > bottom + 80) continue;
-      ctx.beginPath(); ctx.moveTo(0, ry); ctx.lineTo(city.width, ry); ctx.stroke();
+      if (ry < top - 40 || ry > bottom + 40) continue;
+      ctx.moveTo(dashStartX, ry); ctx.lineTo(dashEndX, ry);
     }
+    ctx.stroke();
     ctx.setLineDash([]);
 
-    // Sidewalk slabs
+    // Sidewalk slabs (hoisted styles)
+    ctx.fillStyle = '#252B37';
+    ctx.strokeStyle = '#363E4F';
+    ctx.lineWidth = 3;
     for (var sr = 0; sr < city.rows; sr++) {
       var by = city.roadW + sr * city.cell;
       if (by + city.blockSize < top || by > bottom) continue;
       for (var sc = 0; sc < city.cols; sc++) {
         var bx = city.roadW + sc * city.cell;
         if (bx + city.blockSize < left || bx > right) continue;
-        ctx.fillStyle = '#252B37';
         ctx.fillRect(bx, by, city.blockSize, city.blockSize);
-        ctx.strokeStyle = '#363E4F';
-        ctx.lineWidth = 3;
         ctx.strokeRect(bx + 1.5, by + 1.5, city.blockSize - 3, city.blockSize - 3);
       }
     }
@@ -739,14 +801,17 @@ object ArkSdkCatalog {
       ctx.moveTo(pk.x, pk.y + pk.h * 0.5); ctx.lineTo(pk.x + pk.w, pk.y + pk.h * 0.5);
       ctx.stroke();
       ctx.fillStyle = '#1E6B47';
+      ctx.beginPath();
       for (var t = 0; t < 4; t++) {
         var tx = pk.x + (t % 2 === 0 ? 52 : pk.w - 52);
         var ty = pk.y + (t < 2 ? 52 : pk.h - 52);
-        ctx.beginPath(); ctx.arc(tx, ty, 24, 0, Math.PI * 2); ctx.fill();
+        ctx.moveTo(tx + 24, ty);
+        ctx.arc(tx, ty, 24, 0, Math.PI * 2);
       }
+      ctx.fill();
     }
 
-    // Waterfront
+    // Waterfront (batched waves per tile)
     for (var w = 0; w < city.waters.length; w++) {
       var wt = city.waters[w];
       if (wt.x + wt.w < left || wt.x > right || wt.y + wt.h < top || wt.y > bottom) continue;
@@ -754,10 +819,12 @@ object ArkSdkCatalog {
       ctx.fillRect(wt.x, wt.y, wt.w, wt.h);
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.18)';
       ctx.lineWidth = 2;
+      ctx.beginPath();
       for (var wy = wt.y + 28; wy < wt.y + wt.h - 20; wy += 36) {
         var waveOff = Math.sin((elapsed || 0) * 1.8 + wy * 0.05) * 12;
-        ctx.beginPath(); ctx.moveTo(wt.x + 24 + waveOff, wy); ctx.lineTo(wt.x + wt.w - 24 + waveOff, wy); ctx.stroke();
+        ctx.moveTo(wt.x + 24 + waveOff, wy); ctx.lineTo(wt.x + wt.w - 24 + waveOff, wy);
       }
+      ctx.stroke();
     }
 
     // Ground shadows
@@ -769,10 +836,10 @@ object ArkSdkCatalog {
     }
   }
   function drawCityRoofs25D(ctx, city, cam, viewW, viewH) {
-    var left = cam.x - viewW * 0.72 / cam.zoom;
-    var right = cam.x + viewW * 0.72 / cam.zoom;
-    var top = cam.y - viewH * 0.72 / cam.zoom;
-    var bottom = cam.y + viewH * 0.72 / cam.zoom;
+    var left = cam.x - (viewW * 0.72) / cam.zoom;
+    var right = cam.x + (viewW * 0.72) / cam.zoom;
+    var top = cam.y - (viewH * 0.72) / cam.zoom;
+    var bottom = cam.y + (viewH * 0.72) / cam.zoom;
     for (var i = 0; i < city.buildings.length; i++) {
       var b = city.buildings[i];
       if (b.x + b.w < left || b.x > right || b.y + b.h < top || b.y > bottom) continue;
@@ -782,16 +849,33 @@ object ArkSdkCatalog {
       var oy = clamp((cy - cam.y) * b.height, -70, 70);
       var rx = b.x + ox, ry = b.y + oy;
 
-      ctx.fillStyle = b.wall;
-      // Draw connecting perspective walls
-      ctx.beginPath();
-      ctx.moveTo(b.x, b.y); ctx.lineTo(rx, ry); ctx.lineTo(rx + b.w, ry); ctx.lineTo(b.x + b.w, b.y);
-      ctx.moveTo(b.x + b.w, b.y); ctx.lineTo(rx + b.w, ry); ctx.lineTo(rx + b.w, ry + b.h); ctx.lineTo(b.x + b.w, b.y + b.h);
-      ctx.moveTo(b.x, b.y + b.h); ctx.lineTo(rx, ry + b.h); ctx.lineTo(rx + b.w, ry + b.h); ctx.lineTo(b.x + b.w, b.y + b.h);
-      ctx.moveTo(b.x, b.y); ctx.lineTo(rx, ry); ctx.lineTo(rx, ry + b.h); ctx.lineTo(b.x, b.y + b.h);
-      ctx.fill();
+      // Back-face culled perspective walls (at most 2 visible faces per building)
+      if (oy > 0.25 || oy < -0.25) {
+        ctx.fillStyle = b.wall;
+        ctx.beginPath();
+        if (oy > 0.25) {
+          ctx.moveTo(b.x, b.y); ctx.lineTo(rx, ry); ctx.lineTo(rx + b.w, ry); ctx.lineTo(b.x + b.w, b.y);
+        } else {
+          ctx.moveTo(b.x, b.y + b.h); ctx.lineTo(rx, ry + b.h); ctx.lineTo(rx + b.w, ry + b.h); ctx.lineTo(b.x + b.w, b.y + b.h);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (ox > 0.25 || ox < -0.25) {
+        ctx.fillStyle = b.wall;
+        ctx.beginPath();
+        if (ox > 0.25) {
+          ctx.moveTo(b.x, b.y); ctx.lineTo(rx, ry); ctx.lineTo(rx, ry + b.h); ctx.lineTo(b.x, b.y + b.h);
+        } else {
+          ctx.moveTo(b.x + b.w, b.y); ctx.lineTo(rx + b.w, ry); ctx.lineTo(rx + b.w, ry + b.h); ctx.lineTo(b.x + b.w, b.y + b.h);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+        ctx.fill();
+      }
 
-      // Footprint base & extruded roof
+      // Extruded roof
       ctx.fillStyle = b.roof;
       ctx.fillRect(rx, ry, b.w, b.h);
       ctx.strokeStyle = b.hasNeon ? b.accent : 'rgba(255,255,255,0.12)';
@@ -1083,52 +1167,82 @@ interface EnergyNode {
   hue: string;
 }
 
-const { canvas, ctx, width, height } = createStage('gameCanvas', { width: 340, height: 380 });
-const input = createInput(canvas);
+const stage = createStage('gameCanvas', { fullscreen: true, maxDpr: 1.5 });
+const ctx = stage.ctx;
+const input = createInput(stage.canvas);
 const world = createWorld(0, 128);
-const paddleSpring = spring(360, 26, width / 2);
+const paddleSpring = spring(360, 26, stage.width * 0.5);
 
-let targetX: number = width / 2;
+let lastW: number = stage.width;
+let lastH: number = stage.height;
+let targetX: number = stage.width * 0.5;
 let score: number = 0;
 let wave: number = 1;
 
-const ball = addBody(world, { x: width / 2, y: 230, vx: 148, vy: -185, r: 8, restitution: 1.0 });
+const ball = addBody(world, { x: stage.width * 0.5, y: stage.height * 0.6, vx: 165, vy: -205, r: 8, restitution: 1.0 });
 const targets: EnergyNode[] = [];
 
-function spawnWave(): void {
+function spawnWave(preserveAlive: boolean = false): void {
+  const prevAlive: boolean[] = preserveAlive ? targets.map((t) => t.alive) : [];
   targets.length = 0;
   const palette: string[] = ['#9EC5FF', '#5B9BFF', '#38BDF8'];
-  for (let row = 0; row < 3; row++) {
-    for (let col = 0; col < 5; col++) {
+  const cols: number = Math.max(5, Math.min(8, Math.floor(stage.width / 64)));
+  const rows: number = 3;
+  const padX: number = Math.max(32, stage.width * 0.11);
+  const stepX: number = cols > 1 ? (stage.width - padX * 2) / (cols - 1) : 0;
+  const startY: number = Math.max(56, stage.height * 0.14);
+  const stepY: number = Math.max(28, Math.min(40, stage.height * 0.075));
+  let idx: number = 0;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
       targets.push({
-        x: 46 + col * 62,
-        y: 54 + row * 32,
-        r: 11,
-        alive: true,
+        x: padX + col * stepX,
+        y: startY + row * stepY,
+        r: Math.max(9, Math.min(13, stage.width * 0.028)),
+        alive: preserveAlive && idx < prevAlive.length ? prevAlive[idx] : true,
         hue: palette[row % palette.length]
       });
+      idx++;
     }
   }
 }
 
-spawnWave();
+spawnWave(false);
 
 loop((dt: number, elapsed: number) => {
-  if (input.left) targetX -= 260 * dt;
-  if (input.right) targetX += 260 * dt;
-  if (Math.abs(input.stickX) > 0.1) targetX += input.stickX * 260 * dt;
+  const width: number = stage.width;
+  const height: number = stage.height;
+  if (width !== lastW || height !== lastH) {
+    const ratioX: number = lastW > 0 ? targetX / lastW : 0.5;
+    lastW = width;
+    lastH = height;
+    targetX = ratioX * width;
+    if (ball) {
+      ball.x = clamp(ball.x, ball.r, width - ball.r);
+      ball.y = clamp(ball.y, ball.r, height - ball.r);
+    }
+    spawnWave(true);
+  }
+
+  const paddleW: number = clamp(width * 0.24, 72, 128);
+  const halfPaddle: number = paddleW * 0.5;
+  const paddleY: number = Math.max(120, height - Math.max(38, height * 0.11));
+
+  if (input.left) targetX -= Math.max(280, width * 0.85) * dt;
+  if (input.right) targetX += Math.max(280, width * 0.85) * dt;
+  if (Math.abs(input.stickX) > 0.1) targetX += input.stickX * Math.max(280, width * 0.85) * dt;
   if (input.pointerX !== null) targetX = input.pointerX;
-  targetX = clamp(targetX, 44, width - 44);
+  targetX = clamp(targetX, halfPaddle + 4, width - halfPaddle - 4);
   const px: number = stepSpring(paddleSpring, targetX, dt);
 
   stepWorld(world, dt, { width, height });
 
   if (ball) {
-    if (ball.y + ball.r >= height - 34 && ball.y - ball.r <= height - 22 &&
-        Math.abs(ball.x - px) <= 44 && ball.vy > 0) {
-      const offset: number = (ball.x - px) / 40;
-      ball.vx = offset * (210 + wave * 12);
-      ball.vy = -clamp(Math.abs(ball.vy) * 1.03, 170, 320);
+    if (ball.y + ball.r >= paddleY && ball.y - ball.r <= paddleY + 13 &&
+        Math.abs(ball.x - px) <= halfPaddle + 4 && ball.vy > 0) {
+      const offset: number = (ball.x - px) / halfPaddle;
+      ball.vx = offset * (230 + wave * 14);
+      ball.vy = -clamp(Math.abs(ball.vy) * 1.03, 185, 360);
     }
 
     let remaining: number = 0;
@@ -1146,20 +1260,26 @@ loop((dt: number, elapsed: number) => {
     if (remaining === 0) {
       wave++;
       ball.x = px;
-      ball.y = 220;
+      ball.y = height * 0.56;
       ball.vy = -Math.abs(ball.vy);
-      spawnWave();
+      spawnWave(false);
     }
   }
 
   ctx.fillStyle = '#0B0E16';
   ctx.fillRect(0, 0, width, height);
 
+  // Single batched grid draw call
   ctx.strokeStyle = 'rgba(91, 155, 255, 0.08)';
   ctx.lineWidth = 1;
+  ctx.beginPath();
   for (let gx = 34; gx < width; gx += 34) {
-    ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, height); ctx.stroke();
+    ctx.moveTo(gx, 0); ctx.lineTo(gx, height);
   }
+  for (let gy = 38; gy < height; gy += 38) {
+    ctx.moveTo(0, gy); ctx.lineTo(width, gy);
+  }
+  ctx.stroke();
 
   for (const node of targets) {
     if (!node.alive) continue;
@@ -1171,18 +1291,22 @@ loop((dt: number, elapsed: number) => {
 
   ctx.fillStyle = '#5B9BFF';
   ctx.beginPath();
-  if (ctx.roundRect) ctx.roundRect(px - 40, height - 34, 80, 11, 6);
-  else ctx.rect(px - 40, height - 34, 80, 11);
+  if (ctx.roundRect) ctx.roundRect(px - halfPaddle, paddleY, paddleW, 12, 6);
+  else ctx.rect(px - halfPaddle, paddleY, paddleW, 12);
   ctx.fill();
 
   if (ball) {
-    const glow = ctx.createRadialGradient(ball.x, ball.y, 1, ball.x, ball.y, 24);
-    glow.addColorStop(0, '#FFFFFF');
-    glow.addColorStop(0.5, '#5B9BFF');
-    glow.addColorStop(1, 'rgba(91,155,255,0)');
-    ctx.fillStyle = glow;
+    ctx.fillStyle = 'rgba(91, 155, 255, 0.22)';
     ctx.beginPath();
-    ctx.arc(ball.x, ball.y, 24, 0, Math.PI * 2);
+    ctx.arc(ball.x, ball.y, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(147, 197, 253, 0.50)';
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, 13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r * 0.78, 0, Math.PI * 2);
     ctx.fill();
   }
 

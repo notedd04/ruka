@@ -121,7 +121,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.ai.CatalogModel
+import com.example.ai.GeminiFirebaseAdapter
 import com.example.data.local.ConversationEntity
+import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.engine.NaturalVoiceOption
 import com.example.ui.components.AioOrbitalEmblem
@@ -509,6 +511,7 @@ fun ContextInspectorSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Suppress("UNUSED_PARAMETER")
 @Composable
 fun UniversalVoiceCallOverlay(
@@ -524,6 +527,9 @@ fun UniversalVoiceCallOverlay(
     onToggleFallbackRecording: (Boolean) -> Unit,
     onToggleNaturalVoice: () -> Unit = {},
     onSelectVoiceMode: (VoiceNaturalnessMode) -> Unit = {},
+    onSelectGeminiVoice: (String) -> Unit = {},
+    onSelectVoiceInputEngine: (VoiceInputEngine) -> Unit = {},
+    onCommitSpeechTurn: () -> Unit = {},
     onSelectDeviceVoice: (String) -> Unit = {},
     onSetVoiceTuning: (rate: Float, pitch: Float) -> Unit = { _, _ -> },
     onAuditionVoice: () -> Unit = {},
@@ -535,6 +541,7 @@ fun UniversalVoiceCallOverlay(
     val tokens = LocalAioVisualTokens.current
     // 0: Animated AIO App Icon Vector, 1: 3D Fibonacci Dot Matrix Sphere
     var visualStyle by remember { mutableIntStateOf(0) }
+    var showVoiceSettings by remember { mutableStateOf(false) }
 
     val animatedAmp by animateFloatAsState(
         targetValue = if (state.isMuted) 0f else state.amplitude.coerceIn(0f, 1f),
@@ -705,43 +712,70 @@ fun UniversalVoiceCallOverlay(
                         )
                     }
 
-                    // Single clean icon button to toggle between App Icon vector & Dot Matrix
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            visualStyle = if (visualStyle == 0) 1 else 0
-                        },
-                        shape = CircleShape,
-                        color = Color(0xFF0E111A).copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("vc_orb_style_toggle")
+                    // Subtle right controls: Voice Settings + Switch App Icon / Dot Matrix
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (visualStyle == 0) {
-                                // Show compact 3x3 dot matrix glyph to switch to Dot Matrix
-                                Canvas(modifier = Modifier.size(18.dp)) {
-                                    val step = size.minDimension / 3f
-                                    val start = step * 0.5f
-                                    val r = 1.6.dp.toPx()
-                                    for (gx in 0..2) {
-                                        for (gy in 0..2) {
-                                            drawCircle(
-                                                color = Color.White.copy(alpha = if (gx == 1 && gy == 1) 0.95f else 0.68f),
-                                                radius = r,
-                                                center = Offset(start + gx * step, start + gy * step)
-                                            )
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showVoiceSettings = true
+                            },
+                            shape = CircleShape,
+                            color = Color(0xFF0E111A).copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("vc_voice_settings_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = "Voice settings",
+                                    tint = Color.White.copy(alpha = 0.82f),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                visualStyle = if (visualStyle == 0) 1 else 0
+                            },
+                            shape = CircleShape,
+                            color = Color(0xFF0E111A).copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("vc_orb_style_toggle")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (visualStyle == 0) {
+                                    // Show compact 3x3 dot matrix glyph to switch to Dot Matrix
+                                    Canvas(modifier = Modifier.size(18.dp)) {
+                                        val step = size.minDimension / 3f
+                                        val start = step * 0.5f
+                                        val r = 1.6.dp.toPx()
+                                        for (gx in 0..2) {
+                                            for (gy in 0..2) {
+                                                drawCircle(
+                                                    color = Color.White.copy(alpha = if (gx == 1 && gy == 1) 0.95f else 0.68f),
+                                                    radius = r,
+                                                    center = Offset(start + gx * step, start + gy * step)
+                                                )
+                                            }
                                         }
                                     }
+                                } else {
+                                    // Show compact AIO orbital app icon emblem to switch back to App Icon
+                                    AioOrbitalEmblem(
+                                        tint = Color.White.copy(alpha = 0.90f),
+                                        accent = tokens.highlightRim,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                            } else {
-                                // Show compact AIO orbital app icon emblem to switch back to App Icon
-                                AioOrbitalEmblem(
-                                    tint = Color.White.copy(alpha = 0.90f),
-                                    accent = tokens.highlightRim,
-                                    modifier = Modifier.size(20.dp)
-                                )
                             }
                         }
                     }
@@ -765,9 +799,12 @@ fun UniversalVoiceCallOverlay(
                                     onInterruptOrSpeakTap()
                                 } else if (state.isFallbackCaptureActive ||
                                     state.pipelineMode == VoicePipelineMode.MANUAL_HOLD ||
+                                    state.voiceInputEngine == VoiceInputEngine.MANUAL_TAP ||
                                     state.liveUserPartial.contains("Tap", ignoreCase = true)
                                 ) {
                                     onToggleFallbackRecording(state.isFallbackCaptureActive)
+                                } else if (state.phase == VoiceCallPhase.LISTENING && state.liveUserPartial.isNotBlank()) {
+                                    onCommitSpeechTurn()
                                 } else {
                                     visualStyle = if (visualStyle == 0) 1 else 0
                                 }
@@ -850,7 +887,7 @@ fun UniversalVoiceCallOverlay(
                             fontSize = if (isLiveSentence) 15.sp else 11.sp,
                             letterSpacing = if (isLiveSentence) 0.sp else 1.2.sp,
                             lineHeight = 21.sp,
-                            color = if (isError) Color(0xFFFCA5A5) else Color.White.copy(alpha = if (isLiveSentence) 0.80f else 0.44f),
+                            color = if (isError) Color(0xFFFCA5A5) else Color.White.copy(alpha = if (isLiveSentence) 0.86f else 0.46f),
                             textAlign = TextAlign.Center,
                             maxLines = if (isLiveSentence) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
@@ -858,6 +895,42 @@ fun UniversalVoiceCallOverlay(
                                 .fillMaxWidth()
                                 .widthIn(max = 360.dp)
                                 .padding(horizontal = 16.dp)
+                        )
+                    }
+                    if (!state.activeActionReceipt.isNullOrBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            color = tokens.glowPrimary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, tokens.highlightRim.copy(alpha = 0.40f)),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("vc_action_receipt_pill")
+                        ) {
+                            Text(
+                                text = state.activeActionReceipt,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = tokens.highlightRim,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                    if (!state.lastTtsNotice.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = state.lastTtsNotice,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            color = Color(0xFFFCD34D).copy(alpha = 0.78f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = 320.dp)
+                                .clickable { showVoiceSettings = true }
+                                .padding(horizontal = 16.dp)
+                                .testTag("vc_tts_fallback_notice")
                         )
                     }
                 }
@@ -954,6 +1027,111 @@ fun UniversalVoiceCallOverlay(
                         }
                     }
                 }
+            }
+
+            if (showVoiceSettings) {
+                AlertDialog(
+                    onDismissRequest = { showVoiceSettings = false },
+                    containerColor = Color(0xFF0C111D),
+                    titleContentColor = Color.White,
+                    textContentColor = Color(0xFFD6E2FF),
+                    shape = RoundedCornerShape(24.dp),
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Outlined.GraphicEq, null, tint = tokens.highlightRim, modifier = Modifier.size(20.dp))
+                            Text("AIO Voice Settings", fontFamily = SpaceGroteskFamily, fontSize = 18.sp)
+                        }
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "VOICE ENGINE · ${state.activeVoiceBadge}",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = tokens.highlightRim
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VoiceNaturalnessMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = state.voiceNaturalnessMode == mode,
+                                        onClick = { onSelectVoiceMode(mode) },
+                                        label = { Text(mode.label, fontSize = 11.sp) },
+                                        modifier = Modifier.testTag("vc_sheet_mode_${mode.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            if (state.voiceNaturalnessMode == VoiceNaturalnessMode.GEMINI_NATURAL) {
+                                Text(
+                                    text = "AIO PERSONA",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.sp,
+                                    color = Color.White.copy(alpha = 0.65f)
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    GeminiFirebaseAdapter.GEMINI_VOICE_OPTIONS.forEach { persona ->
+                                        FilterChip(
+                                            selected = state.geminiVoiceName.equals(persona.id, ignoreCase = true),
+                                            onClick = { onSelectGeminiVoice(persona.id) },
+                                            label = { Text("${persona.label} · ${persona.tone}", fontSize = 11.sp) },
+                                            modifier = Modifier.testTag("vc_sheet_persona_${persona.id.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = "SPEECH INPUT",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = Color.White.copy(alpha = 0.65f)
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VoiceInputEngine.entries.forEach { engine ->
+                                    FilterChip(
+                                        selected = state.voiceInputEngine == engine,
+                                        onClick = { onSelectVoiceInputEngine(engine) },
+                                        label = { Text(engine.label, fontSize = 11.sp) },
+                                        modifier = Modifier.testTag("vc_sheet_input_${engine.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            if (!state.lastTtsNotice.isNullOrBlank()) {
+                                Text(
+                                    text = state.lastTtsNotice,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFFCD34D)
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { showVoiceSettings = false },
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text("Done")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = onAuditionVoice) {
+                            Text("Test Voice", color = tokens.highlightRim)
+                        }
+                    }
+                )
             }
         }
     }

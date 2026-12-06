@@ -70,6 +70,7 @@ import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.ModelTraining
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -125,6 +126,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.ProviderId
 import com.example.core.security.authStateFlow
+import com.example.engine.DeviceActionHelper
 import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.FloatingStudiosSheet
 import com.example.ui.components.KineticIntroOverlay
@@ -210,7 +212,7 @@ fun AioAppShell(
             StudioNavDestination("creative", "Creative Studio", "Create", Icons.Outlined.Palette, true),
             StudioNavDestination("models", "AI Models", "Models", Icons.Outlined.ModelTraining, true),
             StudioNavDestination("research", "Web Research", "Research", Icons.Outlined.Biotech, true),
-            StudioNavDestination("dev", "Ark Studio", "Ark", Icons.Outlined.Code, true),
+            StudioNavDestination("dev", "Game Studio", "Games", Icons.Outlined.Code, true),
             StudioNavDestination("workspaces", "Projects", "Projects", Icons.Outlined.FolderCopy),
             StudioNavDestination("knowledge", "Knowledge Graph", "Graph", Icons.Outlined.Hub),
             StudioNavDestination("workflows", "Workflows", "Flows", Icons.Outlined.AccountTree, true),
@@ -256,6 +258,7 @@ fun AioAppShell(
     val syncStatus by mainViewModel.syncStatus.collectAsStateWithLifecycle()
     val availableDeviceVoices by mainViewModel.availableDeviceVoices.collectAsStateWithLifecycle()
     val activeVoiceLabel by mainViewModel.activeVoiceLabel.collectAsStateWithLifecycle()
+    val voiceTestStatus by mainViewModel.voiceTestStatus.collectAsStateWithLifecycle()
 
     val currentUser by remember { com.example.core.security.safeFirebaseUserFlow(context) }.collectAsStateWithLifecycle(com.example.core.security.safeCurrentFirebaseUser(context))
     var lastAutoSyncedUid by rememberSaveable { mutableStateOf<String?>(null) }
@@ -624,7 +627,7 @@ fun AioAppShell(
 
                     composable("dev") {
                         StudioScreenFrame(
-                            title = "Ark Studio & Code",
+                            title = "Game Studio",
                             isVoiceCallMinimized = voiceCallState.isOpen && voiceCallState.isMinimized,
                             isVoiceMuted = voiceCallState.isMuted,
                             onExpandVoiceCall = { chatViewModel.setVoiceCallMinimized(false) },
@@ -908,8 +911,12 @@ fun AioAppShell(
                                 onClearApiKey = { k -> mainViewModel.clearApiKey(k) },
                                 onTriggerCloudSync = { mainViewModel.triggerCloudSync() },
                                 onSetVoiceMode = { mainViewModel.setVoiceNaturalnessMode(it) },
+                                onSetGeminiVoice = { mainViewModel.setGeminiVoiceName(it) },
+                                onSetVoiceInputEngine = { mainViewModel.setVoiceInputEngine(it) },
                                 onSelectDeviceVoice = { mainViewModel.selectDeviceVoice(it) },
                                 onSetVoiceTuning = { r, p -> mainViewModel.setVoiceTuning(r, p) },
+                                onAuditionVoice = { mainViewModel.auditionSelectedVoice() },
+                                voiceTestStatus = voiceTestStatus,
                                 onSetSystemOverlayEnabled = { mainViewModel.setSystemOverlayEnabled(it) },
                                 onOpenOverlayPermission = {
                                     context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
@@ -958,6 +965,9 @@ fun AioAppShell(
                 onToggleFallbackRecording = { finish -> chatViewModel.triggerFallbackVoiceRecording(finish) },
                 onToggleNaturalVoice = { chatViewModel.toggleVoiceNaturalnessMode() },
                 onSelectVoiceMode = { chatViewModel.setVoiceNaturalnessMode(it) },
+                onSelectGeminiVoice = { chatViewModel.setGeminiVoiceName(it) },
+                onSelectVoiceInputEngine = { chatViewModel.setVoiceInputEngine(it) },
+                onCommitSpeechTurn = { chatViewModel.commitActiveVoiceTurn() },
                 onSelectDeviceVoice = { chatViewModel.selectDeviceVoice(it) },
                 onSetVoiceTuning = { rate, pitch -> chatViewModel.setVoiceTuning(rate, pitch) },
                 onAuditionVoice = { chatViewModel.auditionActiveVoice() },
@@ -1137,7 +1147,7 @@ private fun FloatingVoiceCallOrb(
     ) {
         val orbSizePx = with(density) { 68.dp.toPx() }
         val edgePadPx = with(density) { 16.dp.toPx() }
-        val menuReservePx = with(density) { 216.dp.toPx() }
+        val menuReservePx = with(density) { 264.dp.toPx() }
         val controlsReservePx = with(density) { 132.dp.toPx() }
         val maxX = (constraints.maxWidth.toFloat() - orbSizePx - edgePadPx).coerceAtLeast(edgePadPx)
         val maxY = (constraints.maxHeight.toFloat() - orbSizePx - controlsReservePx - edgePadPx).coerceAtLeast(edgePadPx)
@@ -1224,7 +1234,26 @@ private fun FloatingVoiceCallOrb(
                         )
                     }
 
-                    // 2. Transcript Peek Toggle (48dp touch target)
+                    // 2. Quick Media Play / Pause (48dp touch target)
+                    val orbContext = LocalContext.current
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            DeviceActionHelper.controlMedia(orbContext, "toggle")
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("floating_voice_orb_media_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = "Play or Pause Media",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    // 3. Transcript Peek Toggle (48dp touch target)
                     IconButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1339,7 +1368,7 @@ private fun FloatingVoiceCallOrb(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "LIVE CAPTION",
+                                text = state.activeVoiceBadge.uppercase(),
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 9.sp,
                                 color = tokens.highlightRim

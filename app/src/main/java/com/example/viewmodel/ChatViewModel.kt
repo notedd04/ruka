@@ -17,7 +17,9 @@ import com.example.ai.ProviderId
 import com.example.core.AioContainer
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageEntity
+import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
+import com.example.engine.DeviceActionHelper
 import com.example.engine.SpeechTurnResult
 import com.example.engine.UniversalVoiceEngine
 import com.example.voice.VoiceCallMode
@@ -47,6 +49,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -161,6 +164,8 @@ class ChatViewModel(
                 container.voiceSessionCoordinator.updateState { st ->
                     st.copy(
                         voiceNaturalnessMode = prefs.voiceNaturalnessMode,
+                        geminiVoiceName = prefs.geminiVoiceName,
+                        voiceInputEngine = prefs.voiceInputEngine,
                         voiceSpeechRate = prefs.voiceSpeechRate,
                         voicePitch = prefs.voicePitch,
                         isUsingGeminiNaturalVoice = geminiNatural,
@@ -452,7 +457,34 @@ class ChatViewModel(
     fun setVoiceNaturalnessMode(mode: VoiceNaturalnessMode) {
         viewModelScope.launch {
             container.preferencesStore.setVoiceNaturalnessMode(mode)
+            container.voiceSessionCoordinator.updateState { it.copy(lastTtsNotice = null) }
         }
+    }
+
+    fun setGeminiVoiceName(voiceName: String) {
+        viewModelScope.launch {
+            container.preferencesStore.setGeminiVoiceName(voiceName)
+            container.voiceSessionCoordinator.updateState { it.copy(lastTtsNotice = null) }
+        }
+    }
+
+    fun setVoiceInputEngine(engine: VoiceInputEngine) {
+        viewModelScope.launch {
+            container.preferencesStore.setVoiceInputEngine(engine)
+        }
+        val state = voiceCallState.value
+        if (state.isOpen && state.isCallRunning && state.mode == VoiceCallMode.UNIVERSAL) {
+            val targetPipeline = if (engine == VoiceInputEngine.MANUAL_TAP) {
+                VoicePipelineMode.MANUAL_HOLD
+            } else {
+                VoicePipelineMode.CONTINUOUS_VAD
+            }
+            selectVoicePipeline(targetPipeline)
+        }
+    }
+
+    fun commitActiveVoiceTurn() {
+        container.universalVoiceEngine.commitPendingSpeechNow()
     }
 
     fun setVoiceTuning(rate: Float, pitch: Float) {
@@ -468,6 +500,7 @@ class ChatViewModel(
             val allModes = VoiceNaturalnessMode.entries
             val next = allModes[(allModes.indexOf(prefs.voiceNaturalnessMode) + 1) % allModes.size]
             container.preferencesStore.setVoiceNaturalnessMode(next)
+            container.voiceSessionCoordinator.updateState { it.copy(lastTtsNotice = null) }
         }
     }
 
@@ -484,7 +517,9 @@ class ChatViewModel(
     fun installSystemVoicesIntent(): android.content.Intent =
         container.universalVoiceEngine.installTtsDataIntent()
 
-    fun auditionActiveVoice(sampleText: String = "AIO Mobile acoustic check. Neural voice pipeline is ready.") {
+    fun auditionActiveVoice(
+        sampleText: String = "Hey, I'm AIO. My natural voice is active and ready whenever you need me."
+    ) {
         viewModelScope.launch {
             val prefs = container.preferencesStore.preferences.first()
             container.universalVoiceEngine.stopSpeaking()
@@ -492,6 +527,7 @@ class ChatViewModel(
             val playedCloud = speakCloudAudioIfSelected(
                 cleanSpeech = sampleText,
                 mode = prefs.voiceNaturalnessMode,
+                geminiVoiceName = prefs.geminiVoiceName,
                 awaitPlayback = false
             )
             if (!playedCloud) {
@@ -509,6 +545,7 @@ class ChatViewModel(
             val playedCloud = speakCloudAudioIfSelected(
                 cleanSpeech = clean,
                 mode = prefs.voiceNaturalnessMode,
+                geminiVoiceName = prefs.geminiVoiceName,
                 awaitPlayback = false
             )
             if (!playedCloud) {
@@ -520,21 +557,55 @@ class ChatViewModel(
     private suspend fun speakCloudAudioIfSelected(
         cleanSpeech: String,
         mode: VoiceNaturalnessMode,
+        geminiVoiceName: String = com.example.ai.GeminiFirebaseAdapter.DEFAULT_GEMINI_VOICE,
         awaitPlayback: Boolean
     ): Boolean {
-        val audioBytes: ByteArray? = when (mode) {
+        val result: Result<ByteArray>? = when (mode) {
             VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> null
             VoiceNaturalnessMode.GEMINI_NATURAL ->
-                container.geminiAdapter.synthesizeSpeech(cleanSpeech).getOrNull()
+                container.geminiAdapter.synthesizeSpeech(cleanSpeech, geminiVoiceName)
             VoiceNaturalnessMode.OPENAI_TTS ->
-                container.openAiAdapter.synthesizeSpeechWithOpenAi(cleanSpeech).getOrNull()
+                container.openAiAdapter.synthesizeSpeechWithOpenAi(cleanSpeech)
         }
-        if (audioBytes == null || audioBytes.isEmpty()) return false
-        return if (awaitPlayback) {
-            container.audioMediaHelper.playAudioBytesAndAwait(audioBytes).isSuccess
+        if (result == null) {
+            container.voiceSessionCoordinator.updateState {
+                it.copy(isUsingGeminiNaturalVoice = false, lastTtsNotice = null)
+            }
+            return false
+        }
+        val audioBytes = result.getOrNull()
+        if (audioBytes == null || audioBytes.isEmpty()) {
+            val reason = result.exceptionOrNull()?.localizedMessage?.take(90)
+                ?: "Cloud voice unavailable"
+            container.voiceSessionCoordinator.updateState {
+                it.copy(
+                    isUsingGeminiNaturalVoice = false,
+                    lastTtsNotice = "Using phone voice ($reason)"
+                )
+            }
+            return false
+        }
+        val playResult = if (awaitPlayback) {
+            container.audioMediaHelper.playAudioBytesAndAwait(audioBytes)
         } else {
-            container.audioMediaHelper.playAudioBytes(audioBytes).isSuccess
+            container.audioMediaHelper.playAudioBytes(audioBytes)
         }
+        if (playResult.isSuccess) {
+            container.voiceSessionCoordinator.updateState {
+                it.copy(
+                    isUsingGeminiNaturalVoice = mode == VoiceNaturalnessMode.GEMINI_NATURAL,
+                    lastTtsNotice = null
+                )
+            }
+            return true
+        }
+        container.voiceSessionCoordinator.updateState {
+            it.copy(
+                isUsingGeminiNaturalVoice = false,
+                lastTtsNotice = "Audio playback fell back to phone voice"
+            )
+        }
+        return false
     }
 
     private suspend fun speakViaDeviceNeural(cleanText: String) {
@@ -700,7 +771,8 @@ class ChatViewModel(
                 "gemini-3.8-live"
             }
             activeVoiceCallJob = viewModelScope.launch {
-                val sessionRes = container.geminiAdapter.startLiveVoiceSession(liveModelId)
+                val voiceName = container.preferencesStore.preferences.first().geminiVoiceName
+                val sessionRes = container.geminiAdapter.startLiveVoiceSession(liveModelId, voiceName)
                 sessionRes.fold(
                     onSuccess = { session ->
                         activeLiveSession = session
@@ -931,22 +1003,77 @@ class ChatViewModel(
         }
 
         try {
-            if (pipeline == VoicePipelineMode.MANUAL_HOLD) {
+            val initialPrefs = container.preferencesStore.preferences.first()
+            val inputEngine = initialPrefs.voiceInputEngine
+            if (pipeline == VoicePipelineMode.MANUAL_HOLD || inputEngine == VoiceInputEngine.MANUAL_TAP) {
                 container.voiceSessionCoordinator.updateState {
                     it.copy(
                         phase = VoiceCallPhase.LISTENING,
+                        pipelineMode = VoicePipelineMode.MANUAL_HOLD,
                         isFallbackCaptureActive = false,
                         errorMessage = null,
-                        liveUserPartial = "Tap the center orb to speak a turn."
+                        liveUserPartial = "Tap the orb to speak"
                     )
                 }
                 return@coroutineScope
             }
 
-            // Primary continuous zero-chime mic path: single persistent AudioRecord PCM VAD session
-            val vadChannel = voiceEngine.startContinuousVadSession()
-            var fellBackToDeviceSpeech = false
-            if (vadChannel != null) {
+            suspend fun runSpeechRecognizerLoop(allowFallbackToVad: Boolean): Boolean {
+                if (!voiceEngine.isOnDeviceSpeechAvailable()) return allowFallbackToVad
+                var silentTurns = 0
+                var consecutiveErrors = 0
+                while (isActive) {
+                    if (voiceCallState.value.isMuted) {
+                        delay(180L)
+                        continue
+                    }
+                    container.voiceSessionCoordinator.updateState {
+                        it.copy(
+                            phase = VoiceCallPhase.LISTENING,
+                            liveUserPartial = "",
+                            currentReplyPartial = "",
+                            errorMessage = null
+                        )
+                    }
+                    when (val speech = voiceEngine.listenSingleTurn()) {
+                        is SpeechTurnResult.RecoverableSilence -> {
+                            silentTurns++
+                            delay(if (silentTurns > 3) 360L else 140L)
+                        }
+                        is SpeechTurnResult.Failure -> {
+                            consecutiveErrors++
+                            if (speech.code == android.speech.SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                container.voiceSessionCoordinator.updateState {
+                                    it.copy(phase = VoiceCallPhase.ERROR, errorMessage = speech.message)
+                                }
+                                return false
+                            }
+                            if (allowFallbackToVad && consecutiveErrors >= 1) {
+                                return true
+                            }
+                            container.voiceSessionCoordinator.updateState {
+                                it.copy(phase = VoiceCallPhase.ERROR, errorMessage = speech.message)
+                            }
+                            return false
+                        }
+                        is SpeechTurnResult.FinalText -> {
+                            silentTurns = 0
+                            consecutiveErrors = 0
+                            executeSingleVoiceTurn(
+                                userSpokenText = speech.text,
+                                model = model,
+                                workspaceId = workspaceId,
+                                workspaceSystemPrompt = workspaceSystemPrompt,
+                                knowledgeContextSummary = knowledgeContextSummary
+                            )
+                        }
+                    }
+                }
+                return false
+            }
+
+            suspend fun runCloudVadLoop(allowFallbackToSpeech: Boolean): Boolean {
+                val vadChannel = voiceEngine.startContinuousVadSession() ?: return allowFallbackToSpeech
                 container.voiceSessionCoordinator.updateState {
                     it.copy(
                         phase = VoiceCallPhase.LISTENING,
@@ -956,6 +1083,7 @@ class ChatViewModel(
                     )
                 }
                 var consecutiveSttFailures = 0
+                var consecutiveEmptyTranscripts = 0
                 for (wavBytes in vadChannel) {
                     if (!isActive) break
                     if (voiceCallState.value.isMuted) continue
@@ -963,13 +1091,14 @@ class ChatViewModel(
                     container.voiceSessionCoordinator.updateState {
                         it.copy(
                             phase = VoiceCallPhase.THINKING,
-                            liveUserPartial = "Transcribing speech..."
+                            liveUserPartial = "Listening processed…"
                         )
                     }
                     val transcribed = transcribeAudioWithFallbacks(wavBytes)
                     val clean = transcribed.getOrNull()?.trim().orEmpty()
                     if (clean.isNotBlank()) {
                         consecutiveSttFailures = 0
+                        consecutiveEmptyTranscripts = 0
                         voiceEngine.setContinuousBotSpeaking(true)
                         try {
                             executeSingleVoiceTurn(
@@ -984,94 +1113,69 @@ class ChatViewModel(
                         }
                     } else if (transcribed.isFailure) {
                         consecutiveSttFailures++
-                        if (voiceEngine.isOnDeviceSpeechAvailable()) {
-                            // Seamlessly hand off to Android on-device SpeechRecognizer so voice turns aren't silently dropped
-                            fellBackToDeviceSpeech = true
+                        if (allowFallbackToSpeech && voiceEngine.isOnDeviceSpeechAvailable()) {
                             voiceEngine.stopContinuousVadSession()
-                            container.voiceSessionCoordinator.updateState { st ->
-                                st.copy(
-                                    phase = VoiceCallPhase.LISTENING,
-                                    liveUserPartial = "Switched to on-device speech recognition"
-                                )
-                            }
-                            break
-                        } else if (consecutiveSttFailures >= 1) {
+                            return true
+                        }
+                        if (consecutiveSttFailures >= 1) {
                             val errText = transcribed.exceptionOrNull()?.localizedMessage
-                                ?: "Cloud speech transcription unavailable. Add a Gemini/OpenAI key in Setup or use Manual mode."
+                                ?: "Cloud speech transcription unavailable. Switch to Auto Live Speech in Voice Settings."
                             voiceEngine.stopContinuousVadSession()
                             container.voiceSessionCoordinator.updateState { st ->
-                                st.copy(
-                                    phase = VoiceCallPhase.ERROR,
-                                    errorMessage = errText
-                                )
+                                st.copy(phase = VoiceCallPhase.ERROR, errorMessage = errText)
                             }
-                            return@coroutineScope
+                            return false
+                        }
+                    } else {
+                        consecutiveEmptyTranscripts++
+                        if (allowFallbackToSpeech && consecutiveEmptyTranscripts >= 2 && voiceEngine.isOnDeviceSpeechAvailable()) {
+                            voiceEngine.stopContinuousVadSession()
+                            return true
                         }
                     }
-                    if (isActive && !fellBackToDeviceSpeech) {
+                    if (isActive) {
                         container.voiceSessionCoordinator.updateState { st ->
                             st.copy(
                                 phase = VoiceCallPhase.LISTENING,
-                                liveUserPartial = if (st.isMuted) "Microphone muted" else "",
+                                liveUserPartial = if (st.isMuted) "Muted" else "",
                                 currentReplyPartial = ""
                             )
                         }
                     }
                 }
-                if (!fellBackToDeviceSpeech) return@coroutineScope
+                return false
             }
 
-            // Graceful fallback if AudioRecord could not initialize
-            if (!voiceEngine.isOnDeviceSpeechAvailable()) {
-                container.voiceSessionCoordinator.updateState {
-                    it.copy(
-                        phase = VoiceCallPhase.LISTENING,
-                        isFallbackCaptureActive = false,
-                        errorMessage = null,
-                        liveUserPartial = "Tap the orb to record a voice turn."
-                    )
-                }
-                return@coroutineScope
-            }
-
-            var silentTurns = 0
-            while (isActive) {
-                if (voiceCallState.value.isMuted) {
-                    delay(200L)
-                    continue
-                }
-                container.voiceSessionCoordinator.updateState {
-                    it.copy(
-                        phase = VoiceCallPhase.LISTENING,
-                        liveUserPartial = "",
-                        currentReplyPartial = "",
-                        errorMessage = null
-                    )
-                }
-
-                when (val speech = voiceEngine.listenSingleTurn()) {
-                    is SpeechTurnResult.RecoverableSilence -> {
-                        silentTurns++
-                        delay(if (silentTurns > 3) 450L else 220L)
-                    }
-                    is SpeechTurnResult.Failure -> {
+            if (inputEngine == VoiceInputEngine.AUTO_LIVE_SPEECH && voiceEngine.isOnDeviceSpeechAvailable()) {
+                // Prefer Android live SpeechRecognizer first for instant captions & reliable turn commits on all phones
+                val needsVadFallback = runSpeechRecognizerLoop(allowFallbackToVad = true)
+                if (needsVadFallback && isActive) {
+                    val stillUnavailable = runCloudVadLoop(allowFallbackToSpeech = false)
+                    if (stillUnavailable && isActive) {
                         container.voiceSessionCoordinator.updateState {
                             it.copy(
-                                phase = VoiceCallPhase.ERROR,
-                                errorMessage = speech.message
+                                phase = VoiceCallPhase.LISTENING,
+                                pipelineMode = VoicePipelineMode.MANUAL_HOLD,
+                                isFallbackCaptureActive = false,
+                                liveUserPartial = "Tap the orb to speak"
                             )
                         }
-                        break
                     }
-                    is SpeechTurnResult.FinalText -> {
-                        silentTurns = 0
-                        executeSingleVoiceTurn(
-                            userSpokenText = speech.text,
-                            model = model,
-                            workspaceId = workspaceId,
-                            workspaceSystemPrompt = workspaceSystemPrompt,
-                            knowledgeContextSummary = knowledgeContextSummary
-                        )
+                }
+            } else {
+                // Cloud VAD primary mode (with automatic handoff to SpeechRecognizer on empty/failed cloud STT)
+                val needsSpeechFallback = runCloudVadLoop(allowFallbackToSpeech = true)
+                if (needsSpeechFallback && isActive) {
+                    val failed = runSpeechRecognizerLoop(allowFallbackToVad = false)
+                    if (failed && isActive) {
+                        container.voiceSessionCoordinator.updateState {
+                            it.copy(
+                                phase = VoiceCallPhase.LISTENING,
+                                pipelineMode = VoicePipelineMode.MANUAL_HOLD,
+                                isFallbackCaptureActive = false,
+                                liveUserPartial = "Tap the orb to speak"
+                            )
+                        }
                     }
                 }
             }
@@ -1124,10 +1228,19 @@ class ChatViewModel(
         val rawHistory = container.database.messageDao().listByConversation(convId)
             .map { ChatTurn(if (it.role == "assistant") "assistant" else "user", it.content) }
 
+        val voiceDiagLine = if (DeviceActionHelper.needsDiagnosticsContext(userSpokenText)) {
+            runCatching { DeviceActionHelper.collectDeviceDiagnostics(container.appContext).toCompactPromptLine() }.getOrNull()
+        } else null
+
         val voicePrompt = buildString {
-            append("You are an external intelligence model (${model.displayName}) in a live spoken conversation inside AIO Mobile.")
-            append("\nKeep replies concise, natural, clear, and conversational for spoken playback unless detailed structure is requested.")
-            append(toolSchemaPromptSuffix())
+            append("You are AIO, a warm, attentive, sharp personal AI assistant living right on the user's Android phone (powered by ${model.displayName}).")
+            append("\nYou are in a live spoken voice call. Sound genuinely human, natural, direct, and present — like a capable friend sitting beside them. Never sound robotic or say boilerplate disclaimers.")
+            append("\nKeep spoken answers crisp (1–3 short sentences) unless the user asks for depth. Never read raw JSON, markdown symbols, or code fences aloud.")
+            append("\nWhen the user asks you to play music, control media, open an app, troubleshoot a crashing app, toggle flashlight, adjust volume, set timers/alarms, check device health, or search/navigate, ALWAYS emit the matching ```aio-action {...}``` block so AIO performs it automatically right now, and confirm briefly in natural speech.")
+            if (!voiceDiagLine.isNullOrBlank()) {
+                append("\n\nLive Phone Telemetry:\n$voiceDiagLine")
+            }
+            append(toolSchemaPromptSuffix(compactForVoice = true))
             if (workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n$workspaceSystemPrompt")
             if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
             if (_includeWorkspaceKnowledge.value && knowledgeContextSummary.isNotBlank()) {
@@ -1240,10 +1353,23 @@ class ChatViewModel(
                         createdAtMillis = System.currentTimeMillis()
                     )
                 )
+                // Auto-execute safe aio-action blocks directly during voice call so AIO genuinely acts for the user
+                val actionBlocks = DeviceActionHelper.extractActionBlocks(replyText)
+                var firstReceipt: String? = null
+                for (rawJson in actionBlocks) {
+                    val spec = DeviceActionHelper.parseActionSpec(rawJson) ?: continue
+                    if (DeviceActionHelper.isSafeForVoiceAutoRun(spec.type)) {
+                        val outcome = withContext(Dispatchers.Main) {
+                            DeviceActionHelper.executeActionJson(container.appContext, rawJson)
+                        }
+                        if (firstReceipt == null) firstReceipt = outcome.summary
+                    }
+                }
                 val assistantTurn = VoiceTranscriptTurn(isUser = false, text = replyText)
                 container.voiceSessionCoordinator.updateState {
                     it.copy(
                         currentReplyPartial = "",
+                        activeActionReceipt = firstReceipt,
                         transcriptTurns = (it.transcriptTurns + assistantTurn).takeLast(40)
                     )
                 }
@@ -1257,6 +1383,7 @@ class ChatViewModel(
                         val playedCloud = speakCloudAudioIfSelected(
                             cleanSpeech = cleanSpeech,
                             mode = voiceMode,
+                            geminiVoiceName = prefs.geminiVoiceName,
                             awaitPlayback = true
                         )
                         if (!playedCloud && isActive) {
@@ -1342,9 +1469,19 @@ class ChatViewModel(
             val rawHistory = container.database.messageDao().listByConversation(convId)
                 .map { ChatTurn(if (it.role == "assistant") "assistant" else "user", it.content) }
 
+            val latestUserMsg = rawHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
+            val liveDiagLine = if (DeviceActionHelper.needsDiagnosticsContext(latestUserMsg)) {
+                runCatching { DeviceActionHelper.collectDeviceDiagnostics(container.appContext).toCompactPromptLine() }.getOrNull()
+            } else null
+
             val systemPrompt = buildString {
-                append("You are an external intelligence model (${model.displayName}) operating inside AIO Mobile. Do not claim to be AIO itself.")
-                append(toolSchemaPromptSuffix())
+                append("You are AIO, a sharp, warm, proactive personal AI assistant and studio game-creation engine living on the user's Android phone (running on ${model.displayName}).")
+                append("\nBe genuinely helpful, grounded, and decisive. When the user asks you to play music, open an app, troubleshoot a crashing app, toggle flashlight, adjust volume, search/navigate, or schedule something, emit the appropriate ```aio-action {...}``` block so they have immediate real control on their phone.")
+                if (!liveDiagLine.isNullOrBlank()) {
+                    append("\n\nLive Device Diagnostics Snapshot (real measurements from this phone):\n$liveDiagLine")
+                    append("\nUse these real measurements to diagnose root causes (e.g., low free RAM, full storage, thermal throttling, outdated WebView/app cache) and include an `open_app_settings` (for Clear Cache / Force Stop) or `open_play_store` action block when a specific app is named.")
+                }
+                append(toolSchemaPromptSuffix(compactForVoice = false))
                 if (workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n$workspaceSystemPrompt")
                 if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
                 if (_includeWorkspaceKnowledge.value && knowledgeContextSummary.isNotBlank()) {
@@ -1463,14 +1600,44 @@ class ChatViewModel(
         }
     }
 
-    private fun toolSchemaPromptSuffix(): String =
-        "\n\nTools (use ONLY when explicitly requested): " +
-            "Calendar ```aio-action {\"type\":\"add_calendar_event\",\"title\":\"\",\"startIso\":\"2026-11-23T10:00\",\"durationMinutes\":60,\"location\":\"\"}```, " +
-            "Alarm ```aio-action {\"type\":\"set_alarm\",\"hour\":7,\"minute\":30,\"message\":\"\"}```, " +
-            "Timer ```aio-action {\"type\":\"set_timer\",\"seconds\":300,\"message\":\"\"}```, " +
-            "Checklist ```aio-widget {\"type\":\"checklist\",\"title\":\"\",\"items\":[\"\"]}```, " +
-            "Flashcards ```aio-widget {\"type\":\"flashcards\",\"title\":\"\",\"cards\":[{\"front\":\"\",\"back\":\"\"}]}```, " +
-            "Interactive Ark Mini-App/Game/Story ```aio-ark {\"kind\":\"game|open_world|story|app|motion\",\"lang\":\"ts|html\",\"title\":\"\",\"subtitle\":\"\",\"code\":\"TypeScript using @aio/game,@aio/world,@aio/audio,@aio/fx,@aio/motion,@aio/physics,@aio/svg,@aio/net or <html>...\"}```."
+    private fun toolSchemaPromptSuffix(compactForVoice: Boolean = false): String = buildString {
+        append("\n\nReal Android Device Actions (emit inside ```aio-action {JSON}``` whenever relevant): ")
+        append("{\"type\":\"play_music\",\"query\":\"song or playlist\",\"artist\":\"optional\",\"app\":\"optional e.g. Spotify|YouTube Music\"}, ")
+        append("{\"type\":\"media_control\",\"command\":\"play|pause|toggle|next|previous|stop\"}, ")
+        append("{\"type\":\"open_app\",\"app\":\"Spotify\"}, ")
+        append("{\"type\":\"open_app_settings\",\"app\":\"App Name\"} (opens App Info for Force Stop/Clear Cache), ")
+        append("{\"type\":\"open_play_store\",\"app\":\"App Name\"} (check crash-fix updates), ")
+        append("{\"type\":\"device_diagnostics\"} (live RAM/storage/battery/thermal card), ")
+        append("{\"type\":\"open_settings\",\"section\":\"wifi|bluetooth|battery|storage|display|sound|notifications|apps|location|main\"}, ")
+        append("{\"type\":\"search_web\",\"query\":\"...\"}, ")
+        append("{\"type\":\"search_youtube\",\"query\":\"...\"}, ")
+        append("{\"type\":\"open_url\",\"url\":\"https://...\"}, ")
+        append("{\"type\":\"navigate_maps\",\"destination\":\"...\"}, ")
+        append("{\"type\":\"set_alarm\",\"hour\":7,\"minute\":30,\"message\":\"\"}, ")
+        append("{\"type\":\"set_timer\",\"seconds\":300,\"message\":\"\"}, ")
+        append("{\"type\":\"add_calendar_event\",\"title\":\"\",\"startIso\":\"2026-12-06T10:00\",\"durationMinutes\":60,\"location\":\"\"}, ")
+        append("{\"type\":\"send_email\",\"to\":\"\",\"subject\":\"\",\"body\":\"\"}, ")
+        append("{\"type\":\"draft_sms\",\"to\":\"\",\"body\":\"\"}, ")
+        append("{\"type\":\"dial\",\"number\":\"\"}, ")
+        append("{\"type\":\"flashlight\",\"state\":\"on|off|toggle\"}, ")
+        append("{\"type\":\"volume\",\"direction\":\"up|down|mute|unmute\"}, ")
+        append("{\"type\":\"copy_text\",\"text\":\"\"}, ")
+        append("{\"type\":\"share_text\",\"text\":\"\"}.")
+        if (!compactForVoice) {
+            append("\nWidgets: Checklist ```aio-widget {\"type\":\"checklist\",\"title\":\"\",\"items\":[\"\"]}```, Flashcards ```aio-widget {\"type\":\"flashcards\",\"title\":\"\",\"cards\":[{\"front\":\"\",\"back\":\"\"}]}```.")
+            append("\n\nINDUSTRIAL / STUDIO-GRADE GAME CREATION CONTRACT (when user asks to build ANY game, simulation, 3D world, Minecraft/voxel recreation, GTA/open-world city, racing, FPS, RPG, horror, or interactive app):")
+            append("\nWrap the complete build inside a single ```aio-ark``` fence as JSON: ")
+            append("{\"kind\":\"open_world|game|story|app\",\"launchMode\":\"window|mini\",\"genre\":\"e.g. Voxel Sandbox|Open World Action|3D Survival|Arcade\",\"title\":\"Bold Studio Title\",\"tagline\":\"Punchy 4-8 word hook\",\"palette\":[\"#hex1\",\"#hex2\",\"#hex3\"],\"lang\":\"html\",\"code\":\"<!DOCTYPE html>...\"} ")
+            append("(or emit raw complete <!DOCTYPE html>... inside ```aio-ark``` with <meta name=\"aio-launch\" content=\"window|mini\">, <meta name=\"aio-genre\" content=\"...\">, <meta name=\"aio-tagline\" content=\"...\">).")
+            append("\nUse launchMode:\"window\" for full games (3D, voxel/Minecraft, open-world/GTA, FPS, RPG, survival, racing, strategy) so AIO opens them in their own standalone Android app window; use launchMode:\"mini\" for compact arcade/puzzle games.")
+            append("\nMANDATORY QUALITY BAR — build like a flagship shipped studio release, NEVER a dull prototype or flat untextured demo:")
+            append("\n1. LIVE ANIMATED TITLE SCREEN: Boot directly into a real rendered moving world behind a sleek floating title, bespoke display typography, primary PLAY button, and graphics/sensitivity/mode toggle. Zero generic browser alert/confirm popups.")
+            append("\n2. PROCEDURAL TEXTURE ATLASES: Generate crisp offscreen-canvas pixel/noise/normal-feel textures (grass blades, dirt speckles, cobblestone, oak bark, foliage, water ripples, asphalt markings, windows, brushed metal, wood grain). NEVER draw bare flat solid-color rectangles for terrain or buildings.")
+            append("\n3. REAL 3D / ENGINE ARCHITECTURE: Zero external CDN URLs or broken image files (must run 100% offline!). Use either pure WebGL2/WebGL1 (best for real textured 3D voxel Minecraft worlds with chunked neighbor face-culling, raycast block breaking/placing, hotbar, crafting/blocks, day-night sky dome & directional+ambient occlusion lighting, smooth collision sliding) OR hardware-accelerated 2D Canvas with translate-before-rotate camera matrices and near-plane clipping (zNear=0.14).")
+            append("\n4. MOBILE-FIRST 60 FPS & CONTROLS: Cap devicePixelRatio at 1.5 (auto-drop to 1.0 if FPS < 40), sync canvas via ResizeObserver + non-zero bounding rect fallback, zero per-frame garbage allocations. Include responsive translucent touch controls (left virtual analog stick, right drag camera look, Jump / Break / Place / Interact / Sprint / Pause buttons) PLUS WASD/Arrow/Mouse keyboard support and window.__aioStickX/__aioStickY support. Emit console.debug('__AIO_FPS__:' + fps) periodically.")
+            append("\n5. JUICE, AUDIO & PERSISTENCE: Synthesize rich procedural Web Audio SFX & subtle ambience unlocked on first tap (footsteps, block break/place, engine rev, hits, UI clicks), hit-stop/camera-bob/particles, auto-save progress to localStorage, and ZERO // TODO stubs or incomplete features.")
+        }
+    }
 
     private fun resolveEffectiveModel(
         catalog: List<CatalogModel>,

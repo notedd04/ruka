@@ -5,13 +5,20 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.view.doOnLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -128,8 +135,30 @@ fun ArkWebStageView(
     val latestOnConsoleLog by rememberUpdatedState(onConsoleLog)
     val latestOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
     val latestOnWebViewReady by rememberUpdatedState(onWebViewReady)
+    val lifecycleOwner = LocalLifecycleOwner.current
     var rendererCrashed by remember(project.id, reloadNonce) { mutableStateOf(false) }
     var internalRecoveryNonce by remember { mutableIntStateOf(0) }
+    var stageBootError by remember(project.id, reloadNonce, internalRecoveryNonce) { mutableStateOf<String?>(null) }
+    var hasLiveFrame by remember(project.id, reloadNonce, internalRecoveryNonce) { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(lifecycleOwner, webViewRef) {
+        val observer = LifecycleEventObserver { _, event ->
+            val wv = webViewRef ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> runCatching {
+                    wv.onResume()
+                    wv.resumeTimers()
+                }
+                Lifecycle.Event.ON_PAUSE -> runCatching {
+                    wv.onPause()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     if (rendererCrashed) {
         Surface(
@@ -158,6 +187,7 @@ fun ArkWebStageView(
                 Button(
                     onClick = {
                         rendererCrashed = false
+                        stageBootError = null
                         internalRecoveryNonce++
                     },
                     shape = RoundedCornerShape(999.dp)
@@ -171,148 +201,270 @@ fun ArkWebStageView(
         return
     }
 
-    val effectiveKey = "${project.id}:$reloadNonce:$internalRecoveryNonce"
+    val effectiveKey = "${project.id}:${project.htmlContent.hashCode()}:$reloadNonce:$internalRecoveryNonce"
 
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                setBackgroundColor(android.graphics.Color.parseColor("#0B0D12"))
-                isFocusable = true
-                isFocusableInTouchMode = true
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.useWideViewPort = true
-                settings.loadWithOverviewMode = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                setOnTouchListener { v, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN,
-                        MotionEvent.ACTION_MOVE -> v.parent?.requestDisallowInterceptTouchEvent(true)
-                        MotionEvent.ACTION_UP,
-                        MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
-                    }
-                    false
+    fun loadHtmlWhenSized(wv: WebView, key: String, html: String) {
+        wv.tag = key
+        val performLoad = {
+            if (wv.tag == key) {
+                runCatching {
+                    wv.loadDataWithBaseURL(
+                        ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                        html,
+                        "text/html",
+                        "UTF-8",
+                        null
+                    )
                 }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): Boolean {
-                        val url = request?.url?.toString().orEmpty()
-                        return !(url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) ||
-                            url.startsWith("data:") ||
-                            url.startsWith("blob:") ||
-                            url == "about:blank")
-                    }
+            }
+        }
+        if (wv.width > 0 && wv.height > 0) {
+            performLoad()
+        } else {
+            wv.doOnLayout { performLoad() }
+        }
+    }
 
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?
-                    ): android.webkit.WebResourceResponse? {
-                        val url = request?.url?.toString().orEmpty().lowercase()
-                        if (url.endsWith("/favicon.ico") || url.endsWith("favicon.png")) {
-                            return android.webkit.WebResourceResponse(
-                                "image/x-icon",
-                                "UTF-8",
-                                java.io.ByteArrayInputStream(ByteArray(0))
+    Box(modifier = modifier) {
+        AndroidView(
+            factory = { ctx ->
+                var lastReportedFps = -1
+                var lastLayoutW = 0
+                var lastLayoutH = 0
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(android.graphics.Color.parseColor("#0B0D12"))
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                    }
+                    isHorizontalScrollBarEnabled = false
+                    isVerticalScrollBarEnabled = false
+                    overScrollMode = View.OVER_SCROLL_NEVER
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.useWideViewPort = true
+                    // Prevent Chromium from zooming out to a 980px desktop virtual viewport on boot
+                    settings.loadWithOverviewMode = false
+                    settings.setSupportZoom(false)
+                    settings.builtInZoomControls = false
+                    settings.displayZoomControls = false
+                    settings.textZoom = 100
+                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    settings.mediaPlaybackRequiresUserGesture = false
+                    settings.javaScriptCanOpenWindowsAutomatically = false
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        settings.offscreenPreRaster = true
+                    }
+                    addOnLayoutChangeListener { v, left, top, right, bottom, _, _, _, _ ->
+                        val nw = right - left
+                        val nh = bottom - top
+                        if (nw > 0 && nh > 0 && (nw != lastLayoutW || nh != lastLayoutH)) {
+                            lastLayoutW = nw
+                            lastLayoutH = nh
+                            (v as? WebView)?.evaluateJavascript(
+                                "window.dispatchEvent(new Event('resize'));",
+                                null
                             )
                         }
-                        return super.shouldInterceptRequest(view, request)
                     }
-
-                    override fun onReceivedError(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                        error: WebResourceError?
-                    ) {
-                        val url = request?.url?.toString().orEmpty().lowercase()
-                        if (url.endsWith("/favicon.ico") || url.endsWith("favicon.png")) return
-                        val desc = error?.description?.toString().orEmpty()
-                        if (desc.isNotBlank()) {
-                            MAIN_HANDLER.post {
-                                latestOnConsoleLog(StageConsoleEntry("ERROR", desc, 0))
-                            }
+                    setOnTouchListener { v, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN,
+                            MotionEvent.ACTION_MOVE -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                            MotionEvent.ACTION_UP,
+                            MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
                         }
+                        false
                     }
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val url = request?.url?.toString().orEmpty()
+                            return !(url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) ||
+                                url.startsWith("data:") ||
+                                url.startsWith("blob:") ||
+                                url == "about:blank")
+                        }
 
-                    override fun onRenderProcessGone(
-                        view: WebView?,
-                        detail: RenderProcessGoneDetail?
-                    ): Boolean {
-                        val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            detail?.didCrash() == true
-                        } else true
-                        MAIN_HANDLER.post {
-                            latestOnConsoleLog(
-                                StageConsoleEntry(
-                                    "ERROR",
-                                    if (didCrash) "WebView GPU process crashed — safely isolated."
-                                    else "WebView renderer reclaimed by system memory.",
-                                    0
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): android.webkit.WebResourceResponse? {
+                            val url = request?.url?.toString().orEmpty().lowercase()
+                            if (url.endsWith("/favicon.ico") || url.endsWith("favicon.png")) {
+                                return android.webkit.WebResourceResponse(
+                                    "image/x-icon",
+                                    "UTF-8",
+                                    java.io.ByteArrayInputStream(ByteArray(0))
                                 )
-                            )
-                            rendererCrashed = true
-                        }
-                        runCatching { view?.destroy() }
-                        return true
-                    }
-                }
-                webChromeClient = object : WebChromeClient() {
-                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                        if (consoleMessage != null) {
-                            val rawMsg = consoleMessage.message().orEmpty()
-                            if (rawMsg.startsWith("__AIO_FPS__:")) {
-                                val fps = rawMsg.removePrefix("__AIO_FPS__:").trim().toIntOrNull()
-                                if (fps != null) {
-                                    MAIN_HANDLER.post { latestOnFpsUpdate(fps.coerceIn(0, 240)) }
-                                }
-                                return true
                             }
-                            val entry = StageConsoleEntry(
-                                level = consoleMessage.messageLevel()?.name ?: "LOG",
-                                message = rawMsg,
-                                line = consoleMessage.lineNumber()
-                            )
-                            MAIN_HANDLER.post { latestOnConsoleLog(entry) }
+                            return super.shouldInterceptRequest(view, request)
                         }
-                        return true
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            view?.evaluateJavascript(
+                                "requestAnimationFrame(function(){window.dispatchEvent(new Event('resize'));});",
+                                null
+                            )
+                        }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            val url = request?.url?.toString().orEmpty().lowercase()
+                            if (url.endsWith("/favicon.ico") || url.endsWith("favicon.png")) return
+                            val desc = error?.description?.toString().orEmpty()
+                            if (desc.isNotBlank()) {
+                                MAIN_HANDLER.post {
+                                    latestOnConsoleLog(StageConsoleEntry("ERROR", desc, 0))
+                                }
+                            }
+                        }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: RenderProcessGoneDetail?
+                        ): Boolean {
+                            val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                detail?.didCrash() == true
+                            } else true
+                            MAIN_HANDLER.post {
+                                latestOnConsoleLog(
+                                    StageConsoleEntry(
+                                        "ERROR",
+                                        if (didCrash) "WebView GPU process crashed — safely isolated."
+                                        else "WebView renderer reclaimed by system memory.",
+                                        0
+                                    )
+                                )
+                                rendererCrashed = true
+                            }
+                            runCatching { view?.destroy() }
+                            return true
+                        }
+                    }
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                            if (consoleMessage != null) {
+                                val rawMsg = consoleMessage.message().orEmpty()
+                                if (rawMsg.startsWith("__AIO_FPS__:")) {
+                                    val fps = rawMsg.removePrefix("__AIO_FPS__:").trim().toIntOrNull()
+                                    if (fps != null) {
+                                        val clamped = fps.coerceIn(0, 240)
+                                        if (clamped != lastReportedFps) {
+                                            lastReportedFps = clamped
+                                            MAIN_HANDLER.post {
+                                                hasLiveFrame = true
+                                                latestOnFpsUpdate(clamped)
+                                            }
+                                        }
+                                    }
+                                    return true
+                                }
+                                val levelName = consoleMessage.messageLevel()?.name ?: "LOG"
+                                val entry = StageConsoleEntry(
+                                    level = levelName,
+                                    message = rawMsg,
+                                    line = consoleMessage.lineNumber()
+                                )
+                                MAIN_HANDLER.post {
+                                    if (levelName == "ERROR" && stageBootError == null && !hasLiveFrame) {
+                                        stageBootError = rawMsg.take(220)
+                                    }
+                                    latestOnConsoleLog(entry)
+                                }
+                            }
+                            return true
+                        }
+                    }
+                    onResume()
+                    resumeTimers()
+                    webViewRef = this
+                    loadHtmlWhenSized(this, effectiveKey, project.htmlContent)
+                    latestOnWebViewReady(this)
+                }
+            },
+            update = { wv ->
+                if (wv.tag != effectiveKey) {
+                    stageBootError = null
+                    hasLiveFrame = false
+                    loadHtmlWhenSized(wv, effectiveKey, project.htmlContent)
+                    latestOnWebViewReady(wv)
+                }
+            },
+            onRelease = { wv ->
+                if (webViewRef === wv) webViewRef = null
+                runCatching {
+                    wv.onPause()
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    wv.destroy()
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        val errMsg = stageBootError
+        if (errMsg != null && !hasLiveFrame) {
+            Surface(
+                color = Color(0xE6121622),
+                border = BorderStroke(1.dp, Color(0xFFF87171).copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(16.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Renderer script error",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color(0xFFFCA5A5)
+                    )
+                    Text(
+                        text = errMsg,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.5.sp,
+                        color = Color(0xFFE2E8F0),
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { stageBootError = null }) {
+                            Text("Dismiss")
+                        }
+                        Button(
+                            onClick = {
+                                stageBootError = null
+                                internalRecoveryNonce++
+                            },
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reload")
+                        }
                     }
                 }
-                tag = effectiveKey
-                loadDataWithBaseURL(
-                    ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
-                    project.htmlContent,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
-                latestOnWebViewReady(this)
             }
-        },
-        update = { wv ->
-            if (wv.tag != effectiveKey) {
-                wv.tag = effectiveKey
-                wv.loadDataWithBaseURL(
-                    ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
-                    project.htmlContent,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
-                latestOnWebViewReady(wv)
-            }
-        },
-        onRelease = { wv ->
-            runCatching {
-                wv.stopLoading()
-                wv.loadUrl("about:blank")
-                wv.destroy()
-            }
-        },
-        modifier = modifier
-    )
+        }
+    }
 }
 
 /**
