@@ -1497,18 +1497,19 @@ class ChatViewModel(
                 capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING)
             )
         } else {
-            catalog.firstOrNull { it.id == "gemini-2.5-flash" || it.id == "gemini-3.8-flash" }
-                ?: CatalogModel(
-                    id = "gemini-3.8-flash",
-                    providerId = ProviderId.GEMINI,
-                    displayName = "Gemini 3.8 Flash",
-                    description = "Default fast multimodal model",
-                    contextLength = 1_000_000,
-                    promptPricePerMillion = 0.0,
-                    completionPricePerMillion = 0.0,
-                    isFree = true,
-                    capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.VISION)
-                )
+            catalog.firstOrNull {
+                it.id == "gemini-4-hydrogen" || it.id == "gemini-3.8-flash" || it.id == "gemini-2.5-flash"
+            } ?: CatalogModel(
+                id = "gemini-4-hydrogen",
+                providerId = ProviderId.GEMINI,
+                displayName = "Gemini 4 Hydrogen",
+                description = "Default fast Gemini 4 multimodal & coding model",
+                contextLength = 1_048_576,
+                promptPricePerMillion = 0.0,
+                completionPricePerMillion = 0.0,
+                isFree = true,
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.VISION, ModelCapability.CODING)
+            )
         }
 
         val hasMedia = attachments.any { it.bitmap != null || (it.bytes != null && it.mimeType.startsWith("video/")) }

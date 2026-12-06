@@ -1,18 +1,10 @@
 package com.example.ui.components
 
-import android.annotation.SuppressLint
-import android.os.Message
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -21,14 +13,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -41,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,18 +43,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.ai.ProviderHealth
 import com.example.ai.ProviderId
 import com.example.core.security.KeySourceStatus
 import com.example.core.security.SecretProviderKey
+import com.example.ui.theme.LocalAioVisualTokens
 
 /**
- * Unified OpenRouter-style provider setup modal supporting:
- * - Gemini (Firebase App Check + Optional Personal AI Studio API Key)
- * - Pollinations (Keyless free text & Flux image gateway)
+ * Unified provider setup modal supporting:
+ * - Gemini (Firebase AI Logic with App Check + Direct REST BYOK via AI Studio `AIza...` or Vertex AI Express `AQ...`)
+ * - Pollinations (Zero-key public text & Flux image gateway — never borrows another provider's key)
  * - OpenRouter / Groq / Cerebras / Cloudflare / DeepSeek / xAI / Anthropic / OpenAI (AES-256 Encrypted Vault key setup)
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,11 +67,12 @@ fun ProviderSetupSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val tokens = LocalAioVisualTokens.current
 
-    val secretKey = remember(providerId) {
+    val secretKey: SecretProviderKey? = remember(providerId) {
         when (providerId) {
             ProviderId.GEMINI -> SecretProviderKey.GEMINI
-            ProviderId.POLLINATIONS -> SecretProviderKey.OPENROUTER
+            ProviderId.POLLINATIONS -> null // Zero-key public gateway — strictly isolated from other provider keys
             ProviderId.OPENROUTER -> SecretProviderKey.OPENROUTER
             ProviderId.GROQ -> SecretProviderKey.GROQ
             ProviderId.CEREBRAS -> SecretProviderKey.CEREBRAS
@@ -95,7 +84,7 @@ fun ProviderSetupSheet(
             ProviderId.CUSTOM -> SecretProviderKey.OPENROUTER
         }
     }
-    val keyStatus = keyStatuses.firstOrNull { it.providerKey == secretKey }
+    val keyStatus = secretKey?.let { sk -> keyStatuses.firstOrNull { it.providerKey == sk } }
 
     var inputKey by remember(providerId) { mutableStateOf("") }
     var revealKey by remember { mutableStateOf(false) }
@@ -104,8 +93,10 @@ fun ProviderSetupSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
+        SyncSheetSystemBars(isDark = tokens.isDark)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -122,7 +113,8 @@ fun ProviderSetupSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
@@ -142,7 +134,8 @@ fun ProviderSetupSheet(
                         Text(
                             text = "Setup ${providerId.displayName}",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = providerId.authDescription,
@@ -152,7 +145,11 @@ fun ProviderSetupSheet(
                     }
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close setup")
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close setup",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
 
@@ -189,34 +186,37 @@ fun ProviderSetupSheet(
                 when (providerId) {
                     ProviderId.GEMINI -> {
                         Text(
-                            text = "Optional Personal Gemini API Key",
-                            style = MaterialTheme.typography.titleSmall
+                            text = "Personal Gemini API Key",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Gemini models are automatically discovered and served via Firebase AI Logic with App Check. Only add a personal key if you want direct BYOK fallback.",
+                            text = "Uses Firebase AI Logic when available, or connects directly over REST with a Google AI Studio key (AIza…) or Vertex AI Express key (AQ.…). Stored on-device in your AES-256-GCM vault.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     ProviderId.POLLINATIONS -> {
                         Text(
-                            text = "Keyless Free Text & Flux Image Gateway",
-                            style = MaterialTheme.typography.titleSmall
+                            text = "Zero-Key Public Gateway",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Pollinations works immediately without an API key for free OpenAI/DeepSeek routing and Flux image generation. Saving an OpenRouter or OpenAI key also boosts priority automatically.",
+                            text = "Pollinations routes free text chat and Flux image generation without an API key. Your credentials for other providers are never sent to Pollinations.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     else -> {
                         Text(
-                            text = "API Key (${secretKey.envVarName})",
-                            style = MaterialTheme.typography.titleSmall
+                            text = "API Key (${secretKey?.envVarName.orEmpty()})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = when (providerId) {
-                                ProviderId.OPENROUTER -> "Get a free key at openrouter.ai/keys. Unlocks 30+ hosted & :free models."
+                                ProviderId.OPENROUTER -> "Get a free key at openrouter.ai/keys. Unlocks hosted & :free models."
                                 ProviderId.GROQ -> "Get a free-tier key at console.groq.com/keys for instant Llama 3.3 70B & Qwen inference."
                                 ProviderId.CEREBRAS -> "Get a free-tier key at cloud.cerebras.ai for high-speed Llama & Qwen inference."
                                 ProviderId.CLOUDFLARE -> "Enter ACCOUNT_ID:API_TOKEN from dash.cloudflare.com (10,000 free daily Workers AI neurons)."
@@ -232,59 +232,86 @@ fun ProviderSetupSheet(
                     }
                 }
 
-                if (keyStatus?.isConfigured == true) {
-                    Text(
-                        text = "Saved credential: ${keyStatus.maskedPreview} (${keyStatus.sourceLabel})",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                OutlinedTextField(
-                    value = inputKey,
-                    onValueChange = { inputKey = it },
-                    label = {
-                        Text(
-                            if (keyStatus?.isConfigured == true) "Replace key" else "Paste API key"
-                        )
-                    },
-                    singleLine = true,
-                    visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { revealKey = !revealKey }) {
+                if (secretKey == null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Icon(
-                                imageVector = if (revealKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = "Toggle key visibility"
+                                imageVector = Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "No API key needed. Tap Refresh Models to sync the latest public Pollinations roster.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("provider_setup_key_input")
-                )
+                    }
+                } else {
+                    if (keyStatus?.isConfigured == true) {
+                        Text(
+                            text = "Saved credential: ${keyStatus.maskedPreview} (${keyStatus.sourceLabel})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            if (inputKey.isNotBlank()) {
-                                onSaveApiKey(secretKey, inputKey)
-                                inputKey = ""
+                    OutlinedTextField(
+                        value = inputKey,
+                        onValueChange = { inputKey = it },
+                        label = {
+                            Text(
+                                if (keyStatus?.isConfigured == true) "Replace key" else "Paste API key"
+                            )
+                        },
+                        singleLine = true,
+                        visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { revealKey = !revealKey }) {
+                                Icon(
+                                    imageVector = if (revealKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = "Toggle key visibility"
+                                )
                             }
                         },
-                        enabled = inputKey.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("provider_setup_save_btn")
-                    ) {
-                        Text("Save Key")
-                    }
-                    if (keyStatus?.isConfigured == true) {
-                        OutlinedButton(
-                            onClick = { onClearApiKey(secretKey) },
-                            modifier = Modifier.testTag("provider_setup_clear_btn")
+                            .fillMaxWidth()
+                            .testTag("provider_setup_key_input")
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                if (inputKey.isNotBlank()) {
+                                    onSaveApiKey(secretKey, inputKey.trim())
+                                    inputKey = ""
+                                }
+                            },
+                            enabled = inputKey.isNotBlank(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("provider_setup_save_btn")
                         ) {
-                            Text("Clear")
+                            Text("Save Key")
+                        }
+                        if (keyStatus?.isConfigured == true) {
+                            OutlinedButton(
+                                onClick = { onClearApiKey(secretKey) },
+                                modifier = Modifier.testTag("provider_setup_clear_btn")
+                            ) {
+                                Text("Clear")
+                            }
                         }
                     }
                 }

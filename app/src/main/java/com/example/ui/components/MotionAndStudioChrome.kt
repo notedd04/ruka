@@ -899,8 +899,10 @@ fun FloatingStudiosSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = if (tokens.isDark) Color(0xFF040711) else MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
+        SyncSheetSystemBars(isDark = tokens.isDark)
         Box(modifier = Modifier.fillMaxWidth()) {
             if (extendedVisuals) {
                 Canvas(modifier = Modifier.matchParentSize()) {
@@ -1036,7 +1038,13 @@ fun FloatingStudiosSheet(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Filter studios & tools...") },
+                    placeholder = {
+                        Text(
+                            text = "Filter studios...",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {

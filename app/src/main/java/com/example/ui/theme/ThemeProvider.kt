@@ -128,7 +128,7 @@ fun ThemeProvider(
 
     val view = LocalView.current
     if (!view.isInEditMode) {
-        val navScrimColor = rawTokens.backdropBottom.copy(alpha = if (darkTheme) 0.92f else 0.96f).toArgb()
+        val lightNavScrim = rawTokens.backdropBottom.copy(alpha = 0.0f).toArgb()
         SideEffect {
             val activity = view.context.findActivity()
             if (activity is ComponentActivity) {
@@ -139,18 +139,24 @@ fun ThemeProvider(
                         SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.argb(0x66, 0x00, 0x00, 0x00))
                     },
                     navigationBarStyle = if (darkTheme) {
-                        SystemBarStyle.dark(navScrimColor)
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                     } else {
-                        SystemBarStyle.light(navScrimColor, android.graphics.Color.argb(0x33, 0x00, 0x00, 0x00))
+                        SystemBarStyle.light(lightNavScrim, android.graphics.Color.argb(0x33, 0x00, 0x00, 0x00))
                     }
                 )
             }
             activity?.window?.let { win ->
-                val controller = WindowCompat.getInsetsController(win, view)
-                controller.isAppearanceLightStatusBars = !darkTheme
-                controller.isAppearanceLightNavigationBars = !darkTheme
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+                @Suppress("DEPRECATION")
+                win.statusBarColor = android.graphics.Color.TRANSPARENT
+                @Suppress("DEPRECATION")
+                win.navigationBarColor = android.graphics.Color.TRANSPARENT
+                val insetsCtrl = WindowCompat.getInsetsController(win, view)
+                insetsCtrl.isAppearanceLightStatusBars = !darkTheme
+                insetsCtrl.isAppearanceLightNavigationBars = !darkTheme
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     win.isNavigationBarContrastEnforced = false
+                    win.isStatusBarContrastEnforced = false
                 }
             }
         }

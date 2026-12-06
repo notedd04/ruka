@@ -101,6 +101,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1432,12 +1433,12 @@ private fun FloatingVoiceCallOrb(
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val c = Offset(size.width / 2f, size.height / 2f)
                         val ampBoost = if (state.isMuted) 0f else state.amplitude.coerceIn(0f, 1f) * 0.08f
-                        val maxR = size.minDimension * (0.39f * (if (state.isMuted) 0.95f else breath) + ampBoost)
+                        val r = size.minDimension * (0.29f * (if (state.isMuted) 0.94f else breath) + ampBoost)
 
                         if (extendedVisuals && !state.isMuted) {
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    colors = listOf(ringColor.copy(alpha = 0.30f), Color.Transparent),
+                                    colors = listOf(ringColor.copy(alpha = 0.28f), Color.Transparent),
                                     center = c,
                                     radius = size.minDimension * 0.49f
                                 ),
@@ -1448,58 +1449,51 @@ private fun FloatingVoiceCallOrb(
 
                         if (!state.isMuted) {
                             drawCircle(
-                                color = ringColor.copy(alpha = (1f - ripple) * 0.45f),
-                                radius = size.minDimension * (0.36f + ripple * 0.12f),
+                                color = ringColor.copy(alpha = (1f - ripple) * 0.42f),
+                                radius = size.minDimension * (0.35f + ripple * 0.13f),
                                 center = c,
-                                style = Stroke(width = 1.4.dp.toPx())
+                                style = Stroke(width = 1.2.dp.toPx())
                             )
                         }
 
-                        // Dark sculpted core
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFF1D2634), Color(0xFF0A0D14)),
-                                center = Offset(c.x - maxR * 0.2f, c.y - maxR * 0.2f),
-                                radius = maxR * 1.15f
-                            ),
-                            radius = maxR * 0.92f,
-                            center = c
+                        val stroke = Stroke(
+                            width = 2.6.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
                         )
-
-                        // 8 miniature Ref-2 contour loops
-                        val layers = 8
-                        val verts = 40
-                        val energy = when {
-                            state.isMuted -> 0.03f
-                            state.phase == VoiceCallPhase.SPEAKING -> 0.14f + ampBoost * 1.1f
-                            else -> 0.08f + ampBoost * 0.9f
+                        val iconTint = when {
+                            state.phase == VoiceCallPhase.ERROR -> Color(0xFFF87171)
+                            state.isMuted -> Color.White.copy(alpha = 0.30f)
+                            else -> Color.White
                         }
-                        for (layer in 0 until layers) {
-                            val t = layer.toFloat() / (layers - 1).toFloat()
-                            val rBase = maxR * (0.34f + t * 0.62f)
-                            val twist = contourPhase * (if (layer % 2 == 0) 1f else -0.8f) + t * 2.4f
-                            val path = Path()
-                            for (v in 0 until verts) {
-                                val theta = (2.0 * PI * v / verts).toFloat()
-                                val mod = 1f + energy * (0.5f + t * 0.5f) *
-                                    (sin(theta * 3f + twist) + 0.5f * cos(theta * 4f - twist))
-                                val r = rBase * mod
-                                val px = c.x + cos(theta) * r
-                                val py = c.y + sin(theta) * r
-                                if (v == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                        val arcAccent = when {
+                            state.phase == VoiceCallPhase.ERROR -> Color(0xFFFCA5A5)
+                            state.isMuted -> Color.White.copy(alpha = 0.20f)
+                            else -> tokens.highlightRim
+                        }
+                        val rotDeg = if (state.isMuted) 0f else (contourPhase * 180f / PI.toFloat()) * 0.25f
+                        withTransform({
+                            rotate(degrees = rotDeg, pivot = c)
+                        }) {
+                            drawCircle(color = iconTint, radius = r, center = c, style = stroke)
+                            val arc1 = Path().apply {
+                                moveTo(c.x - 0.55f * r, c.y - 0.835f * r)
+                                cubicTo(
+                                    c.x - 0.51f * r, c.y + 0.02f * r,
+                                    c.x + 0.04f * r, c.y + 0.37f * r,
+                                    c.x + 0.91f * r, c.y + 0.415f * r
+                                )
                             }
-                            path.close()
-                            val col = when {
-                                state.phase == VoiceCallPhase.ERROR -> Color(0xFFF87171)
-                                state.isMuted -> Color(0xFF64748B)
-                                layer % 2 == 0 -> Color(0xFFDDE7EE)
-                                else -> ringColor
+                            drawPath(path = arc1, color = iconTint, style = stroke)
+                            val arc2 = Path().apply {
+                                moveTo(c.x + 0.67f * r, c.y - 0.742f * r)
+                                cubicTo(
+                                    c.x - 0.43f * r, c.y - 0.49f * r,
+                                    c.x - 0.65f * r, c.y + 0.16f * r,
+                                    c.x - 0.34f * r, c.y + 0.940f * r
+                                )
                             }
-                            drawPath(
-                                path = path,
-                                color = col.copy(alpha = 0.26f + t * 0.56f),
-                                style = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                            )
+                            drawPath(path = arc2, color = arcAccent, style = stroke)
                         }
                     }
 

@@ -579,8 +579,10 @@ fun ModelLibraryScreen(
         ModalBottomSheet(
             onDismissRequest = { showCompareSheet = false },
             containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
+            com.example.ui.components.SyncSheetSystemBars(isDark = com.example.ui.theme.LocalAioVisualTokens.current.isDark)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -486,7 +486,7 @@ fun SettingsScreen(
                                         color = if (isSelected) MaterialTheme.colorScheme.primary else tokens.glassBorderTop
                                     ),
                                     modifier = Modifier
-                                        .width(138.dp)
+                                        .width(158.dp)
                                         .clip(RoundedCornerShape(16.dp))
                                         .clickable { onSetLauncherIconCostume(launcher) }
                                         .testTag("launcher_costume_${launcher.name.lowercase()}")
@@ -536,15 +536,21 @@ fun SettingsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text("More Visuals (Glass & Glow)", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    text = "More Visuals (Glass & Glow)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
                                 Surface(
                                     color = if (preferences.extendedVisuals) tokens.glowPrimary.copy(alpha = 0.18f)
                                     else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -554,8 +560,10 @@ fun SettingsScreen(
                                         text = if (preferences.extendedVisuals) "ACTIVE" else "MATTE",
                                         fontFamily = JetBrainsMonoFamily,
                                         fontSize = 9.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         color = if (preferences.extendedVisuals) tokens.highlightRim else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
                             }

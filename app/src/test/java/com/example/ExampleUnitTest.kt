@@ -141,11 +141,13 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `legacy gemini ids normalize to verified ids`() {
-        assertEquals("gemini-3.8-flash", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-4-hydrogen"))
-        assertEquals("gemini-3.8-flash", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-4-neon"))
+    fun `legacy gemini ids normalize while preserving live gemini 4 models`() {
+        assertEquals("gemini-4-hydrogen", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-4-hydrogen"))
+        assertEquals("gemini-4-neon", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-4-neon"))
+        assertEquals("gemini-4-carbon", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-4-carbon"))
+        assertEquals("gemini-4-argon", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-4-argon"))
+        assertEquals("gemini-4-hydrogen", GeminiFirebaseAdapter.normalizeLegacyModelId("models/gemini-4-hydrogen"))
         assertEquals("gemini-3.8-flash", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-3.5-transcribe"))
-        assertEquals("gemini-4-argon", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-4-carbon"))
         assertEquals("gemini-3.5-flash-lite", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-3.1-flash-lite"))
         assertEquals("gemini-3-pro-image", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-3-pro-image-preview"))
         assertEquals("gemini-3.1-flash-tts-preview", GeminiFirebaseAdapter.normalizeLegacyModelId("gemini-3.8-flash-tts"))
@@ -340,4 +342,49 @@ class ExampleUnitTest {
         assertTrue("Expected audit to pass, got: ${report.formatDiagnostics()}", report.passed)
         assertFalse(report.transpiledJsPreview.contains("x: number"))
     }
+
+    @Test
+    fun `all bundled ark runtime scripts pass strict node js syntax check`() {
+        val nodeBinary = listOf("/usr/local/bin/node", "/usr/bin/node", "node").firstOrNull { candidate ->
+            runCatching {
+                val p = ProcessBuilder(candidate, "--version").start()
+                p.waitFor() == 0
+            }.getOrDefault(false)
+        } ?: return // Skip only on environments without Node.js
+
+        val scriptRegex = Regex("""<script(?:\s[^>]*)?>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
+        fun assertJsValid(label: String, js: String) {
+            if (js.isBlank()) return
+            val tmp = java.io.File.createTempFile("ark_check_", ".js")
+            try {
+                tmp.writeText(js)
+                val proc = ProcessBuilder(nodeBinary, "--check", tmp.absolutePath)
+                    .redirectErrorStream(true)
+                    .start()
+                val output = proc.inputStream.bufferedReader().readText()
+                val exit = proc.waitFor()
+                assertEquals("JS syntax error in $label:\n$output", 0, exit)
+            } finally {
+                tmp.delete()
+            }
+        }
+
+        fun checkHtml(label: String, html: String) {
+            val matches = scriptRegex.findAll(html).toList()
+            assertTrue("Expected at least one <script> block in $label", matches.isNotEmpty())
+            matches.forEachIndexed { idx, m ->
+                assertJsValid("$label#script[$idx]", m.groupValues[1])
+            }
+        }
+
+        assertJsValid("ArkSdkCatalog.BUNDLED_ARK_SDK_JS", com.example.engine.ArkSdkCatalog.BUNDLED_ARK_SDK_JS)
+        checkHtml("GrandMetro", com.example.engine.ArkFlagshipTemplates.buildGrandMetroProject().htmlContent)
+        checkHtml("CobaltPulseDodge", ArkEngineBuilder.buildHtmlBundle("game", "Cobalt Pulse Dodge", "Arcade", "").htmlContent)
+        checkHtml("VisualNovelPreset", ArkEngineBuilder.buildHtmlBundle("visual_novel", "Neon Story", "Story", "").htmlContent)
+        checkHtml("MicroAppPreset", ArkEngineBuilder.buildHtmlBundle("micro_app", "Timer Utility", "Utility", "").htmlContent)
+        GameShowcasePreset.entries.forEach { preset ->
+            checkHtml("Showcase:${preset.name}", preset.htmlContent)
+        }
+    }
 }
+

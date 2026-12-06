@@ -245,11 +245,12 @@ object ArkEngineBuilder {
                 $touchCss
               }
               canvas {
-                border-radius: 12px;
-                border: 1px solid #242C3D;
                 background: #0E121B;
-                max-width: 100%;
-                max-height: 100%;
+                width: 100%;
+                height: 100%;
+                max-width: 100vw;
+                max-height: 100vh;
+                display: block;
                 touch-action: none;
               }
               button {
@@ -284,43 +285,49 @@ object ArkEngineBuilder {
                 <title>$safeTitle</title>
                 <style>
                   * { box-sizing: border-box; touch-action: none; -webkit-user-select: none; user-select: none; }
-                  body {
+                  html, body {
                     margin: 0;
-                    background: radial-gradient(circle at 50% 25%, #121D33, #070A12 72%);
+                    padding: 0;
+                    width: 100%;
+                    height: 100%;
+                    background: #070A12;
                     color: #F8FAFC;
                     font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    justify-content: center;
-                    height: 100vh;
                     overflow: hidden;
-                    padding: 10px;
                   }
                   .hud-bar {
-                    width: 100%;
-                    max-width: 440px;
+                    position: fixed;
+                    top: 10px;
+                    left: 14px;
+                    right: 14px;
+                    z-index: 2;
                     display: flex;
                     justify-content: space-between;
                     align-items: center;
                     font-size: 12px;
-                    font-weight: 600;
+                    font-weight: 700;
                     color: #9EC5FF;
-                    margin-bottom: 8px;
-                    letter-spacing: 0.4px;
+                    letter-spacing: 0.5px;
+                    pointer-events: none;
+                    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
                   }
                   canvas {
-                    background: #0B101B;
-                    border: 1px solid #2A3B59;
-                    border-radius: 18px;
-                    box-shadow: 0 14px 36px rgba(37, 99, 235, 0.20);
-                    width: min(100%, 440px);
-                    height: auto;
-                    max-height: calc(100vh - 82px);
-                    object-fit: contain;
-                    aspect-ratio: 340 / 380;
+                    background: radial-gradient(circle at 50% 25%, #121D33, #070A12 76%);
+                    display: block;
+                    width: 100vw;
+                    height: 100vh;
                   }
-                  .hint { margin-top: 8px; font-size: 11px; color: #94A3B8; text-align: center; }
+                  .hint {
+                    position: fixed;
+                    bottom: 10px;
+                    left: 0;
+                    right: 0;
+                    z-index: 2;
+                    font-size: 11px;
+                    color: rgba(148, 163, 184, 0.72);
+                    text-align: center;
+                    pointer-events: none;
+                  }
                 </style>
                 $ARK_RUNTIME_SHIM
                 </head>
@@ -330,8 +337,8 @@ object ArkEngineBuilder {
                     <span id="bestLbl">BEST 0</span>
                     <span id="levelLbl">LVL 1</span>
                   </div>
-                  <canvas id="gameCanvas" width="340" height="380"></canvas>
-                  <div class="hint" id="hintLbl">Drag canvas or use D-Pad · Tap / A to boost</div>
+                  <canvas id="gameCanvas" width="360" height="640"></canvas>
+                  <div class="hint" id="hintLbl">Drag anywhere or use D-Pad · Tap / A to boost</div>
                   <script>
                     const canvas = document.getElementById('gameCanvas');
                     const ctx = canvas.getContext('2d');
@@ -341,30 +348,63 @@ object ArkEngineBuilder {
                     let level = 1;
                     let paused = false;
                     let keys = { left: false, right: false, up: false };
-                    let paddle = { x: 170, y: 342, w: 78, h: 11, speed: 6.2 };
-                    let orb = { x: 170, y: 210, vx: 2.7, vy: -3.2, r: 8 };
+                    let paddle = { x: 180, y: 520, w: 86, h: 12, speed: 7.0 };
+                    let orb = { x: 180, y: 320, vx: 3.1, vy: -3.7, r: 9 };
                     let bricks = [];
                     let particles = [];
                     let pulse = 0;
 
-                    function initBricks() {
+                    function layoutBricks(preserveAlive) {
+                      const prev = preserveAlive ? bricks.map((b) => b.alive) : [];
                       bricks = [];
-                      const cols = 6, rows = 3 + Math.min(2, level - 1);
-                      const bw = 46, bh = 14, gap = 6, startX = 16, startY = 36;
+                      const cols = Math.max(5, Math.min(9, Math.floor(canvas.width / 58)));
+                      const rows = 3 + Math.min(3, level - 1);
+                      const gap = Math.max(5, Math.round(canvas.width * 0.016));
+                      const padX = Math.max(12, Math.round(canvas.width * 0.04));
+                      const bw = (canvas.width - padX * 2 - gap * (cols - 1)) / cols;
+                      const bh = Math.max(13, Math.min(22, Math.round(canvas.height * 0.028)));
+                      const startY = Math.max(46, Math.round(canvas.height * 0.11));
+                      let idx = 0;
                       for (let r = 0; r < rows; r++) {
                         for (let c = 0; c < cols; c++) {
                           bricks.push({
-                            x: startX + c * (bw + gap),
+                            x: padX + c * (bw + gap),
                             y: startY + r * (bh + gap),
                             w: bw,
                             h: bh,
-                            alive: true,
+                            alive: preserveAlive && idx < prev.length ? prev[idx] : true,
                             hue: r === 0 ? '#9EC5FF' : (r === 1 ? '#5B9BFF' : '#38BDF8')
                           });
+                          idx++;
                         }
                       }
                     }
-                    initBricks();
+
+                    function resizeStage(isInitial) {
+                      const w = Math.max(240, Math.round(window.innerWidth || 360));
+                      const h = Math.max(240, Math.round(window.innerHeight || 640));
+                      const rx = canvas.width > 0 ? paddle.x / canvas.width : 0.5;
+                      canvas.width = w;
+                      canvas.height = h;
+                      paddle.w = Math.max(68, Math.min(130, Math.round(w * 0.24)));
+                      paddle.h = Math.max(10, Math.min(15, Math.round(h * 0.018)));
+                      paddle.y = Math.round(h * 0.80);
+                      paddle.x = Math.max(paddle.w / 2, Math.min(w - paddle.w / 2, rx * w));
+                      paddle.speed = Math.max(5.5, w * 0.019);
+                      orb.r = Math.max(7, Math.min(12, Math.round(Math.min(w, h) * 0.024)));
+                      if (isInitial) {
+                        orb.x = w * 0.5;
+                        orb.y = Math.round(h * 0.52);
+                      } else {
+                        orb.x = Math.max(orb.r, Math.min(w - orb.r, orb.x));
+                        orb.y = Math.max(orb.r, Math.min(h - orb.r, orb.y));
+                      }
+                      layoutBricks(!isInitial && bricks.length > 0);
+                    }
+
+                    function initBricks() { layoutBricks(false); }
+                    resizeStage(true);
+                    window.addEventListener('resize', () => resizeStage(false));
 
                     function spawnBurst(x, y, col) {
                       for (let i = 0; i < 8; i++) {
@@ -441,13 +481,13 @@ object ArkEngineBuilder {
                         }
                         if (remaining === 0) {
                           level++;
-                          orb = { x: paddle.x, y: 240, vx: 2.8, vy: -(3.4 + level * 0.2), r: 8 };
+                          orb = { x: paddle.x, y: Math.round(canvas.height * 0.54), vx: 2.8, vy: -(3.4 + level * 0.2), r: orb.r };
                           initBricks();
                         }
 
                         if (orb.y > canvas.height + 22) {
                           score = Math.max(0, score - 10);
-                          orb = { x: 170, y: 220, vx: (Math.random() > 0.5 ? 2.6 : -2.6), vy: -3.2, r: 8 };
+                          orb = { x: canvas.width * 0.5, y: Math.round(canvas.height * 0.52), vx: (Math.random() > 0.5 ? 2.6 : -2.6), vy: -3.2, r: orb.r };
                         }
                       }
 

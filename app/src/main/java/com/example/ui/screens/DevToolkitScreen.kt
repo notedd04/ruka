@@ -428,23 +428,32 @@ fun DevToolkitScreen(
                                     }
                                 }
 
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(if (tallViewport) 520.dp else 400.dp),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                androidx.compose.foundation.layout.BoxWithConstraints(
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    ArkWebStageView(
-                                        project = arkProject,
-                                        reloadNonce = stageReloadNonce,
-                                        onConsoleLog = { entry ->
-                                            if (consoleLogs.size >= 80) consoleLogs.removeAt(0)
-                                            consoleLogs.add(entry)
-                                        },
-                                        onFpsUpdate = { liveFps = it },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
+                                    val adaptiveHeight = when {
+                                        maxWidth < 340.dp -> if (tallViewport) 420.dp else 290.dp
+                                        maxWidth < 460.dp -> if (tallViewport) 500.dp else 360.dp
+                                        else -> if (tallViewport) 580.dp else 440.dp
+                                    }
+                                    Surface(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(adaptiveHeight),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    ) {
+                                        ArkWebStageView(
+                                            project = arkProject,
+                                            reloadNonce = stageReloadNonce,
+                                            onConsoleLog = { entry ->
+                                                if (consoleLogs.size >= 80) consoleLogs.removeAt(0)
+                                                consoleLogs.add(entry)
+                                            },
+                                            onFpsUpdate = { liveFps = it },
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
                                 }
 
                                 if (exportNotice != null) {

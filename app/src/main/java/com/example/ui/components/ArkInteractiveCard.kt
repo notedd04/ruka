@@ -1,10 +1,11 @@
 package com.example.ui.components
 
-import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,6 +47,7 @@ import com.example.engine.ArkProject
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArkInteractiveCard(
     project: ArkProject,
@@ -175,63 +177,60 @@ fun ArkInteractiveCard(
                         }
                     }
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            IconButton(
-                                onClick = {
-                                    consoleLogs.clear()
-                                    reloadNonce++
-                                },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = "Reset Stage")
-                            }
-                            IconButton(
-                                onClick = { showFullscreenArcade = true },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("ark_fullscreen_arcade_btn")
-                            ) {
-                                Icon(Icons.Outlined.Fullscreen, contentDescription = "Fullscreen Arcade Mode")
-                            }
-                            IconButton(
-                                onClick = { showConsole = !showConsole },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    Icons.Outlined.BugReport,
-                                    contentDescription = "Toggle Stage Console",
-                                    tint = if (errorCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(
-                                onClick = {
-                                    com.example.engine.ArkProjectBundler.exportStandaloneHtml(
-                                        context = context,
-                                        title = project.title,
-                                        htmlContent = project.htmlContent
-                                    ).onSuccess { uri ->
-                                        runCatching {
-                                            com.example.engine.ArkProjectBundler.shareExportedUri(
-                                                context = context,
-                                                uri = uri,
-                                                mimeType = "text/html",
-                                                chooserTitle = "Export Ark HTML",
-                                                subject = "${project.title}.html"
-                                            )
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.Outlined.Share, contentDescription = "Share HTML")
-                            }
+                        IconButton(
+                            onClick = {
+                                consoleLogs.clear()
+                                reloadNonce++
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = "Reset Stage")
                         }
-
+                        IconButton(
+                            onClick = { showFullscreenArcade = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("ark_fullscreen_arcade_btn")
+                        ) {
+                            Icon(Icons.Outlined.Fullscreen, contentDescription = "Fullscreen Arcade Mode")
+                        }
+                        IconButton(
+                            onClick = { showConsole = !showConsole },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.BugReport,
+                                contentDescription = "Toggle Stage Console",
+                                tint = if (errorCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                com.example.engine.ArkProjectBundler.exportStandaloneHtml(
+                                    context = context,
+                                    title = project.title,
+                                    htmlContent = project.htmlContent
+                                ).onSuccess { uri ->
+                                    runCatching {
+                                        com.example.engine.ArkProjectBundler.shareExportedUri(
+                                            context = context,
+                                            uri = uri,
+                                            mimeType = "text/html",
+                                            chooserTitle = "Export Ark HTML",
+                                            subject = "${project.title}.html"
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Share, contentDescription = "Share HTML")
+                        }
                         Button(
                             onClick = { onOpenInStudio(project) },
                             shape = RoundedCornerShape(999.dp),

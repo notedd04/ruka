@@ -24,7 +24,7 @@ enum class VoiceNaturalnessMode(val label: String, val description: String) {
     ),
     GEMINI_NATURAL(
         label = "Gemini Natural",
-        description = "Expressive Gemini 3.1 Flash TTS powered automatically by Firebase AI Logic."
+        description = "Expressive Gemini Flash TTS powered via Firebase AI Logic or your personal Gemini key."
     ),
     OPENAI_TTS(
         label = "OpenAI Cloud TTS",
@@ -46,7 +46,7 @@ data class AppPreferences(
     val voicePitch: Float = 1.0f,
     val systemOverlayEnabled: Boolean = true,
     val extendedVisuals: Boolean = true,
-    val selectedModelId: String = "gemini-3.8-flash",
+    val selectedModelId: String = "gemini-4-hydrogen",
     val selectedProviderId: String = "gemini"
 )
 

@@ -25,10 +25,12 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -65,6 +68,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.Dp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -328,6 +335,7 @@ fun FullscreenArcadeDialog(
     var showGamepad by remember(project.id) { mutableStateOf(initialShowGamepad) }
     var useAnalogStick by remember(project.id) { mutableStateOf(project.category == ArkCategory.OPEN_WORLD) }
     var showConsole by remember { mutableStateOf(false) }
+    var showTopHud by remember { mutableStateOf(true) }
     var liveFps by remember(project.id, reloadNonce) { mutableIntStateOf(0) }
     val consoleLogs = remember(project.id) { mutableStateListOf<StageConsoleEntry>() }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
@@ -354,149 +362,238 @@ fun FullscreenArcadeDialog(
     ) {
         val dialogView = androidx.compose.ui.platform.LocalView.current
         if (!dialogView.isInEditMode) {
-            androidx.compose.runtime.SideEffect {
+            DisposableEffect(dialogView) {
                 val dialogWindow = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
                 dialogWindow?.let { win ->
-                    val ctrl = androidx.core.view.WindowCompat.getInsetsController(win, dialogView)
-                    ctrl.isAppearanceLightStatusBars = false
-                    ctrl.isAppearanceLightNavigationBars = false
+                    WindowCompat.setDecorFitsSystemWindows(win, false)
+                    win.setLayout(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        win.attributes = win.attributes.apply {
+                            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                            } else {
+                                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                            }
+                        }
+                    }
                     @Suppress("DEPRECATION")
                     win.statusBarColor = android.graphics.Color.TRANSPARENT
                     @Suppress("DEPRECATION")
-                    win.navigationBarColor = android.graphics.Color.parseColor("#07090F")
+                    win.navigationBarColor = android.graphics.Color.TRANSPARENT
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         win.isNavigationBarContrastEnforced = false
+                        win.isStatusBarContrastEnforced = false
+                    }
+                    val ctrl = WindowCompat.getInsetsController(win, dialogView)
+                    ctrl.isAppearanceLightStatusBars = false
+                    ctrl.isAppearanceLightNavigationBars = false
+                    ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    ctrl.hide(WindowInsetsCompat.Type.systemBars())
+                }
+                onDispose {
+                    dialogWindow?.let { win ->
+                        WindowCompat.getInsetsController(win, dialogView).show(WindowInsetsCompat.Type.systemBars())
                     }
                 }
             }
         }
         Surface(
-            color = Color(0xFF07090F),
+            color = Color(0xFF06080E),
             contentColor = Color.White,
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .navigationBarsPadding()
                 .testTag("ark_fullscreen_arcade_dialog")
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Crisp Top Stage Bar
-                Row(
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isCompactPhone = maxHeight < 700.dp || maxWidth < 380.dp
+                val stickSize = if (isCompactPhone) 96.dp else 122.dp
+                val padKeySize = if (isCompactPhone) 44.dp else 48.dp
+                val padCenterGap = if (isCompactPhone) 32.dp else 44.dp
+                val actionScale = if (isCompactPhone) 0.86f else 1f
+
+                // TRUE edge-to-edge full-screen game canvas across both small & large phones
+                ArkWebStageView(
+                    project = project,
+                    reloadNonce = reloadNonce,
+                    onConsoleLog = { entry ->
+                        if (consoleLogs.size >= 80) consoleLogs.removeAt(0)
+                        consoleLogs.add(entry)
+                    },
+                    onFpsUpdate = { liveFps = it },
+                    onWebViewReady = { activeWebView = it },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Floating collapsible Top Stage Bar & Console (never steals permanent vertical game space)
+                Column(
                     modifier = Modifier
+                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .windowInsetsPadding(WindowInsets.displayCutout)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = project.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontFamily = SpaceGroteskFamily,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    if (showTopHud) {
+                        Surface(
+                            color = Color(0xCC070A12),
+                            border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.12f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = project.category.label.uppercase(),
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
-                                color = Color(0xFF94A3B8)
-                            )
-                            if (liveFps > 0) {
-                                Text(
-                                    text = "$liveFps FPS",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
-                                    color = if (liveFps >= 45) Color(0xFF34D399) else Color(0xFFFBBF24)
-                                )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = if (isCompactPhone) 8.dp else 12.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { showTopHud = false }
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = project.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontFamily = SpaceGroteskFamily,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = project.category.label.uppercase(),
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 9.5.sp,
+                                            color = Color(0xFF94A3B8)
+                                        )
+                                        if (liveFps > 0) {
+                                            Text(
+                                                text = "$liveFps FPS",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 9.5.sp,
+                                                color = if (liveFps >= 45) Color(0xFF34D399) else Color(0xFFFBBF24)
+                                            )
+                                        }
+                                        Text(
+                                            text = "· tap to hide",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 9.sp,
+                                            color = Color.White.copy(alpha = 0.42f)
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(0.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (showGamepad) {
+                                        Surface(
+                                            color = Color(0xFF151B28),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    dispatchStick(0f, 0f)
+                                                    useAnalogStick = !useAnalogStick
+                                                }
+                                                .testTag("arcade_pad_mode_btn")
+                                        ) {
+                                            Text(
+                                                text = if (useAnalogStick) "STICK" else "D-PAD",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = tokens.highlightRim,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                    val errorCount = consoleLogs.count { it.level == "ERROR" }
+                                    IconButton(
+                                        onClick = { showConsole = !showConsole },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("arcade_console_toggle_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.BugReport,
+                                            contentDescription = "Toggle Arcade Console",
+                                            tint = if (errorCount > 0) Color(0xFFFCA5A5) else Color.White.copy(alpha = 0.80f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showGamepad = !showGamepad
+                                            if (!showGamepad) dispatchStick(0f, 0f)
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("arcade_gamepad_toggle_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Gamepad,
+                                            contentDescription = if (showGamepad) "Hide Touch Gamepad" else "Show Touch Gamepad",
+                                            tint = if (showGamepad) tokens.highlightRim else Color.White.copy(alpha = 0.72f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            consoleLogs.clear()
+                                            liveFps = 0
+                                            onReload()
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("arcade_reload_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Refresh, "Reset Arcade Stage", tint = Color.White, modifier = Modifier.size(20.dp))
+                                    }
+                                    IconButton(
+                                        onClick = onDismiss,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("ark_fullscreen_close_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Close, "Exit Fullscreen Stage", tint = Color.White, modifier = Modifier.size(20.dp))
+                                    }
+                                }
                             }
                         }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (showGamepad) {
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.End
+                        ) {
                             Surface(
-                                color = Color(0xFF151B28),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                onClick = { showTopHud = true },
+                                color = Color(0x99070A12),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                                 shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        dispatchStick(0f, 0f)
-                                        useAnalogStick = !useAnalogStick
-                                    }
-                                    .testTag("arcade_pad_mode_btn")
+                                modifier = Modifier.testTag("arcade_show_hud_btn")
                             ) {
                                 Text(
-                                    text = if (useAnalogStick) "STICK" else "D-PAD",
+                                    text = if (liveFps > 0) "HUD · $liveFps" else "HUD",
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tokens.highlightRim,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                 )
                             }
                         }
-                        val errorCount = consoleLogs.count { it.level == "ERROR" }
-                        IconButton(
-                            onClick = { showConsole = !showConsole },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("arcade_console_toggle_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.BugReport,
-                                contentDescription = "Toggle Arcade Console",
-                                tint = if (errorCount > 0) Color(0xFFFCA5A5) else Color.White.copy(alpha = 0.78f)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showGamepad = !showGamepad
-                                if (!showGamepad) dispatchStick(0f, 0f)
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("arcade_gamepad_toggle_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Gamepad,
-                                contentDescription = if (showGamepad) "Hide Touch Gamepad" else "Show Touch Gamepad",
-                                tint = if (showGamepad) tokens.highlightRim else Color.White.copy(alpha = 0.72f)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                consoleLogs.clear()
-                                liveFps = 0
-                                onReload()
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("arcade_reload_btn")
-                        ) {
-                            Icon(Icons.Outlined.Refresh, "Reset Arcade Stage", tint = Color.White)
-                        }
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("ark_fullscreen_close_btn")
-                        ) {
-                            Icon(Icons.Outlined.Close, "Exit Fullscreen Stage", tint = Color.White)
-                        }
                     }
-                }
 
                 AnimatedVisibility(visible = showConsole) {
                     val errors = consoleLogs.filter { it.level == "ERROR" }
@@ -566,65 +663,49 @@ fun FullscreenArcadeDialog(
                     }
                 }
 
-                // Embedded Full-Viewport Game Canvas
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                ) {
-                    ArkWebStageView(
-                        project = project,
-                        reloadNonce = reloadNonce,
-                        onConsoleLog = { entry ->
-                            if (consoleLogs.size >= 80) consoleLogs.removeAt(0)
-                            consoleLogs.add(entry)
-                        },
-                        onFpsUpdate = { liveFps = it },
-                        onWebViewReady = { activeWebView = it },
-                        modifier = Modifier.fillMaxSize()
-                    )
                 }
 
-                // Toggleable Handheld Controller: Dual-Stick Sandbox HUD OR 4-Way D-Pad
-                AnimatedVisibility(
+                // Translucent adaptive floating Handheld Controller so canvas fills 100% of small & large screens
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showGamepad,
                     enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
+                    exit = fadeOut() + shrinkVertically(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
                 ) {
-                    Surface(
-                        color = Color(0xFF0D111A),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 6.dp)
+                            .background(Color(0x66070A12))
+                            .padding(
+                                horizontal = if (isCompactPhone) 12.dp else 22.dp,
+                                vertical = if (isCompactPhone) 8.dp else 14.dp
+                            )
                             .testTag("arcade_touch_controller")
                     ) {
                         if (useAnalogStick) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 AnalogThumbstick(
                                     accent = tokens.highlightRim,
+                                    outerDp = stickSize,
                                     onMove = { x, y -> dispatchStick(x, y) },
                                     modifier = Modifier.testTag("arcade_analog_stick")
                                 )
 
                                 Column(
                                     horizontalAlignment = Alignment.End,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    verticalArrangement = Arrangement.spacedBy(if (isCompactPhone) 6.dp else 10.dp)
                                 ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         ArcadeActionRoundButton(
                                             label = "M",
                                             subtitle = "MAP",
-                                            sizeDp = 46,
+                                            sizeDp = (46 * actionScale).toInt().coerceAtLeast(40),
                                             accent = Color(0xFF94A3B8),
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", "m", "KeyM", 77)
@@ -633,8 +714,8 @@ fun FullscreenArcadeDialog(
                                         )
                                         ArcadeActionRoundButton(
                                             label = "E",
-                                            subtitle = "CAR / USE",
-                                            sizeDp = 48,
+                                            subtitle = "CAR",
+                                            sizeDp = (48 * actionScale).toInt().coerceAtLeast(42),
                                             accent = Color(0xFFFACC15),
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", "e", "KeyE", 69)
@@ -642,11 +723,11 @@ fun FullscreenArcadeDialog(
                                             modifier = Modifier.testTag("arcade_btn_interact")
                                         )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         ArcadeActionRoundButton(
                                             label = "⚡",
                                             subtitle = "NITRO",
-                                            sizeDp = 52,
+                                            sizeDp = (52 * actionScale).toInt().coerceAtLeast(44),
                                             accent = Color(0xFF38BDF8),
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", "Shift", "ShiftLeft", 16)
@@ -656,7 +737,7 @@ fun FullscreenArcadeDialog(
                                         ArcadeActionRoundButton(
                                             label = "B",
                                             subtitle = "DRIFT",
-                                            sizeDp = 54,
+                                            sizeDp = (54 * actionScale).toInt().coerceAtLeast(46),
                                             accent = tokens.glowPrimary,
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", " ", "Space", 32)
@@ -668,34 +749,33 @@ fun FullscreenArcadeDialog(
                             }
                         } else {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // 4-Way Touch D-Pad
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     ArcadePadKeyButton(
                                         icon = Icons.Outlined.KeyboardArrowUp,
                                         contentDescription = "D-Pad Up",
                                         accent = tokens.highlightRim,
+                                        sizeDp = padKeySize,
                                         onPressChange = { down ->
                                             dispatchKey(if (down) "keydown" else "keyup", "ArrowUp", "ArrowUp", 38)
                                         },
                                         modifier = Modifier.testTag("arcade_dpad_up")
                                     )
                                     Row(
-                                        horizontalArrangement = Arrangement.spacedBy(44.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(padCenterGap),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         ArcadePadKeyButton(
                                             icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
                                             contentDescription = "D-Pad Left",
                                             accent = tokens.highlightRim,
+                                            sizeDp = padKeySize,
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", "ArrowLeft", "ArrowLeft", 37)
                                             },
@@ -705,6 +785,7 @@ fun FullscreenArcadeDialog(
                                             icon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                                             contentDescription = "D-Pad Right",
                                             accent = tokens.highlightRim,
+                                            sizeDp = padKeySize,
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", "ArrowRight", "ArrowRight", 39)
                                             },
@@ -715,6 +796,7 @@ fun FullscreenArcadeDialog(
                                         icon = Icons.Outlined.KeyboardArrowDown,
                                         contentDescription = "D-Pad Down",
                                         accent = tokens.highlightRim,
+                                        sizeDp = padKeySize,
                                         onPressChange = { down ->
                                             dispatchKey(if (down) "keydown" else "keyup", "ArrowDown", "ArrowDown", 40)
                                         },
@@ -722,14 +804,14 @@ fun FullscreenArcadeDialog(
                                     )
                                 }
 
-                                // Dual Action A / B Buttons
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(if (isCompactPhone) 12.dp else 16.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     ArcadeActionRoundButton(
                                         label = "B",
                                         subtitle = "PAUSE",
+                                        sizeDp = (54 * actionScale).toInt().coerceAtLeast(46),
                                         accent = tokens.glowSecondary,
                                         onPressChange = { down ->
                                             dispatchKey(if (down) "keydown" else "keyup", "Enter", "Enter", 13)
@@ -739,6 +821,7 @@ fun FullscreenArcadeDialog(
                                     ArcadeActionRoundButton(
                                         label = "A",
                                         subtitle = "ACT",
+                                        sizeDp = (56 * actionScale).toInt().coerceAtLeast(48),
                                         accent = tokens.glowPrimary,
                                         onPressChange = { down ->
                                             dispatchKey(if (down) "keydown" else "keyup", " ", "Space", 32)
@@ -758,12 +841,12 @@ fun FullscreenArcadeDialog(
 @Composable
 private fun AnalogThumbstick(
     accent: Color,
+    outerDp: Dp = 122.dp,
     onMove: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val latestOnMove by rememberUpdatedState(onMove)
-    val outerDp = 122.dp
-    val maxRadiusPx = with(LocalDensity.current) { 40.dp.toPx() }
+    val maxRadiusPx = with(LocalDensity.current) { (outerDp * 0.33f).toPx() }
     var knobOffset by remember { mutableStateOf(Offset.Zero) }
     var active by remember { mutableStateOf(false) }
 
@@ -839,6 +922,7 @@ private fun ArcadePadKeyButton(
     icon: ImageVector,
     contentDescription: String,
     accent: Color,
+    sizeDp: Dp = 48.dp,
     onPressChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -847,11 +931,11 @@ private fun ArcadePadKeyButton(
     var pressed by remember { mutableStateOf(false) }
 
     Surface(
-        color = if (pressed) accent.copy(alpha = 0.34f) else Color(0xFF151B28),
-        border = BorderStroke(1.dp, if (pressed) accent else Color.White.copy(alpha = 0.14f)),
+        color = if (pressed) accent.copy(alpha = 0.38f) else Color(0xB8151B28),
+        border = BorderStroke(1.dp, if (pressed) accent else Color.White.copy(alpha = 0.18f)),
         shape = RoundedCornerShape(14.dp),
         modifier = modifier
-            .size(48.dp)
+            .size(sizeDp)
             .clip(RoundedCornerShape(14.dp))
             .pointerInput(Unit) {
                 detectTapGestures(

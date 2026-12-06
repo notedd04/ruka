@@ -35,6 +35,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -58,6 +59,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.CompareArrows
@@ -251,8 +253,10 @@ fun ChatScreen(
 
     val currentModel = remember(catalog, selectedModelId, selectedProviderId) {
         catalog.firstOrNull { it.id == selectedModelId && it.providerId == selectedProviderId }
-            ?: catalog.firstOrNull { it.id == "gemini-3.8-flash" }
-            ?: catalog.firstOrNull()
+            ?: if (selectedModelId.isNotBlank()) null
+            else catalog.firstOrNull { it.id == "gemini-4-hydrogen" }
+                ?: catalog.firstOrNull { it.id == "gemini-3.8-flash" }
+                ?: catalog.firstOrNull()
     }
 
     val plusRotation by animateFloatAsState(
@@ -361,8 +365,22 @@ fun ChatScreen(
         label = "chat_aurora_scale"
     )
 
+    val bloomIntensity by animateFloatAsState(
+        targetValue = when {
+            !tokens.isDark -> if (isGenerating) 0.30f else if (hasConversationActivity) 0.20f else 0.14f
+            isGenerating -> 1.0f
+            hasConversationActivity -> 0.12f
+            else -> 0.0f
+        },
+        animationSpec = tween(
+            durationMillis = if (isGenerating) 460 else 650,
+            easing = androidx.compose.animation.core.FastOutSlowInEasing
+        ),
+        label = "chat_bloom_intensity"
+    )
+
     val canvasBaseColor = if (tokens.isDark) {
-        Color(0xFF020307)
+        Color(0xFF000000)
     } else {
         MaterialTheme.colorScheme.background
     }
@@ -372,58 +390,79 @@ fun ChatScreen(
             .fillMaxSize()
             .background(canvasBaseColor)
     ) {
-        // Full-viewport Electric Radial Aurora Bloom (Dark Nebula bottom bloom / Daylight pastel frosted wash)
-        if (extendedVisuals) {
+        // Full-viewport Electric Nebula Bloom (pitch-black when idle; vivid royal cobalt-indigo bloom rising behind composer when thinking/streaming)
+        if (extendedVisuals && bloomIntensity > 0.005f) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
-                val primaryStrength = when {
-                    !tokens.isDark -> if (hasConversationActivity) 0.26f else 0.18f
-                    isGenerating -> 0.88f
-                    hasConversationActivity || isComposerHighlighted -> 0.72f
-                    else -> 0.30f
-                }
-                val secondaryStrength = primaryStrength * 0.82f
 
-                // Primary electric radial flare sweeping diagonally up from lower-left behind composer
-                val c1 = Offset(w * 0.22f, h * 0.88f)
-                val r1 = size.maxDimension * 0.58f * auroraPulse
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to tokens.glowPrimary.copy(alpha = primaryStrength),
-                        0.36f to tokens.glowSecondary.copy(alpha = primaryStrength * 0.60f),
-                        0.70f to tokens.ambientOrbPrimary.copy(alpha = primaryStrength * 0.16f),
-                        1.0f to Color.Transparent,
-                        center = c1,
-                        radius = r1
-                    ),
-                    center = c1,
-                    radius = r1
-                )
+                if (tokens.isDark) {
+                    val isDefaultCobalt = tokens.profile == com.example.ui.theme.ThemeProfile.COBALT_OBSIDIAN
+                    val coreBright = if (isDefaultCobalt) Color(0xFF8AB8FF) else tokens.highlightRim
+                    val midElectric = if (isDefaultCobalt) Color(0xFF3E63FF) else tokens.glowPrimary
+                    val outerIndigo = if (isDefaultCobalt) Color(0xFF2B22E8) else tokens.glowSecondary
 
-                // Secondary bright specular cyan/accent lobe below composer
-                val c2 = Offset(w * 0.58f, h * 0.96f)
-                val r2 = size.maxDimension * 0.46f * (2f - auroraPulse)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to tokens.highlightRim.copy(alpha = secondaryStrength * 0.62f),
-                        0.44f to tokens.glowPrimary.copy(alpha = secondaryStrength * 0.38f),
-                        1.0f to Color.Transparent,
-                        center = c2,
-                        radius = r2
-                    ),
-                    center = c2,
-                    radius = r2
-                )
+                    // Lower vertical indigo veil grounding the bottom edge behind the 3-button / gesture bar
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.48f to Color.Transparent,
+                            0.74f to outerIndigo.copy(alpha = 0.28f * bloomIntensity),
+                            0.90f to midElectric.copy(alpha = 0.58f * bloomIntensity),
+                            1.0f to outerIndigo.copy(alpha = 0.72f * bloomIntensity)
+                        )
+                    )
 
-                if (!tokens.isDark) {
-                    // Subtle upper-left pastel orchid & cobalt frosted atmospheric bloom in Light Mode
-                    val topSpot = Offset(w * 0.18f, h * 0.12f)
-                    val topR = size.maxDimension * 0.54f
+                    // Primary luminous electric blue-white core rising diagonally from lower-left behind composer
+                    val c1 = Offset(w * 0.14f, h * 0.85f)
+                    val r1 = size.maxDimension * 0.46f * auroraPulse
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to Color(0xFFE0C3FC).copy(alpha = 0.24f),
-                            0.55f to tokens.glowSecondary.copy(alpha = 0.10f),
+                            0.0f to coreBright.copy(alpha = 0.96f * bloomIntensity),
+                            0.28f to midElectric.copy(alpha = 0.88f * bloomIntensity),
+                            0.58f to outerIndigo.copy(alpha = 0.46f * bloomIntensity),
+                            1.0f to Color.Transparent,
+                            center = c1,
+                            radius = r1
+                        ),
+                        center = c1,
+                        radius = r1
+                    )
+
+                    // Secondary electric violet-blue lobe filling the lower-right horizon
+                    val c2 = Offset(w * 0.72f, h * 0.94f)
+                    val r2 = size.maxDimension * 0.42f * (2f - auroraPulse)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to outerIndigo.copy(alpha = 0.82f * bloomIntensity),
+                            0.46f to midElectric.copy(alpha = 0.44f * bloomIntensity),
+                            1.0f to Color.Transparent,
+                            center = c2,
+                            radius = r2
+                        ),
+                        center = c2,
+                        radius = r2
+                    )
+                } else {
+                    val c1 = Offset(w * 0.22f, h * 0.88f)
+                    val r1 = size.maxDimension * 0.54f * auroraPulse
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to tokens.glowPrimary.copy(alpha = bloomIntensity),
+                            0.42f to tokens.glowSecondary.copy(alpha = bloomIntensity * 0.55f),
+                            1.0f to Color.Transparent,
+                            center = c1,
+                            radius = r1
+                        ),
+                        center = c1,
+                        radius = r1
+                    )
+                    val topSpot = Offset(w * 0.18f, h * 0.12f)
+                    val topR = size.maxDimension * 0.52f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.0f to Color(0xFFE0C3FC).copy(alpha = 0.22f),
+                            0.55f to tokens.glowSecondary.copy(alpha = 0.08f),
                             1.0f to Color.Transparent,
                             center = topSpot,
                             radius = topR
@@ -622,6 +661,7 @@ fun ChatScreen(
 
             // Main Conversation Viewport with smart near-bottom auto-scroll (zero token jitter)
             val listState = rememberLazyListState()
+            val scrollScope = androidx.compose.runtime.rememberCoroutineScope()
             val isNearBottom by remember {
                 derivedStateOf {
                     val info = listState.layoutInfo
@@ -646,19 +686,23 @@ fun ChatScreen(
                 }
             }
 
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 contentAlignment = Alignment.TopCenter
             ) {
+                val viewportHeight = maxHeight
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 760.dp),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                    contentPadding = PaddingValues(
+                        horizontal = if (maxWidth < 360.dp) 12.dp else 18.dp,
+                        vertical = if (viewportHeight < 430.dp) 8.dp else 14.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (viewportHeight < 430.dp) 14.dp else 20.dp)
                 ) {
                     if (messages.isEmpty() && !isGenerating) {
                         item(key = "chat_welcome_empty") {
@@ -666,6 +710,7 @@ fun ChatScreen(
                                 workspaceName = workspaceName,
                                 activeModelLabel = currentModel?.displayName ?: selectedModelId,
                                 activeProviderLabel = (currentModel?.providerId ?: selectedProviderId).displayName,
+                                viewportHeight = viewportHeight,
                                 onSelectStarter = { starter ->
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     dispatchPrompt(starter)
@@ -684,12 +729,12 @@ fun ChatScreen(
                         if (isUser) {
                             // Volumetric smoked-glass right-aligned user bubble with specular edge
                             val userBubbleBg = if (tokens.isDark) {
-                                tokens.glassSurfaceElevated
+                                Color(0xFF181A24)
                             } else {
                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
                             }
                             val userBubbleText = if (tokens.isDark) {
-                                Color(0xFFF4F7FD)
+                                Color(0xFFF3F5FB)
                             } else {
                                 MaterialTheme.colorScheme.onPrimaryContainer
                             }
@@ -703,13 +748,13 @@ fun ChatScreen(
                                 Surface(
                                     color = userBubbleBg,
                                     border = BorderStroke(
-                                        1.dp,
-                                        if (tokens.isDark) tokens.glassBorderTop.copy(alpha = 0.36f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                        0.8.dp,
+                                        if (tokens.isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                                     ),
-                                    shape = RoundedCornerShape(20.dp),
+                                    shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier
                                         .widthIn(max = 318.dp)
-                                        .clip(RoundedCornerShape(20.dp))
+                                        .clip(RoundedCornerShape(16.dp))
                                         .combinedClickable(
                                             onClick = { showUserActions = !showUserActions },
                                             onLongClick = {
@@ -747,12 +792,12 @@ fun ChatScreen(
                                                 clipboard.setText(AnnotatedString(msg.content))
                                                 showUserActions = false
                                             },
-                                            modifier = Modifier.size(36.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 Icons.Outlined.ContentCopy,
                                                 stringResource(R.string.cd_copy_content),
-                                                Modifier.size(14.dp),
+                                                Modifier.size(16.dp),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
@@ -762,12 +807,12 @@ fun ChatScreen(
                                                 editDraft = msg.content
                                                 showUserActions = false
                                             },
-                                            modifier = Modifier.size(36.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 Icons.Outlined.Edit,
                                                 "Edit and resend",
-                                                Modifier.size(14.dp),
+                                                Modifier.size(16.dp),
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
@@ -809,10 +854,14 @@ fun ChatScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = catalog.firstOrNull { it.id == msg.modelId }?.displayName ?: msg.modelId,
+                                        text = catalog.firstOrNull {
+                                            it.id == msg.modelId && it.providerId.id == msg.providerId
+                                        }?.displayName
+                                            ?: catalog.firstOrNull { it.id == msg.modelId }?.displayName
+                                            ?: msg.modelId,
                                         fontFamily = JetBrainsMonoFamily,
                                         fontSize = 10.sp,
-                                        color = if (tokens.isDark) Color.White.copy(alpha = 0.48f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                        color = if (tokens.isDark) Color.White.copy(alpha = 0.56f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                                     )
 
                                     if (msg.reasoningTrace.isNotBlank()) {
@@ -853,36 +902,36 @@ fun ChatScreen(
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 clipboard.setText(AnnotatedString(msg.content))
                                             },
-                                            modifier = Modifier.size(40.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 Icons.Outlined.ContentCopy,
                                                 stringResource(R.string.cd_copy_content),
-                                                Modifier.size(15.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                                Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                                             )
                                         }
                                         IconButton(
                                             onClick = { onSpeakTts(msg.content) },
-                                            modifier = Modifier.size(40.dp)
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 Icons.AutoMirrored.Outlined.VolumeUp,
                                                 stringResource(R.string.cd_speak_tts),
-                                                Modifier.size(15.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                                Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                                             )
                                         }
                                         if (msg.id == messages.lastOrNull()?.id) {
                                             IconButton(
                                                 onClick = onRegenerate,
-                                                modifier = Modifier.size(40.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Icon(
                                                     Icons.Outlined.Refresh,
                                                     "Regenerate response",
-                                                    Modifier.size(15.dp),
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                                    Modifier.size(16.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                                                 )
                                             }
                                         }
@@ -932,6 +981,42 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = !isNearBottom && messages.isNotEmpty(),
+                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.88f),
+                    exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.88f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            scrollScope.launch { listState.animateScrollToItem(last) }
+                        },
+                        shape = CircleShape,
+                        color = if (tokens.isDark) tokens.glassSurfaceElevated else Color.White,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (tokens.isDark) tokens.glassBorderTop else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("chat_scroll_to_bottom_btn")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = "Scroll to latest message",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                     }
                 }
@@ -1099,37 +1184,31 @@ fun ChatScreen(
                 }
             }
 
-            // Calm Editorial Floating Composer Card (single crisp surface — no double-box shadow artifact)
+            // Crisp Matte Floating Composer Card sitting sharply above the nebula bloom (no muddy wash)
             val cardBg = when {
                 !tokens.isDark -> Color(0xFFFFFFFF)
-                isGenerating || hasConversationActivity -> Color(0xFF101522)
-                else -> Color(0xFF0D121E)
+                isGenerating -> Color(0xFF05060C)
+                else -> Color(0xFF07080F)
             }
             val cardBorderColor = when {
                 !tokens.isDark -> if (isComposerHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
-                isGenerating -> tokens.highlightRim.copy(alpha = 0.42f)
-                isComposerHighlighted -> tokens.highlightRim.copy(alpha = 0.68f)
-                else -> Color.White.copy(alpha = 0.14f)
+                isGenerating -> Color.White.copy(alpha = 0.10f)
+                isComposerHighlighted -> tokens.glowPrimary.copy(alpha = 0.68f)
+                else -> tokens.glowPrimary.copy(alpha = 0.30f)
             }
 
             Surface(
                 color = cardBg,
                 contentColor = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(22.dp),
                 border = BorderStroke(1.dp, cardBorderColor),
                 tonalElevation = 0.dp,
-                shadowElevation = if (!tokens.isDark) 3.dp else 0.dp,
+                shadowElevation = if (!tokens.isDark) 3.dp else if (isGenerating) 14.dp else 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 760.dp)
                     .align(Alignment.CenterHorizontally)
                     .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .aioGlow(
-                        enabled = extendedVisuals && tokens.isDark && (isComposerHighlighted || isGenerating),
-                        cornerRadius = 24.dp,
-                        glowSpread = 10.dp,
-                        intensity = 0.18f
-                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -1480,7 +1559,6 @@ fun ChatScreen(
 private fun formatProviderModelLabel(providerLabel: String, modelLabel: String): String {
     val cleanProvider = providerLabel.trim()
     val cleanModel = modelLabel.trim()
-    if (cleanProvider.isBlank()) return cleanModel
     if (cleanModel.isBlank()) return cleanProvider
     val stripped = when {
         cleanModel.startsWith("$cleanProvider ·", ignoreCase = true) ->
@@ -1491,11 +1569,11 @@ private fun formatProviderModelLabel(providerLabel: String, modelLabel: String):
             cleanModel.substring(cleanProvider.length + 2).trim()
         else -> cleanModel
     }
-    return if (stripped.isBlank() || stripped.equals(cleanProvider, ignoreCase = true)) {
-        cleanProvider
-    } else {
-        "$cleanProvider · $stripped"
+    if (stripped.isBlank() || stripped.equals(cleanProvider, ignoreCase = true)) {
+        return cleanProvider
     }
+    // Provider icon is already displayed beside the label; keep compact pills readable on narrow phones.
+    return stripped
 }
 
 private data class StarterItem(
@@ -1571,10 +1649,13 @@ private fun ChatWelcomeStage(
     workspaceName: String,
     activeModelLabel: String,
     activeProviderLabel: String,
+    viewportHeight: Dp = 520.dp,
     onSelectStarter: (String) -> Unit,
     onBrowseModels: () -> Unit
 ) {
     val tokens = LocalAioVisualTokens.current
+    val isCompact = viewportHeight < 440.dp
+    val isSpacious = viewportHeight > 580.dp
     val starters = remember {
         listOf(
             StarterItem(
@@ -1600,24 +1681,31 @@ private fun ChatWelcomeStage(
         if (workspaceName != "Default" && workspaceName.isNotBlank()) "$base · $workspaceName" else base
     }
 
-    // Calm Editorial Welcome Stage: compact enough to keep all chips visible above floating composer on small phones
+    // Adaptive Welcome Stage: scales cleanly from compact small phones to tall flagship phones & tablets
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 34.dp, bottom = 24.dp),
+            .padding(
+                top = when {
+                    isCompact -> 10.dp
+                    isSpacious -> (viewportHeight * 0.14f).coerceAtMost(96.dp)
+                    else -> 28.dp
+                },
+                bottom = if (isCompact) 10.dp else 20.dp
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCompact) 12.dp else 18.dp)
     ) {
-        GlowingNebulaOrb(size = 64.dp, isActive = true)
+        GlowingNebulaOrb(size = if (isCompact) 48.dp else if (isSpacious) 72.dp else 62.dp, isActive = true)
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 6.dp)
         ) {
             Text(
                 text = "Start Asking",
                 style = MaterialTheme.typography.headlineLarge.copy(
-                    fontSize = 32.sp,
+                    fontSize = if (isCompact) 26.sp else if (isSpacious) 35.sp else 31.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.5).sp
                 ),
@@ -1628,21 +1716,21 @@ private fun ChatWelcomeStage(
             Text(
                 text = subtitleModel,
                 fontFamily = JetBrainsMonoFamily,
-                fontSize = 11.5.sp,
+                fontSize = if (isCompact) 10.5.sp else 11.5.sp,
                 color = if (tokens.isDark) tokens.highlightRim.copy(alpha = 0.85f) else MaterialTheme.colorScheme.primary,
                 textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 20.dp)
+                modifier = Modifier.padding(horizontal = 16.dp)
             )
         }
 
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 4.dp)
         ) {
             starters.forEachIndexed { idx, starter ->
                 Surface(
@@ -1659,9 +1747,12 @@ private fun ChatWelcomeStage(
                         .testTag("chat_starter_card_$idx")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                        modifier = Modifier.padding(
+                            horizontal = if (isCompact) 12.dp else 16.dp,
+                            vertical = if (isCompact) 9.dp else 11.dp
+                        ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         AioStudioIcon(
                             kind = starter.iconKind,

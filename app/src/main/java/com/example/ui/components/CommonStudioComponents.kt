@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,14 +51,35 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.example.ai.CatalogModel
 import com.example.ai.ProviderId
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.PaidGuardColor
+
+/**
+ * Syncs status & navigation bar icon luminance inside a Compose ModalBottomSheet / Dialog window
+ * so 3-button nav icons never turn invisible dark-on-dark in dark mode.
+ */
+@Composable
+fun SyncSheetSystemBars(isDark: Boolean) {
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+    }
+}
 
 @Composable
 fun ProviderBadge(
@@ -297,6 +319,15 @@ fun ModelPickerBottomSheet(
         }.sortedWith(
             compareByDescending<CatalogModel> { it.id == selectedModelId && it.providerId == selectedProviderId }
                 .thenByDescending { it.providerId == ProviderId.GEMINI }
+                .thenByDescending {
+                    when {
+                        it.id == "gemini-4-hydrogen" -> 4
+                        it.id.startsWith("gemini-4") -> 3
+                        it.id.startsWith("gemini-3") -> 2
+                        it.id.startsWith("gemini-2.5") -> 1
+                        else -> 0
+                    }
+                }
                 .thenByDescending { it.providerId == ProviderId.POLLINATIONS }
                 .thenByDescending { it.providerId in connectedProviderIds }
                 .thenByDescending { it.isFree }
@@ -306,8 +337,10 @@ fun ModelPickerBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = if (tokens.isDark) Color(0xFF070A12) else MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
+        SyncSheetSystemBars(isDark = tokens.isDark)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -375,6 +408,67 @@ fun ModelPickerBottomSheet(
                     .heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                val trimmedQuery = query.trim().removePrefix("models/")
+                val looksLikeCustomModelId = trimmedQuery.length >= 4 &&
+                    !trimmedQuery.contains(' ') &&
+                    filtered.none { it.id.equals(trimmedQuery, ignoreCase = true) } &&
+                    trimmedQuery.startsWith("gemini", ignoreCase = true)
+                if (looksLikeCustomModelId) {
+                    item(key = "custom_gemini_model_pick") {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable {
+                                    onSelectModel(
+                                        CatalogModel(
+                                            id = trimmedQuery,
+                                            providerId = ProviderId.GEMINI,
+                                            displayName = trimmedQuery,
+                                            description = "Direct Gemini API model ID selected manually.",
+                                            contextLength = 1_048_576,
+                                            promptPricePerMillion = 0.0,
+                                            completionPricePerMillion = 0.0,
+                                            isFree = true,
+                                            isAvailable = true,
+                                            capabilities = setOf(
+                                                com.example.ai.ModelCapability.TEXT,
+                                                com.example.ai.ModelCapability.STREAMING,
+                                                com.example.ai.ModelCapability.VISION,
+                                                com.example.ai.ModelCapability.CODING,
+                                                com.example.ai.ModelCapability.REASONING,
+                                                com.example.ai.ModelCapability.SEARCH_GROUNDING
+                                            ),
+                                            providerBadge = "Custom Gemini ID"
+                                        )
+                                    )
+                                    onDismiss()
+                                }
+                                .testTag("pick_custom_gemini_model")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Use custom Gemini model: $trimmedQuery",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Route directly to $trimmedQuery with your connected Gemini API key.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
                 items(filtered, key = { "${it.providerId.id}:${it.id}" }) { model ->
                     val isSelected = model.id == selectedModelId && model.providerId == selectedProviderId
                     val isConnected = model.providerId in connectedProviderIds
@@ -438,6 +532,7 @@ fun ModelPickerBottomSheet(
                             Text(
                                 text = model.displayName,
                                 style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -452,11 +547,13 @@ fun ModelPickerBottomSheet(
                                 model.capabilities.take(3).forEach { cap ->
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         shape = RoundedCornerShape(6.dp)
                                     ) {
                                         Text(
                                             text = cap.label,
                                             style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }

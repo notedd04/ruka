@@ -2,6 +2,7 @@ package com.example.ai
 
 import com.example.core.security.EncryptedKeyVault
 import com.example.core.security.SecretProviderKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -24,6 +25,7 @@ class OpenRouterAdapter(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(150, TimeUnit.SECONDS)
         .build()
 ) : ProviderAdapter {
 
@@ -147,6 +149,8 @@ class OpenRouterAdapter(
                     cachedModels = sorted
                     Result.success(sorted)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -212,13 +216,17 @@ class OpenRouterAdapter(
                         // Last-resort safety if a reasoning-only stream emitted only thoughts before finishing
                         combinedReason.toString().trim()
                     }
-                    emit(
-                        NormalizedStreamEvent.Completed(
-                            fullText = finalText,
-                            reasoningTrace = combinedReason.toString(),
-                            estimatedTokens = (finalText.length / 4).coerceAtLeast(1)
+                    if (finalText.isBlank()) {
+                        emit(NormalizedStreamEvent.Error("OpenRouter returned an empty response. Please retry or pick another model."))
+                    } else {
+                        emit(
+                            NormalizedStreamEvent.Completed(
+                                fullText = finalText,
+                                reasoningTrace = combinedReason.toString(),
+                                estimatedTokens = (finalText.length / 4).coerceAtLeast(1)
+                            )
                         )
-                    )
+                    }
                     break
                 }
                 is AttemptOutcome.ContextOverflowRetryable -> {
@@ -400,6 +408,8 @@ class OpenRouterAdapter(
                 reasoningTrace = reasonAcc.toString(),
                 finishReason = finishReason
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AttemptOutcome.Failure(e.localizedMessage ?: "OpenRouter request failed")
         }

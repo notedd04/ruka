@@ -2,6 +2,7 @@ package com.example.ai
 
 import com.example.core.security.EncryptedKeyVault
 import com.example.core.security.SecretProviderKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -31,6 +32,7 @@ class OpenAiCompatibleAdapter(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
         .build()
 ) : ProviderAdapter {
 
@@ -106,6 +108,8 @@ class OpenAiCompatibleAdapter(
                     cachedModels = merged
                     Result.success(merged)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 Result.success(cachedModels)
             }
@@ -221,13 +225,20 @@ class OpenAiCompatibleAdapter(
                     }
                 }
             }
-            emit(
-                NormalizedStreamEvent.Completed(
-                    fullText = textAcc.toString(),
-                    reasoningTrace = reasonAcc.toString(),
-                    estimatedTokens = (textAcc.length / 4).coerceAtLeast(1)
+            val finalText = textAcc.toString().ifBlank { reasonAcc.toString().trim() }
+            if (finalText.isBlank()) {
+                emit(NormalizedStreamEvent.Error("${providerId.displayName} returned an empty response. Please retry."))
+            } else {
+                emit(
+                    NormalizedStreamEvent.Completed(
+                        fullText = finalText,
+                        reasoningTrace = reasonAcc.toString(),
+                        estimatedTokens = (finalText.length / 4).coerceAtLeast(1)
+                    )
                 )
-            )
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(NormalizedStreamEvent.Error(e.localizedMessage ?: "${providerId.displayName} request failed"))
         }
@@ -277,6 +288,8 @@ class OpenAiCompatibleAdapter(
                 if (text.isNotBlank()) Result.success(text)
                 else Result.failure(IllegalStateException("Whisper returned an empty transcript."))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -310,6 +323,8 @@ class OpenAiCompatibleAdapter(
                     if (bytes.isNotEmpty()) Result.success(bytes)
                     else Result.failure(IllegalStateException("OpenAI TTS returned empty audio."))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -327,6 +342,7 @@ class AnthropicAdapter(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
         .build()
 ) : ProviderAdapter {
 
@@ -433,11 +449,19 @@ class AnthropicAdapter(
                         if (data.isBlank()) continue
                         try {
                             val obj = JSONObject(data)
-                            if (obj.optString("type") == "content_block_delta") {
-                                val deltaText = obj.optJSONObject("delta")?.optString("text", "").orEmpty()
-                                if (deltaText.isNotEmpty()) {
-                                    textAcc.append(deltaText)
-                                    emit(NormalizedStreamEvent.Delta(deltaText))
+                            when (obj.optString("type")) {
+                                "content_block_delta" -> {
+                                    val deltaText = obj.optJSONObject("delta")?.optString("text", "").orEmpty()
+                                    if (deltaText.isNotEmpty()) {
+                                        textAcc.append(deltaText)
+                                        emit(NormalizedStreamEvent.Delta(deltaText))
+                                    }
+                                }
+                                "error" -> {
+                                    val errMsg = obj.optJSONObject("error")?.optString("message").orEmpty()
+                                        .ifBlank { "Anthropic stream error." }
+                                    emit(NormalizedStreamEvent.Error(errMsg))
+                                    return@flow
                                 }
                             }
                         } catch (_: Exception) {
@@ -445,12 +469,18 @@ class AnthropicAdapter(
                     }
                 }
             }
-            emit(
-                NormalizedStreamEvent.Completed(
-                    fullText = textAcc.toString(),
-                    estimatedTokens = (textAcc.length / 4).coerceAtLeast(1)
+            if (textAcc.isBlank()) {
+                emit(NormalizedStreamEvent.Error("Anthropic returned an empty response. Please retry."))
+            } else {
+                emit(
+                    NormalizedStreamEvent.Completed(
+                        fullText = textAcc.toString(),
+                        estimatedTokens = (textAcc.length / 4).coerceAtLeast(1)
+                    )
                 )
-            )
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             emit(NormalizedStreamEvent.Error(e.localizedMessage ?: "Anthropic request failed"))
         }

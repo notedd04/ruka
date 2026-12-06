@@ -121,10 +121,20 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = com.example.data.local.UserPreferencesStore(context)
 
+        store.setSelectedModel("gemini-4-hydrogen", "gemini")
+        val afterHydrogen = store.preferences.first()
+        assertEquals("gemini-4-hydrogen", afterHydrogen.selectedModelId)
+        assertEquals("gemini", afterHydrogen.selectedProviderId)
+
         store.setSelectedModel("gemini-4-carbon", "gemini")
-        val afterGemini = store.preferences.first()
-        assertEquals("gemini-4-argon", afterGemini.selectedModelId)
-        assertEquals("gemini", afterGemini.selectedProviderId)
+        val afterCarbon = store.preferences.first()
+        assertEquals("gemini-4-carbon", afterCarbon.selectedModelId)
+        assertEquals("gemini", afterCarbon.selectedProviderId)
+
+        store.setSelectedModel("gemini-3.5-transcribe", "gemini")
+        val afterLegacy = store.preferences.first()
+        assertEquals("gemini-3.8-flash", afterLegacy.selectedModelId)
+        assertEquals("gemini", afterLegacy.selectedProviderId)
 
         store.setSelectedModel("openrouter/free", "openrouter")
         val afterOpenRouter = store.preferences.first()
