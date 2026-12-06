@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,7 +30,7 @@ fun ArkInteractiveCard(
     ArkInteractiveCard(
         title = project.title,
         description = project.description,
-        genre = project.category.label,
+        genre = "Application",
         htmlPayload = project.htmlContent,
         isStandaloneGame = true,
         onLaunchMiniPlayer = { _, _ -> onOpenInStudio(project) }
@@ -42,10 +41,10 @@ fun ArkInteractiveCard(
 fun ArkInteractiveCard(
     title: String,
     description: String,
-    genre: String = "AAA 3D / Voxel Engine",
+    genre: String = "Application",
     htmlPayload: String,
     isStandaloneGame: Boolean = true,
-    onLaunchMiniPlayer: (String, String) -> Unit
+    onLaunchMiniPlayer: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     var showPreviewDialog by remember { mutableStateOf(false) }
@@ -55,7 +54,7 @@ fun ArkInteractiveCard(
             .fillMaxWidth()
             .padding(vertical = 8.dp)
             .clip(RoundedCornerShape(20.dp))
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), RoundedCornerShape(20.dp)),
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f), RoundedCornerShape(20.dp)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
     ) {
         Column(
@@ -70,10 +69,10 @@ fun ArkInteractiveCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
                 ) {
                     Text(
-                        text = genre.uppercase(),
+                        text = "APP",
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         style = androidx.compose.ui.text.TextStyle(
                             fontSize = 10.sp,
@@ -84,16 +83,16 @@ fun ArkInteractiveCard(
                 }
 
                 Text(
-                    text = if (isStandaloneGame) "AAA Window Ready" else "Arcade Mini",
+                    text = "Ready",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Text(
-                text = title,
+                text = title.ifBlank { "Application" },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -101,17 +100,18 @@ fun ArkInteractiveCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            Spacer(modifier = Modifier.height(4.dp))
+            if (description.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -122,19 +122,15 @@ fun ArkInteractiveCard(
                         try {
                             val cacheDir = context.cacheDir
                             val gameDir = File(cacheDir, "game_windows").apply { mkdirs() }
-                            val htmlFile = File(gameDir, "game_${System.currentTimeMillis()}.html")
+                            val htmlFile = File(gameDir, "app_${System.currentTimeMillis()}.html")
                             FileOutputStream(htmlFile).use { it.write(htmlPayload.toByteArray(Charsets.UTF_8)) }
 
-                            if (isStandaloneGame) {
-                                val intent = Intent(context, GameWindowActivity::class.java).apply {
-                                    putExtra("EXTRA_GAME_PATH", htmlFile.absolutePath)
-                                    putExtra("EXTRA_GAME_TITLE", title)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-                                }
-                                context.startActivity(intent)
-                            } else {
-                                onLaunchMiniPlayer(title, htmlFile.absolutePath)
+                            val intent = Intent(context, GameWindowActivity::class.java).apply {
+                                putExtra("EXTRA_GAME_PATH", htmlFile.absolutePath)
+                                putExtra("EXTRA_GAME_TITLE", title.ifBlank { "App" })
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
                             }
+                            context.startActivity(intent)
                         } catch (e: Exception) {
                             onLaunchMiniPlayer(title, "")
                         }
@@ -144,7 +140,7 @@ fun ArkInteractiveCard(
                 ) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (isStandaloneGame) "Launch Full App" else "Play Arcade")
+                    Text("Open App")
                 }
 
                 OutlinedButton(
@@ -160,10 +156,10 @@ fun ArkInteractiveCard(
     if (showPreviewDialog) {
         AlertDialog(
             onDismissRequest = { showPreviewDialog = false },
-            title = { Text(title) },
+            title = { Text(title.ifBlank { "Application Code" }) },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text("Engine Specifications & Code Manifest:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    Text("Application Manifest & Source Code:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     Spacer(modifier = Modifier.height(8.dp))
                     Box(
                         modifier = Modifier
