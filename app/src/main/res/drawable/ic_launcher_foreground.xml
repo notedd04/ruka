@@ -4,10 +4,34 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Soft obsidian aura -->
     <path
-        android:fillColor="#3b82f6"
-        android:pathData="M54,18 L86,36 L86,72 L54,90 L22,72 L22,36 Z" />
+        android:pathData="M54,29.5 A24.5,24.5 0 1,1 53.99,29.5 Z"
+        android:fillAlpha="0.10"
+        android:fillColor="#9EC5FF" />
+
+    <!-- Outer orbital circle ring -->
     <path
-        android:fillColor="#ffffff"
-        android:pathData="M54,34 L72,46 L72,62 L54,74 L36,62 L36,46 Z" />
+        android:pathData="M54,29.5 A24.5,24.5 0 1,1 53.99,29.5 Z"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#FFFFFF" />
+
+    <!-- Orbital sweep arc 1 -->
+    <path
+        android:pathData="M40.5,33.5 C41.5,54.5 55.0,63.0 76.3,64.2"
+        android:strokeWidth="4.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#FFFFFF" />
+
+    <!-- Intersecting orbital sweep arc 2 -->
+    <path
+        android:pathData="M70.4,35.8 C43.5,42.0 38.0,58.0 45.7,77.0"
+        android:strokeWidth="4.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeColor="#DCEBFF" />
 </vector>

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Ruka"
+rootProject.name = "AIO Mobile"
 
 include(":app")

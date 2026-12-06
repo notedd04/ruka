@@ -123,7 +123,7 @@ fun ThemeProvider(
     ) {
         MaterialTheme(
             colorScheme = animatedScheme,
-            typography = AioTypography
+            typography = Typography
         ) {
             if (renderAmbientBackdrop) {
                 AioAmbientBackdrop(extendedVisuals = moreVisualsEnabled) {

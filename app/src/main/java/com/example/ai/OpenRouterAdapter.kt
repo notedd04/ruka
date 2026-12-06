@@ -1,0 +1,454 @@
+package com.example.ai
+
+import com.example.core.security.EncryptedKeyVault
+import com.example.core.security.SecretProviderKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+class OpenRouterAdapter(
+    private val keyVault: EncryptedKeyVault,
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .build()
+) : ProviderAdapter {
+
+    override val providerId: ProviderId = ProviderId.OPENROUTER
+
+    @Volatile
+    private var cachedModels: List<CatalogModel> = defaultFallbackFreeAnchor()
+
+    override suspend fun checkHealth(): ProviderHealth {
+        val hasKey = keyVault.getKey(SecretProviderKey.OPENROUTER).isNotBlank()
+        return ProviderHealth(
+            providerId = ProviderId.OPENROUTER,
+            configured = hasKey,
+            availableModelCount = cachedModels.size,
+            statusMessage = if (hasKey) {
+                "Catalog live (${cachedModels.count { it.isFree }} free models); API key ready"
+            } else {
+                "Catalog live (${cachedModels.count { it.isFree }} free models); API key needed to chat"
+            }
+        )
+    }
+
+    override suspend fun discoverModels(forceRefresh: Boolean): Result<List<CatalogModel>> =
+        withContext(Dispatchers.IO) {
+            if (!forceRefresh && cachedModels.size > 2) {
+                return@withContext Result.success(cachedModels)
+            }
+            try {
+                val req = Request.Builder()
+                    .url("https://openrouter.ai/api/v1/models")
+                    .header("Accept", "application/json")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(
+                            IllegalStateException("OpenRouter catalog HTTP ${resp.code}")
+                        )
+                    }
+                    val body = resp.body?.string().orEmpty()
+                    val root = JSONObject(body)
+                    val data = root.optJSONArray("data") ?: JSONArray()
+                    val parsed = ArrayList<CatalogModel>(data.length() + 1)
+
+                    parsed.add(
+                        CatalogModel(
+                            id = "openrouter/free",
+                            providerId = ProviderId.OPENROUTER,
+                            displayName = "OpenRouter Free Router",
+                            description = "Official dynamic zero-cost router across currently available :free models.",
+                            contextLength = 128_000,
+                            promptPricePerMillion = 0.0,
+                            completionPricePerMillion = 0.0,
+                            isFree = true,
+                            isAvailable = true,
+                            capabilities = setOf(
+                                ModelCapability.TEXT,
+                                ModelCapability.STREAMING,
+                                ModelCapability.FAST
+                            ),
+                            providerBadge = "OpenRouter Router",
+                            notes = "Zero-cost routing; never falls back to paid models."
+                        )
+                    )
+
+                    for (i in 0 until data.length()) {
+                        val obj = data.optJSONObject(i) ?: continue
+                        val id = optStringNonNull(obj, "id").takeIf { it.isNotBlank() } ?: continue
+                        val name = optStringNonNull(obj, "name").ifBlank { id }
+                        val desc = optStringNonNull(obj, "description")
+                        val contextLen = obj.optInt("context_length", 32_768)
+                        val pricing = obj.optJSONObject("pricing")
+                        val promptPrice = pricing?.let { optStringNonNull(it, "prompt") }?.toDoubleOrNull()?.times(1_000_000.0)
+                        val completionPrice = pricing?.let { optStringNonNull(it, "completion") }?.toDoubleOrNull()?.times(1_000_000.0)
+                        val isFreeModel = id.endsWith(":free") ||
+                            id == "openrouter/free" ||
+                            ((promptPrice ?: 1.0) == 0.0 && (completionPrice ?: 1.0) == 0.0)
+
+                        val arch = obj.optJSONObject("architecture")
+                        val modality = arch?.let { optStringNonNull(it, "modality") }.orEmpty().lowercase()
+                        val inputModalities = arch?.optJSONArray("input_modalities")?.let { arr ->
+                            (0 until arr.length()).map { arr.optString(it).lowercase() }
+                        } ?: emptyList()
+
+                        val caps = mutableSetOf(ModelCapability.TEXT, ModelCapability.STREAMING)
+                        if ("image" in modality || "image" in inputModalities) caps.add(ModelCapability.VISION)
+                        if ("coder" in id.lowercase() || "code" in id.lowercase() || "deepseek" in id.lowercase()) {
+                            caps.add(ModelCapability.CODING)
+                        }
+                        if ("r1" in id.lowercase() || "reason" in id.lowercase() || "think" in id.lowercase() ||
+                            "flint" in id.lowercase() || "o3" in id.lowercase()
+                        ) {
+                            caps.add(ModelCapability.REASONING)
+                        }
+                        if ("flash" in id.lowercase() || "mini" in id.lowercase() || "lite" in id.lowercase() || "8b" in id.lowercase()) {
+                            caps.add(ModelCapability.FAST)
+                        }
+
+                        parsed.add(
+                            CatalogModel(
+                                id = id,
+                                providerId = ProviderId.OPENROUTER,
+                                displayName = name,
+                                description = desc.ifBlank { "OpenRouter hosted model ($id)" },
+                                contextLength = contextLen,
+                                promptPricePerMillion = promptPrice,
+                                completionPricePerMillion = completionPrice,
+                                isFree = isFreeModel,
+                                isAvailable = true,
+                                capabilities = caps,
+                                providerBadge = id.substringBefore("/", "OpenRouter"),
+                                notes = if (isFreeModel) "Free tier (:free) — subject to dynamic rate limits." else "Paid per-token OpenRouter endpoint."
+                            )
+                        )
+                    }
+
+                    val sorted = parsed.distinctBy { it.id }.sortedWith(
+                        compareByDescending<CatalogModel> { it.id == "openrouter/free" }
+                            .thenByDescending { it.isFree }
+                            .thenBy { it.displayName }
+                    )
+                    cachedModels = sorted
+                    Result.success(sorted)
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    override fun streamChat(request: NormalizedChatRequest): Flow<NormalizedStreamEvent> = flow {
+        val apiKey = keyVault.getKey(SecretProviderKey.OPENROUTER)
+        if (apiKey.isBlank()) {
+            emit(
+                NormalizedStreamEvent.Error(
+                    "OpenRouter API key not configured. Open Model Library > Setup OpenRouter to add your key."
+                )
+            )
+            return@flow
+        }
+
+        if (request.model.isFree && !request.allowPaidFallback) {
+            val id = request.model.id
+            if (id != "openrouter/free" && !id.endsWith(":free") && (request.model.promptPricePerMillion ?: 0.0) > 0.0) {
+                emit(NormalizedStreamEvent.Error("Blocked silent paid fallback for ${request.model.displayName}."))
+                return@flow
+            }
+        }
+
+        val combinedText = StringBuilder()
+        val combinedReason = StringBuilder()
+        var currentRequest = request
+        var ultraCompact = false
+        var continuationPasses = 0
+
+        while (true) {
+            val attempt = executeOpenRouterStream(
+                apiKey = apiKey,
+                request = currentRequest,
+                ultraCompact = ultraCompact,
+                emitDelta = { delta, reason -> emit(NormalizedStreamEvent.Delta(delta, reason)) }
+            )
+
+            when (attempt) {
+                is AttemptOutcome.Success -> {
+                    combinedText.append(attempt.fullText)
+                    if (attempt.reasoningTrace.isNotBlank()) {
+                        if (combinedReason.isNotEmpty()) combinedReason.append("\n")
+                        combinedReason.append(attempt.reasoningTrace)
+                    }
+
+                    // Auto-continue if finish_reason == "length" cut off reasoning or mid-answer
+                    val hitLengthCutoff = attempt.finishReason == "length"
+                    if (hitLengthCutoff && continuationPasses < 2) {
+                        continuationPasses++
+                        val partialSoFar = combinedText.toString().ifBlank {
+                            "[Internal reasoning excerpt]: ${combinedReason.takeLast(1200)}"
+                        }
+                        val continuationTurns = currentRequest.messages + listOf(
+                            ChatTurn("assistant", partialSoFar),
+                            ChatTurn("user", "Continue seamlessly and deliver your complete final answer now without repeating prior reasoning.")
+                        )
+                        currentRequest = currentRequest.copy(messages = continuationTurns)
+                        continue
+                    }
+
+                    val finalText = combinedText.toString().ifBlank {
+                        // Last-resort safety if a reasoning-only stream emitted only thoughts before finishing
+                        combinedReason.toString().trim()
+                    }
+                    emit(
+                        NormalizedStreamEvent.Completed(
+                            fullText = finalText,
+                            reasoningTrace = combinedReason.toString(),
+                            estimatedTokens = (finalText.length / 4).coerceAtLeast(1)
+                        )
+                    )
+                    break
+                }
+                is AttemptOutcome.ContextOverflowRetryable -> {
+                    if (!ultraCompact) {
+                        ultraCompact = true
+                        continue
+                    }
+                    emit(NormalizedStreamEvent.Error(attempt.message))
+                    break
+                }
+                is AttemptOutcome.Failure -> {
+                    emit(
+                        NormalizedStreamEvent.Error(
+                            message = attempt.message,
+                            isRateLimit = attempt.isRateLimit,
+                            isUnavailable = attempt.isUnavailable
+                        )
+                    )
+                    break
+                }
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private sealed interface AttemptOutcome {
+        data class Success(
+            val fullText: String,
+            val reasoningTrace: String,
+            val finishReason: String
+        ) : AttemptOutcome
+
+        data class ContextOverflowRetryable(val message: String) : AttemptOutcome
+        data class Failure(
+            val message: String,
+            val isRateLimit: Boolean = false,
+            val isUnavailable: Boolean = false
+        ) : AttemptOutcome
+    }
+
+    private suspend fun executeOpenRouterStream(
+        apiKey: String,
+        request: NormalizedChatRequest,
+        ultraCompact: Boolean,
+        emitDelta: suspend (String, String) -> Unit
+    ): AttemptOutcome {
+        val compacted = ConversationContextCompactor.compactForRequest(
+            messages = request.messages,
+            systemPrompt = request.systemPrompt,
+            model = request.model,
+            maxRecentTurns = if (ultraCompact) 4 else 8,
+            ultraCompact = ultraCompact
+        )
+
+        val messagesJson = JSONArray()
+        val effectiveSystem = if (ultraCompact) request.systemPrompt.take(700) else request.systemPrompt
+        if (effectiveSystem.isNotBlank()) {
+            messagesJson.put(JSONObject().apply {
+                put("role", "system")
+                put("content", effectiveSystem)
+            })
+        }
+
+        compacted.turns.forEachIndexed { idx, turn ->
+            val isLastUser = idx == compacted.turns.lastIndex && turn.role == "user"
+            val textBody = if (isLastUser && request.attachments.any { !it.textSnippet.isNullOrBlank() }) {
+                buildString {
+                    append(turn.content)
+                    request.attachments.filter { !it.textSnippet.isNullOrBlank() }.forEach { att ->
+                        append("\n\n[Attached File: ${att.name}]\n")
+                        append(att.textSnippet)
+                    }
+                }
+            } else {
+                turn.content
+            }
+            messagesJson.put(JSONObject().apply {
+                put("role", turn.role)
+                put("content", textBody)
+            })
+        }
+
+        val maxOutputTokens = ConversationContextCompactor.recommendedMaxOutputTokens(
+            model = request.model,
+            estimatedInputTokens = compacted.estimatedInputTokens
+        )
+
+        val payload = JSONObject().apply {
+            put("model", request.model.id)
+            put("messages", messagesJson)
+            put("stream", true)
+            put("max_tokens", maxOutputTokens)
+            if (request.model.isFree) {
+                put("provider", JSONObject().apply {
+                    put("allow_fallbacks", false)
+                })
+            }
+            request.temperature?.let { put("temperature", it.toDouble()) }
+        }
+
+        val httpReq = Request.Builder()
+            .url("https://openrouter.ai/api/v1/chat/completions")
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .header("HTTP-Referer", "https://aio-mobile.app")
+            .header("X-Title", "AIO Mobile")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val textAcc = StringBuilder()
+        val reasonAcc = StringBuilder()
+        var finishReason = ""
+
+        return try {
+            client.newCall(httpReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errText = resp.body?.string().orEmpty()
+                    if (!ultraCompact && isContextLengthError(resp.code, errText)) {
+                        return AttemptOutcome.ContextOverflowRetryable(
+                            "OpenRouter context limit hit; compacting thread history…"
+                        )
+                    }
+                    val msg = when (resp.code) {
+                        429 -> "OpenRouter rate limit reached for ${request.model.displayName}. Choose another :free model or retry shortly."
+                        404, 503 -> "${request.model.displayName} is currently unavailable (HTTP ${resp.code}). Please pick an alternative model."
+                        else -> "OpenRouter HTTP ${resp.code}: ${errText.take(240)}"
+                    }
+                    return AttemptOutcome.Failure(
+                        message = msg,
+                        isRateLimit = resp.code == 429,
+                        isUnavailable = resp.code == 404 || resp.code == 503
+                    )
+                }
+
+                val body = resp.body ?: return AttemptOutcome.Failure("Empty response stream from OpenRouter.")
+
+                BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val line = reader.readLine() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        if (data == "[DONE]" || data.isBlank()) continue
+                        try {
+                            val obj = JSONObject(data)
+                            val errorObj = obj.optJSONObject("error")
+                            if (errorObj != null) {
+                                val errMsg = optStringNonNull(errorObj, "message").ifBlank { "OpenRouter stream error" }
+                                if (!ultraCompact && textAcc.isEmpty() && isContextLengthError(400, errMsg)) {
+                                    return AttemptOutcome.ContextOverflowRetryable(errMsg)
+                                }
+                                return AttemptOutcome.Failure(errMsg)
+                            }
+                            val choices = obj.optJSONArray("choices") ?: continue
+                            val firstChoice = choices.optJSONObject(0) ?: continue
+                            val fr = optStringNonNull(firstChoice, "finish_reason")
+                            if (fr.isNotBlank()) finishReason = fr
+
+                            val delta = firstChoice.optJSONObject("delta") ?: firstChoice.optJSONObject("message") ?: continue
+                            val contentDelta = optStringNonNull(delta, "content")
+                            val reasoningDelta = extractReasoningDelta(delta)
+                            if (contentDelta.isNotEmpty() || reasoningDelta.isNotEmpty()) {
+                                textAcc.append(contentDelta)
+                                reasonAcc.append(reasoningDelta)
+                                emitDelta(contentDelta, reasoningDelta)
+                            }
+                        } catch (_: Exception) {
+                            // Ignore keepalive / partial SSE comments
+                        }
+                    }
+                }
+            }
+
+            if (finishReason == "length" && textAcc.isEmpty() && reasonAcc.isEmpty() && !ultraCompact) {
+                return AttemptOutcome.ContextOverflowRetryable("OpenRouter hit output length limit before replying.")
+            }
+
+            AttemptOutcome.Success(
+                fullText = textAcc.toString(),
+                reasoningTrace = reasonAcc.toString(),
+                finishReason = finishReason
+            )
+        } catch (e: Exception) {
+            AttemptOutcome.Failure(e.localizedMessage ?: "OpenRouter request failed")
+        }
+    }
+
+    private fun extractReasoningDelta(delta: JSONObject): String {
+        val direct = optStringNonNull(delta, "reasoning").ifEmpty { optStringNonNull(delta, "reasoning_content") }
+        if (direct.isNotEmpty()) return direct
+        val details = delta.optJSONArray("reasoning_details") ?: return ""
+        return buildString {
+            for (i in 0 until details.length()) {
+                val item = details.optJSONObject(i) ?: continue
+                val t = optStringNonNull(item, "text").ifEmpty { optStringNonNull(item, "summary") }
+                if (t.isNotEmpty()) append(t)
+            }
+        }
+    }
+
+    private fun isContextLengthError(httpCode: Int, rawError: String): Boolean {
+        if (httpCode != 400 && httpCode != 413 && httpCode != 422) return false
+        val lower = rawError.lowercase()
+        return "context" in lower ||
+            "length" in lower ||
+            "token" in lower ||
+            "too long" in lower ||
+            "maximum" in lower
+    }
+
+    private fun defaultFallbackFreeAnchor(): List<CatalogModel> = listOf(
+        CatalogModel(
+            id = "openrouter/free",
+            providerId = ProviderId.OPENROUTER,
+            displayName = "OpenRouter Free Router",
+            description = "Dynamic free-model meta-router. Refresh catalog to browse all live OpenRouter models.",
+            contextLength = 128_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            isAvailable = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.FAST)
+        )
+    )
+
+    companion object {
+        internal fun optStringNonNull(obj: JSONObject, key: String): String {
+            if (!obj.has(key) || obj.isNull(key)) return ""
+            val value = obj.opt(key) ?: return ""
+            if (value == JSONObject.NULL) return ""
+            return value.toString()
+        }
+    }
+}

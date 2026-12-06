@@ -1,12 +1,20 @@
 <resources>
     <string name="app_name">AIO Mobile</string>
-    <string name="cd_refresh_catalog">Refresh model catalog</string>
-    <string name="cd_google_sign_in">Sign in with Google</string>
-    <string name="language_studio_notice">Symbolic .aio workflow execution</string>
-    <string name="cd_copy_content">Copy content</string>
-    <string name="cd_speak_tts">Speak text aloud</string>
-    <string name="cd_mic_transcribe">Transcribe microphone audio</string>
+    <string name="tagline_intelligence_workstation">Multi-Provider AI, Voice &amp; Symbolic Language Workstation</string>
+    <string name="aio_clarity_notice">AIO Mobile is your unified mobile AI workstation. Gemini, Pollinations, OpenRouter (:free), DeepSeek, Claude, and Grok run cleanly in-app.</string>
+    <string name="language_studio_notice">Language runs symbolic AI workflows (.aio scripts) natively on-device across connected models, web grounding, and your Knowledge Graph.</string>
+    <string name="cd_aio_banner">AIO Mobile Cobalt Obsidian emblem</string>
+    <string name="cd_open_drawer">Open studio navigation drawer</string>
+    <string name="cd_pick_model">Select intelligence model</string>
+    <string name="cd_attach_image">Attach photo or image</string>
+    <string name="cd_attach_video">Attach video clip</string>
+    <string name="cd_attach_document">Attach code or text document</string>
+    <string name="cd_mic_transcribe">Record audio to transcribe</string>
+    <string name="cd_live_voice">Start Voice Call</string>
     <string name="cd_send_message">Send message</string>
-    <string name="cd_pick_model">Pick model</string>
-    <string name="CreateSubTab">Create sub-tab</string>
+    <string name="cd_stop_generation">Stop generation</string>
+    <string name="cd_speak_tts">Read response aloud</string>
+    <string name="cd_copy_content">Copy content to clipboard</string>
+    <string name="cd_refresh_catalog">Refresh live model catalog</string>
+    <string name="cd_google_sign_in">Sign in with Google for cloud sync</string>
 </resources>

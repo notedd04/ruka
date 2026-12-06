@@ -1,0 +1,186 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.ui.theme.IconCostume
+import com.example.ui.theme.LauncherIconCostume
+import com.example.ui.theme.ThemePreference
+import com.example.ui.theme.ThemeProfile
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "aio_mobile_prefs")
+
+enum class VoiceNaturalnessMode(val label: String, val description: String) {
+    AUTO_NEURAL_DEVICE(
+        label = "Device Neural",
+        description = "Instant offline phone voice with custom speed and pitch tuning."
+    ),
+    GEMINI_NATURAL(
+        label = "Gemini Natural",
+        description = "Expressive Gemini 3.1 Flash TTS powered automatically by Firebase AI Logic."
+    ),
+    OPENAI_TTS(
+        label = "OpenAI Cloud TTS",
+        description = "Studio OpenAI TTS-1 voice using your configured OpenAI API key."
+    ),
+    PUTER_NEURAL(
+        label = "Puter Cloud (Optional)",
+        description = "Optional cloud speech via an active Puter.js session when accessible."
+    )
+}
+
+data class AppPreferences(
+    val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
+    val iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
+    val launcherIconCostume: LauncherIconCostume = LauncherIconCostume.OBSIDIAN_PRISM,
+    val dynamicColor: Boolean = false,
+    val requirePaidApproval: Boolean = true,
+    val activeWorkspaceId: String = "ws_aio_dev",
+    val remoteCompanionUrl: String = "",
+    val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.AUTO_NEURAL_DEVICE,
+    val voiceSpeechRate: Float = 1.0f,
+    val voicePitch: Float = 1.0f,
+    val puterVoicePreset: String = "openai:alloy",
+    val systemOverlayEnabled: Boolean = true,
+    val extendedVisuals: Boolean = true,
+    val selectedModelId: String = "gemini-3.8-flash",
+    val selectedProviderId: String = "gemini"
+)
+
+class UserPreferencesStore(context: Context) {
+    private val store = context.applicationContext.dataStore
+
+    val preferences: Flow<AppPreferences> = store.data.map { prefs ->
+        val themeStr = prefs[KEY_THEME] ?: ThemePreference.SYSTEM.name
+        val theme = ThemePreference.entries.firstOrNull { it.name == themeStr } ?: ThemePreference.SYSTEM
+
+        val profileStr = prefs[KEY_THEME_PROFILE] ?: ThemeProfile.COBALT_OBSIDIAN.name
+        val themeProfile = ThemeProfile.entries.firstOrNull { it.name == profileStr }
+            ?: ThemeProfile.COBALT_OBSIDIAN
+
+        val costumeStr = prefs[KEY_ICON_COSTUME] ?: IconCostume.NEUMORPHIC_GLASS.name
+        val iconCostume = IconCostume.entries.firstOrNull { it.name == costumeStr }
+            ?: IconCostume.NEUMORPHIC_GLASS
+
+        val launcherCostumeStr = prefs[KEY_LAUNCHER_ICON_COSTUME] ?: LauncherIconCostume.OBSIDIAN_PRISM.name
+        val launcherIconCostume = LauncherIconCostume.entries.firstOrNull { it.name == launcherCostumeStr }
+            ?: LauncherIconCostume.OBSIDIAN_PRISM
+
+        val voiceStr = prefs[KEY_VOICE_MODE] ?: VoiceNaturalnessMode.AUTO_NEURAL_DEVICE.name
+        val voiceMode = VoiceNaturalnessMode.entries.firstOrNull { it.name == voiceStr }
+            ?: VoiceNaturalnessMode.AUTO_NEURAL_DEVICE
+
+        val storedModelId = prefs[KEY_SELECTED_MODEL_ID]?.takeIf { it.isNotBlank() } ?: "gemini-3.8-flash"
+        val storedProviderId = prefs[KEY_SELECTED_PROVIDER_ID]?.takeIf { it.isNotBlank() } ?: "gemini"
+
+        AppPreferences(
+            themePreference = theme,
+            themeProfile = themeProfile,
+            iconCostume = iconCostume,
+            launcherIconCostume = launcherIconCostume,
+            dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
+            requirePaidApproval = prefs[KEY_PAID_APPROVAL] ?: true,
+            activeWorkspaceId = prefs[KEY_ACTIVE_WORKSPACE] ?: "ws_aio_dev",
+            remoteCompanionUrl = prefs[KEY_REMOTE_URL] ?: "",
+            voiceNaturalnessMode = voiceMode,
+            voiceSpeechRate = (prefs[KEY_VOICE_RATE] ?: 1.0f).coerceIn(0.65f, 1.55f),
+            voicePitch = (prefs[KEY_VOICE_PITCH] ?: 1.0f).coerceIn(0.70f, 1.35f),
+            puterVoicePreset = prefs[KEY_PUTER_VOICE_PRESET] ?: "openai:alloy",
+            systemOverlayEnabled = prefs[KEY_SYSTEM_OVERLAY] ?: true,
+            extendedVisuals = prefs[KEY_EXTENDED_VISUALS] ?: true,
+            selectedModelId = com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(storedModelId),
+            selectedProviderId = storedProviderId
+        )
+    }
+
+    suspend fun setTheme(theme: ThemePreference) {
+        store.edit { it[KEY_THEME] = theme.name }
+    }
+
+    suspend fun setThemeProfile(profile: ThemeProfile) {
+        store.edit { it[KEY_THEME_PROFILE] = profile.name }
+    }
+
+    suspend fun setIconCostume(costume: IconCostume) {
+        store.edit { it[KEY_ICON_COSTUME] = costume.name }
+    }
+
+    suspend fun setLauncherIconCostume(costume: LauncherIconCostume) {
+        store.edit { it[KEY_LAUNCHER_ICON_COSTUME] = costume.name }
+    }
+
+    suspend fun setDynamicColor(enabled: Boolean) {
+        store.edit { it[KEY_DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setRequirePaidApproval(enabled: Boolean) {
+        store.edit { it[KEY_PAID_APPROVAL] = enabled }
+    }
+
+    suspend fun setActiveWorkspace(workspaceId: String) {
+        store.edit { it[KEY_ACTIVE_WORKSPACE] = workspaceId }
+    }
+
+    suspend fun setRemoteCompanionUrl(url: String) {
+        store.edit { it[KEY_REMOTE_URL] = url.trim() }
+    }
+
+    suspend fun setVoiceNaturalnessMode(mode: VoiceNaturalnessMode) {
+        store.edit { it[KEY_VOICE_MODE] = mode.name }
+    }
+
+    suspend fun setVoiceTuning(rate: Float, pitch: Float) {
+        store.edit {
+            it[KEY_VOICE_RATE] = rate.coerceIn(0.65f, 1.55f)
+            it[KEY_VOICE_PITCH] = pitch.coerceIn(0.70f, 1.35f)
+        }
+    }
+
+    suspend fun setPuterVoicePreset(preset: String) {
+        store.edit { it[KEY_PUTER_VOICE_PRESET] = preset }
+    }
+
+    suspend fun setSystemOverlayEnabled(enabled: Boolean) {
+        store.edit { it[KEY_SYSTEM_OVERLAY] = enabled }
+    }
+
+    suspend fun setExtendedVisuals(enabled: Boolean) {
+        store.edit { it[KEY_EXTENDED_VISUALS] = enabled }
+    }
+
+    suspend fun setSelectedModel(modelId: String, providerId: String) {
+        val normalizedId = com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(modelId.trim())
+        if (normalizedId.isBlank() || providerId.isBlank()) return
+        store.edit {
+            it[KEY_SELECTED_MODEL_ID] = normalizedId
+            it[KEY_SELECTED_PROVIDER_ID] = providerId.trim()
+        }
+    }
+
+    private companion object {
+        val KEY_THEME = stringPreferencesKey("theme_preference")
+        val KEY_THEME_PROFILE = stringPreferencesKey("theme_profile")
+        val KEY_ICON_COSTUME = stringPreferencesKey("icon_costume")
+        val KEY_LAUNCHER_ICON_COSTUME = stringPreferencesKey("launcher_icon_costume")
+        val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val KEY_PAID_APPROVAL = booleanPreferencesKey("require_paid_approval")
+        val KEY_ACTIVE_WORKSPACE = stringPreferencesKey("active_workspace_id")
+        val KEY_REMOTE_URL = stringPreferencesKey("remote_companion_url")
+        val KEY_VOICE_MODE = stringPreferencesKey("voice_naturalness_mode")
+        val KEY_VOICE_RATE = floatPreferencesKey("voice_speech_rate")
+        val KEY_VOICE_PITCH = floatPreferencesKey("voice_speech_pitch")
+        val KEY_PUTER_VOICE_PRESET = stringPreferencesKey("puter_voice_preset")
+        val KEY_SYSTEM_OVERLAY = booleanPreferencesKey("system_overlay_enabled")
+        val KEY_EXTENDED_VISUALS = booleanPreferencesKey("extended_visuals_enabled")
+        val KEY_SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
+        val KEY_SELECTED_PROVIDER_ID = stringPreferencesKey("selected_provider_id")
+    }
+}

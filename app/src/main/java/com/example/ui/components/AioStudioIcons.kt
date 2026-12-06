@@ -224,18 +224,9 @@ fun NeumorphicGlassIconBadge(
                         tokens.highlightRim.copy(alpha = 0.35f),
                         tokens.neuShadowDark
                     )
-                    IconCostume.STEALTH_MATTE, IconCostume.OBSIDIAN_CORE -> listOf(
+                    IconCostume.STEALTH_MATTE -> listOf(
                         tokens.glassBorderTop.copy(alpha = 0.35f),
                         tokens.neuShadowDark.copy(alpha = 0.65f)
-                    )
-                    IconCostume.CYBER_GLOW -> listOf(
-                        tokens.glowPrimary.copy(alpha = 0.85f),
-                        tokens.glowSecondary.copy(alpha = 0.65f),
-                        tokens.highlightRim
-                    )
-                    IconCostume.MINIMAL_FLAT -> listOf(
-                        tokens.glassBorderTop.copy(alpha = 0.2f),
-                        tokens.glassBorderBottom.copy(alpha = 0.2f)
                     )
                     IconCostume.NEUMORPHIC_GLASS -> listOf(
                         if (highlighted) Color.White.copy(alpha = 0.65f) else tokens.neuHighlightLight,
@@ -284,9 +275,9 @@ fun LauncherCostumeEmblem(
     costume: LauncherIconCostume,
     modifier: Modifier = Modifier
 ) {
-    val bg = Color(android.graphics.Color.parseColor(costume.bgHex))
-    val primary = Color(android.graphics.Color.parseColor(costume.primaryHex))
-    val accent = Color(android.graphics.Color.parseColor(costume.accentHex))
+    val bg = Color(costume.bgHex)
+    val primary = Color(costume.primaryHex)
+    val accent = Color(costume.accentHex)
 
     Canvas(modifier = modifier) {
         val w = size.width
@@ -386,11 +377,10 @@ fun AioStudioIcon(
         val shadowColor = Color.Black.copy(alpha = if (tokens.isDark) 0.48f else 0.20f)
         val glowColor = accent.copy(
             alpha = when (costume) {
-                IconCostume.GLOWING_PRISM, IconCostume.CYBER_GLOW -> 0.42f
+                IconCostume.GLOWING_PRISM -> 0.42f
                 IconCostume.NEUMORPHIC_GLASS -> 0.24f
                 IconCostume.LIQUID_CHROME -> 0.18f
-                IconCostume.STEALTH_MATTE, IconCostume.OBSIDIAN_CORE -> 0.08f
-                IconCostume.MINIMAL_FLAT -> 0.04f
+                IconCostume.STEALTH_MATTE -> 0.08f
             }
         )
 
@@ -956,6 +946,41 @@ private fun DrawScope.drawProviderGlyph(
             drawLine(primaryBrush, Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.78f), strokeWidth = strokeW, cap = StrokeCap.Round)
             drawLine(accentBrush, Offset(w * 0.78f, h * 0.22f), Offset(w * 0.22f, h * 0.78f), strokeWidth = strokeW, cap = StrokeCap.Round)
             drawCircle(accentBrush, radius = d * 0.39f, center = Offset(cx, cy), style = stroke)
+        }
+
+        "groq" in normalized -> {
+            val bolt = Path().apply {
+                moveTo(w * 0.56f, h * 0.16f)
+                lineTo(w * 0.26f, h * 0.54f)
+                lineTo(w * 0.50f, h * 0.54f)
+                lineTo(w * 0.42f, h * 0.84f)
+                lineTo(w * 0.74f, h * 0.46f)
+                lineTo(w * 0.50f, h * 0.46f)
+                close()
+            }
+            drawPath(bolt, color = accentFlat.copy(alpha = 0.20f))
+            drawPath(bolt, brush = accentBrush, style = stroke)
+        }
+
+        "cerebras" in normalized -> {
+            val cr = CornerRadius(d * 0.10f, d * 0.10f)
+            drawRoundRect(accentFlat.copy(alpha = 0.14f), Offset(w * 0.18f, h * 0.18f), Size(w * 0.64f, h * 0.64f), cr)
+            drawRoundRect(primaryBrush, Offset(w * 0.18f, h * 0.18f), Size(w * 0.64f, h * 0.64f), cr, style = stroke)
+            drawRoundRect(accentBrush, Offset(w * 0.34f, h * 0.34f), Size(w * 0.32f, h * 0.32f), CornerRadius(d * 0.05f, d * 0.05f), style = stroke)
+        }
+
+        "cloudflare" in normalized -> {
+            drawArc(
+                brush = accentBrush,
+                startAngle = 160f,
+                sweepAngle = 220f,
+                useCenter = false,
+                topLeft = Offset(w * 0.18f, h * 0.28f),
+                size = Size(w * 0.64f, h * 0.44f),
+                style = stroke
+            )
+            drawLine(primaryBrush, Offset(w * 0.24f, h * 0.68f), Offset(w * 0.78f, h * 0.68f), strokeWidth = strokeW, cap = StrokeCap.Round)
+            drawCircle(accentBrush, radius = d * 0.08f, center = Offset(cx, h * 0.50f))
         }
 
         else -> {

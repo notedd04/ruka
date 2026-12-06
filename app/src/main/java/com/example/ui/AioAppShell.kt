@@ -118,7 +118,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -182,14 +181,13 @@ fun AioAppShell(
 ) {
     val navController = rememberNavController()
     val context = LocalContext.current
-    val resolvedVoiceCoordinator = voiceCoordinator
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
 
-    var showIntro by rememberSaveable { mutableStateOf(false) }
+    var showIntro by rememberSaveable { mutableStateOf(true) }
     var showStudiosSheet by remember { mutableStateOf(false) }
     var setupProviderTarget by remember { mutableStateOf<ProviderId?>(null) }
-    var canDrawOverlay by remember { mutableStateOf(resolvedVoiceCoordinator.canDrawSystemOverlay()) }
+    var canDrawOverlay by remember { mutableStateOf(voiceCoordinator.canDrawSystemOverlay()) }
     var showOverlayPromptDialog by remember { mutableStateOf(false) }
     var dismissedOverlayPrompt by rememberSaveable { mutableStateOf(false) }
 
@@ -198,8 +196,8 @@ fun AioAppShell(
     DisposableEffect(lifecycleOwner, preferences.systemOverlayEnabled) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                canDrawOverlay = resolvedVoiceCoordinator.canDrawSystemOverlay()
-                resolvedVoiceCoordinator.syncOverlayService(preferences.systemOverlayEnabled)
+                canDrawOverlay = voiceCoordinator.canDrawSystemOverlay()
+                voiceCoordinator.syncOverlayService(preferences.systemOverlayEnabled)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -301,6 +299,8 @@ fun AioAppShell(
 
     val devFiles by studiosViewModel.devFiles.collectAsStateWithLifecycle()
     val devAiResponse by studiosViewModel.devAiResponse.collectAsStateWithLifecycle()
+    val devAuditReport by studiosViewModel.devAuditReport.collectAsStateWithLifecycle()
+    val devHealAttempt by studiosViewModel.devHealAttempt.collectAsStateWithLifecycle()
     val isDevBusy by studiosViewModel.isDevBusy.collectAsStateWithLifecycle()
     val remoteStatus by studiosViewModel.remoteStatus.collectAsStateWithLifecycle()
     val researchReport by studiosViewModel.researchReport.collectAsStateWithLifecycle()
@@ -361,7 +361,7 @@ fun AioAppShell(
     }
 
     fun handleMinimizeVoiceCall() {
-        val allowed = resolvedVoiceCoordinator.canDrawSystemOverlay()
+        val allowed = voiceCoordinator.canDrawSystemOverlay()
         canDrawOverlay = allowed
         if (preferences.systemOverlayEnabled && !allowed && !dismissedOverlayPrompt) {
             showOverlayPromptDialog = true
@@ -649,6 +649,8 @@ fun AioAppShell(
                                 selectedProviderId = selectedProviderId,
                                 connectedProviderIds = connectedProviderIds,
                                 devAiResponse = devAiResponse,
+                                devAuditReport = devAuditReport,
+                                devHealAttempt = devHealAttempt,
                                 isDevBusy = isDevBusy,
                                 remoteStatus = remoteStatus,
                                 remoteDefaultUrl = activeWorkspace?.remoteEndpoint.orEmpty().ifBlank { preferences.remoteCompanionUrl },
@@ -968,7 +970,7 @@ fun AioAppShell(
                                 onSetPuterVoicePreset = { mainViewModel.setPuterVoicePreset(it) },
                                 onSetSystemOverlayEnabled = { mainViewModel.setSystemOverlayEnabled(it) },
                                 onOpenOverlayPermission = {
-                                    context.startActivity(resolvedVoiceCoordinator.buildOverlayPermissionIntent())
+                                    context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
                                 },
                                 onLoadDeviceVoices = { mainViewModel.loadAvailableDeviceVoices() },
                                 onReplayIntro = { showIntro = true },
@@ -1017,7 +1019,7 @@ fun AioAppShell(
                     runCatching { context.startActivity(chatViewModel.installSystemVoicesIntent()) }
                 },
                 onRequestSystemOverlay = {
-                    context.startActivity(resolvedVoiceCoordinator.buildOverlayPermissionIntent())
+                    context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
                 },
                 onEndCall = { chatViewModel.stopVoiceCall() }
             )
@@ -1040,7 +1042,7 @@ fun AioAppShell(
                     Button(onClick = {
                         showOverlayPromptDialog = false
                         chatViewModel.setVoiceCallMinimized(true)
-                        context.startActivity(resolvedVoiceCoordinator.buildOverlayPermissionIntent())
+                        context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
                     }) {
                         Text("Allow Draw Over Apps")
                     }

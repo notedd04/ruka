@@ -21,8 +21,8 @@ data class ConversationEntity(
     val workspaceId: String,
     val title: String,
     val pinned: Boolean = false,
-    val providerId: String = "gemini",
-    val modelId: String = "gemini-4-hydrogen",
+    val providerId: String,
+    val modelId: String,
     val summary: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
@@ -32,14 +32,14 @@ data class ConversationEntity(
 data class MessageEntity(
     @PrimaryKey val id: String,
     val conversationId: String,
-    val role: String, // user, assistant, system
+    val role: String, // "user", "assistant", "system"
     val content: String,
     val reasoningTrace: String = "",
-    val providerId: String = "gemini",
-    val modelId: String = "gemini-4-hydrogen",
+    val providerId: String,
+    val modelId: String,
     val citationsJson: String = "[]",
-    val tokenCount: Int = 0,
     val attachmentsSummary: String = "",
+    val tokenCount: Int = 0,
     val createdAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -51,8 +51,9 @@ data class KnowledgeNodeEntity(
     val title: String,
     val body: String,
     val sourceOrigin: String,
-    val verificationStatus: String = "PROPOSED", // OBSERVED, PROPOSED, VERIFIED, REFUTED
+    val verificationStatus: String, // OBSERVED, PROPOSED, VERIFIED, REFUTED
     val tagsCsv: String = "",
+    val revisionNote: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
@@ -72,9 +73,9 @@ data class WorkflowEntity(
     val workspaceId: String,
     val name: String,
     val description: String = "",
-    val nodesJson: String = "[]",
-    val edgesJson: String = "[]",
-    val lastRunStatus: String = "READY",
+    val nodesJson: String,
+    val edgesJson: String,
+    val lastRunStatus: String = "IDLE",
     val lastRunLog: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
@@ -112,20 +113,14 @@ data class DevFileEntity(
 data class CreativeAssetEntity(
     @PrimaryKey val id: String,
     val workspaceId: String,
-    val mediaType: String = "IMAGE", // IMAGE, AUDIO, TRANSCRIPT
+    val mediaType: String, // IMAGE, VIDEO, AUDIO, MUSIC
     val title: String,
     val prompt: String,
-    val modelId: String = "gemini-4-hydrogen",
-    val filePath: String = "",
+    val modelId: String,
+    val filePath: String,
     val metadataJson: String = "",
-    val width: Int = 0,
-    val height: Int = 0,
     val createdAtMillis: Long = System.currentTimeMillis()
-) {
-    val kind: String get() = mediaType
-    val assetUri: String get() = filePath
-    val name: String get() = title
-}
+)
 
 @Entity(tableName = "extensions")
 data class ExtensionEntity(
@@ -133,11 +128,11 @@ data class ExtensionEntity(
     val name: String,
     val version: String,
     val description: String,
-    val category: String, // PROVIDER, WORKFLOW_NODE, DEV, TOOL
+    val category: String, // TOOL, PROVIDER, RESEARCH, DEV, CREATIVE, WORKFLOW_NODE
     val permissionsCsv: String,
     val operationsCsv: String,
     val enabled: Boolean = true,
-    val builtIn: Boolean = false,
+    val builtIn: Boolean = true,
     val configJson: String = "{}"
 )
 
@@ -146,10 +141,10 @@ data class ProactiveJobEntity(
     @PrimaryKey val id: String,
     val workspaceId: String,
     val name: String,
-    val jobType: String, // RESEARCH_FEED, CODE_MONITOR, HEARTBEAT
+    val jobType: String, // REPO_MONITOR, EXPERIMENT_WATCH, RESEARCH_FEED, REMINDER
     val target: String,
     val intervalMinutes: Int = 60,
     val active: Boolean = false,
     val lastRunMillis: Long = 0L,
-    val lastSummary: String = ""
+    val lastSummary: String = "Not executed yet"
 )

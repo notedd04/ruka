@@ -8,12 +8,12 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -39,11 +39,11 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 }
 
 fun safeCurrentFirebaseUser(context: Context): FirebaseUser? = runCatching {
-    if (isFirebaseEnabled(context) && isFirebaseAvailable(context)) Firebase.auth.currentUser else null
+    if (isFirebaseAvailable(context)) Firebase.auth.currentUser else null
 }.getOrNull()
 
 fun safeFirebaseUserFlow(context: Context): Flow<FirebaseUser?> {
-    if (!isFirebaseEnabled(context) || !isFirebaseAvailable(context)) return flowOf(null)
+    if (!isFirebaseAvailable(context)) return flowOf(null)
     val auth = runCatching { Firebase.auth }.getOrNull() ?: return flowOf(null)
     return auth.authStateFlow()
 }
@@ -61,7 +61,7 @@ fun attemptAutoSignIn(
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit
 ) {
-    if (!isFirebaseEnabled(context) || !isFirebaseAvailable(context) || credentialManager == null) {
+    if (!isFirebaseAvailable(context) || credentialManager == null) {
         onUnauthenticated()
         return
     }
@@ -111,14 +111,8 @@ fun onGoogleSignInClicked(
     onAuthError: (String) -> Unit,
     onAuthCancelled: () -> Unit = {}
 ) {
-    if (!isFirebaseEnabled(context)) {
-        onAuthError("Firebase is currently OFF. Enable the Firebase toggle in Settings before signing in.")
-        return
-    }
-    // Initialize App Check and FirebaseApp right when user explicitly initiates sign-in
-    configureAppCheck(context, null)
     if (!isFirebaseAvailable(context)) {
-        onAuthError("Google Cloud Sync is unavailable (Firebase config absent). All chats and keys stay saved locally.")
+        onAuthError("Google Cloud Sync is disabled in this build (Firebase config absent). All chats and keys remain saved locally.")
         return
     }
     val auth = runCatching { Firebase.auth }.getOrNull()
@@ -171,9 +165,7 @@ fun signOutGoogle(
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to clear credential state: ${e.message}")
             } finally {
-                if (runCatching { FirebaseApp.getInstance() != null }.getOrDefault(false)) {
-                    runCatching { Firebase.auth.signOut() }
-                }
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }

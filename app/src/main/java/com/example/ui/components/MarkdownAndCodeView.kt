@@ -1,0 +1,1202 @@
+package com.example.ui.components
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.Flip
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.ai.GroundingCitation
+import com.example.engine.ArkEngineBuilder
+import com.example.engine.ArkProject
+import com.example.engine.DeviceActionHelper
+import com.example.ui.theme.AioVisualTokens
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalAioVisualTokens
+import com.example.ui.theme.SpaceGroteskFamily
+import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+
+private sealed interface MarkdownBlock {
+    data class Heading(val level: Int, val text: String) : MarkdownBlock
+    data class Paragraph(val text: String) : MarkdownBlock
+    data class Bullet(val text: String) : MarkdownBlock
+    data class Quote(val text: String) : MarkdownBlock
+    data class CodeFence(val language: String, val code: String) : MarkdownBlock
+    data class MathBlock(val latex: String) : MarkdownBlock
+    data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
+    data class DeviceActionBlock(val action: ParsedDeviceAction) : MarkdownBlock
+    data class ChecklistBlock(val title: String, val items: List<String>) : MarkdownBlock
+    data class FlashcardsBlock(val title: String, val cards: List<FlashcardPair>) : MarkdownBlock
+    data class ArkBlock(val project: ArkProject) : MarkdownBlock
+    data class StreamingDraftBlock(val info: StreamingDraftInfo) : MarkdownBlock
+}
+
+private sealed interface ParsedDeviceAction {
+    data class CalendarEvent(
+        val title: String,
+        val startIso: String?,
+        val durationMinutes: Int,
+        val location: String?,
+        val description: String?
+    ) : ParsedDeviceAction
+
+    data class Alarm(
+        val hour: Int,
+        val minute: Int,
+        val message: String?
+    ) : ParsedDeviceAction
+
+    data class Timer(
+        val seconds: Int,
+        val message: String?
+    ) : ParsedDeviceAction
+}
+
+private data class FlashcardPair(
+    val front: String,
+    val back: String
+)
+
+@Composable
+fun MarkdownMessageContent(
+    markdown: String,
+    modifier: Modifier = Modifier,
+    isStreaming: Boolean = false,
+    onOpenArkInStudio: (ArkProject) -> Unit = {},
+    onRunLanguageCode: (String) -> Unit = {}
+) {
+    val blocks = remember(markdown, isStreaming) { parseMarkdownBlocks(markdown, isStreaming) }
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        blocks.forEach { block ->
+            when (block) {
+                is MarkdownBlock.Heading -> {
+                    val style = when (block.level) {
+                        1 -> MaterialTheme.typography.titleLarge
+                        2 -> MaterialTheme.typography.titleMedium
+                        else -> MaterialTheme.typography.titleSmall
+                    }
+                    Text(
+                        text = buildInlineAnnotated(block.text),
+                        style = style,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                is MarkdownBlock.Paragraph -> {
+                    Text(
+                        text = buildInlineAnnotated(block.text),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                is MarkdownBlock.Bullet -> {
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
+                        Text(
+                            text = buildInlineAnnotated(block.text),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                is MarkdownBlock.Quote -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(modifier = Modifier.padding(10.dp)) {
+                            Spacer(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(20.dp)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = buildInlineAnnotated(block.text),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                is MarkdownBlock.CodeFence -> {
+                    CodeBlockCard(
+                        language = block.language,
+                        code = block.code,
+                        onRunLanguageCode = onRunLanguageCode
+                    )
+                }
+                is MarkdownBlock.MathBlock -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = block.latex,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = JetBrainsMonoFamily,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(10.dp)
+                        )
+                    }
+                }
+                is MarkdownBlock.TableBlock -> {
+                    MarkdownTableCard(headers = block.headers, rows = block.rows)
+                }
+                is MarkdownBlock.DeviceActionBlock -> {
+                    DeviceActionCard(action = block.action)
+                }
+                is MarkdownBlock.ChecklistBlock -> {
+                    InteractiveChecklistCard(title = block.title, items = block.items)
+                }
+                is MarkdownBlock.FlashcardsBlock -> {
+                    InteractiveFlashcardDeckCard(title = block.title, cards = block.cards)
+                }
+                is MarkdownBlock.ArkBlock -> {
+                    ArkInteractiveCard(project = block.project, onOpenInStudio = onOpenArkInStudio)
+                }
+                is MarkdownBlock.StreamingDraftBlock -> {
+                    DotMatrixDraftCard(
+                        progressPercent = block.info.progressPercent,
+                        draftTitle = block.info.title,
+                        kindLabel = block.info.kindLabel
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceActionCard(
+    action: ParsedDeviceAction,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var outcomeMessage by remember(action) { mutableStateOf<String?>(null) }
+
+    val (icon, title, subtitle, buttonLabel) = when (action) {
+        is ParsedDeviceAction.CalendarEvent -> listOf(
+            Icons.Outlined.Event,
+            action.title.ifBlank { "Calendar Event" },
+            buildString {
+                if (!action.startIso.isNullOrBlank()) append(action.startIso.replace('T', ' '))
+                else append("Starts next hour")
+                append(" · ${action.durationMinutes} min")
+                if (!action.location.isNullOrBlank()) append(" · ${action.location}")
+            },
+            "Add to Calendar"
+        )
+        is ParsedDeviceAction.Alarm -> listOf(
+            Icons.Outlined.Alarm,
+            action.message?.ifBlank { null } ?: "Alarm",
+            String.format(Locale.US, "Scheduled for %02d:%02d", action.hour.coerceIn(0, 23), action.minute.coerceIn(0, 59)),
+            "Set Alarm"
+        )
+        is ParsedDeviceAction.Timer -> listOf(
+            Icons.Outlined.Timer,
+            action.message?.ifBlank { null } ?: "Countdown Timer",
+            "Duration: ${DeviceActionHelper.formatDuration(action.seconds)}",
+            "Start Timer"
+        )
+    }.let {
+        Tuple4(
+            it[0] as androidx.compose.ui.graphics.vector.ImageVector,
+            it[1] as String,
+            it[2] as String,
+            it[3] as String
+        )
+    }
+
+    StudioCard(
+        highlighted = true,
+        modifier = modifier.testTag("inline_device_action_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = title,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontFamily = SpaceGroteskFamily
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = outcomeMessage ?: "Tap to open device tool",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (outcomeMessage != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val outcome = when (action) {
+                            is ParsedDeviceAction.CalendarEvent -> DeviceActionHelper.launchCalendarEvent(
+                                context = context,
+                                title = action.title,
+                                startIso = action.startIso,
+                                durationMinutes = action.durationMinutes,
+                                location = action.location,
+                                description = action.description
+                            )
+                            is ParsedDeviceAction.Alarm -> DeviceActionHelper.launchSetAlarm(
+                                context = context,
+                                hour = action.hour,
+                                minute = action.minute,
+                                message = action.message
+                            )
+                            is ParsedDeviceAction.Timer -> DeviceActionHelper.launchSetTimer(
+                                context = context,
+                                seconds = action.seconds,
+                                message = action.message
+                            )
+                        }
+                        outcomeMessage = outcome.summary
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.testTag("launch_device_action_btn")
+                ) {
+                    Text(buttonLabel)
+                }
+            }
+        }
+    }
+}
+
+private data class Tuple4<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+@Composable
+private fun InteractiveChecklistCard(
+    title: String,
+    items: List<String>,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val checkedMap = remember(items) { mutableStateMapOf<Int, Boolean>() }
+    val doneCount = items.indices.count { checkedMap[it] == true }
+    val progress by animateFloatAsState(
+        targetValue = if (items.isEmpty()) 0f else doneCount.toFloat() / items.size.toFloat(),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "checklist_progress"
+    )
+
+    StudioCard(
+        modifier = modifier.testTag("inline_checklist_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.TaskAlt, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Text(
+                        text = title.ifBlank { "Checklist" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontFamily = SpaceGroteskFamily
+                    )
+                }
+                Text(
+                    text = "$doneCount/${items.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                items.forEachIndexed { idx, label ->
+                    val checked = checkedMap[idx] == true
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                checkedMap[idx] = !checked
+                            }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("checklist_item_$idx"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (checked) MaterialTheme.colorScheme.primary
+                                    else Color.Transparent
+                                )
+                                .border(
+                                    width = 1.6.dp,
+                                    color = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (checked) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = "Done",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                textDecoration = if (checked) TextDecoration.LineThrough else TextDecoration.None
+                            ),
+                            color = if (checked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InteractiveFlashcardDeckCard(
+    title: String,
+    cards: List<FlashcardPair>,
+    modifier: Modifier = Modifier
+) {
+    if (cards.isEmpty()) return
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current.density
+    var currentIndex by remember(cards) { mutableIntStateOf(0) }
+    var isFlipped by remember(cards) { mutableStateOf(false) }
+
+    val flipRotation by animateFloatAsState(
+        targetValue = if (isFlipped) 180f else 0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "flashcard_flip"
+    )
+    val showingBack = flipRotation > 90f
+    val card = cards[currentIndex.coerceIn(cards.indices)]
+
+    StudioCard(
+        modifier = modifier.testTag("inline_flashcards_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Outlined.School, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Text(
+                        text = title.ifBlank { "Study Flashcards" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontFamily = SpaceGroteskFamily
+                    )
+                }
+                Text(
+                    text = "${currentIndex + 1} / ${cards.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Surface(
+                color = if (showingBack) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                },
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (showingBack) MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 136.dp)
+                    .graphicsLayer {
+                        rotationY = flipRotation
+                        cameraDistance = 12f * density
+                    }
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        isFlipped = !isFlipped
+                    }
+                    .testTag("flashcard_flip_surface")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp)
+                        .graphicsLayer {
+                            if (showingBack) rotationY = 180f
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Flip,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (showingBack) "ANSWER · TAP TO FLIP" else "QUESTION · TAP TO REVEAL",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFamily,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            text = if (showingBack) card.back else card.front,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontFamily = SpaceGroteskFamily,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentIndex = if (currentIndex == 0) cards.lastIndex else currentIndex - 1
+                        isFlipped = false
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Previous flashcard")
+                }
+                Text(
+                    text = if (showingBack) "Answer" else "Prompt",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentIndex = (currentIndex + 1) % cards.size
+                        isFlipped = false
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Next flashcard")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun CodeBlockCard(
+    language: String,
+    code: String,
+    modifier: Modifier = Modifier,
+    onRunLanguageCode: (String) -> Unit = {}
+) {
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    var copied by remember { mutableStateOf(false) }
+    val isAioScript = remember(language) {
+        val norm = language.trim().lowercase()
+        norm == "aio" || norm == "aio-lang" || norm == "language"
+    }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(2000L)
+            copied = false
+        }
+    }
+
+    val tokens = LocalAioVisualTokens.current
+    Surface(
+        color = tokens.codeSurface,
+        border = BorderStroke(1.dp, tokens.glassBorderBottom),
+        shape = RoundedCornerShape(16.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(tokens.codeHeaderSurface)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = language.ifBlank { "code" }.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = Color(0xFF94A3B8)
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isAioScript) {
+                        Surface(
+                            color = tokens.glowPrimary.copy(alpha = 0.24f),
+                            border = BorderStroke(1.dp, tokens.glowPrimary.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRunLanguageCode(code)
+                                }
+                                .testTag("run_aio_code_block_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PlayArrow,
+                                    contentDescription = "Run in Language Studio",
+                                    tint = tokens.highlightRim,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Run .aio",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.highlightRim
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        color = if (copied) tokens.glowPrimary.copy(alpha = 0.28f) else tokens.glassSurfaceElevated,
+                        border = BorderStroke(1.dp, if (copied) tokens.highlightRim else tokens.glassBorderBottom),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clipboard.setText(AnnotatedString(code))
+                                copied = true
+                            }
+                            .testTag("copy_code_block_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                contentDescription = stringResource(R.string.cd_copy_content),
+                                tint = if (copied) tokens.highlightRim else Color(0xFFCBD5E1),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (copied) "Copied" else "Copy",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (copied) tokens.highlightRim else Color(0xFFCBD5E1)
+                            )
+                        }
+                    }
+                }
+            }
+            Text(
+                text = highlightCodeAnnotated(code, tokens),
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        tonalElevation = 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+    ) {
+        Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+            Row(
+                modifier = Modifier
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                headers.forEach { cell ->
+                    Text(
+                        text = cell,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.width(120.dp)
+                    )
+                }
+            }
+            rows.forEach { row ->
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    headers.indices.forEach { idx ->
+                        Text(
+                            text = row.getOrElse(idx) { "" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.width(120.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun CitationsChipRow(
+    citations: List<GroundingCitation>,
+    modifier: Modifier = Modifier
+) {
+    if (citations.isEmpty()) return
+    val context = LocalContext.current
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Icon(
+                imageVector = Icons.Outlined.Public,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = "Sources (${citations.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            citations.forEachIndexed { idx, c ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            if (c.url.startsWith("http")) {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(c.url)))
+                                }
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        Text(
+                            text = c.title.take(28),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = "Open source URL",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun parseCitationsJson(raw: String): List<GroundingCitation> = try {
+    val arr = JSONArray(raw)
+    (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        GroundingCitation(o.optString("title", "Source"), o.optString("url", ""))
+    }
+} catch (_: Exception) {
+    emptyList()
+}
+
+private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? {
+    val cleanLang = lang.lowercase().trim()
+    if (cleanLang != "aio-action" && cleanLang != "aio-widget" && cleanLang != "aio-ark") {
+        return null
+    }
+    return runCatching {
+        val obj = JSONObject(rawBody.trim())
+        val type = obj.optString("type").lowercase()
+        when {
+            cleanLang == "aio-ark" -> {
+                val bundle = ArkEngineBuilder.buildHtmlBundle(
+                    kindRaw = obj.optString("kind", "app"),
+                    title = obj.optString("title", "Ark Creation"),
+                    subtitle = obj.optString("subtitle", ""),
+                    rawCode = obj.optString("code", ""),
+                    langHint = obj.optString("lang", obj.optString("language", ""))
+                )
+                MarkdownBlock.ArkBlock(bundle)
+            }
+            cleanLang == "aio-action" && type == "add_calendar_event" -> {
+                MarkdownBlock.DeviceActionBlock(
+                    ParsedDeviceAction.CalendarEvent(
+                        title = obj.optString("title", "Event"),
+                        startIso = obj.optString("startIso").takeIf { it.isNotBlank() },
+                        durationMinutes = obj.optInt("durationMinutes", 60),
+                        location = obj.optString("location").takeIf { it.isNotBlank() },
+                        description = obj.optString("description").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+            cleanLang == "aio-action" && type == "set_alarm" -> {
+                MarkdownBlock.DeviceActionBlock(
+                    ParsedDeviceAction.Alarm(
+                        hour = obj.optInt("hour", 7),
+                        minute = obj.optInt("minute", 0),
+                        message = obj.optString("message").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+            cleanLang == "aio-action" && type == "set_timer" -> {
+                MarkdownBlock.DeviceActionBlock(
+                    ParsedDeviceAction.Timer(
+                        seconds = obj.optInt("seconds", 300),
+                        message = obj.optString("message").takeIf { it.isNotBlank() }
+                    )
+                )
+            }
+            cleanLang == "aio-widget" && type == "checklist" -> {
+                val arr = obj.optJSONArray("items") ?: JSONArray()
+                val items = (0 until arr.length()).mapNotNull { i ->
+                    arr.optString(i).trim().takeIf { it.isNotBlank() }
+                }
+                if (items.isNotEmpty()) {
+                    MarkdownBlock.ChecklistBlock(
+                        title = obj.optString("title", "Action Checklist"),
+                        items = items
+                    )
+                } else null
+            }
+            cleanLang == "aio-widget" && type == "flashcards" -> {
+                val arr = obj.optJSONArray("cards") ?: JSONArray()
+                val cards = (0 until arr.length()).mapNotNull { i ->
+                    val cardObj = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val f = cardObj.optString("front").trim()
+                    val b = cardObj.optString("back").trim()
+                    if (f.isNotBlank() && b.isNotBlank()) FlashcardPair(f, b) else null
+                }
+                if (cards.isNotEmpty()) {
+                    MarkdownBlock.FlashcardsBlock(
+                        title = obj.optString("title", "Study Flashcards"),
+                        cards = cards
+                    )
+                } else null
+            }
+            else -> null
+        }
+    }.getOrNull()
+}
+
+private fun parseMarkdownBlocks(raw: String, isStreaming: Boolean = false): List<MarkdownBlock> {
+    val lines = raw.replace("\r\n", "\n").lines()
+    val result = mutableListOf<MarkdownBlock>()
+    var i = 0
+    while (i < lines.size) {
+        val line = lines[i]
+        val trimmed = line.trim()
+        when {
+            trimmed.startsWith("```") -> {
+                val lang = trimmed.removePrefix("```").trim()
+                val sb = StringBuilder()
+                i++
+                var hasClosingFence = false
+                while (i < lines.size) {
+                    if (lines[i].trim().startsWith("```")) {
+                        hasClosingFence = true
+                        break
+                    }
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(lines[i])
+                    i++
+                }
+                val body = sb.toString()
+                if (!hasClosingFence && isStreaming) {
+                    val draft = detectStreamingDraftInfo(lang, body)
+                    if (draft != null) {
+                        result.add(MarkdownBlock.StreamingDraftBlock(draft))
+                    } else {
+                        result.add(MarkdownBlock.CodeFence(lang, body))
+                    }
+                } else {
+                    val special = tryParseSpecialFence(lang, body)
+                    result.add(special ?: MarkdownBlock.CodeFence(lang, body))
+                }
+                i++
+            }
+            trimmed.startsWith("$$") -> {
+                val sb = StringBuilder(trimmed.removePrefix("$$").removeSuffix("$$"))
+                if (!trimmed.endsWith("$$") || trimmed == "$$") {
+                    i++
+                    while (i < lines.size && !lines[i].trim().endsWith("$$")) {
+                        if (sb.isNotEmpty()) sb.append('\n')
+                        sb.append(lines[i])
+                        i++
+                    }
+                    if (i < lines.size) {
+                        val last = lines[i].trim().removeSuffix("$$")
+                        if (last.isNotBlank()) sb.append('\n').append(last)
+                    }
+                }
+                result.add(MarkdownBlock.MathBlock(sb.toString().trim()))
+                i++
+            }
+            trimmed.startsWith("|") && i + 1 < lines.size && lines[i + 1].trim().startsWith("|") && lines[i + 1].contains("---") -> {
+                val headers = trimmed.trim('|').split('|').map { it.trim() }
+                i += 2
+                val rows = mutableListOf<List<String>>()
+                while (i < lines.size && lines[i].trim().startsWith("|")) {
+                    rows.add(lines[i].trim().trim('|').split('|').map { it.trim() })
+                    i++
+                }
+                result.add(MarkdownBlock.TableBlock(headers, rows))
+            }
+            trimmed.startsWith("### ") -> {
+                result.add(MarkdownBlock.Heading(3, trimmed.removePrefix("### ")))
+                i++
+            }
+            trimmed.startsWith("## ") -> {
+                result.add(MarkdownBlock.Heading(2, trimmed.removePrefix("## ")))
+                i++
+            }
+            trimmed.startsWith("# ") -> {
+                result.add(MarkdownBlock.Heading(1, trimmed.removePrefix("# ")))
+                i++
+            }
+            trimmed.startsWith("> ") -> {
+                result.add(MarkdownBlock.Quote(trimmed.removePrefix("> ")))
+                i++
+            }
+            trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
+                result.add(MarkdownBlock.Bullet(trimmed.drop(2)))
+                i++
+            }
+            trimmed.isEmpty() -> i++
+            else -> {
+                val para = StringBuilder(line)
+                i++
+                while (i < lines.size) {
+                    val next = lines[i].trim()
+                    if (next.isEmpty() || next.startsWith("#") || next.startsWith("```") ||
+                        next.startsWith("- ") || next.startsWith("* ") || next.startsWith("> ") ||
+                        next.startsWith("$$") || next.startsWith("|")
+                    ) break
+                    para.append('\n').append(lines[i])
+                    i++
+                }
+                result.add(MarkdownBlock.Paragraph(para.toString()))
+            }
+        }
+    }
+    return result
+}
+
+private fun buildInlineAnnotated(text: String): AnnotatedString = buildAnnotatedString {
+    var idx = 0
+    while (idx < text.length) {
+        when {
+            text.startsWith("**", idx) -> {
+                val end = text.indexOf("**", idx + 2)
+                if (end > idx + 2) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                        append(text.substring(idx + 2, end))
+                    }
+                    idx = end + 2
+                } else {
+                    append('*')
+                    idx++
+                }
+            }
+            text[idx] == '`' -> {
+                val end = text.indexOf('`', idx + 1)
+                if (end > idx + 1) {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = JetBrainsMonoFamily,
+                            background = Color(0x2264748B)
+                        )
+                    ) {
+                        append(text.substring(idx + 1, end))
+                    }
+                    idx = end + 1
+                } else {
+                    append('`')
+                    idx++
+                }
+            }
+            text[idx] == '*' -> {
+                val end = text.indexOf('*', idx + 1)
+                if (end > idx + 1) {
+                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                        append(text.substring(idx + 1, end))
+                    }
+                    idx = end + 1
+                } else {
+                    append('*')
+                    idx++
+                }
+            }
+            else -> {
+                append(text[idx])
+                idx++
+            }
+        }
+    }
+}
+
+private fun highlightCodeAnnotated(code: String, tokens: AioVisualTokens): AnnotatedString = buildAnnotatedString {
+    val keywords = setOf(
+        "fun", "val", "var", "class", "object", "interface", "return", "if", "else", "when", "for", "while",
+        "extends", "func", "signal", "await", "import", "package", "suspend", "private", "const", "def", "async"
+    )
+    code.lines().forEachIndexed { lineIdx, line ->
+        if (lineIdx > 0) append('\n')
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("//") || trimmed.startsWith("#")) {
+            withStyle(SpanStyle(color = tokens.codeComment)) { append(line) }
+        } else {
+            val found = Regex("""(\w+|\s+|[^\w\s]+)""").findAll(line)
+            for (m in found) {
+                val tok = m.value
+                when {
+                    tok in keywords -> withStyle(SpanStyle(color = tokens.codeKeyword, fontWeight = FontWeight.SemiBold)) { append(tok) }
+                    tok.all { it.isDigit() } -> withStyle(SpanStyle(color = tokens.highlightRim)) { append(tok) }
+                    tok.startsWith("@") -> withStyle(SpanStyle(color = tokens.codeTag)) { append(tok) }
+                    else -> withStyle(SpanStyle(color = Color(0xFFE2E8F0))) { append(tok) }
+                }
+            }
+        }
+    }
+}

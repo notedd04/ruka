@@ -1,277 +1,291 @@
 package com.example.ui.theme
 
-import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-enum class ThemeProfile(val label: String) {
-    COBALT_OBSIDIAN("Cobalt Obsidian"),
-    CYBERPUNK_NEON("Neon Cyberpunk"),
-    SUNSET_LUXE("Sunset Luxe"),
-    MATRIX_AMBER("Matrix Amber"),
-    ARCTIC_AURORA("Arctic Aurora");
+// =============================================================================
+// 1. Cobalt Obsidian — Electric Cobalt & Ice over Deep Obsidian / Daylight Porcelain
+// =============================================================================
+val CobaltLightBackground = Color(0xFFF3F7FC)
+val CobaltLightSurface = Color(0xFFFFFFFF)
+val CobaltLightSurfaceLow = Color(0xFFEAF0F8)
+val CobaltLightSurfaceHigh = Color(0xFFDDE6F4)
+val CobaltLightOnSurface = Color(0xFF0C121D)
+val CobaltLightOnSurfaceVariant = Color(0xFF516079)
+val CobaltLightPrimary = Color(0xFF2563EB)
+val CobaltLightOnPrimary = Color(0xFFFFFFFF)
+val CobaltLightPrimaryContainer = Color(0xFFE1EDFF)
+val CobaltLightOnPrimaryContainer = Color(0xFF1A46B8)
+val CobaltLightSecondary = Color(0xFF2D3C53)
+val CobaltLightOnSecondary = Color(0xFFFFFFFF)
+val CobaltLightSecondaryContainer = Color(0xFFE4ECF7)
+val CobaltLightOnSecondaryContainer = Color(0xFF182233)
+val CobaltLightTertiary = Color(0xFF0EA5E9)
+val CobaltLightTertiaryContainer = Color(0xFFE0F4FE)
+val CobaltLightOnTertiaryContainer = Color(0xFF0C4A6E)
+val CobaltLightOutline = Color(0xFFC2CEE2)
+val CobaltLightOutlineVariant = Color(0xFFD9E2F0)
+val CobaltLightError = Color(0xFFD9383A)
 
-    val description: String get() = "Optimized dark theme profile for $label"
-    val tagline: String get() = "Immersive $label interface"
-    val previewPrimary: Color get() = when(this) {
-        CYBERPUNK_NEON -> Color(0xFFEC4899)
-        SUNSET_LUXE -> Color(0xFFF97316)
-        MATRIX_AMBER -> Color(0xFFF59E0B)
-        ARCTIC_AURORA -> Color(0xFF06B6D4)
-        else -> Color(0xFF3B82F6)
-    }
-    val previewSecondary: Color get() = when(this) {
-        CYBERPUNK_NEON -> Color(0xFF8B5CF6)
-        SUNSET_LUXE -> Color(0xFFE11D48)
-        MATRIX_AMBER -> Color(0xFF10B981)
-        ARCTIC_AURORA -> Color(0xFF3B82F6)
-        else -> Color(0xFF6366F1)
-    }
-    val previewBackdrop: Color get() = when(this) {
-        CYBERPUNK_NEON -> Color(0xFF0F051D)
-        SUNSET_LUXE -> Color(0xFF1C0A04)
-        MATRIX_AMBER -> Color(0xFF0B140B)
-        ARCTIC_AURORA -> Color(0xFF041522)
-        else -> Color(0xFF111827)
-    }
-}
+val CobaltDarkBackground = Color(0xFF03050B)
+val CobaltDarkSurface = Color(0xFF0A0F1C)
+val CobaltDarkSurfaceLow = Color(0xFF101727)
+val CobaltDarkSurfaceHigh = Color(0xFF172238)
+val CobaltDarkOnSurface = Color(0xFFF6F8FD)
+val CobaltDarkOnSurfaceVariant = Color(0xFF97AAC9)
+val CobaltDarkPrimary = Color(0xFF5B9BFF)
+val CobaltDarkOnPrimary = Color(0xFF041024)
+val CobaltDarkPrimaryContainer = Color(0xFF142A54)
+val CobaltDarkOnPrimaryContainer = Color(0xFFD6E6FF)
+val CobaltDarkSecondary = Color(0xFFCFDDF2)
+val CobaltDarkOnSecondary = Color(0xFF09101C)
+val CobaltDarkSecondaryContainer = Color(0xFF162134)
+val CobaltDarkOnSecondaryContainer = Color(0xFFE7EFFA)
+val CobaltDarkTertiary = Color(0xFF9EC5FF)
+val CobaltDarkTertiaryContainer = Color(0xFF12233E)
+val CobaltDarkOnTertiaryContainer = Color(0xFFE2EEFF)
+val CobaltDarkOutline = Color(0xFF2B3A54)
+val CobaltDarkOutlineVariant = Color(0xFF1C273B)
+val CobaltDarkError = Color(0xFFF87171)
 
-enum class ThemePreference { SYSTEM, LIGHT, DARK }
+// =============================================================================
+// 2. Neon Cyberpunk — Hot Neon Magenta & Cyber Mint over Void Night / Vapor Frost
+// =============================================================================
+val CyberLightBackground = Color(0xFFFAF4FB)
+val CyberLightSurface = Color(0xFFFFFFFF)
+val CyberLightSurfaceLow = Color(0xFFF3E8F6)
+val CyberLightSurfaceHigh = Color(0xFFEAD9F0)
+val CyberLightOnSurface = Color(0xFF180D22)
+val CyberLightOnSurfaceVariant = Color(0xFF664F77)
+val CyberLightPrimary = Color(0xFFDB2777)
+val CyberLightOnPrimary = Color(0xFFFFFFFF)
+val CyberLightPrimaryContainer = Color(0xFFFCE7F3)
+val CyberLightOnPrimaryContainer = Color(0xFF9D174D)
+val CyberLightSecondary = Color(0xFF0D9488)
+val CyberLightOnSecondary = Color(0xFFFFFFFF)
+val CyberLightSecondaryContainer = Color(0xFFCCFBF1)
+val CyberLightOnSecondaryContainer = Color(0xFF115E59)
+val CyberLightTertiary = Color(0xFF7C3AED)
+val CyberLightTertiaryContainer = Color(0xFFEDE9FE)
+val CyberLightOnTertiaryContainer = Color(0xFF5B21B6)
+val CyberLightOutline = Color(0xFFD9C0E3)
+val CyberLightOutlineVariant = Color(0xFFEBD9F2)
+val CyberLightError = Color(0xFFE11D48)
 
-enum class IconCostume(val label: String) {
-    NEUMORPHIC_GLASS("Neumorphic Glass"),
-    MINIMAL_FLAT("Minimal Flat"),
-    CYBER_GLOW("Cyber Glow"),
-    OBSIDIAN_CORE("Obsidian Core"),
-    GLOWING_PRISM("Glowing Prism"),
-    LIQUID_CHROME("Liquid Chrome"),
-    STEALTH_MATTE("Stealth Matte");
+val CyberDarkBackground = Color(0xFF07050D)
+val CyberDarkSurface = Color(0xFF100B1C)
+val CyberDarkSurfaceLow = Color(0xFF171128)
+val CyberDarkSurfaceHigh = Color(0xFF221938)
+val CyberDarkOnSurface = Color(0xFFFAF5FF)
+val CyberDarkOnSurfaceVariant = Color(0xFFB39DD0)
+val CyberDarkPrimary = Color(0xFFF43F9E)
+val CyberDarkOnPrimary = Color(0xFF250317)
+val CyberDarkPrimaryContainer = Color(0xFF471235)
+val CyberDarkOnPrimaryContainer = Color(0xFFFFCEE7)
+val CyberDarkSecondary = Color(0xFF10F5B5)
+val CyberDarkOnSecondary = Color(0xFF032118)
+val CyberDarkSecondaryContainer = Color(0xFF0D332B)
+val CyberDarkOnSecondaryContainer = Color(0xFFA7FDE4)
+val CyberDarkTertiary = Color(0xFF38BDF8)
+val CyberDarkTertiaryContainer = Color(0xFF112945)
+val CyberDarkOnTertiaryContainer = Color(0xFFCBEFFF)
+val CyberDarkOutline = Color(0xFF3D2A5C)
+val CyberDarkOutlineVariant = Color(0xFF281B3F)
+val CyberDarkError = Color(0xFFFB7185)
 
-    val subtitle: String get() = "Custom icon style"
-}
+// =============================================================================
+// 3. Sunset Luxe — Molten Amber & Coral Rose over Velvet Plum / Warm Silk
+// =============================================================================
+val SunsetLightBackground = Color(0xFFFDF6F2)
+val SunsetLightSurface = Color(0xFFFFFFFF)
+val SunsetLightSurfaceLow = Color(0xFFF8EAE2)
+val SunsetLightSurfaceHigh = Color(0xFFF1DCD1)
+val SunsetLightOnSurface = Color(0xFF221114)
+val SunsetLightOnSurfaceVariant = Color(0xFF735356)
+val SunsetLightPrimary = Color(0xFFD97706)
+val SunsetLightOnPrimary = Color(0xFFFFFFFF)
+val SunsetLightPrimaryContainer = Color(0xFFFEF3C7)
+val SunsetLightOnPrimaryContainer = Color(0xFF92400E)
+val SunsetLightSecondary = Color(0xFFE11D48)
+val SunsetLightOnSecondary = Color(0xFFFFFFFF)
+val SunsetLightSecondaryContainer = Color(0xFFFFE4E6)
+val SunsetLightOnSecondaryContainer = Color(0xFF9F1239)
+val SunsetLightTertiary = Color(0xFFEA580C)
+val SunsetLightTertiaryContainer = Color(0xFFFFEDD5)
+val SunsetLightOnTertiaryContainer = Color(0xFF9A3412)
+val SunsetLightOutline = Color(0xFFE5C8BC)
+val SunsetLightOutlineVariant = Color(0xFFF2DFD7)
+val SunsetLightError = Color(0xFFDC2626)
 
-enum class LauncherIconCostume(val label: String, val aliasClassName: String) {
-    OBSIDIAN_PRISM("Obsidian Prism", "com.example.ObsidianPrismLauncher"),
-    CYBER_NEON("Cyber Neon", "com.example.CyberNeonLauncher"),
-    SUNSET_GOLD("Sunset Gold", "com.example.SunsetGoldLauncher"),
-    STEALTH_TITANIUM("Stealth Titanium", "com.example.StealthTitaniumLauncher");
+val SunsetDarkBackground = Color(0xFF120810)
+val SunsetDarkSurface = Color(0xFF1C0E18)
+val SunsetDarkSurfaceLow = Color(0xFF251320)
+val SunsetDarkSurfaceHigh = Color(0xFF321A2B)
+val SunsetDarkOnSurface = Color(0xFFFFF4EE)
+val SunsetDarkOnSurfaceVariant = Color(0xFFCBA6AF)
+val SunsetDarkPrimary = Color(0xFFF59E0B)
+val SunsetDarkOnPrimary = Color(0xFF231300)
+val SunsetDarkPrimaryContainer = Color(0xFF472909)
+val SunsetDarkOnPrimaryContainer = Color(0xFFFDE68A)
+val SunsetDarkSecondary = Color(0xFFFB7185)
+val SunsetDarkOnSecondary = Color(0xFF28050D)
+val SunsetDarkSecondaryContainer = Color(0xFF471422)
+val SunsetDarkOnSecondaryContainer = Color(0xFFFFCBD4)
+val SunsetDarkTertiary = Color(0xFFFBBF24)
+val SunsetDarkTertiaryContainer = Color(0xFF3F2312)
+val SunsetDarkOnTertiaryContainer = Color(0xFFFEF0C7)
+val SunsetDarkOutline = Color(0xFF4F2B3F)
+val SunsetDarkOutlineVariant = Color(0xFF361D2C)
+val SunsetDarkError = Color(0xFFF87171)
 
-    val subtitle: String get() = "Home screen app icon theme"
-    val bgHex: String get() = "#111214"
-    val primaryHex: String get() = "#5865F2"
-    val accentHex: String get() = "#00A8FC"
-}
+// =============================================================================
+// 4. Matrix Amber — Phosphor Gold & Terminal Emerald over Carbon / Crisp Cream
+// =============================================================================
+val MatrixLightBackground = Color(0xFFF6F8F3)
+val MatrixLightSurface = Color(0xFFFFFFFF)
+val MatrixLightSurfaceLow = Color(0xFFECF1E6)
+val MatrixLightSurfaceHigh = Color(0xFFDFE7D6)
+val MatrixLightOnSurface = Color(0xFF10170E)
+val MatrixLightOnSurfaceVariant = Color(0xFF515E4B)
+val MatrixLightPrimary = Color(0xFFB45309)
+val MatrixLightOnPrimary = Color(0xFFFFFFFF)
+val MatrixLightPrimaryContainer = Color(0xFFFEF3C7)
+val MatrixLightOnPrimaryContainer = Color(0xFF78350F)
+val MatrixLightSecondary = Color(0xFF059669)
+val MatrixLightOnSecondary = Color(0xFFFFFFFF)
+val MatrixLightSecondaryContainer = Color(0xFFD1FAE5)
+val MatrixLightOnSecondaryContainer = Color(0xFF065F46)
+val MatrixLightTertiary = Color(0xFF65A30D)
+val MatrixLightTertiaryContainer = Color(0xFFECFCCB)
+val MatrixLightOnTertiaryContainer = Color(0xFF3F6212)
+val MatrixLightOutline = Color(0xFFC8D4BF)
+val MatrixLightOutlineVariant = Color(0xFFDDE6D5)
+val MatrixLightError = Color(0xFFDC2626)
 
-@Immutable
-data class AioVisualTokens(
-    val backdropTop: Color,
-    val backdropBottom: Color,
-    val ambientOrbPrimary: Color,
-    val ambientOrbSecondary: Color,
-    val glowPrimary: Color,
-    val glowSecondary: Color,
-    val highlightRim: Color,
-    val glassSurface: Color,
-    val glassSurfaceElevated: Color,
-    val glassBorderTop: Color,
-    val glassBorderBottom: Color,
-    val neuShadowDark: Color,
-    val neuHighlightLight: Color,
-    val orbCoreInner: Color,
-    val orbCoreMid: Color,
-    val orbCoreOuter: Color,
-    val voiceBackdrop: Color,
-    val isDark: Boolean
-) {
-    val codeSurface: Color get() = glassSurfaceElevated
-    val codeHeaderSurface: Color get() = glassSurface
-    val codeComment: Color get() = Color(0xFF80848E)
-    val codeKeyword: Color get() = Color(0xFF38BDF8)
-    val codeTag: Color get() = Color(0xFFEC4899)
-    val freeBadge: Color get() = Color(0xFF23A55A)
-    val paidBadge: Color get() = Color(0xFFF23F43)
-}
+val MatrixDarkBackground = Color(0xFF060806)
+val MatrixDarkSurface = Color(0xFF0C110C)
+val MatrixDarkSurfaceLow = Color(0xFF121912)
+val MatrixDarkSurfaceHigh = Color(0xFF192419)
+val MatrixDarkOnSurface = Color(0xFFF5F8EE)
+val MatrixDarkOnSurfaceVariant = Color(0xFF9DB097)
+val MatrixDarkPrimary = Color(0xFFFBBF24)
+val MatrixDarkOnPrimary = Color(0xFF211700)
+val MatrixDarkPrimaryContainer = Color(0xFF3D2E05)
+val MatrixDarkOnPrimaryContainer = Color(0xFFFEF08A)
+val MatrixDarkSecondary = Color(0xFF34D399)
+val MatrixDarkOnSecondary = Color(0xFF042116)
+val MatrixDarkSecondaryContainer = Color(0xFF0C3022)
+val MatrixDarkOnSecondaryContainer = Color(0xFFA7F3D0)
+val MatrixDarkTertiary = Color(0xFFA3E635)
+val MatrixDarkTertiaryContainer = Color(0xFF223309)
+val MatrixDarkOnTertiaryContainer = Color(0xFFD9F99D)
+val MatrixDarkOutline = Color(0xFF2B3C2B)
+val MatrixDarkOutlineVariant = Color(0xFF1D291D)
+val MatrixDarkError = Color(0xFFF87171)
 
-val LocalAioVisualTokens = compositionLocalOf {
-    resolveAioVisualTokens(ThemeProfile.COBALT_OBSIDIAN, isDark = true)
-}
+// =============================================================================
+// 5. Arctic Aurora — Glacier Cyan & Mint Aurora over Polar Abyss / Frost White
+// =============================================================================
+val ArcticLightBackground = Color(0xFFF0F8FC)
+val ArcticLightSurface = Color(0xFFFFFFFF)
+val ArcticLightSurfaceLow = Color(0xFFE2F1F8)
+val ArcticLightSurfaceHigh = Color(0xFFD1E8F3)
+val ArcticLightOnSurface = Color(0xFF081924)
+val ArcticLightOnSurfaceVariant = Color(0xFF476475)
+val ArcticLightPrimary = Color(0xFF0284C7)
+val ArcticLightOnPrimary = Color(0xFFFFFFFF)
+val ArcticLightPrimaryContainer = Color(0xFFE0F2FE)
+val ArcticLightOnPrimaryContainer = Color(0xFF075985)
+val ArcticLightSecondary = Color(0xFF0D9488)
+val ArcticLightOnSecondary = Color(0xFFFFFFFF)
+val ArcticLightSecondaryContainer = Color(0xFFCCFBF1)
+val ArcticLightOnSecondaryContainer = Color(0xFF115E59)
+val ArcticLightTertiary = Color(0xFF06B6D4)
+val ArcticLightTertiaryContainer = Color(0xFFCFFAFE)
+val ArcticLightOnTertiaryContainer = Color(0xFF155E75)
+val ArcticLightOutline = Color(0xFFB8D6E6)
+val ArcticLightOutlineVariant = Color(0xFFD5E9F3)
+val ArcticLightError = Color(0xFFDC2626)
 
-val LocalIconCostume = compositionLocalOf { IconCostume.NEUMORPHIC_GLASS }
+val ArcticDarkBackground = Color(0xFF061017)
+val ArcticDarkSurface = Color(0xFF0B1822)
+val ArcticDarkSurfaceLow = Color(0xFF10222F)
+val ArcticDarkSurfaceHigh = Color(0xFF172F40)
+val ArcticDarkOnSurface = Color(0xFFEEFAFF)
+val ArcticDarkOnSurfaceVariant = Color(0xFF8CB4C8)
+val ArcticDarkPrimary = Color(0xFF38BDF8)
+val ArcticDarkOnPrimary = Color(0xFF031B29)
+val ArcticDarkPrimaryContainer = Color(0xFF0C354D)
+val ArcticDarkOnPrimaryContainer = Color(0xFFBAE6FD)
+val ArcticDarkSecondary = Color(0xFF2DD4BF)
+val ArcticDarkOnSecondary = Color(0xFF04221E)
+val ArcticDarkSecondaryContainer = Color(0xFF0B3632)
+val ArcticDarkOnSecondaryContainer = Color(0xFF99F6E4)
+val ArcticDarkTertiary = Color(0xFF67E8F9)
+val ArcticDarkTertiaryContainer = Color(0xFF0D3944)
+val ArcticDarkOnTertiaryContainer = Color(0xFFCFFAFE)
+val ArcticDarkOutline = Color(0xFF1F4258)
+val ArcticDarkOutlineVariant = Color(0xFF163041)
+val ArcticDarkError = Color(0xFFF87171)
 
-// Sleek Palette Constants
-val DiscordBlurple = Color(0xFF5865F2)
-val DiscordBlurplePressed = Color(0xFF4752C4)
-val DiscordObsidian = Color(0xFF111214)
-val DiscordRail = Color(0xFF17181B)
-val DiscordCanvas = Color(0xFF1E1F22)
-val DiscordSurface = Color(0xFF26282D)
-val DiscordSurfaceElevated = Color(0xFF313338)
-val DiscordDivider = Color(0x18FFFFFF)
-val DiscordOnline = Color(0xFF23A55A)
-val DiscordIdle = Color(0xFFF0B232)
-val DiscordDanger = Color(0xFFF23F43)
-val DiscordGold = Color(0xFFFEE75C)
-val DiscordCyan = Color(0xFF00A8FC)
-val DiscordTextPrimary = Color(0xFFF2F3F5)
-val DiscordTextSecondary = Color(0xFFB5BAC1)
-val DiscordTextMuted = Color(0xFF80848E)
+// =============================================================================
+// Backwards-Compatible Legacy Aliases (transitioning out gradually)
+// =============================================================================
+val StudioLightBackground = CobaltLightBackground
+val StudioLightSurface = CobaltLightSurface
+val StudioLightSurfaceLow = CobaltLightSurfaceLow
+val StudioLightSurfaceHigh = CobaltLightSurfaceHigh
+val StudioLightOnSurface = CobaltLightOnSurface
+val StudioLightOnSurfaceVariant = CobaltLightOnSurfaceVariant
+val StudioLightPrimary = CobaltLightPrimary
+val StudioLightOnPrimary = CobaltLightOnPrimary
+val StudioLightPrimaryContainer = CobaltLightPrimaryContainer
+val StudioLightOnPrimaryContainer = CobaltLightOnPrimaryContainer
+val StudioLightSecondary = CobaltLightSecondary
+val StudioLightOnSecondary = CobaltLightOnSecondary
+val StudioLightSecondaryContainer = CobaltLightSecondaryContainer
+val StudioLightOnSecondaryContainer = CobaltLightOnSecondaryContainer
+val StudioLightTertiary = CobaltLightTertiary
+val StudioLightTertiaryContainer = CobaltLightTertiaryContainer
+val StudioLightOnTertiaryContainer = CobaltLightOnTertiaryContainer
+val StudioLightOutline = CobaltLightOutline
+val StudioLightOutlineVariant = CobaltLightOutlineVariant
+val StudioLightError = CobaltLightError
 
-val PaidGuardColor = Color(0xFFF23F43)
-val StudioDarkBackground = Color(0xFF0B0F19)
+val StudioDarkBackground = CobaltDarkBackground
+val StudioDarkSurface = CobaltDarkSurface
+val StudioDarkSurfaceLow = CobaltDarkSurfaceLow
+val StudioDarkSurfaceHigh = CobaltDarkSurfaceHigh
+val StudioDarkOnSurface = CobaltDarkOnSurface
+val StudioDarkOnSurfaceVariant = CobaltDarkOnSurfaceVariant
+val StudioDarkPrimary = CobaltDarkPrimary
+val StudioDarkOnPrimary = CobaltDarkOnPrimary
+val StudioDarkPrimaryContainer = CobaltDarkPrimaryContainer
+val StudioDarkOnPrimaryContainer = CobaltDarkOnPrimaryContainer
+val StudioDarkSecondary = CobaltDarkSecondary
+val StudioDarkOnSecondary = CobaltDarkOnSecondary
+val StudioDarkSecondaryContainer = CobaltDarkSecondaryContainer
+val StudioDarkOnSecondaryContainer = CobaltDarkOnSecondaryContainer
+val StudioDarkTertiary = CobaltDarkTertiary
+val StudioDarkTertiaryContainer = CobaltDarkTertiaryContainer
+val StudioDarkOnTertiaryContainer = CobaltDarkOnTertiaryContainer
+val StudioDarkOutline = CobaltDarkOutline
+val StudioDarkOutlineVariant = CobaltDarkOutlineVariant
+val StudioDarkError = CobaltDarkError
 
-fun resolveColorScheme(profile: ThemeProfile, isDark: Boolean): ColorScheme {
-    return if (isDark) {
-        darkColorScheme(
-            primary = DiscordBlurple,
-            onPrimary = Color.White,
-            primaryContainer = DiscordBlurplePressed,
-            onPrimaryContainer = Color.White,
-            secondary = DiscordCyan,
-            onSecondary = Color.White,
-            secondaryContainer = DiscordSurfaceElevated,
-            onSecondaryContainer = DiscordTextPrimary,
-            tertiary = DiscordOnline,
-            onTertiary = Color.White,
-            background = DiscordCanvas,
-            onBackground = DiscordTextPrimary,
-            surface = DiscordSurface,
-            onSurface = DiscordTextPrimary,
-            surfaceVariant = DiscordRail,
-            onSurfaceVariant = DiscordTextSecondary,
-            surfaceContainerLowest = DiscordObsidian,
-            surfaceContainerLow = DiscordRail,
-            surfaceContainer = DiscordSurface,
-            surfaceContainerHigh = DiscordSurfaceElevated,
-            outline = DiscordDivider,
-            outlineVariant = DiscordTextMuted,
-            error = DiscordDanger,
-            onError = Color.White
-        )
-    } else {
-        lightColorScheme(
-            primary = DiscordBlurple,
-            onPrimary = Color.White,
-            primaryContainer = Color(0xFFE0E5FF),
-            onPrimaryContainer = Color(0xFF1A227E),
-            secondary = Color(0xFF0077B6),
-            onSecondary = Color.White,
-            background = Color(0xFFF8F9FA),
-            onBackground = Color(0xFF111214),
-            surface = Color(0xFFFFFFFF),
-            onSurface = Color(0xFF111214),
-            surfaceVariant = Color(0xFFEFEFF1),
-            onSurfaceVariant = Color(0xFF4F545C),
-            outline = Color(0x22000000),
-            error = Color(0xFFD32F2F),
-            onError = Color.White
-        )
-    }
-}
+val CobaltAccent = Color(0xFF5B9BFF)
+val CobaltAccentDeep = Color(0xFF3B82F6)
+val CobaltIceHighlight = Color(0xFF9EC5FF)
+val CobaltGlassTint = Color(0xFF141B29)
+val ObsidianVoid = Color(0xFF070A11)
 
-fun resolveAioVisualTokens(profile: ThemeProfile, isDark: Boolean): AioVisualTokens {
-    return when (profile) {
-        ThemeProfile.CYBERPUNK_NEON -> AioVisualTokens(
-            backdropTop = if (isDark) Color(0xFF0F051D) else Color(0xFFF3E8FF),
-            backdropBottom = if (isDark) Color(0xFF030712) else Color(0xFFFAF5FF),
-            ambientOrbPrimary = Color(0xFFEC4899),
-            ambientOrbSecondary = Color(0xFF8B5CF6),
-            glowPrimary = Color(0xFFF43F5E),
-            glowSecondary = Color(0xFFA855F7),
-            highlightRim = Color(0xFFF72585),
-            glassSurface = if (isDark) Color(0xCC181028) else Color(0xEEFFFFFF),
-            glassSurfaceElevated = if (isDark) Color(0xEE2A1B3D) else Color(0xFFFFFFFF),
-            glassBorderTop = Color(0x66F43F5E),
-            glassBorderBottom = Color(0x22FFFFFF),
-            neuShadowDark = Color(0x66000000),
-            neuHighlightLight = Color(0x22FFFFFF),
-            orbCoreInner = Color(0xFFF43F5E),
-            orbCoreMid = Color(0xFF9333EA),
-            orbCoreOuter = Color(0xFF3B82F6),
-            voiceBackdrop = Color(0xFF130826),
-            isDark = isDark
-        )
-        ThemeProfile.SUNSET_LUXE -> AioVisualTokens(
-            backdropTop = if (isDark) Color(0xFF1C0A04) else Color(0xFFFFF7ED),
-            backdropBottom = if (isDark) Color(0xFF0A0301) else Color(0xFFFFFBEB),
-            ambientOrbPrimary = Color(0xFFF97316),
-            ambientOrbSecondary = Color(0xFFE11D48),
-            glowPrimary = Color(0xFFFB923C),
-            glowSecondary = Color(0xFFF43F5E),
-            highlightRim = Color(0xFFFFA500),
-            glassSurface = if (isDark) Color(0xCC241008) else Color(0xEEFFFFFF),
-            glassSurfaceElevated = if (isDark) Color(0xEE3D1C12) else Color(0xFFFFFFFF),
-            glassBorderTop = Color(0x66FB923C),
-            glassBorderBottom = Color(0x22FFFFFF),
-            neuShadowDark = Color(0x66000000),
-            neuHighlightLight = Color(0x22FFFFFF),
-            orbCoreInner = Color(0xFFFDBA74),
-            orbCoreMid = Color(0xFFEA580C),
-            orbCoreOuter = Color(0xFF9F1239),
-            voiceBackdrop = Color(0xFF1A0A04),
-            isDark = isDark
-        )
-        ThemeProfile.MATRIX_AMBER -> AioVisualTokens(
-            backdropTop = if (isDark) Color(0xFF0B140B) else Color(0xFFF0FDF4),
-            backdropBottom = if (isDark) Color(0xFF030703) else Color(0xFFDCFCE7),
-            ambientOrbPrimary = Color(0xFFF59E0B),
-            ambientOrbSecondary = Color(0xFF10B981),
-            glowPrimary = Color(0xFFFBBF24),
-            glowSecondary = Color(0xFF34D399),
-            highlightRim = Color(0xFFD97706),
-            glassSurface = if (isDark) Color(0xCC0D1F12) else Color(0xEEFFFFFF),
-            glassSurfaceElevated = if (isDark) Color(0xEE163820) else Color(0xFFFFFFFF),
-            glassBorderTop = Color(0x66F59E0B),
-            glassBorderBottom = Color(0x22FFFFFF),
-            neuShadowDark = Color(0x66000000),
-            neuHighlightLight = Color(0x22FFFFFF),
-            orbCoreInner = Color(0xFFFDE68A),
-            orbCoreMid = Color(0xFFD97706),
-            orbCoreOuter = Color(0xFF047857),
-            voiceBackdrop = Color(0xFF08120A),
-            isDark = isDark
-        )
-        ThemeProfile.ARCTIC_AURORA -> AioVisualTokens(
-            backdropTop = if (isDark) Color(0xFF041522) else Color(0xFFECFEFF),
-            backdropBottom = if (isDark) Color(0xFF01060C) else Color(0xFFCFFAFE),
-            ambientOrbPrimary = Color(0xFF06B6D4),
-            ambientOrbSecondary = Color(0xFF3B82F6),
-            glowPrimary = Color(0xFF22D3EE),
-            glowSecondary = Color(0xFF60A5FA),
-            highlightRim = Color(0xFF00E5FF),
-            glassSurface = if (isDark) Color(0xCC0A2233) else Color(0xEEFFFFFF),
-            glassSurfaceElevated = if (isDark) Color(0xEE123652) else Color(0xFFFFFFFF),
-            glassBorderTop = Color(0x6606B6D4),
-            glassBorderBottom = Color(0x22FFFFFF),
-            neuShadowDark = Color(0x66000000),
-            neuHighlightLight = Color(0x22FFFFFF),
-            orbCoreInner = Color(0xFFA5F3FC),
-            orbCoreMid = Color(0xFF0891B2),
-            orbCoreOuter = Color(0xFF1E40AF),
-            voiceBackdrop = Color(0xFF03101A),
-            isDark = isDark
-        )
-        else -> AioVisualTokens(
-            backdropTop = if (isDark) Color(0xFF111827) else Color(0xFFF1F5F9),
-            backdropBottom = if (isDark) Color(0xFF030712) else Color(0xFFE2E8F0),
-            ambientOrbPrimary = Color(0xFF3B82F6),
-            ambientOrbSecondary = Color(0xFF6366F1),
-            glowPrimary = Color(0xFF60A5FA),
-            glowSecondary = Color(0xFF818CF8),
-            highlightRim = Color(0xFF3B82F6),
-            glassSurface = if (isDark) Color(0xCC1E222B) else Color(0xEEFFFFFF),
-            glassSurfaceElevated = if (isDark) Color(0xEE2A2F3D) else Color(0xFFFFFFFF),
-            glassBorderTop = Color(0x663B82F6),
-            glassBorderBottom = Color(0x22FFFFFF),
-            neuShadowDark = Color(0x66000000),
-            neuHighlightLight = Color(0x22FFFFFF),
-            orbCoreInner = Color(0xFF93C5FD),
-            orbCoreMid = Color(0xFF2563EB),
-            orbCoreOuter = Color(0xFF1E3A8A),
-            voiceBackdrop = Color(0xFF0B0F19),
-            isDark = isDark
-        )
-    }
-}
+val FreeBadgeColor = Color(0xFF3B82F6)
+val FreeBadgeDarkColor = Color(0xFF9EC5FF)
+val PaidGuardColor = Color(0xFF64748B)
+val CodeSurfaceDark = Color(0xFF0A0E15)
+val CodeSurfaceLight = Color(0xFF131924)
+
+val BrandAccent = CobaltAccentDeep
+val BrandAccentSoft = CobaltAccent
+val BrandHighlight = CobaltIceHighlight
+val BrandInkDark = Color(0xFF090C11)
+val BrandMatteSlate = Color(0xFF141B29)

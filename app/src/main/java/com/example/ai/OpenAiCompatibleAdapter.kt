@@ -1,0 +1,621 @@
+package com.example.ai
+
+import com.example.core.security.EncryptedKeyVault
+import com.example.core.security.SecretProviderKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+
+class OpenAiCompatibleAdapter(
+    override val providerId: ProviderId,
+    private val baseUrl: String,
+    private val secretKey: SecretProviderKey?,
+    private val keyVault: EncryptedKeyVault,
+    private val seedModels: List<CatalogModel>,
+    private val customBearerOverride: (() -> String)? = null,
+    private val dynamicBaseUrlOverride: (() -> String?)? = null,
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .build()
+) : ProviderAdapter {
+
+    @Volatile
+    private var cachedModels: List<CatalogModel> = seedModels
+
+    private fun resolveApiKey(): String {
+        if (customBearerOverride != null) return customBearerOverride.invoke().trim()
+        return secretKey?.let { keyVault.getKey(it) }.orEmpty()
+    }
+
+    private fun resolveBaseUrl(): String {
+        val dynamic = dynamicBaseUrlOverride?.invoke()?.trim().orEmpty()
+        return dynamic.ifBlank { baseUrl }.trimEnd('/')
+    }
+
+    override suspend fun checkHealth(): ProviderHealth {
+        val key = resolveApiKey()
+        val resolvedUrl = resolveBaseUrl()
+        val isReady = key.isNotBlank() && resolvedUrl.isNotBlank() && !resolvedUrl.contains("{account_id}")
+        return ProviderHealth(
+            providerId = providerId,
+            configured = isReady,
+            availableModelCount = cachedModels.size,
+            statusMessage = when {
+                isReady -> "Connected (${cachedModels.size} models)"
+                key.isNotBlank() && resolvedUrl.contains("{account_id}") ->
+                    "Use ACCOUNT_ID:API_TOKEN format for ${providerId.displayName}"
+                else -> "Requires official ${providerId.displayName} API key in Settings or Secrets"
+            }
+        )
+    }
+
+    override suspend fun discoverModels(forceRefresh: Boolean): Result<List<CatalogModel>> =
+        withContext(Dispatchers.IO) {
+            val apiKey = resolveApiKey()
+            val resolvedUrl = resolveBaseUrl()
+            if (apiKey.isBlank() || resolvedUrl.isBlank() || resolvedUrl.contains("{account_id}") || !providerId.supportsDynamicDiscovery) {
+                return@withContext Result.success(cachedModels)
+            }
+            try {
+                val req = Request.Builder()
+                    .url("$resolvedUrl/models")
+                    .header("Authorization", "Bearer $apiKey")
+                    .header("Accept", "application/json")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.success(cachedModels)
+                    }
+                    val body = resp.body?.string().orEmpty()
+                    val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
+                    if (data.length() == 0) return@withContext Result.success(cachedModels)
+
+                    val discovered = (0 until data.length()).mapNotNull { i ->
+                        val obj = data.optJSONObject(i) ?: return@mapNotNull null
+                        val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        val existing = seedModels.firstOrNull { it.id == id }
+                        existing ?: CatalogModel(
+                            id = id,
+                            providerId = providerId,
+                            displayName = id,
+                            description = "Discovered via ${providerId.displayName} /models API",
+                            contextLength = 128_000,
+                            promptPricePerMillion = null,
+                            completionPricePerMillion = null,
+                            isFree = false,
+                            isAvailable = true,
+                            capabilities = inferCapabilities(id)
+                        )
+                    }
+                    val merged = (discovered + seedModels).distinctBy { it.id }
+                    cachedModels = merged
+                    Result.success(merged)
+                }
+            } catch (_: Exception) {
+                Result.success(cachedModels)
+            }
+        }
+
+    override fun streamChat(request: NormalizedChatRequest): Flow<NormalizedStreamEvent> = flow {
+        val apiKey = resolveApiKey()
+        if (apiKey.isBlank()) {
+            emit(
+                NormalizedStreamEvent.Error(
+                    "${providerId.displayName} API key is missing. Consumer subscriptions do not supply API credentials; configure an official key in Settings > API Key Vault."
+                )
+            )
+            return@flow
+        }
+
+        val messagesJson = JSONArray()
+        if (request.systemPrompt.isNotBlank()) {
+            messagesJson.put(JSONObject().apply {
+                put("role", "system")
+                put("content", request.systemPrompt)
+            })
+        }
+        val compacted = ConversationContextCompactor.compactForRequest(
+            messages = request.messages,
+            systemPrompt = request.systemPrompt,
+            model = request.model
+        )
+        compacted.turns.forEachIndexed { idx, turn ->
+            val isLast = idx == compacted.turns.lastIndex && turn.role == "user"
+            val bodyText = if (isLast && request.attachments.any { !it.textSnippet.isNullOrBlank() }) {
+                buildString {
+                    append(turn.content)
+                    request.attachments.filter { !it.textSnippet.isNullOrBlank() }.forEach {
+                        append("\n\n[Attached: ${it.name}]\n${it.textSnippet}")
+                    }
+                }
+            } else {
+                turn.content
+            }
+            messagesJson.put(JSONObject().apply {
+                put("role", turn.role)
+                put("content", bodyText)
+            })
+        }
+
+        val payload = JSONObject().apply {
+            put("model", request.model.id)
+            put("messages", messagesJson)
+            put("stream", true)
+            put("max_tokens", ConversationContextCompactor.recommendedMaxOutputTokens(request.model, compacted.estimatedInputTokens))
+            request.temperature?.let { put("temperature", it.toDouble()) }
+        }
+
+        val resolvedUrl = resolveBaseUrl()
+        if (resolvedUrl.isBlank() || resolvedUrl.contains("{account_id}")) {
+            emit(
+                NormalizedStreamEvent.Error(
+                    "${providerId.displayName} endpoint needs ACCOUNT_ID:API_TOKEN saved in Settings > Providers."
+                )
+            )
+            return@flow
+        }
+
+        val httpReq = Request.Builder()
+            .url("$resolvedUrl/chat/completions")
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val textAcc = StringBuilder()
+        val reasonAcc = StringBuilder()
+
+        try {
+            client.newCall(httpReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = resp.body?.string().orEmpty()
+                    emit(
+                        NormalizedStreamEvent.Error(
+                            message = "${providerId.displayName} HTTP ${resp.code}: ${err.take(240)}",
+                            isRateLimit = resp.code == 429,
+                            isUnavailable = resp.code == 404 || resp.code == 503
+                        )
+                    )
+                    return@flow
+                }
+
+                val stream = resp.body?.byteStream() ?: run {
+                    emit(NormalizedStreamEvent.Error("Empty response stream."))
+                    return@flow
+                }
+                BufferedReader(InputStreamReader(stream)).use { reader ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val line = reader.readLine() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        if (data == "[DONE]" || data.isBlank()) continue
+                        try {
+                            val json = JSONObject(data)
+                            val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+                                ?: continue
+                            val textDelta = optStringNonNull(delta, "content")
+                            val reasonDelta = optStringNonNull(delta, "reasoning_content")
+                            if (textDelta.isNotEmpty() || reasonDelta.isNotEmpty()) {
+                                textAcc.append(textDelta)
+                                reasonAcc.append(reasonDelta)
+                                emit(NormalizedStreamEvent.Delta(textDelta, reasonDelta))
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+            emit(
+                NormalizedStreamEvent.Completed(
+                    fullText = textAcc.toString(),
+                    reasoningTrace = reasonAcc.toString(),
+                    estimatedTokens = (textAcc.length / 4).coerceAtLeast(1)
+                )
+            )
+        } catch (e: Exception) {
+            emit(NormalizedStreamEvent.Error(e.localizedMessage ?: "${providerId.displayName} request failed"))
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private fun inferCapabilities(id: String): Set<ModelCapability> {
+        val lower = id.lowercase()
+        val caps = mutableSetOf(ModelCapability.TEXT, ModelCapability.STREAMING)
+        if ("reason" in lower || "r1" in lower || "o1" in lower || "o3" in lower || "grok-3" in lower) {
+            caps.add(ModelCapability.REASONING)
+        }
+        if ("coder" in lower || "code" in lower || "chat" in lower || "gpt-4" in lower) {
+            caps.add(ModelCapability.CODING)
+        }
+        if ("vision" in lower || "4o" in lower || "grok-2-vision" in lower) {
+            caps.add(ModelCapability.VISION)
+        }
+        return caps
+    }
+
+    suspend fun transcribeAudioWithOpenAi(audioWavBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = resolveApiKey()
+        if (apiKey.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("OpenAI API key is not configured."))
+        }
+        try {
+            val body = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart(
+                    "file",
+                    "speech.wav",
+                    audioWavBytes.toRequestBody("audio/wav".toMediaType())
+                )
+                .addFormDataPart("model", "whisper-1")
+                .build()
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/audio/transcriptions")
+                .header("Authorization", "Bearer $apiKey")
+                .post(body)
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IllegalStateException("Whisper HTTP ${resp.code}: ${raw.take(180)}"))
+                }
+                val text = optStringNonNull(JSONObject(raw), "text").trim()
+                if (text.isNotBlank()) Result.success(text)
+                else Result.failure(IllegalStateException("Whisper returned an empty transcript."))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun synthesizeSpeechWithOpenAi(text: String, voice: String = "nova"): Result<ByteArray> =
+        withContext(Dispatchers.IO) {
+            val apiKey = resolveApiKey()
+            if (apiKey.isBlank()) {
+                return@withContext Result.failure(IllegalStateException("OpenAI API key is not configured."))
+            }
+            try {
+                val payload = JSONObject().apply {
+                    put("model", "tts-1")
+                    put("input", text.take(4000))
+                    put("voice", voice)
+                    put("response_format", "mp3")
+                }
+                val req = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/audio/speech")
+                    .header("Authorization", "Bearer $apiKey")
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val err = resp.body?.string().orEmpty()
+                        return@withContext Result.failure(IllegalStateException("OpenAI TTS HTTP ${resp.code}: ${err.take(180)}"))
+                    }
+                    val bytes = resp.body?.bytes() ?: ByteArray(0)
+                    if (bytes.isNotEmpty()) Result.success(bytes)
+                    else Result.failure(IllegalStateException("OpenAI TTS returned empty audio."))
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    private fun optStringNonNull(obj: JSONObject, key: String): String {
+        if (obj.isNull(key)) return ""
+        val v = obj.optString(key, "")
+        return if (v == "null") "" else v
+    }
+}
+
+class AnthropicAdapter(
+    private val keyVault: EncryptedKeyVault,
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .build()
+) : ProviderAdapter {
+
+    override val providerId: ProviderId = ProviderId.ANTHROPIC
+
+    private val models = listOf(
+        CatalogModel(
+            id = "claude-sonnet-4-20250514",
+            providerId = ProviderId.ANTHROPIC,
+            displayName = "Claude Sonnet 4",
+            description = "Official Anthropic API — balanced coding, architecture, and analysis.",
+            contextLength = 200_000,
+            promptPricePerMillion = 3.0,
+            completionPricePerMillion = 15.0,
+            isFree = false,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.REASONING, ModelCapability.VISION)
+        ),
+        CatalogModel(
+            id = "claude-3-7-sonnet-20250219",
+            providerId = ProviderId.ANTHROPIC,
+            displayName = "Claude 3.7 Sonnet",
+            description = "Official Anthropic API — hybrid reasoning and software engineering.",
+            contextLength = 200_000,
+            promptPricePerMillion = 3.0,
+            completionPricePerMillion = 15.0,
+            isFree = false,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.REASONING)
+        ),
+        CatalogModel(
+            id = "claude-3-5-haiku-20241022",
+            providerId = ProviderId.ANTHROPIC,
+            displayName = "Claude 3.5 Haiku",
+            description = "Official Anthropic API — low-latency fast assistant.",
+            contextLength = 200_000,
+            promptPricePerMillion = 0.8,
+            completionPricePerMillion = 4.0,
+            isFree = false,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.FAST)
+        )
+    )
+
+    override suspend fun checkHealth(): ProviderHealth {
+        val hasKey = keyVault.getKey(SecretProviderKey.ANTHROPIC).isNotBlank()
+        return ProviderHealth(
+            providerId = ProviderId.ANTHROPIC,
+            configured = hasKey,
+            availableModelCount = models.size,
+            statusMessage = if (hasKey) "Anthropic API key configured" else "Add official Anthropic API key in Settings"
+        )
+    }
+
+    override suspend fun discoverModels(forceRefresh: Boolean): Result<List<CatalogModel>> =
+        Result.success(models)
+
+    override fun streamChat(request: NormalizedChatRequest): Flow<NormalizedStreamEvent> = flow {
+        val apiKey = keyVault.getKey(SecretProviderKey.ANTHROPIC)
+        if (apiKey.isBlank()) {
+            emit(NormalizedStreamEvent.Error("Anthropic API key missing. Add ANTHROPIC_API_KEY in Settings > API Key Vault."))
+            return@flow
+        }
+
+        val msgs = JSONArray()
+        request.messages.forEach { turn ->
+            msgs.put(JSONObject().apply {
+                put("role", if (turn.role == "assistant") "assistant" else "user")
+                put("content", turn.content)
+            })
+        }
+
+        val payload = JSONObject().apply {
+            put("model", request.model.id)
+            put("max_tokens", 4096)
+            put("stream", true)
+            if (request.systemPrompt.isNotBlank()) put("system", request.systemPrompt)
+            put("messages", msgs)
+        }
+
+        val req = Request.Builder()
+            .url("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", apiKey)
+            .header("anthropic-version", "2023-06-01")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val textAcc = StringBuilder()
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = resp.body?.string().orEmpty()
+                    emit(NormalizedStreamEvent.Error("Anthropic HTTP ${resp.code}: ${err.take(240)}"))
+                    return@flow
+                }
+                val stream = resp.body?.byteStream() ?: run {
+                    emit(NormalizedStreamEvent.Error("Empty stream from Anthropic."))
+                    return@flow
+                }
+                BufferedReader(InputStreamReader(stream)).use { reader ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val line = reader.readLine() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        if (data.isBlank()) continue
+                        try {
+                            val obj = JSONObject(data)
+                            if (obj.optString("type") == "content_block_delta") {
+                                val deltaText = obj.optJSONObject("delta")?.optString("text", "").orEmpty()
+                                if (deltaText.isNotEmpty()) {
+                                    textAcc.append(deltaText)
+                                    emit(NormalizedStreamEvent.Delta(deltaText))
+                                }
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+            emit(
+                NormalizedStreamEvent.Completed(
+                    fullText = textAcc.toString(),
+                    estimatedTokens = (textAcc.length / 4).coerceAtLeast(1)
+                )
+            )
+        } catch (e: Exception) {
+            emit(NormalizedStreamEvent.Error(e.localizedMessage ?: "Anthropic request failed"))
+        }
+    }.flowOn(Dispatchers.IO)
+}
+
+object DefaultSeedCatalogs {
+    val deepSeek = listOf(
+        CatalogModel(
+            id = "deepseek-chat",
+            providerId = ProviderId.DEEPSEEK,
+            displayName = "DeepSeek V3 (Chat)",
+            description = "Official DeepSeek API — high-efficiency general and coding model.",
+            contextLength = 64_000,
+            promptPricePerMillion = 0.27,
+            completionPricePerMillion = 1.10,
+            isFree = false,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.FAST)
+        ),
+        CatalogModel(
+            id = "deepseek-reasoner",
+            providerId = ProviderId.DEEPSEEK,
+            displayName = "DeepSeek R1 (Reasoner)",
+            description = "Official DeepSeek API — explicit reasoning trace and deep mathematical/code synthesis.",
+            contextLength = 64_000,
+            promptPricePerMillion = 0.55,
+            completionPricePerMillion = 2.19,
+            isFree = false,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.REASONING, ModelCapability.CODING)
+        )
+    )
+
+    val xaiGrok = listOf(
+        CatalogModel(
+            id = "grok-3",
+            providerId = ProviderId.XAI,
+            displayName = "Grok 3 (xAI API)",
+            description = "Official xAI API — reasoning and synthesis. Requires xAI API key (separate from X consumer plan).",
+            contextLength = 131_072,
+            promptPricePerMillion = 3.0,
+            completionPricePerMillion = 15.0,
+            isFree = false,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.REASONING, ModelCapability.CODING)
+        ),
+        CatalogModel(
+            id = "grok-3-mini",
+            providerId = ProviderId.XAI,
+            displayName = "Grok 3 Mini (xAI API)",
+            description = "Official xAI API — fast reasoning model.",
+            contextLength = 131_072,
+            promptPricePerMillion = 0.30,
+            completionPricePerMillion = 0.50,
+            isFree = false,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.FAST, ModelCapability.REASONING)
+        )
+    )
+
+    val openAi = listOf(
+        CatalogModel(
+            id = "gpt-4.1",
+            providerId = ProviderId.OPENAI,
+            displayName = "GPT-4.1",
+            description = "Official OpenAI API — flagship coding and instruction adherence.",
+            contextLength = 1_047_576,
+            promptPricePerMillion = 2.0,
+            completionPricePerMillion = 8.0,
+            isFree = false,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.VISION)
+        ),
+        CatalogModel(
+            id = "o4-mini",
+            providerId = ProviderId.OPENAI,
+            displayName = "o4-mini",
+            description = "Official OpenAI API — fast STEM and coding reasoning.",
+            contextLength = 200_000,
+            promptPricePerMillion = 1.1,
+            completionPricePerMillion = 4.4,
+            isFree = false,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.REASONING, ModelCapability.CODING)
+        )
+    )
+
+    val groq = listOf(
+        CatalogModel(
+            id = "llama-3.3-70b-versatile",
+            providerId = ProviderId.GROQ,
+            displayName = "Llama 3.3 70B Versatile (Groq)",
+            description = "Groq LPU free-tier rate-limited inference — ultra-fast general and coding model.",
+            contextLength = 128_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.FAST)
+        ),
+        CatalogModel(
+            id = "qwen-qwq-32b",
+            providerId = ProviderId.GROQ,
+            displayName = "Qwen QwQ 32B (Groq)",
+            description = "Groq LPU free-tier reasoning model for TypeScript Ark & multi-step logic.",
+            contextLength = 128_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.REASONING, ModelCapability.CODING, ModelCapability.FAST)
+        ),
+        CatalogModel(
+            id = "llama-3.1-8b-instant",
+            providerId = ProviderId.GROQ,
+            displayName = "Llama 3.1 8B Instant (Groq)",
+            description = "Groq LPU free-tier instant model for voice calls and snappy edits.",
+            contextLength = 128_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.FAST)
+        )
+    )
+
+    val cerebras = listOf(
+        CatalogModel(
+            id = "llama-3.3-70b",
+            providerId = ProviderId.CEREBRAS,
+            displayName = "Llama 3.3 70B (Cerebras)",
+            description = "Cerebras Wafer-Scale free-tier inference — extreme throughput for code & chat.",
+            contextLength = 128_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.FAST)
+        ),
+        CatalogModel(
+            id = "qwen-3-32b",
+            providerId = ProviderId.CEREBRAS,
+            displayName = "Qwen 3 32B (Cerebras)",
+            description = "Cerebras Wafer-Scale free-tier reasoning & TypeScript generation.",
+            contextLength = 128_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.REASONING, ModelCapability.CODING, ModelCapability.FAST)
+        )
+    )
+
+    val cloudflare = listOf(
+        CatalogModel(
+            id = "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            providerId = ProviderId.CLOUDFLARE,
+            displayName = "Llama 3.3 70B Fast (Cloudflare)",
+            description = "Cloudflare Workers AI OpenAI-compatible endpoint (10k free daily neurons).",
+            contextLength = 64_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.FAST)
+        ),
+        CatalogModel(
+            id = "@cf/qwen/qwen2.5-coder-32b-instruct",
+            providerId = ProviderId.CLOUDFLARE,
+            displayName = "Qwen 2.5 Coder 32B (Cloudflare)",
+            description = "Cloudflare Workers AI coding specialist for TypeScript & Ark scenes.",
+            contextLength = 32_768,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING)
+        )
+    )
+}

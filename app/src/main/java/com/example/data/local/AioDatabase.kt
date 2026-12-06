@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
         ExtensionEntity::class,
         ProactiveJobEntity::class
     ],
-    version = 3,
+    version = 2,
     exportSchema = false
 )
 abstract class AioDatabase : RoomDatabase() {
@@ -104,6 +104,16 @@ object SeedDataInitializer {
             )
 
             // Seed starter Ark & .aio Language files
+            db.devFileDao().upsert(
+                DevFileEntity(
+                    id = "file_ark_ts_game",
+                    workspaceId = "ws_ark_studio",
+                    path = "neon_orbital_pulse.ts",
+                    language = "ts",
+                    content = com.example.engine.ArkSdkCatalog.DEFAULT_TS_ARCADE_SOURCE,
+                    updatedAtMillis = now + 500
+                )
+            )
             db.devFileDao().upsert(
                 DevFileEntity(
                     id = "file_ark_game",
@@ -277,7 +287,7 @@ object SeedDataInitializer {
                     id = "col_favorites",
                     name = "Personal Favourites",
                     description = "Pinned go-to models across providers",
-                    modelIdsCsv = "gemini-4-hydrogen,gemini-3.8-flash,claude-sonnet-4,deepseek-chat",
+                    modelIdsCsv = "gemini-3.8-flash,claude-sonnet-4,deepseek-chat",
                     createdAtMillis = now,
                     updatedAtMillis = now
                 ),
@@ -285,7 +295,7 @@ object SeedDataInitializer {
                     id = "col_best_free",
                     name = "Best Free Models",
                     description = "Zero-cost models across Gemini, Puter Cloud (Claude & DeepSeek), and OpenRouter :free",
-                    modelIdsCsv = "gemini-4-hydrogen,claude-sonnet-4,deepseek-chat,deepseek-reasoner,gemini-3.8-flash,openrouter/free,gpt-4o-mini",
+                    modelIdsCsv = "claude-sonnet-4,deepseek-chat,deepseek-reasoner,gemini-3.8-flash,openrouter/free,gpt-4o-mini",
                     createdAtMillis = now,
                     updatedAtMillis = now
                 ),
@@ -300,8 +310,8 @@ object SeedDataInitializer {
                 ModelCollectionEntity(
                     id = "col_coding",
                     name = "Coding Models",
-                    description = "Software engineering, .aio scripting, and Ark/Pointscape creation specialists",
-                    modelIdsCsv = "gemini-4-hydrogen,claude-sonnet-4,deepseek-chat,gemini-4-argon,qwen/qwen3-coder:free",
+                    description = "Software engineering, .aio scripting, and Ark creation specialists",
+                    modelIdsCsv = "claude-sonnet-4,deepseek-chat,gemini-4-argon,qwen/qwen3-coder:free",
                     createdAtMillis = now,
                     updatedAtMillis = now
                 ),
@@ -309,7 +319,7 @@ object SeedDataInitializer {
                     id = "col_fast",
                     name = "Fast Models",
                     description = "Low-latency interactive & voice models",
-                    modelIdsCsv = "gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.8-flash,gpt-4o-mini",
+                    modelIdsCsv = "gemini-3.5-flash-lite,gemini-3.8-flash,gpt-4o-mini",
                     createdAtMillis = now,
                     updatedAtMillis = now
                 ),
@@ -317,7 +327,7 @@ object SeedDataInitializer {
                     id = "col_research",
                     name = "Research Models",
                     description = "Search-grounded & multimodal analysis models",
-                    modelIdsCsv = "gemini-4-hydrogen,gemini-3.8-flash,gemini-4-argon,claude-3-7-sonnet",
+                    modelIdsCsv = "gemini-3.8-flash,gemini-4-argon,claude-3-7-sonnet",
                     createdAtMillis = now,
                     updatedAtMillis = now
                 )

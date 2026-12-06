@@ -64,13 +64,13 @@ class ChatViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activeMessages: StateFlow<List<MessageEntity>> = _activeConversationId
-        .flatMapLatest { id: String? ->
-            if (id == null) flowOf(emptyList<MessageEntity>())
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList())
             else container.database.messageDao().observeByConversation(id)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _selectedModelId = MutableStateFlow("gemini-4-hydrogen")
+    private val _selectedModelId = MutableStateFlow("gemini-3.8-flash")
     val selectedModelId: StateFlow<String> = _selectedModelId.asStateFlow()
 
     private val _selectedProviderId = MutableStateFlow(ProviderId.GEMINI)
@@ -1438,7 +1438,7 @@ class ChatViewModel(
             "Timer ```aio-action {\"type\":\"set_timer\",\"seconds\":300,\"message\":\"\"}```, " +
             "Checklist ```aio-widget {\"type\":\"checklist\",\"title\":\"\",\"items\":[\"\"]}```, " +
             "Flashcards ```aio-widget {\"type\":\"flashcards\",\"title\":\"\",\"cards\":[{\"front\":\"\",\"back\":\"\"}]}```, " +
-            "Interactive Ark Mini-App/Game/Story ```aio-ark {\"kind\":\"game|story|app|motion\",\"title\":\"\",\"subtitle\":\"\",\"code\":\"<html>...</html>\"}```."
+            "Interactive Ark Mini-App/Game/Story ```aio-ark {\"kind\":\"game|story|app|motion\",\"lang\":\"ts|html\",\"title\":\"\",\"subtitle\":\"\",\"code\":\"TypeScript using @aio/game,@aio/motion,@aio/physics,@aio/svg,@aio/net or <html>...\"}```."
 
     private fun resolveEffectiveModel(
         catalog: List<CatalogModel>,
