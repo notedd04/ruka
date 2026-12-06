@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/ruka_launcher_icon"
-        android:gravity="center" />
-</layer-list>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#3b82f6"
+        android:pathData="M54,18 L86,36 L86,72 L54,90 L22,72 L22,36 Z" />
+    <path
+        android:fillColor="#ffffff"
+        android:pathData="M54,34 L72,46 L72,62 L54,74 L36,62 L36,46 Z" />
+</vector>

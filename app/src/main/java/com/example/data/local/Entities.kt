@@ -1,228 +1,155 @@
 package com.example.data.local
 
 import androidx.room.Entity
-import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "bot_profiles")
-data class BotProfileEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+@Entity(tableName = "workspaces")
+data class WorkspaceEntity(
+    @PrimaryKey val id: String,
     val name: String,
-    val applicationId: String = "",
-    val discordUserId: String = "",
-    val avatarUrl: String = "",
-    val role: String = "CHATBOT", // BotRole.name
-    val presenceType: String = "PLAYING", // PresenceType.name
-    val presenceText: String = "with Ruka Command Center",
-    val assignedProviderKeyId: Long? = null,
-    val assignedModelId: String = "",
-    val personaId: Long = 1L,
-    val watchedGuildId: String = "",
-    val watchedGuildName: String = "",
-    val watchedChannelIds: String = "", // Comma-separated channel IDs (empty = all)
-    val respondToMentions: Boolean = true,
-    val respondToDms: Boolean = true,
-    val respondInWatchedChannels: Boolean = false,
-    val requireMentionInWatched: Boolean = false,
-    val autoModEnabled: Boolean = false,
-    val modLogChannelId: String = "",
-    val welcomeEnabled: Boolean = false,
-    val welcomeChannelId: String = "",
-    val welcomeMessage: String = "Welcome to the server, {user}! Glad to have you here.",
-    val allowDiscordAdminAgent: Boolean = true,
-    val adminUserIds: String = "",
-    val isOnline: Boolean = false,
-    val tokenPreview: String = "",
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-@Entity(tableName = "ai_provider_keys")
-data class AiProviderKeyEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val providerType: String, // AiProviderType.name
-    val label: String,
-    val baseUrl: String,
-    val defaultModel: String,
-    val keyPreview: String,
-    val isFallback: Boolean = false,
-    val lastPingMs: Long? = null,
-    val lastVerifiedOk: Boolean? = null,
-    val lastError: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-@Entity(tableName = "personas")
-data class PersonaEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val name: String,
-    val tagline: String,
-    val systemPrompt: String,
-    val warmth: Float = 0.7f,      // 0..1
-    val humor: Float = 0.6f,       // 0..1
-    val strictness: Float = 0.3f,  // 0..1
-    val temperature: Float = 0.75f,// 0..1.5
-    val memoryTurns: Int = 8,
-    val accentColorHex: Long = 0xFF5865F2,
-    val isBuiltIn: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-@Entity(tableName = "mod_rules")
-data class ModRuleEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val botId: Long,
-    val name: String,
-    val triggerType: String, // ModTriggerType.name
-    val pattern: String,
-    val actionType: String,  // ModActionType.name
-    val reason: String = "Auto-moderated by Ruka",
-    val isEnabled: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-@Entity(tableName = "slash_commands")
-data class SlashCommandEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val botId: Long,
-    val commandName: String,
     val description: String,
-    val responseMode: String, // SlashResponseMode.name
-    val promptOrBody: String,
-    val isSyncedToDiscord: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val systemInstructions: String = "",
+    val projectTarget: String = "",
+    val remoteEndpoint: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "webhooks")
-data class WebhookEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val name: String,
-    val url: String,
-    val defaultUsername: String = "",
-    val defaultAvatarUrl: String = "",
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-@Entity(tableName = "templates")
-data class TemplateEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+@Entity(tableName = "conversations")
+data class ConversationEntity(
+    @PrimaryKey val id: String,
+    val workspaceId: String,
     val title: String,
-    val category: String,
+    val pinned: Boolean = false,
+    val providerId: String = "gemini",
+    val modelId: String = "gemini-4-hydrogen",
+    val summary: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "messages")
+data class MessageEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val role: String, // user, assistant, system
     val content: String,
-    val embedJson: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val reasoningTrace: String = "",
+    val providerId: String = "gemini",
+    val modelId: String = "gemini-4-hydrogen",
+    val citationsJson: String = "[]",
+    val tokenCount: Int = 0,
+    val attachmentsSummary: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "activity_logs")
-data class ActivityLogEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val category: String, // DISPATCH, BOT_CHAT, MODERATION, GATEWAY
+@Entity(tableName = "knowledge_nodes")
+data class KnowledgeNodeEntity(
+    @PrimaryKey val id: String,
+    val workspaceId: String,
+    val kind: String, // FACT, CLAIM, HYPOTHESIS, EXPERIMENT, DECISION, DOCUMENT
     val title: String,
-    val targetLabel: String,
-    val detail: String,
-    val statusCode: Int = 0,
-    val isSuccess: Boolean = true,
-    val payloadJson: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val body: String,
+    val sourceOrigin: String,
+    val verificationStatus: String = "PROPOSED", // OBSERVED, PROPOSED, VERIFIED, REFUTED
+    val tagsCsv: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "ruka_chat_messages")
-data class RukaChatMessageEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val isUser: Boolean,
-    val text: String,
-    val reasoningText: String = "",
-    val stepsJson: String = "[]",
-    val plannedActionsJson: String = "",
-    val modelLabel: String? = null,
-    val latencyMs: Long? = null,
-    // STREAMING drafts are persisted while generation is in flight. If Android or a
-    // provider connection disappears, the partial answer remains recoverable.
-    val generationStatus: String = "COMPLETE", // STREAMING, COMPLETE, INTERRUPTED, FAILED
-    val generationPrompt: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+@Entity(tableName = "knowledge_edges")
+data class KnowledgeEdgeEntity(
+    @PrimaryKey val id: String,
+    val workspaceId: String,
+    val fromNodeId: String,
+    val toNodeId: String,
+    val relationLabel: String
 )
 
-@Entity(tableName = "ruka_memories")
-data class RukaMemoryEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val guildId: String = "", // empty = global across all servers
+@Entity(tableName = "workflows")
+data class WorkflowEntity(
+    @PrimaryKey val id: String,
+    val workspaceId: String,
+    val name: String,
+    val description: String = "",
+    val nodesJson: String = "[]",
+    val edgesJson: String = "[]",
+    val lastRunStatus: String = "READY",
+    val lastRunLog: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "model_collections")
+data class ModelCollectionEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String = "",
+    val modelIdsCsv: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "recent_models")
+data class RecentModelEntity(
+    @PrimaryKey val modelId: String,
+    val providerId: String,
+    val displayName: String,
+    val lastUsedMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "dev_files")
+data class DevFileEntity(
+    @PrimaryKey val id: String,
+    val workspaceId: String,
+    val path: String,
+    val language: String,
+    val content: String,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "creative_assets")
+data class CreativeAssetEntity(
+    @PrimaryKey val id: String,
+    val workspaceId: String,
+    val mediaType: String = "IMAGE", // IMAGE, AUDIO, TRANSCRIPT
     val title: String,
-    val fact: String,
-    val isPinned: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
+    val prompt: String,
+    val modelId: String = "gemini-4-hydrogen",
+    val filePath: String = "",
+    val metadataJson: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    val createdAtMillis: Long = System.currentTimeMillis()
+) {
+    val kind: String get() = mediaType
+    val assetUri: String get() = filePath
+    val name: String get() = title
+}
+
+@Entity(tableName = "extensions")
+data class ExtensionEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val category: String, // PROVIDER, WORKFLOW_NODE, DEV, TOOL
+    val permissionsCsv: String,
+    val operationsCsv: String,
+    val enabled: Boolean = true,
+    val builtIn: Boolean = false,
+    val configJson: String = "{}"
 )
 
-@Entity(tableName = "server_snapshots")
-data class ServerSnapshotEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val guildId: String,
-    val guildName: String,
-    val summary: String,
-    val snapshotJson: String,
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-@Entity(tableName = "scheduled_posts")
-data class ScheduledPostEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val title: String,
-    val targetLabel: String,
-    val destinationMode: String, // WEBHOOK or BOT_CHANNEL
-    val webhookId: Long? = null,
-    val botId: Long? = null,
-    val channelId: String = "",
-    val embedJson: String,
-    val scheduledAtMs: Long,
-    val status: String = "PENDING", // PENDING, SENT, FAILED, CANCELLED
-    val errorDetail: String = "",
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-
-@Entity(
-    tableName = "discord_context_events",
-    indices = [
-        Index(value = ["eventKey"], unique = true),
-        Index(value = ["botId", "guildId", "createdAt"]),
-        Index(value = ["guildId", "channelId", "createdAt"])
-    ]
-)
-data class DiscordContextEventEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val eventKey: String,
-    val botId: Long,
-    val guildId: String = "",
-    val channelId: String = "",
-    val channelName: String = "",
-    val eventType: String,
-    val actorId: String = "",
-    val actorName: String = "",
-    val actorIsBot: Boolean = false,
-    val targetId: String = "",
-    val targetName: String = "",
-    val messageId: String = "",
-    val replyToMessageId: String = "",
-    val content: String = "",
-    val metadataJson: String = "{}",
-    val createdAt: Long = System.currentTimeMillis()
-)
-
-@Entity(
-    tableName = "ruka_operation_runs",
-    indices = [Index(value = ["botId", "guildId", "createdAt"])]
-)
-data class RukaOperationRunEntity(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val botId: Long,
-    val guildId: String,
-    val channelId: String = "",
-    val actorId: String = "",
-    val actorName: String = "",
-    val requestText: String,
-    val replyText: String,
-    val actionsJson: String,
-    val stepsJson: String,
-    val status: String,
-    val createdAt: Long = System.currentTimeMillis(),
-    val completedAt: Long = System.currentTimeMillis()
+@Entity(tableName = "proactive_jobs")
+data class ProactiveJobEntity(
+    @PrimaryKey val id: String,
+    val workspaceId: String,
+    val name: String,
+    val jobType: String, // RESEARCH_FEED, CODE_MONITOR, HEARTBEAT
+    val target: String,
+    val intervalMinutes: Int = 60,
+    val active: Boolean = false,
+    val lastRunMillis: Long = 0L,
+    val lastSummary: String = ""
 )

@@ -1,3 +1,12 @@
 <resources>
-    <string name="app_name">Ruka</string>
+    <string name="app_name">AIO Mobile</string>
+    <string name="cd_refresh_catalog">Refresh model catalog</string>
+    <string name="cd_google_sign_in">Sign in with Google</string>
+    <string name="language_studio_notice">Symbolic .aio workflow execution</string>
+    <string name="cd_copy_content">Copy content</string>
+    <string name="cd_speak_tts">Speak text aloud</string>
+    <string name="cd_mic_transcribe">Transcribe microphone audio</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_pick_model">Pick model</string>
+    <string name="CreateSubTab">Create sub-tab</string>
 </resources>

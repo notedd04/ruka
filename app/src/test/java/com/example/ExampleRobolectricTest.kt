@@ -1,33 +1,29 @@
 package com.example
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
-import com.example.data.security.SecretVaultManager
+import com.example.core.security.GeminiAccountEntry
+import com.example.core.security.SecretProviderKey
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
-class ExampleRobolectricTest {
+class KeyVaultUnitTest {
 
-  @Test
-  fun `token masking never exposes short secrets`() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val vault = SecretVaultManager(context)
+    @Test
+    fun testSecretProviderKeyDefaults() {
+        assertEquals("GEMINI_API_KEY", SecretProviderKey.GEMINI.envVarName)
+        assertEquals("OPENROUTER_API_KEY", SecretProviderKey.OPENROUTER.envVarName)
+        assertEquals("DEEPSEEK_API_KEY", SecretProviderKey.DEEPSEEK.envVarName)
+    }
 
-    assertEquals("Not set", vault.maskToken(null))
-    assertEquals("Not set", vault.maskToken("   "))
-    assertEquals("••••••••", vault.maskToken("short"))
-    assertEquals("12345••••••8901", vault.maskToken("12345678901"))
-  }
-
-  @Test
-  fun `read string from context`() {
-    val context = ApplicationProvider.getApplicationContext<Context>()
-    val appName = context.getString(R.string.app_name)
-    assertEquals("Ruka", appName)
-  }
+    @Test
+    fun testGeminiAccountEntryHealth() {
+        val entry = GeminiAccountEntry(
+            id = "acc_1",
+            label = "Primary Key",
+            apiKey = "AIzaSyTestKey12345678",
+            maskedPreview = "AIzaSy••••5678",
+            cooldownUntilMillis = 0L
+        )
+        assertFalse(entry.isCoolingDown())
+    }
 }

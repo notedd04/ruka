@@ -1,0 +1,198 @@
+package com.example.ui.theme
+
+import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import com.example.ui.components.LocalExtendedVisuals
+
+/**
+ * Canonical color scheme registry for AIO Mobile's named theme profiles:
+ * - "Cobalt Obsidian"
+ * - "Neon Cyberpunk"
+ * - "Sunset Luxe"
+ * - "Matrix Amber"
+ * - "Arctic Aurora"
+ */
+object AioThemeColorSchemes {
+    fun darkSchemeFor(profile: ThemeProfile): ColorScheme = resolveColorScheme(profile, isDark = true)
+    fun lightSchemeFor(profile: ThemeProfile): ColorScheme = resolveColorScheme(profile, isDark = false)
+
+    fun byName(name: String): ThemeProfile = when (name.trim().lowercase()) {
+        "cobalt obsidian", "cobalt_obsidian" -> ThemeProfile.COBALT_OBSIDIAN
+        "neon cyberpunk", "cyberpunk neon", "cyberpunk_neon" -> ThemeProfile.CYBERPUNK_NEON
+        "sunset luxe", "sunset_luxe" -> ThemeProfile.SUNSET_LUXE
+        "matrix amber", "matrix_amber" -> ThemeProfile.MATRIX_AMBER
+        "arctic aurora", "arctic_aurora" -> ThemeProfile.ARCTIC_AURORA
+        else -> ThemeProfile.COBALT_OBSIDIAN
+    }
+}
+
+@Immutable
+data class ThemeProviderController(
+    val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
+    val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
+    val moreVisualsEnabled: Boolean = true,
+    val isDark: Boolean = true,
+    val colorScheme: ColorScheme = resolveColorScheme(ThemeProfile.COBALT_OBSIDIAN, isDark = true),
+    val visualTokens: AioVisualTokens = resolveAioVisualTokens(ThemeProfile.COBALT_OBSIDIAN, isDark = true),
+    val availableProfiles: List<ThemeProfile> = ThemeProfile.entries,
+    val onSetThemeProfile: (ThemeProfile) -> Unit = {},
+    val onSetThemePreference: (ThemePreference) -> Unit = {},
+    val onSetMoreVisuals: (Boolean) -> Unit = {},
+    val onSetIconCostume: (IconCostume) -> Unit = {}
+)
+
+val LocalThemeProvider = compositionLocalOf { ThemeProviderController() }
+
+/**
+ * Root Compose ThemeProvider that resolves the Material 3 [ColorScheme] and rich [AioVisualTokens]
+ * for "Cobalt Obsidian", "Neon Cyberpunk", "Sunset Luxe", "Matrix Amber" (plus "Arctic Aurora"),
+ * smoothly animates transitions between profiles, exposes [LocalThemeProvider], and renders the
+ * glass & glow ambient backdrop whenever [moreVisualsEnabled] is active.
+ */
+@Composable
+fun ThemeProvider(
+    themePreference: ThemePreference = ThemePreference.SYSTEM,
+    themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
+    iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
+    moreVisualsEnabled: Boolean = true,
+    dynamicColor: Boolean = false,
+    renderAmbientBackdrop: Boolean = true,
+    onSetThemeProfile: (ThemeProfile) -> Unit = {},
+    onSetThemePreference: (ThemePreference) -> Unit = {},
+    onSetMoreVisuals: (Boolean) -> Unit = {},
+    onSetIconCostume: (IconCostume) -> Unit = {},
+    content: @Composable () -> Unit
+) {
+    val darkTheme = when (themePreference) {
+        ThemePreference.SYSTEM -> isSystemInDarkTheme()
+        ThemePreference.LIGHT -> false
+        ThemePreference.DARK -> true
+    }
+
+    val rawScheme = if (
+        dynamicColor &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        themeProfile == ThemeProfile.COBALT_OBSIDIAN
+    ) {
+        val context = LocalContext.current
+        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else {
+        resolveColorScheme(themeProfile, darkTheme)
+    }
+
+    val rawTokens = resolveAioVisualTokens(themeProfile, darkTheme)
+
+    val animatedScheme = animateColorSchemeSmoothly(rawScheme)
+    val animatedTokens = animateVisualTokensSmoothly(rawTokens)
+
+    val controller = ThemeProviderController(
+        themeProfile = themeProfile,
+        themePreference = themePreference,
+        iconCostume = iconCostume,
+        moreVisualsEnabled = moreVisualsEnabled,
+        isDark = darkTheme,
+        colorScheme = animatedScheme,
+        visualTokens = animatedTokens,
+        availableProfiles = ThemeProfile.entries,
+        onSetThemeProfile = onSetThemeProfile,
+        onSetThemePreference = onSetThemePreference,
+        onSetMoreVisuals = onSetMoreVisuals,
+        onSetIconCostume = onSetIconCostume
+    )
+
+    CompositionLocalProvider(
+        LocalThemeProvider provides controller,
+        LocalAioVisualTokens provides animatedTokens,
+        LocalIconCostume provides iconCostume,
+        LocalExtendedVisuals provides moreVisualsEnabled
+    ) {
+        MaterialTheme(
+            colorScheme = animatedScheme,
+            typography = AioTypography
+        ) {
+            if (renderAmbientBackdrop) {
+                AioAmbientBackdrop(extendedVisuals = moreVisualsEnabled) {
+                    content()
+                }
+            } else {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun animateThemeColor(target: Color, label: String): Color {
+    val color by animateColorAsState(
+        targetValue = target,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = label
+    )
+    return color
+}
+
+@Composable
+private fun animateColorSchemeSmoothly(target: ColorScheme): ColorScheme {
+    return target.copy(
+        primary = animateThemeColor(target.primary, "scheme_primary"),
+        onPrimary = animateThemeColor(target.onPrimary, "scheme_on_primary"),
+        primaryContainer = animateThemeColor(target.primaryContainer, "scheme_primary_container"),
+        onPrimaryContainer = animateThemeColor(target.onPrimaryContainer, "scheme_on_primary_container"),
+        secondary = animateThemeColor(target.secondary, "scheme_secondary"),
+        onSecondary = animateThemeColor(target.onSecondary, "scheme_on_secondary"),
+        secondaryContainer = animateThemeColor(target.secondaryContainer, "scheme_secondary_container"),
+        onSecondaryContainer = animateThemeColor(target.onSecondaryContainer, "scheme_on_secondary_container"),
+        tertiary = animateThemeColor(target.tertiary, "scheme_tertiary"),
+        tertiaryContainer = animateThemeColor(target.tertiaryContainer, "scheme_tertiary_container"),
+        background = animateThemeColor(target.background, "scheme_background"),
+        onBackground = animateThemeColor(target.onBackground, "scheme_on_background"),
+        surface = animateThemeColor(target.surface, "scheme_surface"),
+        onSurface = animateThemeColor(target.onSurface, "scheme_on_surface"),
+        surfaceVariant = animateThemeColor(target.surfaceVariant, "scheme_surface_variant"),
+        onSurfaceVariant = animateThemeColor(target.onSurfaceVariant, "scheme_on_surface_variant"),
+        surfaceContainerLowest = animateThemeColor(target.surfaceContainerLowest, "scheme_container_lowest"),
+        surfaceContainerLow = animateThemeColor(target.surfaceContainerLow, "scheme_container_low"),
+        surfaceContainer = animateThemeColor(target.surfaceContainer, "scheme_container"),
+        surfaceContainerHigh = animateThemeColor(target.surfaceContainerHigh, "scheme_container_high"),
+        outline = animateThemeColor(target.outline, "scheme_outline"),
+        outlineVariant = animateThemeColor(target.outlineVariant, "scheme_outline_variant")
+    )
+}
+
+@Composable
+private fun animateVisualTokensSmoothly(target: AioVisualTokens): AioVisualTokens {
+    return target.copy(
+        backdropTop = animateThemeColor(target.backdropTop, "tok_bg_top"),
+        backdropBottom = animateThemeColor(target.backdropBottom, "tok_bg_bot"),
+        ambientOrbPrimary = animateThemeColor(target.ambientOrbPrimary, "tok_orb_1"),
+        ambientOrbSecondary = animateThemeColor(target.ambientOrbSecondary, "tok_orb_2"),
+        glowPrimary = animateThemeColor(target.glowPrimary, "tok_glow_1"),
+        glowSecondary = animateThemeColor(target.glowSecondary, "tok_glow_2"),
+        highlightRim = animateThemeColor(target.highlightRim, "tok_rim"),
+        glassSurface = animateThemeColor(target.glassSurface, "tok_glass"),
+        glassSurfaceElevated = animateThemeColor(target.glassSurfaceElevated, "tok_glass_elev"),
+        glassBorderTop = animateThemeColor(target.glassBorderTop, "tok_border_top"),
+        glassBorderBottom = animateThemeColor(target.glassBorderBottom, "tok_border_bot"),
+        neuShadowDark = animateThemeColor(target.neuShadowDark, "tok_neu_dark"),
+        neuHighlightLight = animateThemeColor(target.neuHighlightLight, "tok_neu_light"),
+        orbCoreInner = animateThemeColor(target.orbCoreInner, "tok_core_in"),
+        orbCoreMid = animateThemeColor(target.orbCoreMid, "tok_core_mid"),
+        orbCoreOuter = animateThemeColor(target.orbCoreOuter, "tok_core_out"),
+        voiceBackdrop = animateThemeColor(target.voiceBackdrop, "tok_voice_bg")
+    )
+}

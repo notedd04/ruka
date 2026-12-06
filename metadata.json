@@ -1,11 +1,9 @@
 {
-  "name": "Ruka",
-  "description": "Discord companion and server operator with persistent server awareness, interrupted-generation recovery, live Discord work presence, Ruka Lounge games, music, voice and karaoke tools.",
+  "name": "AIO Mobile",
+  "description": "AIO Mobile v2 with Gemini 4 Hydrogen, multi-account key failover, opt-in Firebase, game creation, and Pointscape 2D-3D canvas renderer.",
   "requestFramePermissions": [],
   "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API",
-    "MAJOR_CAPABILITY_RUKA_LOUNGE",
-    "MAJOR_CAPABILITY_PERSISTENT_GENERATION"
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ],
-  "version": "1.4.0"
+  "version": "2.0.0"
 }

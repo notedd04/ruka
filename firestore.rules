@@ -1,0 +1,99 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Zero-trust default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function validStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'email', 'preferredProvider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'displayName', 'email', 'preferredProvider', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == userId
+        && validStr(data.displayName, 0, 120)
+        && validStr(data.email, 0, 256)
+        && validStr(data.preferredProvider, 0, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGameProject(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'engineType', 'prompt', 'htmlCode', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'title', 'engineType', 'prompt', 'htmlCode', 'notes', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == userId
+        && validStr(data.title, 1, 120)
+        && validStr(data.engineType, 1, 40)
+        && data.engineType in ['VELOCITY_3D', 'CANVAS_2D', 'THREE_D']
+        && validStr(data.prompt, 0, 4000)
+        && validStr(data.htmlCode, 1, 250000)
+        && validStr(data.notes, 0, 2000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMemory(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'fact', 'guildHint', 'pinned', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'title', 'fact', 'guildHint', 'pinned', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == userId
+        && validStr(data.title, 1, 120)
+        && validStr(data.fact, 1, 2000)
+        && validStr(data.guildHint, 0, 120)
+        && data.pinned is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt <= request.time;
+      allow update: if isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt <= request.time;
+      allow delete: if isOwner(userId);
+
+      match /game_projects/{projectId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidGameProject(request.resource.data, userId)
+          && request.resource.data.createdAt <= request.time
+          && request.resource.data.updatedAt <= request.time;
+        allow update: if isOwner(userId)
+          && isValidGameProject(request.resource.data, userId)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt <= request.time;
+        allow delete: if isOwner(userId);
+      }
+
+      match /workspace_memories/{memoryId} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidWorkspaceMemory(request.resource.data, userId)
+          && request.resource.data.createdAt <= request.time
+          && request.resource.data.updatedAt <= request.time;
+        allow update: if isOwner(userId)
+          && isValidWorkspaceMemory(request.resource.data, userId)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt <= request.time;
+        allow delete: if isOwner(userId);
+      }
+    }
+  }
+}

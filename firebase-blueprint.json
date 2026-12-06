@@ -1,0 +1,63 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Non-secret user cloud sync profile and display preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "Google account display name." },
+        "email": { "type": "string", "description": "Google account email address." },
+        "preferredProvider": { "type": "string", "description": "Last selected AI provider identifier." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "preferredProvider", "createdAt", "updatedAt"]
+    },
+    "GameProject": {
+      "title": "GameProject",
+      "description": "Saved 2D, 3D, or Velocity-Math 2D-to-3D HTML5 game project owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "engineType": { "type": "string" },
+        "prompt": { "type": "string" },
+        "htmlCode": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "engineType", "prompt", "htmlCode", "notes", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMemory": {
+      "title": "WorkspaceMemory",
+      "description": "Synced non-secret Ruka server memory note owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "fact": { "type": "string" },
+        "guildHint": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "fact", "guildHint", "pinned", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile document gated by owner UID."
+    },
+    "/users/{userId}/game_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/GameProject" },
+      "description": "Private Game Studio HTML5 projects owned by the signed-in user."
+    },
+    "/users/{userId}/workspace_memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMemory" },
+      "description": "Private synced Ruka notes owned by the signed-in user (no secrets or tokens)."
+    }
+  }
+}
