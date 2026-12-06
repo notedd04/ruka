@@ -52,6 +52,9 @@ interface MessageDao {
 
     @Query("DELETE FROM messages WHERE conversationId = :conversationId AND createdAtMillis > :afterMillis")
     suspend fun deleteAfter(conversationId: String, afterMillis: Long)
+
+    @Query("DELETE FROM messages WHERE conversationId = :conversationId")
+    suspend fun deleteByConversation(conversationId: String)
 }
 
 @Dao

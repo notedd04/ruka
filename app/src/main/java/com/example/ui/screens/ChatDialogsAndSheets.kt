@@ -592,8 +592,27 @@ fun UniversalVoiceCallOverlay(
             decorFitsSystemWindows = false
         )
     ) {
-        val obsidianBg = tokens.voiceBackdrop
-        val surfaceLow = Color(0xFF10141C).copy(alpha = 0.86f)
+        val dialogView = androidx.compose.ui.platform.LocalView.current
+        if (!dialogView.isInEditMode) {
+            androidx.compose.runtime.SideEffect {
+                val dialogWindow = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                dialogWindow?.let { win ->
+                    val ctrl = androidx.core.view.WindowCompat.getInsetsController(win, dialogView)
+                    ctrl.isAppearanceLightStatusBars = false
+                    ctrl.isAppearanceLightNavigationBars = false
+                    @Suppress("DEPRECATION")
+                    win.statusBarColor = android.graphics.Color.TRANSPARENT
+                    @Suppress("DEPRECATION")
+                    win.navigationBarColor = android.graphics.Color.parseColor("#05070C")
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        win.isNavigationBarContrastEnforced = false
+                    }
+                }
+            }
+        }
+
+        val obsidianBg = tokens.voiceBackdrop.copy(alpha = 1f)
+        val surfaceLow = Color(0xFF10141C)
         val borderColor = tokens.glowPrimary.copy(alpha = 0.28f)
         val phaseAccent = when {
             state.phase == VoiceCallPhase.ERROR -> Color(0xFFEF4444)
@@ -607,12 +626,13 @@ fun UniversalVoiceCallOverlay(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color(0xFF04060A))
                 .background(
                     Brush.verticalGradient(
                         listOf(
                             Color(0xFF04060A),
                             obsidianBg,
-                            tokens.orbCoreOuter.copy(alpha = 0.96f)
+                            Color(0xFF060A14)
                         )
                     )
                 )

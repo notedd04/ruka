@@ -1,11 +1,9 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -21,11 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Code
@@ -33,10 +31,12 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,12 +52,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,8 +77,12 @@ import com.example.engine.ArkAuditEngine
 import com.example.engine.ArkAuditReport
 import com.example.engine.ArkCategory
 import com.example.engine.ArkEngineBuilder
+import com.example.engine.ArkFlagshipTemplates
 import com.example.engine.ArkProject
+import com.example.engine.ArkProjectBundler
 import com.example.engine.ArkSdkCatalog
+import com.example.engine.BundledFileSpec
+import com.example.engine.GameShowcasePreset
 import com.example.ui.components.ArkWebStageView
 import com.example.ui.components.FullscreenArcadeDialog
 import com.example.ui.components.MarkdownMessageContent
@@ -93,7 +97,10 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
 
-private val FENCED_CODE_REGEX = Regex("```(?:aio-ark|aio|typescript|ts|html|kotlin|js|javascript|python)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+private val FENCED_CODE_REGEX = Regex(
+    "```(?:aio-ark|typescript|ts|html|kotlin|js|javascript|python)?\\s*([\\s\\S]*?)```",
+    RegexOption.IGNORE_CASE
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -113,35 +120,41 @@ fun DevToolkitScreen(
     onSelectModel: (CatalogModel) -> Unit = {},
     onSaveFile: (DevFileEntity) -> Unit,
     onCreateFile: (workspaceId: String, path: String, language: String, content: String) -> Unit,
+    onUpsertFiles: (workspaceId: String, specs: List<BundledFileSpec>) -> Unit = { ws, specs ->
+        specs.forEach { onCreateFile(ws, it.path, it.language, it.content) }
+    },
     onDeleteFile: (id: String) -> Unit = {},
     onRunCodeAssist: (prompt: String, activeFile: DevFileEntity?, model: CatalogModel) -> Unit,
+    onStopCodeAssist: () -> Unit = {},
     onPingRemote: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    var activeTab by remember { mutableIntStateOf(0) } // 0: Play Stage, 1: Code Editor, 2: AI Builder, 3: Companion
-    var selectedFileId by remember(files) { mutableStateOf(files.firstOrNull()?.id) }
+    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0: Play Stage, 1: Code Editor, 2: AI Builder, 3: Companion
+    // Preserve selected file across saves/Room list updates instead of snapping back to first()
+    var selectedFileId by rememberSaveable { mutableStateOf<String?>(null) }
     val activeFile = remember(files, selectedFileId) {
         files.firstOrNull { it.id == selectedFileId } ?: files.firstOrNull()
     }
     var editorContent by remember(activeFile?.id) { mutableStateOf(activeFile?.content.orEmpty()) }
-    LaunchedEffect(activeFile?.content) {
-        if (activeFile != null && editorContent.isEmpty()) editorContent = activeFile.content
-    }
     val isDirty = activeFile != null && editorContent != activeFile.content
 
-    var arkCategory by remember { mutableStateOf(ArkCategory.GAME) }
-    var isTsPresetActive by remember { mutableStateOf(false) }
-    var arkProject by remember { mutableStateOf(ArkEngineBuilder.generateDefaultProject(ArkCategory.GAME, "Cobalt Deflector")) }
+    var activePresetKey by remember { mutableStateOf("grand_metro") }
+    var arkProject by remember {
+        mutableStateOf(ArkFlagshipTemplates.buildGrandMetroProject())
+    }
     var stageReloadNonce by remember { mutableIntStateOf(0) }
+    var liveFps by remember { mutableIntStateOf(0) }
     var tallViewport by remember { mutableStateOf(false) }
     var showFullscreenStage by remember { mutableStateOf(false) }
     var showConsoleDrawer by remember { mutableStateOf(false) }
     var showAuditDrawer by remember { mutableStateOf(false) }
+    var exportNotice by remember { mutableStateOf<String?>(null) }
     val consoleLogs = remember { mutableStateListOf<StageConsoleEntry>() }
 
+    val workspacePaths = remember(files) { files.map { it.path }.toSet() }
     val isTsFile = remember(activeFile?.id, activeFile?.language, editorContent) {
         activeFile != null && (
             activeFile.path.endsWith(".ts", true) ||
@@ -150,37 +163,31 @@ fun DevToolkitScreen(
                 ArkAuditEngine.looksLikeTypeScriptOrSdk(editorContent)
             )
     }
-    val liveEditorAudit = remember(editorContent, isTsFile) {
-        if (isTsFile && editorContent.isNotBlank()) ArkAuditEngine.auditTypeScript(editorContent) else null
+    val liveEditorAudit = remember(editorContent, isTsFile, workspacePaths) {
+        if (isTsFile && editorContent.isNotBlank()) {
+            ArkAuditEngine.auditTypeScript(editorContent, workspacePaths)
+        } else null
     }
 
-    // If the active workspace file is HTML or TypeScript Ark, compile it for live Ark stage preview
-    LaunchedEffect(activeFile?.id, activeFile?.content) {
-        if (activeFile != null) {
-            val isHtml = activeFile.path.endsWith(".html", true) || activeFile.language.equals("html", true)
-            val isTs = activeFile.path.endsWith(".ts", true) || activeFile.language.equals("ts", true)
-            if (isTs) {
-                isTsPresetActive = true
-                arkProject = ArkEngineBuilder.buildTypeScriptBundle(
-                    kindRaw = "game",
-                    title = activeFile.path,
-                    subtitle = "In-App TypeScript @aio/* Bundle",
-                    tsCode = activeFile.content
-                )
-                consoleLogs.clear()
-                stageReloadNonce++
-            } else if (isHtml) {
-                isTsPresetActive = false
-                arkProject = ArkEngineBuilder.buildHtmlBundle(
-                    kindRaw = "app",
-                    title = activeFile.path,
-                    subtitle = "Workspace Live Bundle",
-                    rawCode = activeFile.content
-                )
-                consoleLogs.clear()
-                stageReloadNonce++
-            }
+    fun launchWorkspaceBundle(preferredEntry: String? = null, openStageTab: Boolean = true) {
+        val effectiveFiles = files.map { f ->
+            if (f.id == activeFile?.id && isDirty) f.copy(content = editorContent) else f
         }
+        if (activeFile != null && isDirty) {
+            onSaveFile(activeFile.copy(content = editorContent))
+        }
+        val bundled = ArkProjectBundler.bundleWorkspace(
+            files = effectiveFiles,
+            projectTitle = "Workspace Build",
+            preferredEntryPath = preferredEntry
+        )
+        activePresetKey = "workspace"
+        arkProject = bundled.project
+        consoleLogs.clear()
+        liveFps = 0
+        stageReloadNonce++
+        exportNotice = "${bundled.auditReport.summary} · entry: ${bundled.entryPath}"
+        if (openStageTab) activeTab = 0
     }
 
     var showNewFileDialog by remember { mutableStateOf(false) }
@@ -188,14 +195,24 @@ fun DevToolkitScreen(
     var newPath by remember { mutableStateOf("") }
     var newLang by remember { mutableStateOf("ts") }
     var assistPrompt by remember {
-        mutableStateOf("Build a smooth TypeScript Ark mini-game using @aio/game, @aio/motion, and @aio/physics with touch & D-Pad controls.")
+        mutableStateOf("Expand Grand Metro with a new heist mission, drift bonus cash multiplier, and garage repair bay using modular ```file:src/... blocks.")
     }
     var remoteUrl by remember(remoteDefaultUrl) { mutableStateOf(remoteDefaultUrl) }
 
+    fun routeRuntimeErrorsToBuilder(errorText: String) {
+        assistPrompt = buildString {
+            append("Fix these runtime errors from the live Ark Stage while preserving all game features:\n\n")
+            append(errorText)
+            if (activeFile != null) {
+                append("\n\nCheck ${activeFile.path} and output clean updated ```file:... or ```ts code.")
+            }
+        }
+        activeTab = 2
+    }
+
     val codingModels = remember(catalog, connectedProviderIds) {
-        val eligible = catalog
-        eligible.filter { ModelCapability.CODING in it.capabilities || it.isFree }
-            .ifEmpty { eligible }
+        catalog.filter { ModelCapability.CODING in it.capabilities || it.isFree }
+            .ifEmpty { catalog }
             .sortedWith(
                 compareByDescending<CatalogModel> { it.id == selectedModelId && it.providerId == selectedProviderId }
                     .thenByDescending { it.providerId == ProviderId.GEMINI }
@@ -214,8 +231,12 @@ fun DevToolkitScreen(
         )
     }
 
-    val extractedCodeBlock = remember(devAiResponse) {
-        FENCED_CODE_REGEX.find(devAiResponse)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    val multiFileBlocks = remember(devAiResponse) {
+        ArkProjectBundler.extractMultiFileBlocks(devAiResponse)
+    }
+    val extractedCodeBlock = remember(devAiResponse, multiFileBlocks) {
+        if (multiFileBlocks.isNotEmpty()) ""
+        else FENCED_CODE_REGEX.find(devAiResponse)?.groupValues?.getOrNull(1)?.trim().orEmpty()
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -224,10 +245,10 @@ fun DevToolkitScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             SegmentedPillRow(
                 items = listOf(
-                    "stage" to "Play Stage",
-                    "code" to "Code Editor",
-                    "builder" to "AI Builder",
-                    "remote" to "Companion"
+                    "stage" to "Stage",
+                    "code" to "Code",
+                    "builder" to "Builder",
+                    "remote" to "Link"
                 ),
                 selectedIndex = activeTab,
                 onSelect = { activeTab = it },
@@ -237,14 +258,14 @@ fun DevToolkitScreen(
             val playStagePanel: @Composable (Modifier) -> Unit = { panelMod ->
                 LazyColumn(
                     modifier = panelMod,
-                    contentPadding = PaddingValues(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    contentPadding = PaddingValues(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     item {
                         StudioBannerHeader(
-                            title = "Ark Creation Stage",
-                            subtitle = "Generate and play interactive HTML5 arcade games, branching stories, micro-apps, and motion art directly in AIO.",
-                            badge = "ARK ENGINE",
+                            title = "Ark Game Studio",
+                            subtitle = "Multi-file TypeScript & HTML5/WebGL engine with 2.5D city worlds, vehicle physics, procedural SFX, analog controls, and publishable ZIP/PWA exports.",
+                            badge = "ARK 2.0",
                             icon = Icons.Outlined.Code,
                             studioIconKind = StudioIconKind.ARK,
                             style = StudioGradientStyle.INDIGO
@@ -259,10 +280,50 @@ fun DevToolkitScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             FilterChip(
-                                selected = isTsPresetActive,
+                                selected = activePresetKey == "grand_metro",
                                 onClick = {
-                                    isTsPresetActive = true
-                                    arkCategory = ArkCategory.GAME
+                                    activePresetKey = "grand_metro"
+                                    arkProject = ArkFlagshipTemplates.buildGrandMetroProject()
+                                    consoleLogs.clear()
+                                    liveFps = 0
+                                    exportNotice = null
+                                    stageReloadNonce++
+                                },
+                                label = { Text("Grand Metro (GTA)") },
+                                modifier = Modifier.testTag("ark_preset_grand_metro")
+                            )
+                            if (files.isNotEmpty()) {
+                                FilterChip(
+                                    selected = activePresetKey == "workspace",
+                                    onClick = { launchWorkspaceBundle(openStageTab = false) },
+                                    leadingIcon = { Icon(Icons.Outlined.Layers, null, Modifier.size(15.dp)) },
+                                    label = { Text("Bundle Workspace (${files.size})") },
+                                    modifier = Modifier.testTag("ark_bundle_workspace_chip")
+                                )
+                            }
+                            FilterChip(
+                                selected = activePresetKey == "pointscape",
+                                onClick = {
+                                    activePresetKey = "pointscape"
+                                    arkProject = ArkEngineBuilder.buildHtmlBundle(
+                                        kindRaw = "open_world",
+                                        title = GameShowcasePreset.POINTSCAPE_ROOM.title,
+                                        subtitle = "3D WebGL Pointscape Engine",
+                                        rawCode = GameShowcasePreset.POINTSCAPE_ROOM.htmlContent,
+                                        langHint = "html"
+                                    )
+                                    consoleLogs.clear()
+                                    liveFps = 0
+                                    exportNotice = null
+                                    stageReloadNonce++
+                                },
+                                label = { Text("Pointscape 3D") },
+                                modifier = Modifier.testTag("ark_preset_pointscape")
+                            )
+                            FilterChip(
+                                selected = activePresetKey == "ts_orbital",
+                                onClick = {
+                                    activePresetKey = "ts_orbital"
                                     arkProject = ArkEngineBuilder.buildTypeScriptBundle(
                                         kindRaw = "game",
                                         title = "Neon Orbital Pulse (TS)",
@@ -270,6 +331,8 @@ fun DevToolkitScreen(
                                         tsCode = ArkSdkCatalog.DEFAULT_TS_ARCADE_SOURCE
                                     )
                                     consoleLogs.clear()
+                                    liveFps = 0
+                                    exportNotice = null
                                     stageReloadNonce++
                                 },
                                 label = { Text("Neon Orbital (TS)") },
@@ -281,17 +344,19 @@ fun DevToolkitScreen(
                                 ArkCategory.MINI_APP to "Focus Chronometer",
                                 ArkCategory.MOTION_GRAPHIC to "Harmonic Wave"
                             ).forEach { (cat, defaultTitle) ->
+                                val key = cat.name.lowercase()
                                 FilterChip(
-                                    selected = !isTsPresetActive && arkCategory == cat,
+                                    selected = activePresetKey == key,
                                     onClick = {
-                                        isTsPresetActive = false
-                                        arkCategory = cat
+                                        activePresetKey = key
                                         arkProject = ArkEngineBuilder.generateDefaultProject(cat, defaultTitle)
                                         consoleLogs.clear()
+                                        liveFps = 0
+                                        exportNotice = null
                                         stageReloadNonce++
                                     },
                                     label = { Text(cat.label) },
-                                    modifier = Modifier.testTag("ark_preset_${cat.name.lowercase()}")
+                                    modifier = Modifier.testTag("ark_preset_$key")
                                 )
                             }
                         }
@@ -317,10 +382,15 @@ fun DevToolkitScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = arkProject.description,
+                                            text = buildString {
+                                                append(arkProject.description)
+                                                if (liveFps > 0) append(" · $liveFps FPS")
+                                            },
                                             fontFamily = JetBrainsMonoFamily,
                                             fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -328,22 +398,15 @@ fun DevToolkitScreen(
                                         FilterChip(
                                             selected = showConsoleDrawer,
                                             onClick = { showConsoleDrawer = !showConsoleDrawer },
-                                            leadingIcon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp)) },
+                                            leadingIcon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(15.dp)) },
                                             label = {
                                                 Text(
-                                                    if (errCount > 0) "Logs (${consoleLogs.size} · $errCount err)"
-                                                    else "Logs (${consoleLogs.size})",
+                                                    if (errCount > 0) "$errCount err" else "${consoleLogs.size}",
                                                     style = MaterialTheme.typography.labelSmall
                                                 )
                                             },
                                             modifier = Modifier.testTag("ark_console_toggle_btn")
                                         )
-                                        IconButton(
-                                            onClick = { tallViewport = !tallViewport },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(Icons.Outlined.Code, contentDescription = "Toggle Stage Height")
-                                        }
                                         IconButton(
                                             onClick = { showFullscreenStage = true },
                                             modifier = Modifier
@@ -355,26 +418,12 @@ fun DevToolkitScreen(
                                         IconButton(
                                             onClick = {
                                                 consoleLogs.clear()
+                                                liveFps = 0
                                                 stageReloadNonce++
                                             },
                                             modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(Icons.Outlined.Refresh, contentDescription = "Reset Ark Stage")
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                val send = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/html"
-                                                    putExtra(Intent.EXTRA_SUBJECT, "${arkProject.title}.html")
-                                                    putExtra(Intent.EXTRA_TEXT, arkProject.htmlContent)
-                                                }
-                                                runCatching {
-                                                    context.startActivity(Intent.createChooser(send, "Share Ark HTML"))
-                                                }
-                                            },
-                                            modifier = Modifier.size(48.dp)
-                                        ) {
-                                            Icon(Icons.Outlined.Share, contentDescription = "Export Ark HTML")
                                         }
                                     }
                                 }
@@ -382,7 +431,7 @@ fun DevToolkitScreen(
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(if (tallViewport) 520.dp else 380.dp),
+                                        .height(if (tallViewport) 520.dp else 400.dp),
                                     shape = RoundedCornerShape(14.dp),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                 ) {
@@ -393,14 +442,29 @@ fun DevToolkitScreen(
                                             if (consoleLogs.size >= 80) consoleLogs.removeAt(0)
                                             consoleLogs.add(entry)
                                         },
+                                        onFpsUpdate = { liveFps = it },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
 
+                                if (exportNotice != null) {
+                                    Text(
+                                        text = exportNotice.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+
                                 AnimatedVisibility(visible = showConsoleDrawer) {
+                                    val errors = consoleLogs.filter { it.level == "ERROR" }
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (errors.isNotEmpty()) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                                            else MaterialTheme.colorScheme.outlineVariant
+                                        ),
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -415,12 +479,32 @@ fun DevToolkitScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text("WebView Console", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                                TextButton(onClick = { consoleLogs.clear() }) { Text("Clear") }
+                                                Text(
+                                                    text = if (errors.isNotEmpty()) "Runtime Errors (${errors.size})" else "WebView Console",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = if (errors.isNotEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                                )
+                                                Row {
+                                                    if (errors.isNotEmpty()) {
+                                                        TextButton(
+                                                            onClick = {
+                                                                val summary = errors.takeLast(6).joinToString("\n") {
+                                                                    "[L${it.line}] ${it.message}"
+                                                                }
+                                                                routeRuntimeErrorsToBuilder(summary)
+                                                            }
+                                                        ) {
+                                                            Icon(Icons.Outlined.AutoFixHigh, null, Modifier.size(14.dp))
+                                                            Spacer(Modifier.width(4.dp))
+                                                            Text("Fix with AI")
+                                                        }
+                                                    }
+                                                    TextButton(onClick = { consoleLogs.clear() }) { Text("Clear") }
+                                                }
                                             }
                                             if (consoleLogs.isEmpty()) {
                                                 Text(
-                                                    text = "No console output yet.",
+                                                    text = "No console output yet. Tap Fullscreen for analog stick & sandbox controls.",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -438,19 +522,123 @@ fun DevToolkitScreen(
                                     }
                                 }
 
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     Button(
+                                        onClick = { showFullscreenStage = true },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Play Fullscreen")
+                                    }
+                                    OutlinedButton(
                                         onClick = {
-                                            val safeName = arkProject.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "ark_stage" }
-                                            onCreateFile(workspaceId, "$safeName.html", "html", arkProject.htmlContent)
-                                            if (!isWide) activeTab = 1
+                                            if (activePresetKey == "grand_metro") {
+                                                onUpsertFiles(workspaceId, ArkFlagshipTemplates.grandMetroFiles())
+                                                exportNotice = "Scaffolded 4 modular TS files (config, entities, hud, main) in workspace."
+                                                if (!isWide) activeTab = 1
+                                            } else {
+                                                val safeName = ArkProjectBundler.slugify(arkProject.title)
+                                                onCreateFile(workspaceId, "$safeName.html", "html", arkProject.htmlContent)
+                                                if (!isWide) activeTab = 1
+                                            }
                                         },
                                         shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier.testTag("ark_save_to_files_btn")
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("ark_save_to_files_btn")
                                     ) {
                                         Icon(Icons.Outlined.Save, null, Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Edit Source in Code Tab")
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(if (activePresetKey == "grand_metro") "Scaffold 4-File Source" else "Edit in Code")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val sourceFiles = if (activePresetKey == "grand_metro" && files.none { it.path.endsWith("entities.ts") }) {
+                                                ArkFlagshipTemplates.grandMetroFiles().map { spec ->
+                                                    DevFileEntity(
+                                                        id = spec.path,
+                                                        workspaceId = workspaceId,
+                                                        path = spec.path,
+                                                        language = spec.language,
+                                                        content = spec.content
+                                                    )
+                                                }
+                                            } else files
+                                            ArkProjectBundler.exportPublishableZip(
+                                                context = context,
+                                                title = arkProject.title,
+                                                files = sourceFiles,
+                                                bundledHtml = arkProject.htmlContent
+                                            ).fold(
+                                                onSuccess = { uri ->
+                                                    exportNotice = "Exported publishable Web/PWA ZIP bundle."
+                                                    runCatching {
+                                                        ArkProjectBundler.shareExportedUri(
+                                                            context = context,
+                                                            uri = uri,
+                                                            mimeType = "application/zip",
+                                                            chooserTitle = "Export Publishable Web Game ZIP",
+                                                            subject = "${arkProject.title} (Web/PWA Release)"
+                                                        )
+                                                    }
+                                                },
+                                                onFailure = { err ->
+                                                    exportNotice = "ZIP export failed: ${err.localizedMessage}"
+                                                }
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("ark_export_zip_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Archive, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Publish ZIP")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            ArkProjectBundler.exportStandaloneHtml(
+                                                context = context,
+                                                title = arkProject.title,
+                                                htmlContent = arkProject.htmlContent
+                                            ).fold(
+                                                onSuccess = { uri ->
+                                                    exportNotice = "Exported standalone offline HTML file."
+                                                    runCatching {
+                                                        ArkProjectBundler.shareExportedUri(
+                                                            context = context,
+                                                            uri = uri,
+                                                            mimeType = "text/html",
+                                                            chooserTitle = "Share Standalone HTML Game",
+                                                            subject = "${arkProject.title}.html"
+                                                        )
+                                                    }
+                                                },
+                                                onFailure = { err ->
+                                                    exportNotice = "HTML export failed: ${err.localizedMessage}"
+                                                }
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("ark_export_html_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Share, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Export HTML")
+                                    }
+                                    TextButton(
+                                        onClick = { tallViewport = !tallViewport },
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Text(if (tallViewport) "Compact" else "Taller")
                                     }
                                 }
                             }
@@ -461,8 +649,8 @@ fun DevToolkitScreen(
 
             val codeEditorPanel: @Composable (Modifier) -> Unit = { panelMod ->
                 Column(
-                    modifier = panelMod.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    modifier = panelMod.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -475,6 +663,9 @@ fun DevToolkitScreen(
                             FilterChip(
                                 selected = file.id == activeFile?.id,
                                 onClick = {
+                                    if (activeFile != null && isDirty) {
+                                        onSaveFile(activeFile.copy(content = editorContent))
+                                    }
                                     selectedFileId = file.id
                                     editorContent = file.content
                                 },
@@ -491,6 +682,18 @@ fun DevToolkitScreen(
                             Spacer(Modifier.width(4.dp))
                             Text("New File")
                         }
+                        OutlinedButton(
+                            onClick = {
+                                onUpsertFiles(workspaceId, ArkFlagshipTemplates.grandMetroFiles())
+                                exportNotice = "Added Grand Metro 4-file TypeScript project."
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("dev_scaffold_gta_btn")
+                        ) {
+                            Icon(Icons.Outlined.Layers, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("+ GTA Starter")
+                        }
                     }
 
                     if (activeFile != null) {
@@ -505,7 +708,7 @@ fun DevToolkitScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "${activeFile.path} · ${activeFile.language.uppercase()} · ${editorContent.lines().size} lines",
+                                        text = "${activeFile.path} · ${editorContent.lines().size} lines",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1,
@@ -533,37 +736,50 @@ fun DevToolkitScreen(
                             ) {
                                 val canRunInStage = activeFile.path.endsWith(".html", true) ||
                                     activeFile.language.equals("html", true) ||
+                                    activeFile.path.endsWith(".js", true) ||
                                     isTsFile
                                 if (canRunInStage) {
                                     OutlinedButton(
                                         onClick = {
-                                            val updated = activeFile.copy(content = editorContent)
-                                            onSaveFile(updated)
-                                            arkProject = if (isTsFile) {
-                                                ArkEngineBuilder.buildTypeScriptBundle(
-                                                    kindRaw = "game",
-                                                    title = activeFile.path,
-                                                    subtitle = "In-App TypeScript @aio/* Bundle",
-                                                    tsCode = editorContent
+                                            val hasMultiModules = files.count {
+                                                it.path.endsWith(".ts", true) || it.path.endsWith(".js", true)
+                                            } > 1
+                                            if (hasMultiModules && (isTsFile || activeFile.path.endsWith(".js", true))) {
+                                                launchWorkspaceBundle(
+                                                    preferredEntry = if (editorContent.contains("createStage(") || editorContent.contains("loop(")) activeFile.path else null,
+                                                    openStageTab = !isWide
                                                 )
                                             } else {
-                                                ArkEngineBuilder.buildHtmlBundle(
-                                                    kindRaw = "app",
-                                                    title = activeFile.path,
-                                                    subtitle = "Workspace Live Bundle",
-                                                    rawCode = editorContent
-                                                )
+                                                val updated = activeFile.copy(content = editorContent)
+                                                onSaveFile(updated)
+                                                activePresetKey = "workspace"
+                                                arkProject = if (isTsFile) {
+                                                    ArkEngineBuilder.buildTypeScriptBundle(
+                                                        kindRaw = "game",
+                                                        title = activeFile.path,
+                                                        subtitle = "In-App TypeScript @aio/* Bundle",
+                                                        tsCode = editorContent
+                                                    )
+                                                } else {
+                                                    ArkEngineBuilder.buildHtmlBundle(
+                                                        kindRaw = "game",
+                                                        title = activeFile.path,
+                                                        subtitle = "Workspace HTML5 Game",
+                                                        rawCode = editorContent
+                                                    )
+                                                }
+                                                consoleLogs.clear()
+                                                liveFps = 0
+                                                stageReloadNonce++
+                                                if (!isWide) activeTab = 0
                                             }
-                                            consoleLogs.clear()
-                                            stageReloadNonce++
-                                            if (!isWide) activeTab = 0
                                         },
                                         shape = RoundedCornerShape(999.dp),
                                         modifier = Modifier.testTag("dev_run_in_stage_btn")
                                     ) {
                                         Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(if (isTsFile) "Run TS" else "Run")
+                                        Text(if (files.size > 1 && isTsFile) "Play All" else if (isTsFile) "Run TS" else "Run")
                                     }
                                 }
                                 IconButton(
@@ -598,8 +814,8 @@ fun DevToolkitScreen(
                             val tokens = LocalAioVisualTokens.current
                             val auditTint = if (liveEditorAudit.passed) tokens.freeBadge else MaterialTheme.colorScheme.error
                             Surface(
-                                color = auditTint.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, auditTint.copy(alpha = 0.42f)),
+                                color = auditTint.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, auditTint.copy(alpha = 0.35f)),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -644,14 +860,16 @@ fun DevToolkitScreen(
                         ) {
                             val snippets = if (isTsFile) {
                                 listOf(
-                                    "@aio/game" to "\nimport { createStage, createInput, loop, drawHud } from '@aio/game';\n",
-                                    "@aio/motion" to "\nimport { spring, stepSpring, clamp } from '@aio/motion';\n",
-                                    "@aio/physics" to "\nimport { createWorld, addBody, stepWorld } from '@aio/physics';\n",
-                                    "@aio/svg" to "\nimport { svgEl, pathBuilder, glowFilter } from '@aio/svg';\n"
+                                    "@aio/game" to "\nimport { createStage, createInput, createCamera, loop, drawMinimap, saveSlot, loadSlot } from '@aio/game';\n",
+                                    "@aio/world" to "\nimport { createCityMap, drawCity25D, getRoadWaypoint } from '@aio/world';\n",
+                                    "@aio/physics" to "\nimport { createVehicle, stepVehicle, resolveCircleRect, createSpatialGrid } from '@aio/physics';\n",
+                                    "@aio/audio" to "\nimport { createAudio, playSfx, setEngineRpm } from '@aio/audio';\n",
+                                    "@aio/fx" to "\nimport { createParticles, emitBurst, stepParticles, drawParticles, drawDayNightOverlay } from '@aio/fx';\n",
+                                    "@aio/motion" to "\nimport { spring, stepSpring, clamp, lerp } from '@aio/motion';\n"
                                 )
                             } else {
                                 listOf(
-                                    "<canvas>" to "\n<canvas id=\"stage\" width=\"360\" height=\"280\"></canvas>\n",
+                                    "<canvas>" to "\n<canvas id=\"gameCanvas\"></canvas>\n",
                                     "RAF Loop" to "\n<script>\nfunction loop(t) {\n  requestAnimationFrame(loop);\n}\nrequestAnimationFrame(loop);\n</script>\n",
                                     "Console Log" to "\nconsole.log('Ark check:', Date.now());\n"
                                 )
@@ -679,6 +897,26 @@ fun DevToolkitScreen(
                                 .weight(1f)
                                 .testTag("dev_code_editor_input")
                         )
+                    } else {
+                        StudioCard {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("No source files yet", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Scaffold the 4-file Grand Metro GTA sandbox or create a blank TypeScript/HTML5 module.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = { onUpsertFiles(workspaceId, ArkFlagshipTemplates.grandMetroFiles()) },
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text("Scaffold Grand Metro (4 TS files)")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -707,17 +945,38 @@ fun DevToolkitScreen(
                 }
 
                 2 -> {
+                    val applyMultiFiles: (List<BundledFileSpec>, Boolean) -> Unit = { specs, runNow ->
+                        onUpsertFiles(workspaceId, specs)
+                        if (runNow) {
+                            val merged = buildMap<String, BundledFileSpec> {
+                                files.forEach { put(ArkProjectBundler.sanitizeRelativePath(it.path), BundledFileSpec(it.path, it.language, it.content)) }
+                                specs.forEach { put(ArkProjectBundler.sanitizeRelativePath(it.path), it) }
+                            }.values.toList()
+                            val bundled = ArkProjectBundler.bundleSpecs(merged, "AI Game Build")
+                            activePresetKey = "workspace"
+                            arkProject = bundled.project
+                            consoleLogs.clear()
+                            liveFps = 0
+                            stageReloadNonce++
+                            exportNotice = "Applied ${specs.size} file(s) · ${bundled.auditReport.summary}"
+                            activeTab = 0
+                        } else {
+                            exportNotice = "Saved ${specs.size} file(s) to workspace."
+                            activeTab = 1
+                        }
+                    }
+
                     val builderControls: @Composable (Modifier) -> Unit = { colMod ->
                         LazyColumn(
                             modifier = colMod,
-                            contentPadding = PaddingValues(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                            contentPadding = PaddingValues(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             item {
                                 VibrantStudioHeroBanner(
-                                    title = "AI Code & Ark Builder",
-                                    subtitle = "Active File: ${activeFile?.path ?: "None"} · ${selectedModel?.displayName ?: "Unavailable"}",
-                                    badge = "ARK BUILDER",
+                                    title = "AI Game & Ark Builder",
+                                    subtitle = "Workspace: ${files.size} file(s) · Active: ${activeFile?.path ?: "None"} · ${selectedModel?.displayName ?: "Unavailable"}",
+                                    badge = "MULTI-FILE ARCHITECT",
                                     icon = Icons.Outlined.BugReport,
                                     studioIconKind = StudioIconKind.ARK,
                                     style = StudioGradientStyle.AURORA
@@ -741,44 +1000,78 @@ fun DevToolkitScreen(
                                 }
                             }
                             item {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(
+                                        "GTA City Sandbox" to "Create a complete multi-file GTA-style open-world 2.5D city game (src/config.ts, src/world.ts, src/vehicles.ts, src/main.ts) using @aio/world, @aio/physics, @aio/audio, @aio/fx, and @aio/game with drivable cars, wanted stars, minimap, missions, and save slots.",
+                                        "Add Weapons & Heist" to "Expand the active open-world project with a multi-stage bank heist mission, loot bag payout, garage repair shops, and weapon projectile system using ```file:src/... blocks.",
+                                        "Street Drift Racer" to "Build a publishable neon midnight street racing game with 3 tracks, AI rivals, lap timer, nitro drift sparks, procedural engine audio, and persistent best times using @aio/* SDKs.",
+                                        "3D First-Person Arena" to "Create a smooth 60 FPS single-file HTML5/WebGL raycasted 3D sci-fi arena shooter with minimap, touch dual-stick controls, enemies, and procedural Web Audio SFX."
+                                    ).forEach { (chipLabel, templatePrompt) ->
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { assistPrompt = templatePrompt },
+                                            label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                            }
+                            item {
                                 OutlinedTextField(
                                     value = assistPrompt,
                                     onValueChange = { assistPrompt = it },
-                                    label = { Text("Build or Review Directive") },
+                                    label = { Text("Build, Expand, or Debug Directive") },
                                     minLines = 3,
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("dev_assist_prompt_input")
                                 )
-                                Spacer(Modifier.height(8.dp))
-                                Button(
-                                    onClick = {
-                                        selectedModel?.let { m ->
-                                            onRunCodeAssist(assistPrompt, activeFile?.copy(content = editorContent), m)
+                                Spacer(Modifier.height(10.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            selectedModel?.let { m ->
+                                                onRunCodeAssist(assistPrompt, activeFile?.copy(content = editorContent), m)
+                                            }
+                                        },
+                                        enabled = !isDevBusy && selectedModel != null && assistPrompt.isNotBlank(),
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.testTag("dev_run_assist_btn")
+                                    ) {
+                                        if (isDevBusy) {
+                                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(6.dp))
                                         }
-                                    },
-                                    enabled = !isDevBusy && selectedModel != null,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.testTag("dev_run_assist_btn")
-                                ) {
-                                    if (isDevBusy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        when {
-                                            isDevBusy && devHealAttempt > 0 -> "Auto-Repair ($devHealAttempt/2)..."
-                                            isDevBusy -> "Building + Auditing..."
-                                            else -> "Run AI Builder"
+                                        Text(
+                                            when {
+                                                isDevBusy && devHealAttempt > 0 -> "Auto-Repair ($devHealAttempt/2)..."
+                                                isDevBusy -> "Building + Auditing..."
+                                                else -> "Run AI Builder"
+                                            }
+                                        )
+                                    }
+                                    if (isDevBusy) {
+                                        OutlinedButton(
+                                            onClick = onStopCodeAssist,
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.testTag("dev_stop_assist_btn")
+                                        ) {
+                                            Icon(Icons.Outlined.Stop, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Stop")
                                         }
-                                    )
+                                    }
                                 }
                                 if (devAuditReport != null) {
                                     Spacer(Modifier.height(10.dp))
                                     val tokens = LocalAioVisualTokens.current
                                     val badgeColor = if (devAuditReport.passed) tokens.freeBadge else MaterialTheme.colorScheme.error
                                     Surface(
-                                        color = badgeColor.copy(alpha = 0.12f),
-                                        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.42f)),
+                                        color = badgeColor.copy(alpha = 0.10f),
+                                        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.36f)),
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
@@ -809,8 +1102,10 @@ fun DevToolkitScreen(
                                 item {
                                     BuilderOutputCard(
                                         devAiResponse = devAiResponse,
+                                        multiFileBlocks = multiFileBlocks,
                                         extractedCode = extractedCodeBlock,
                                         activeFile = activeFile,
+                                        onApplyMultiFiles = applyMultiFiles,
                                         onApplyToActive = { code ->
                                             editorContent = code
                                             activeFile?.let { onSaveFile(it.copy(content = code)) }
@@ -833,8 +1128,10 @@ fun DevToolkitScreen(
                                             activeTab = 1
                                         },
                                         onOpenArkInStudio = { proj ->
+                                            activePresetKey = "workspace"
                                             arkProject = proj
                                             consoleLogs.clear()
+                                            liveFps = 0
                                             stageReloadNonce++
                                             activeTab = 0
                                         }
@@ -856,8 +1153,10 @@ fun DevToolkitScreen(
                                     item {
                                         BuilderOutputCard(
                                             devAiResponse = devAiResponse,
+                                            multiFileBlocks = multiFileBlocks,
                                             extractedCode = extractedCodeBlock,
                                             activeFile = activeFile,
+                                            onApplyMultiFiles = applyMultiFiles,
                                             onApplyToActive = { code ->
                                                 editorContent = code
                                                 activeFile?.let { onSaveFile(it.copy(content = code)) }
@@ -880,8 +1179,10 @@ fun DevToolkitScreen(
                                                 activeTab = 1
                                             },
                                             onOpenArkInStudio = { proj ->
+                                                activePresetKey = "workspace"
                                                 arkProject = proj
                                                 consoleLogs.clear()
+                                                liveFps = 0
                                                 stageReloadNonce++
                                                 activeTab = 0
                                             }
@@ -891,7 +1192,7 @@ fun DevToolkitScreen(
                                     item {
                                         StudioCard {
                                             Text(
-                                                text = "Generated code, debugging output, and interactive Ark bundles appear here side by side.",
+                                                text = "Generated multi-file game architectures, debugging fixes, and interactive Ark bundles appear here side by side.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.padding(16.dp)
@@ -910,8 +1211,8 @@ fun DevToolkitScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         VibrantStudioHeroBanner(
                             title = "Remote Companion",
@@ -959,7 +1260,11 @@ fun DevToolkitScreen(
             reloadNonce = stageReloadNonce,
             onReload = {
                 consoleLogs.clear()
+                liveFps = 0
                 stageReloadNonce++
+            },
+            onFixErrorsWithAi = { errSummary ->
+                routeRuntimeErrorsToBuilder(errSummary)
             },
             onDismiss = { showFullscreenStage = false }
         )
@@ -991,14 +1296,14 @@ fun DevToolkitScreen(
                     OutlinedTextField(
                         value = newPath,
                         onValueChange = { newPath = it },
-                        label = { Text("File Path (e.g. orbit_game.ts or stage.html)") },
+                        label = { Text("File Path (e.g. src/missions.ts or index.html)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = newLang,
                         onValueChange = { newLang = it },
-                        label = { Text("Language (ts, html, kotlin, python, js)") },
+                        label = { Text("Language (ts, js, html, css, json)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1011,11 +1316,19 @@ fun DevToolkitScreen(
                         cleanLang.equals("ts", true) || cleanLang.equals("typescript", true) ->
                             ArkSdkCatalog.DEFAULT_TS_ARCADE_SOURCE
                         cleanLang.equals("html", true) ->
-                            ArkEngineBuilder.generateDefaultProject(ArkCategory.MINI_APP, newPath.ifBlank { "Ark Bundle" }).htmlContent
+                            ArkEngineBuilder.generateDefaultProject(ArkCategory.GAME, newPath.ifBlank { "Ark Bundle" }).htmlContent
+                        cleanLang.equals("json", true) -> "{\n  \"version\": 1\n}\n"
                         else -> "// Created in AIO Ark Studio\n"
                     }
-                    val defaultExt = if (cleanLang.equals("ts", true)) "ts" else if (cleanLang.equals("html", true)) "html" else "txt"
-                    onCreateFile(workspaceId, newPath.ifBlank { "sketch.$defaultExt" }, cleanLang, starter)
+                    val defaultExt = when (cleanLang.lowercase()) {
+                        "ts", "typescript" -> "ts"
+                        "js", "javascript" -> "js"
+                        "html", "htm" -> "html"
+                        "css" -> "css"
+                        "json" -> "json"
+                        else -> "txt"
+                    }
+                    onCreateFile(workspaceId, newPath.ifBlank { "src/module.$defaultExt" }, cleanLang, starter)
                     newPath = ""
                     showNewFileDialog = false
                 }) { Text("Create") }
@@ -1027,14 +1340,14 @@ fun DevToolkitScreen(
     }
 }
 
-
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BuilderOutputCard(
     devAiResponse: String,
+    multiFileBlocks: List<BundledFileSpec>,
     extractedCode: String,
     activeFile: DevFileEntity?,
+    onApplyMultiFiles: (List<BundledFileSpec>, runNow: Boolean) -> Unit,
     onApplyToActive: (String) -> Unit,
     onSaveAsNewFile: (String) -> Unit,
     onOpenArkInStudio: (ArkProject) -> Unit
@@ -1044,7 +1357,39 @@ private fun BuilderOutputCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (extractedCode.isNotBlank()) {
+            if (multiFileBlocks.isNotEmpty()) {
+                Text(
+                    text = "Multi-file package ready (${multiFileBlocks.size} files: ${multiFileBlocks.joinToString { it.path }})",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(
+                        onClick = { onApplyMultiFiles(multiFileBlocks, true) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("dev_apply_multifile_play_btn")
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Apply All & Play (${multiFileBlocks.size})")
+                    }
+                    OutlinedButton(
+                        onClick = { onApplyMultiFiles(multiFileBlocks, false) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Outlined.Save, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Save Files to Editor")
+                    }
+                }
+            } else if (extractedCode.isNotBlank()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)

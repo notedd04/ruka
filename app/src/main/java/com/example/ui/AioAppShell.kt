@@ -183,7 +183,7 @@ fun AioAppShell(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
 
-    var showIntro by rememberSaveable { mutableStateOf(true) }
+    var showIntro by rememberSaveable { mutableStateOf(false) }
     var showStudiosSheet by remember { mutableStateOf(false) }
     var setupProviderTarget by remember { mutableStateOf<ProviderId?>(null) }
     var canDrawOverlay by remember { mutableStateOf(voiceCoordinator.canDrawSystemOverlay()) }
@@ -324,14 +324,19 @@ fun AioAppShell(
             .joinToString("\n") { "[${it.kind}/${it.verificationStatus}] ${it.title}: ${it.body.take(160)}" }
     }
 
+    val latestWorkspaceId by androidx.compose.runtime.rememberUpdatedState(preferences.activeWorkspaceId)
+    val latestSystemPrompt by androidx.compose.runtime.rememberUpdatedState(activeWorkspace?.systemInstructions.orEmpty())
+    val latestKnowledgeSummary by androidx.compose.runtime.rememberUpdatedState(workspaceKnowledgeSummary)
+    val latestCatalog by androidx.compose.runtime.rememberUpdatedState(catalog)
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
         chatViewModel.startVoiceCall(
-            workspaceId = preferences.activeWorkspaceId,
-            workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
-            knowledgeContextSummary = workspaceKnowledgeSummary,
-            catalog = catalog
+            workspaceId = latestWorkspaceId,
+            workspaceSystemPrompt = latestSystemPrompt,
+            knowledgeContextSummary = latestKnowledgeSummary,
+            catalog = latestCatalog
         )
     }
 
@@ -649,10 +654,14 @@ fun AioAppShell(
                                 onCreateFile = { ws, path, lang, content ->
                                     studiosViewModel.createDevFile(ws, path, lang, content)
                                 },
+                                onUpsertFiles = { ws, specs ->
+                                    studiosViewModel.upsertDevFiles(ws, specs)
+                                },
                                 onDeleteFile = { studiosViewModel.deleteDevFile(it) },
                                 onRunCodeAssist = { prompt, file, model ->
                                     studiosViewModel.runCodeAssist(prompt, file, model)
                                 },
+                                onStopCodeAssist = { studiosViewModel.stopCodeAssist() },
                                 onPingRemote = { studiosViewModel.pingRemoteCompanion(it) }
                             )
                         }
@@ -1548,6 +1557,7 @@ private fun StudioSubScreenTopBar(
     ) {
         Surface(
             color = pillColor,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, pillBorder),
             shape = CircleShape
         ) {
@@ -1559,7 +1569,8 @@ private fun StudioSubScreenTopBar(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "Back to Chat"
+                    contentDescription = "Back to Chat",
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
@@ -1567,6 +1578,7 @@ private fun StudioSubScreenTopBar(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             fontFamily = SpaceGroteskFamily,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)

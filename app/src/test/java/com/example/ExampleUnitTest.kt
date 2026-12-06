@@ -275,4 +275,69 @@ class ExampleUnitTest {
         assertEquals("GAME", draft.kindLabel)
         assertTrue(draft.progressPercent in 12..99)
     }
+
+    @Test
+    fun `ark flagship grand metro template bundles cleanly across 4 modular ts files`() {
+        val specs = com.example.engine.ArkFlagshipTemplates.grandMetroFiles()
+        assertEquals(4, specs.size)
+        val paths = specs.map { it.path }.toSet()
+        assertTrue("src/config.ts" in paths)
+        assertTrue("src/entities.ts" in paths)
+        assertTrue("src/hud.ts" in paths)
+        assertTrue("src/main.ts" in paths)
+
+        val bundled = com.example.engine.ArkProjectBundler.bundleSpecs(
+            specs = specs,
+            projectTitle = "Grand Metro",
+            preferredEntryPath = "src/main.ts"
+        )
+        assertTrue(bundled.project.htmlContent.contains("__aioProjectModules"))
+        assertTrue(bundled.project.htmlContent.contains("__aioSetAnalogStick"))
+        assertTrue(bundled.project.htmlContent.contains("@aio/world"))
+        assertTrue(bundled.project.htmlContent.contains("@aio/audio"))
+        assertTrue(bundled.project.htmlContent.contains("@aio/fx"))
+        assertTrue("Expected Grand Metro audit pass: ${bundled.auditReport.formatDiagnostics()}", bundled.auditReport.passed)
+        assertEquals(4, bundled.bundledCount)
+    }
+
+    @Test
+    fun `ark project bundler extracts multi-file ai blocks and sanitizes traversal paths`() {
+        val aiReply = """
+            Here is your game update:
+            ```file:src/config.ts
+            export const SPEED: number = 220;
+            ```
+            ```file:../../evil.ts
+            export const BAD = 1;
+            ```
+            ```file:src/main.ts
+            import { createStage } from '@aio/game';
+            import { SPEED } from './config';
+            const s = createStage();
+            console.log(SPEED, s.width);
+            ```
+        """.trimIndent()
+        val files = com.example.engine.ArkProjectBundler.extractMultiFileBlocks(aiReply)
+        assertTrue(files.any { it.path == "src/config.ts" })
+        assertTrue(files.any { it.path == "src/main.ts" })
+        assertTrue(files.none { it.path.contains("..") })
+    }
+
+    @Test
+    fun `ark audit engine allows relative workspace imports and strips class field types`() {
+        val src = """
+            import { createStage } from '@aio/game';
+            import { SPEED } from './config';
+            class Car {
+                x: number = 0;
+                speed: number = SPEED;
+            }
+            const c = new Car();
+            const stage = createStage();
+            console.log(c.x, stage.width);
+        """.trimIndent()
+        val report = com.example.engine.ArkAuditEngine.auditTypeScript(src, setOf("src/config.ts", "src/main.ts"))
+        assertTrue("Expected audit to pass, got: ${report.formatDiagnostics()}", report.passed)
+        assertFalse(report.transpiledJsPreview.contains("x: number"))
+    }
 }

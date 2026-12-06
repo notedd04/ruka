@@ -376,12 +376,12 @@ class MainWorkspaceViewModel(
 
     fun saveApiKey(providerKey: SecretProviderKey, key: String) {
         container.keyVault.saveVaultKey(providerKey, key)
-        refreshCatalog(forceRefresh = false)
+        refreshCatalog(forceRefresh = true)
     }
 
     fun clearApiKey(providerKey: SecretProviderKey) {
         container.keyVault.clearVaultKey(providerKey)
-        refreshCatalog(forceRefresh = false)
+        refreshCatalog(forceRefresh = true)
     }
 
     fun toggleExtension(ext: ExtensionEntity) {

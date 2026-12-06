@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material.icons.outlined.Favorite
@@ -193,6 +194,7 @@ fun ModelLibraryScreen(
                                     Surface(
                                         color = if (ph.configured) tokens.glowPrimary.copy(alpha = 0.20f)
                                         else tokens.glassSurfaceElevated,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
                                         border = androidx.compose.foundation.BorderStroke(
                                             1.dp,
                                             if (ph.configured) tokens.glowPrimary.copy(alpha = 0.62f)
@@ -219,7 +221,8 @@ fun ModelLibraryScreen(
                                                 Text(
                                                     text = ph.providerId.displayName,
                                                     style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
                                                 Text(
                                                     text = if (ph.configured) "Connected · Setup" else "Tap to Setup",
@@ -241,8 +244,24 @@ fun ModelLibraryScreen(
                                 OutlinedTextField(
                                     value = searchQuery,
                                     onValueChange = { searchQuery = it },
-                                    placeholder = { Text("Search Gemini, Pollinations, OpenRouter (:free)...") },
+                                    placeholder = {
+                                        Text(
+                                            text = "Search models...",
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
+                                    },
                                     leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                                        {
+                                            IconButton(onClick = { searchQuery = "" }) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Close,
+                                                    contentDescription = "Clear search"
+                                                )
+                                            }
+                                        }
+                                    } else null,
                                     singleLine = true,
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
@@ -256,6 +275,7 @@ fun ModelLibraryScreen(
                                     } else {
                                         filterTokens.glassSurfaceElevated
                                     },
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                     border = androidx.compose.foundation.BorderStroke(1.dp, filterTokens.glassBorderTop),
                                     shape = RoundedCornerShape(999.dp)
                                 ) {
@@ -263,11 +283,16 @@ fun ModelLibraryScreen(
                                         onClick = { showFilters = !showFilters },
                                         modifier = Modifier.testTag("models_toggle_filters_btn")
                                     ) {
-                                        Icon(Icons.Outlined.FilterList, "Toggle model filters")
+                                        Icon(
+                                            imageVector = Icons.Outlined.FilterList,
+                                            contentDescription = "Toggle model filters",
+                                            tint = MaterialTheme.colorScheme.onSurface
+                                        )
                                     }
                                 }
                                 Surface(
                                     color = filterTokens.glassSurfaceElevated,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
                                     border = androidx.compose.foundation.BorderStroke(1.dp, filterTokens.glassBorderTop),
                                     shape = RoundedCornerShape(999.dp)
                                 ) {
@@ -279,7 +304,11 @@ fun ModelLibraryScreen(
                                         if (isRefreshing) {
                                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                         } else {
-                                            Icon(Icons.Outlined.Refresh, stringResource(R.string.cd_refresh_catalog))
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = stringResource(R.string.cd_refresh_catalog),
+                                                tint = MaterialTheme.colorScheme.onSurface
+                                            )
                                         }
                                     }
                                 }
@@ -437,17 +466,17 @@ fun ModelLibraryScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
 
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Button(
                                             onClick = { onUseModelInChat(model) },
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.testTag("use_model_chat_${model.id.replace('/', '_')}")
                                         ) {
-                                            Text("Use in Chat")
+                                            Text("Use in Chat", maxLines = 1, softWrap = false)
                                         }
                                         OutlinedButton(
                                             onClick = { assignTargetModel = model },
@@ -455,13 +484,19 @@ fun ModelLibraryScreen(
                                         ) {
                                             Icon(Icons.Outlined.CollectionsBookmark, null, Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text("Collect")
+                                            Text("Collect", maxLines = 1, softWrap = false)
                                         }
                                         AssistChip(
                                             onClick = {
                                                 compareIds = if (isInCompare) compareIds - model.id else compareIds + model.id
                                             },
-                                            label = { Text(if (isInCompare) "Pinned ✓" else "+ Specs") }
+                                            label = {
+                                                Text(
+                                                    text = if (isInCompare) "Pinned ✓" else "+ Specs",
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
                                         )
                                     }
                                 }

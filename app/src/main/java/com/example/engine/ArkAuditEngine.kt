@@ -26,7 +26,8 @@ data class ArkAuditReport(
 
 /**
  * 100% self-contained in-app TypeScript Ark Audit Stack + ES2020 Transpiler.
- * Runs purely inside AIO Mobile with zero external compiler binaries or network calls.
+ * Supports both single-file sketches and multi-file workspace game modules with
+ * zero external compiler binaries or network calls.
  */
 object ArkAuditEngine {
 
@@ -38,6 +39,7 @@ object ArkAuditEngine {
     private val INFINITE_LOOP_REGEX = Regex("""\bwhile\s*\(\s*true\s*\)|\bfor\s*\(\s*;\s*;\s*\)""")
     private val EMPTY_CATCH_REGEX = Regex("""\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}""")
     private val IMPORT_FROM_REGEX = Regex("""^\s*import\s+(.+?)\s+from\s+['"]([^'"]+)['"]\s*;?\s*$""")
+    private val SIDE_EFFECT_IMPORT_REGEX = Regex("""^\s*import\s+['"]([^'"]+)['"]\s*;?\s*$""")
 
     fun looksLikeTypeScriptOrSdk(code: String): Boolean {
         val trimmed = code.trim()
@@ -51,10 +53,11 @@ object ArkAuditEngine {
             Regex("""\([A-Za-z_$][A-Za-z0-9_$]*\??\s*:\s*(?:number|string|boolean|void|[A-Z][A-Za-z0-9_$]*)""").containsMatchIn(trimmed)
     }
 
-    fun auditTypeScript(source: String): ArkAuditReport {
+    fun auditTypeScript(source: String, workspacePaths: Set<String> = emptySet()): ArkAuditReport {
         val issues = mutableListOf<ArkAuditIssue>()
         val lines = source.replace("\r\n", "\n").lines()
         val maskedLines = stripStringsAndCommentsByLine(source).lines()
+        val normalizedWorkspace = workspacePaths.map { normalizeModulePath(it) }.toSet()
 
         lines.forEachIndexed { idx, rawLine ->
             val lineNum = idx + 1
@@ -82,33 +85,62 @@ object ArkAuditEngine {
             IMPORT_FROM_REGEX.find(rawLine)?.let { m ->
                 val clause = m.groupValues[1].trim()
                 val pkg = m.groupValues[2].trim()
-                if (pkg.startsWith("@aio/")) {
-                    val allowed = ArkSdkCatalog.KNOWN_EXPORTS[pkg]
-                    if (allowed == null) {
-                        issues += ArkAuditIssue("unknown-aio-pkg", lineNum, "Unknown SDK package '$pkg'. Available: ${ArkSdkCatalog.KNOWN_EXPORTS.keys.joinToString()}", AuditSeverity.ERROR)
-                    } else if (clause.startsWith("{") && clause.endsWith("}")) {
-                        val inner = clause.removePrefix("{").removeSuffix("}")
-                        inner.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { spec ->
-                            if (!spec.startsWith("type ")) {
-                                val importedName = spec.substringBefore(" as ").trim()
-                                if (importedName.isNotEmpty() && importedName !in allowed) {
-                                    issues += ArkAuditIssue(
-                                        "unknown-aio-symbol",
-                                        lineNum,
-                                        "'$importedName' is not exported by $pkg. Exports: ${allowed.joinToString()}",
-                                        AuditSeverity.ERROR
-                                    )
+                when {
+                    pkg.startsWith("@aio/") -> {
+                        val allowed = ArkSdkCatalog.KNOWN_EXPORTS[pkg]
+                        if (allowed == null) {
+                            issues += ArkAuditIssue(
+                                "unknown-aio-pkg",
+                                lineNum,
+                                "Unknown SDK package '$pkg'. Available: ${ArkSdkCatalog.KNOWN_EXPORTS.keys.joinToString()}",
+                                AuditSeverity.ERROR
+                            )
+                        } else if (clause.startsWith("{") && clause.endsWith("}")) {
+                            val inner = clause.removePrefix("{").removeSuffix("}")
+                            inner.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { spec ->
+                                if (!spec.startsWith("type ")) {
+                                    val importedName = spec.substringBefore(" as ").trim()
+                                    if (importedName.isNotEmpty() && importedName !in allowed) {
+                                        issues += ArkAuditIssue(
+                                            "unknown-aio-symbol",
+                                            lineNum,
+                                            "'$importedName' is not exported by $pkg. Exports: ${allowed.joinToString()}",
+                                            AuditSeverity.ERROR
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                } else {
-                    issues += ArkAuditIssue("unbundled-import", lineNum, "External import '$pkg' is unavailable offline; use bundled @aio/* packages.", AuditSeverity.WARNING)
+                    pkg.startsWith("./") || pkg.startsWith("../") -> {
+                        if (normalizedWorkspace.isNotEmpty()) {
+                            val targetStem = pkg.substringAfterLast('/').removeSuffix(".ts").removeSuffix(".js").removeSuffix(".json")
+                            val found = normalizedWorkspace.any { candidate ->
+                                val candStem = candidate.substringAfterLast('/').removeSuffix(".ts").removeSuffix(".js").removeSuffix(".json")
+                                candStem.equals(targetStem, ignoreCase = true)
+                            }
+                            if (!found) {
+                                issues += ArkAuditIssue(
+                                    "missing-local-module",
+                                    lineNum,
+                                    "Relative import '$pkg' was not found in the current workspace files.",
+                                    AuditSeverity.WARNING
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        issues += ArkAuditIssue(
+                            "unbundled-import",
+                            lineNum,
+                            "External import '$pkg' is unavailable offline; use bundled @aio/* packages or relative workspace modules.",
+                            AuditSeverity.WARNING
+                        )
+                    }
                 }
             }
         }
 
-        // Balance check across masked source
         val balanceIssue = checkDelimiterBalance(source)
         if (balanceIssue != null) issues += balanceIssue
 
@@ -129,68 +161,119 @@ object ArkAuditEngine {
         )
     }
 
-    fun transpileTypeScriptToJs(tsSource: String): String {
+    fun auditHtmlGame(html: String): ArkAuditReport {
+        val issues = mutableListOf<ArkAuditIssue>()
+        val scriptRegex = Regex("""<script(?:\s+[^>]*)?>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
+        scriptRegex.findAll(html).forEach { match ->
+            val body = match.groupValues[1]
+            if (body.isBlank()) return@forEach
+            val clean = stripStringsAndCommentsByLine(body)
+            if (EVAL_REGEX.containsMatchIn(clean)) {
+                issues += ArkAuditIssue("no-dynamic-eval", 1, "Avoid eval() or new Function() inside inline scripts.", AuditSeverity.ERROR)
+            }
+            if (DOC_WRITE_REGEX.containsMatchIn(clean)) {
+                issues += ArkAuditIssue("no-document-write", 1, "Avoid document.write() inside inline scripts.", AuditSeverity.WARNING)
+            }
+            checkDelimiterBalance(body)?.let { issues += it }
+        }
+        val errors = issues.count { it.severity == AuditSeverity.ERROR }
+        val warns = issues.count { it.severity == AuditSeverity.WARNING }
+        val summary = when {
+            issues.isEmpty() -> "HTML5 game audit passed (0 issues)"
+            errors == 0 -> "HTML5 audit passed with $warns warning(s)"
+            else -> "HTML5 audit found $errors error(s), $warns warning(s)"
+        }
+        return ArkAuditReport(passed = errors == 0, issues = issues, summary = summary)
+    }
+
+    fun transpileTypeScriptToJs(
+        tsSource: String,
+        preserveModuleBindings: Boolean = false
+    ): String {
         val normalized = tsSource.replace("\r\n", "\n")
-        val afterImports = rewriteAioImports(normalized)
+        val afterImports = if (preserveModuleBindings) normalized else rewriteAioImports(normalized)
         val afterEnums = rewriteEnums(afterImports)
         val afterInterfaces = stripInterfacesAndTypeAliases(afterEnums)
-        val afterModifiers = stripExportsAndAccessModifiers(afterInterfaces)
-        val afterGenericsAndTypes = stripTypeAnnotationsAndAsCasts(afterModifiers)
+        val afterModifiers = if (preserveModuleBindings) {
+            afterInterfaces.replace(Regex("""\b(?:public|private|protected|readonly)\s+(?=[A-Za-z_$])"""), "")
+        } else {
+            stripExportsAndAccessModifiers(afterInterfaces)
+        }
+        val afterClassFields = stripClassFieldTypes(afterModifiers)
+        val afterGenericsAndTypes = stripTypeAnnotationsAndAsCasts(afterClassFields)
         return afterGenericsAndTypes.trim()
     }
 
+    internal fun normalizeModulePath(raw: String): String =
+        raw.replace('\\', '/').trim().removePrefix("./").removePrefix("/")
+
     private fun rewriteAioImports(source: String): String {
         return source.lines().joinToString("\n") { line ->
+            val sideMatch = SIDE_EFFECT_IMPORT_REGEX.find(line)
+            if (sideMatch != null) {
+                return@joinToString "// bundled import: ${sideMatch.groupValues[1]}"
+            }
             val match = IMPORT_FROM_REGEX.find(line) ?: return@joinToString line
             val clause = match.groupValues[1].trim()
             val pkg = match.groupValues[2].trim()
             if (pkg.startsWith("@aio/")) {
-                if (clause.startsWith("{") && clause.endsWith("}")) {
-                    val items = clause.removePrefix("{").removeSuffix("}")
-                        .split(',')
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() && !it.startsWith("type ") }
-                        .map { spec ->
-                            if (spec.contains(" as ")) {
-                                val parts = spec.split(Regex("\\s+as\\s+"), limit = 2)
-                                "${parts[0].trim()}: ${parts[1].trim()}"
-                            } else {
-                                spec
-                            }
-                        }
-                    if (items.isEmpty()) {
-                        "// type-only import from $pkg"
-                    } else {
-                        "const { ${items.joinToString(", ")} } = (window.__aioModules && window.__aioModules['$pkg']) || {};"
-                    }
-                } else {
-                    "const $clause = (window.__aioModules && window.__aioModules['$pkg']) || {};"
-                }
+                buildAioDestructure(clause, pkg)
             } else {
                 "// skipped external import: $pkg"
             }
         }
     }
 
+    internal fun buildAioDestructure(clause: String, pkg: String): String {
+        val cleanClause = clause.removePrefix("type ").trim()
+        if (clause.startsWith("type ")) return "// type-only import from $pkg"
+        if (cleanClause.startsWith("{") && cleanClause.endsWith("}")) {
+            val items = cleanClause.removePrefix("{").removeSuffix("}")
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("type ") }
+                .map { spec ->
+                    if (spec.contains(" as ")) {
+                        val parts = spec.split(Regex("\\s+as\\s+"), limit = 2)
+                        "${parts[0].trim()}: ${parts[1].trim()}"
+                    } else {
+                        spec
+                    }
+                }
+            return if (items.isEmpty()) {
+                "// type-only import from $pkg"
+            } else {
+                "const { ${items.joinToString(", ")} } = (window.__aioModules && window.__aioModules['$pkg']) || {};"
+            }
+        }
+        if (cleanClause.startsWith("* as ")) {
+            val alias = cleanClause.removePrefix("* as ").trim()
+            return "const $alias = (window.__aioModules && window.__aioModules['$pkg']) || {};"
+        }
+        return "const $cleanClause = (window.__aioModules && window.__aioModules['$pkg']) || {};"
+    }
+
     private fun rewriteEnums(source: String): String {
-        val enumRegex = Regex("""(?:export\s+)?(?:const\s+)?enum\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\{([^}]*)\}""")
+        val enumRegex = Regex("""((?:export\s+)?)(?:const\s+)?enum\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\{([^}]*)\}""")
         return enumRegex.replace(source) { m ->
-            val name = m.groupValues[1]
-            val body = m.groupValues[2]
+            val exp = m.groupValues[1]
+            val name = m.groupValues[2]
+            val body = m.groupValues[3]
             var nextNum = 0
             val pairs = body.split(',').map { it.trim() }.filter { it.isNotEmpty() }.mapNotNull { entry ->
-                if (entry.contains('=')) {
-                    val k = entry.substringBefore('=').trim()
-                    val v = entry.substringAfter('=').trim()
+                val cleanEntry = entry.substringBefore("//").trim()
+                if (cleanEntry.isEmpty()) return@mapNotNull null
+                if (cleanEntry.contains('=')) {
+                    val k = cleanEntry.substringBefore('=').trim()
+                    val v = cleanEntry.substringAfter('=').trim()
                     v.toIntOrNull()?.let { nextNum = it + 1 }
                     "$k: $v"
                 } else {
-                    val k = entry
                     val assigned = nextNum++
-                    "$k: $assigned"
+                    "$cleanEntry: $assigned"
                 }
             }
-            "const $name = { ${pairs.joinToString(", ")} };"
+            "${exp}const $name = { ${pairs.joinToString(", ")} };"
         }
     }
 
@@ -201,13 +284,22 @@ object ArkAuditEngine {
         while (i < n) {
             val atLineStart = (i == 0 || source[i - 1] == '\n')
             if (atLineStart) {
-                val slice = source.substring(i)
+                val slice = source.substring(i, (i + 240).coerceAtMost(n))
                 val ifaceMatch = Regex("""^[ \t]*(?:export\s+)?interface\s+[A-Za-z_$][A-Za-z0-9_$]*(?:<[^>]+>)?(?:\s+extends\s+[^{]+)?\s*\{""").find(slice)
                 if (ifaceMatch != null) {
                     var j = i + ifaceMatch.value.length
                     var depth = 1
                     while (j < n && depth > 0) {
                         val c = source[j]
+                        if (c == '\'' || c == '"' || c == '`') {
+                            j = scanQuotedEnd(source, j)
+                            continue
+                        }
+                        if (c == '/' && j + 1 < n && source[j + 1] == '/') {
+                            val nl = source.indexOf('\n', j)
+                            j = if (nl < 0) n else nl + 1
+                            continue
+                        }
                         if (c == '{') depth++ else if (c == '}') depth--
                         j++
                     }
@@ -221,6 +313,10 @@ object ArkAuditEngine {
                     var parenDepth = 0
                     while (j < n) {
                         val c = source[j]
+                        if (c == '\'' || c == '"' || c == '`') {
+                            j = scanQuotedEnd(source, j)
+                            continue
+                        }
                         when (c) {
                             '{' -> braceDepth++
                             '}' -> if (braceDepth > 0) braceDepth--
@@ -243,26 +339,73 @@ object ArkAuditEngine {
 
     private fun stripExportsAndAccessModifiers(source: String): String {
         var res = source
+            .replace(Regex("""(?m)^[ \t]*export\s+type\s+\{[^}]*\}\s*;?[ \t]*$"""), "")
+            .replace(Regex("""(?m)^[ \t]*export\s+\{[^}]*\}\s*;?[ \t]*$"""), "")
             .replace(Regex("""(?m)^([ \t]*)export\s+default\s+"""), "$1")
             .replace(Regex("""(?m)^([ \t]*)export\s+(?=(?:const|let|var|function|async|class)\b)"""), "$1")
         res = res.replace(Regex("""\b(?:public|private|protected|readonly)\s+(?=[A-Za-z_$])"""), "")
         return res
     }
 
+    /**
+     * Strips TypeScript property type annotations inside `class { ... }` blocks,
+     * e.g. `speed: number = 0;` -> `speed = 0;` and `target?: Entity;` -> `target;`.
+     */
+    private fun stripClassFieldTypes(source: String): String {
+        if (!source.contains("class ")) return source
+        val lines = source.lines()
+        val out = ArrayList<String>(lines.size)
+        var inClass = false
+        var classBraceDepth = 0
+        val fieldWithInit = Regex("""^([ \t]*(?:static\s+)?[A-Za-z_$][A-Za-z0-9_$]*)[?!]?\s*:\s*[^=;\n]+?(\s*=\s*.+)$""")
+        val fieldNoInit = Regex("""^([ \t]*(?:static\s+)?[A-Za-z_$][A-Za-z0-9_$]*)[?!]?\s*:\s*[A-Za-z_$][A-Za-z0-9_$.<>|\[\] ?&]*;\s*$""")
+
+        for (line in lines) {
+            var processed = line
+            if (!inClass && Regex("""\bclass\s+[A-Za-z_$]""").containsMatchIn(line) && line.contains('{')) {
+                inClass = true
+                classBraceDepth = line.count { it == '{' } - line.count { it == '}' }
+                if (classBraceDepth <= 0) inClass = false
+                out.add(processed)
+                continue
+            }
+            if (inClass && classBraceDepth == 1) {
+                val trimmed = line.trim()
+                val skip = trimmed.startsWith("//") || trimmed.startsWith("/*") ||
+                    trimmed.startsWith("case ") || trimmed.startsWith("default:") ||
+                    trimmed.contains('(') && trimmed.indexOf('(') < trimmed.indexOf(':').let { if (it < 0) Int.MAX_VALUE else it }
+                if (!skip) {
+                    val mInit = fieldWithInit.find(line)
+                    val mNo = if (mInit == null) fieldNoInit.find(line) else null
+                    if (mInit != null) {
+                        processed = "${mInit.groupValues[1]}${mInit.groupValues[2]}"
+                    } else if (mNo != null) {
+                        processed = "${mNo.groupValues[1]};"
+                    }
+                }
+            }
+            if (inClass) {
+                classBraceDepth += line.count { it == '{' } - line.count { it == '}' }
+                if (classBraceDepth <= 0) {
+                    inClass = false
+                    classBraceDepth = 0
+                }
+            }
+            out.add(processed)
+        }
+        return out.joinToString("\n")
+    }
+
     private fun stripTypeAnnotationsAndAsCasts(source: String): String {
-        // 1. Variable declaration types: `const x: Foo<Bar> = ...;` or `let x: number;`
         var res = stripVarDeclarationTypes(source)
-        // 2. Function & arrow parameter types + return types
         res = stripFunctionParamAndReturnTypes(res)
-        // 3. `as Type` assertions outside strings/comments
         res = stripAsTypeAssertions(res)
-        // 4. Generic calls `fn<Type>(...)` or `function fn<T>(...)`
         res = res.replace(Regex("""(\bfunction\s+[A-Za-z_$][A-Za-z0-9_$]*)\s*<[^>\n]+>(?=\s*\()"""), "$1")
         return res
     }
 
     private fun stripVarDeclarationTypes(source: String): String {
-        val declRegex = Regex("""(\b(?:const|let|var)\s+(?:\{[^}]+\}|\[[^\]]+\]|[A-Za-z_$][A-Za-z0-9_$]*))\s*:\s*""")
+        val declRegex = Regex("""(\b(?:const|let|var)\s+(?:\{[^}]+\}|\[[^\]]+\]|[A-Za-z_$][A-Za-z0-9_$]*))[!]?\s*:\s*""")
         val out = StringBuilder(source.length)
         var pos = 0
         for (m in declRegex.findAll(source)) {
@@ -300,7 +443,6 @@ object ArkAuditEngine {
     }
 
     private fun stripFunctionParamAndReturnTypes(source: String): String {
-        // Handle parameter `: Type` and `): ReturnType =>` / `): ReturnType {`
         val out = StringBuilder(source.length)
         var i = 0
         val n = source.length
@@ -331,8 +473,7 @@ object ArkAuditEngine {
                     val paramInner = source.substring(i + 1, closeIdx)
                     out.append('(').append(cleanParamInner(paramInner)).append(')')
                     i = closeIdx + 1
-                    // Optional return type `: ReturnType` before `{` or `=>`
-                    val rest = source.substring(i)
+                    val rest = source.substring(i, (i + 16).coerceAtMost(n))
                     val retMatch = Regex("""^\s*:\s*""").find(rest)
                     if (retMatch != null) {
                         var j = i + retMatch.value.length
@@ -375,10 +516,15 @@ object ArkAuditEngine {
         while (j < source.length && source[j].isWhitespace()) j++
         if (j < source.length && source[j] == ':') return true
         if (j + 1 < source.length && source[j] == '=' && source[j + 1] == '>') return true
-        // Also check `function foo(...) {`
         val before = source.substring((openIdx - 60).coerceAtLeast(0), openIdx)
-        return Regex("""\bfunction\s+[A-Za-z_$][A-Za-z0-9_$]*\s*$""").containsMatchIn(before) &&
-            (j < source.length && source[j] == '{')
+        if (j < source.length && source[j] == '{') {
+            if (Regex("""\bfunction\s+[A-Za-z_$][A-Za-z0-9_$]*\s*$""").containsMatchIn(before)) return true
+            if (Regex("""\bconstructor\s*$""").containsMatchIn(before)) return true
+            if (Regex("""(?m)^\s*(?:async\s+|static\s+|get\s+|set\s+)*[A-Za-z_$][A-Za-z0-9_$]*\s*$""").containsMatchIn(before) &&
+                !Regex("""\b(?:if|for|while|switch|catch|with)\s*$""").containsMatchIn(before)
+            ) return true
+        }
+        return false
     }
 
     private fun cleanParamInner(inner: String): String {
@@ -392,7 +538,6 @@ object ArkAuditEngine {
                 continue
             }
             if (c == ':') {
-                // Skip type until top-level `,` or `=`
                 var j = i + 1
                 var b = 0; var p = 0; var br = 0; var ang = 0
                 while (j < inner.length) {
@@ -421,7 +566,9 @@ object ArkAuditEngine {
     }
 
     private fun stripAsTypeAssertions(source: String): String {
-        val asRegex = Regex("""(?<![A-Za-z0-9_$])as\s+(?:const\b|[A-Za-z_$][A-Za-z0-9_$.<>|\[\]\s&{}]*)(?=[,;)\]}\n])""")
+        val asRegex = Regex(
+            """(?<![A-Za-z0-9_$])\s+as\s+(?:const\b|[A-Za-z_$][A-Za-z0-9_$.<>|\[\]&]*(?:\s*\|\s*[A-Za-z_$][A-Za-z0-9_$.<>|\[\]&]*)*)(?=[,;)\]}\n+\-*/?:])"""
+        )
         val out = StringBuilder(source.length)
         var pos = 0
         for (m in asRegex.findAll(source)) {

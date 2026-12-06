@@ -1,8 +1,12 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -14,7 +18,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,12 +43,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Gamepad
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,17 +59,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +90,7 @@ import com.example.engine.ArkProject
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
+import kotlin.math.hypot
 
 data class StageConsoleEntry(
     val level: String,
@@ -83,11 +98,15 @@ data class StageConsoleEntry(
     val line: Int
 )
 
+private val MAIN_HANDLER = Handler(Looper.getMainLooper())
+
 /**
- * Shared hardened WebView stage for Ark Games, Interactive Stories & Micro-Apps.
+ * Hardened WebView stage for Ark Games, Open-World Sandboxes, Interactive Stories & Micro-Apps.
  * - Prevents parent LazyColumn from stealing touch/drag events inside interactive canvases.
- * - Loads against deterministic virtual HTTPS origin (`https://aio.ark.local/`) so `localStorage` works cleanly.
- * - Captures JS console & runtime errors safely without crashing.
+ * - Loads against deterministic virtual HTTPS origin (`https://aio.ark.local/`) for `localStorage`.
+ * - Uses `rememberUpdatedState` to avoid stale callback captures across recompositions.
+ * - Handles `onRenderProcessGone` (GPU/OOM WebView crash) gracefully without crashing the Activity.
+ * - Extracts live `__AIO_FPS__:` telemetry without polluting console logs.
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
@@ -95,13 +114,62 @@ fun ArkWebStageView(
     project: ArkProject,
     reloadNonce: Int,
     onConsoleLog: (StageConsoleEntry) -> Unit = {},
+    onFpsUpdate: (Int) -> Unit = {},
     onWebViewReady: (WebView) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val latestOnConsoleLog by rememberUpdatedState(onConsoleLog)
+    val latestOnFpsUpdate by rememberUpdatedState(onFpsUpdate)
+    val latestOnWebViewReady by rememberUpdatedState(onWebViewReady)
+    var rendererCrashed by remember(project.id, reloadNonce) { mutableStateOf(false) }
+    var internalRecoveryNonce by remember { mutableIntStateOf(0) }
+
+    if (rendererCrashed) {
+        Surface(
+            color = Color(0xFF0D111A),
+            modifier = modifier.fillMaxSize()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Stage renderer recovered",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "The WebView GPU process stopped under heavy graphics load. Reload to continue safely.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF94A3B8)
+                )
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = {
+                        rendererCrashed = false
+                        internalRecoveryNonce++
+                    },
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Reload Stage")
+                }
+            }
+        }
+        return
+    }
+
+    val effectiveKey = "${project.id}:$reloadNonce:$internalRecoveryNonce"
+
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
-                setBackgroundColor(android.graphics.Color.parseColor("#0A0E16"))
+                setBackgroundColor(android.graphics.Color.parseColor("#0B0D12"))
                 isFocusable = true
                 isFocusableInTouchMode = true
                 settings.javaScriptEnabled = true
@@ -128,7 +196,23 @@ fun ArkWebStageView(
                         val url = request?.url?.toString().orEmpty()
                         return !(url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) ||
                             url.startsWith("data:") ||
+                            url.startsWith("blob:") ||
                             url == "about:blank")
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): android.webkit.WebResourceResponse? {
+                        val url = request?.url?.toString().orEmpty().lowercase()
+                        if (url.endsWith("/favicon.ico") || url.endsWith("favicon.png")) {
+                            return android.webkit.WebResourceResponse(
+                                "image/x-icon",
+                                "UTF-8",
+                                java.io.ByteArrayInputStream(ByteArray(0))
+                            )
+                        }
+                        return super.shouldInterceptRequest(view, request)
                     }
 
                     override fun onReceivedError(
@@ -136,27 +220,60 @@ fun ArkWebStageView(
                         request: WebResourceRequest?,
                         error: WebResourceError?
                     ) {
+                        val url = request?.url?.toString().orEmpty().lowercase()
+                        if (url.endsWith("/favicon.ico") || url.endsWith("favicon.png")) return
                         val desc = error?.description?.toString().orEmpty()
                         if (desc.isNotBlank()) {
-                            onConsoleLog(StageConsoleEntry("ERROR", desc, 0))
+                            MAIN_HANDLER.post {
+                                latestOnConsoleLog(StageConsoleEntry("ERROR", desc, 0))
+                            }
                         }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            detail?.didCrash() == true
+                        } else true
+                        MAIN_HANDLER.post {
+                            latestOnConsoleLog(
+                                StageConsoleEntry(
+                                    "ERROR",
+                                    if (didCrash) "WebView GPU process crashed — safely isolated."
+                                    else "WebView renderer reclaimed by system memory.",
+                                    0
+                                )
+                            )
+                            rendererCrashed = true
+                        }
+                        runCatching { view?.destroy() }
+                        return true
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
                     override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                         if (consoleMessage != null) {
-                            onConsoleLog(
-                                StageConsoleEntry(
-                                    level = consoleMessage.messageLevel()?.name ?: "LOG",
-                                    message = consoleMessage.message().orEmpty(),
-                                    line = consoleMessage.lineNumber()
-                                )
+                            val rawMsg = consoleMessage.message().orEmpty()
+                            if (rawMsg.startsWith("__AIO_FPS__:")) {
+                                val fps = rawMsg.removePrefix("__AIO_FPS__:").trim().toIntOrNull()
+                                if (fps != null) {
+                                    MAIN_HANDLER.post { latestOnFpsUpdate(fps.coerceIn(0, 240)) }
+                                }
+                                return true
+                            }
+                            val entry = StageConsoleEntry(
+                                level = consoleMessage.messageLevel()?.name ?: "LOG",
+                                message = rawMsg,
+                                line = consoleMessage.lineNumber()
                             )
+                            MAIN_HANDLER.post { latestOnConsoleLog(entry) }
                         }
                         return true
                     }
                 }
-                tag = "${project.id}:$reloadNonce"
+                tag = effectiveKey
                 loadDataWithBaseURL(
                     ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
                     project.htmlContent,
@@ -164,14 +281,12 @@ fun ArkWebStageView(
                     "UTF-8",
                     null
                 )
-                onWebViewReady(this)
+                latestOnWebViewReady(this)
             }
         },
         update = { wv ->
-            onWebViewReady(wv)
-            val key = "${project.id}:$reloadNonce"
-            if (wv.tag != key) {
-                wv.tag = key
+            if (wv.tag != effectiveKey) {
+                wv.tag = effectiveKey
                 wv.loadDataWithBaseURL(
                     ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
                     project.htmlContent,
@@ -179,39 +294,54 @@ fun ArkWebStageView(
                     "UTF-8",
                     null
                 )
+                latestOnWebViewReady(wv)
             }
         },
         onRelease = { wv ->
-            wv.stopLoading()
-            wv.loadUrl("about:blank")
-            wv.destroy()
+            runCatching {
+                wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.destroy()
+            }
         },
         modifier = modifier
     )
 }
 
 /**
- * Fullscreen Arcade Stage Modal with toggleable Touch D-Pad + A/B controller
- * dispatching real KeyboardEvent down/up pairs into the embedded WebView.
+ * Fullscreen Arcade & Open-World Stage Modal with toggleable touch controllers:
+ * - Analog Stick + Sandbox Cluster (360° stick + CAR/E, NITRO/Shift, DRIFT/Space, MAP/M)
+ * - Classic 4-Way D-Pad + A/B
+ * Plus live FPS telemetry, runtime console, and one-tap "Fix with AI" error forwarding.
  */
 @Composable
 fun FullscreenArcadeDialog(
     project: ArkProject,
-    initialShowGamepad: Boolean = project.category == ArkCategory.GAME,
+    initialShowGamepad: Boolean = project.category == ArkCategory.GAME || project.category == ArkCategory.OPEN_WORLD,
     reloadNonce: Int,
     onReload: () -> Unit,
+    onFixErrorsWithAi: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val tokens = LocalAioVisualTokens.current
     val haptic = LocalHapticFeedback.current
     var showGamepad by remember(project.id) { mutableStateOf(initialShowGamepad) }
+    var useAnalogStick by remember(project.id) { mutableStateOf(project.category == ArkCategory.OPEN_WORLD) }
     var showConsole by remember { mutableStateOf(false) }
-    val consoleLogs = remember { mutableStateListOf<StageConsoleEntry>() }
+    var liveFps by remember(project.id, reloadNonce) { mutableIntStateOf(0) }
+    val consoleLogs = remember(project.id) { mutableStateListOf<StageConsoleEntry>() }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
 
     fun dispatchKey(type: String, key: String, code: String, keyCode: Int) {
         val safeKey = key.replace("'", "\\'")
         val js = "window.__aioDispatchKey && window.__aioDispatchKey('$type','$safeKey','$code',$keyCode);"
+        activeWebView?.post { activeWebView?.evaluateJavascript(js, null) }
+    }
+
+    fun dispatchStick(x: Float, y: Float) {
+        val cx = x.coerceIn(-1f, 1f)
+        val cy = y.coerceIn(-1f, 1f)
+        val js = "window.__aioSetAnalogStick && window.__aioSetAnalogStick(${"%.3f".format(cx)},${"%.3f".format(cy)});"
         activeWebView?.post { activeWebView?.evaluateJavascript(js, null) }
     }
 
@@ -222,8 +352,27 @@ fun FullscreenArcadeDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        val dialogView = androidx.compose.ui.platform.LocalView.current
+        if (!dialogView.isInEditMode) {
+            androidx.compose.runtime.SideEffect {
+                val dialogWindow = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+                dialogWindow?.let { win ->
+                    val ctrl = androidx.core.view.WindowCompat.getInsetsController(win, dialogView)
+                    ctrl.isAppearanceLightStatusBars = false
+                    ctrl.isAppearanceLightNavigationBars = false
+                    @Suppress("DEPRECATION")
+                    win.statusBarColor = android.graphics.Color.TRANSPARENT
+                    @Suppress("DEPRECATION")
+                    win.navigationBarColor = android.graphics.Color.parseColor("#07090F")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        win.isNavigationBarContrastEnforced = false
+                    }
+                }
+            }
+        }
         Surface(
-            color = Color(0xFF060911),
+            color = Color(0xFF07090F),
+            contentColor = Color.White,
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)
@@ -231,35 +380,72 @@ fun FullscreenArcadeDialog(
                 .testTag("ark_fullscreen_arcade_dialog")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top Arcade HUD
+                // Crisp Top Stage Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = project.title,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             fontFamily = SpaceGroteskFamily,
                             color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(
-                            text = "${project.category.label.uppercase()} · ARCADE STAGE",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            color = tokens.highlightRim
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = project.category.label.uppercase(),
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = Color(0xFF94A3B8)
+                            )
+                            if (liveFps > 0) {
+                                Text(
+                                    text = "$liveFps FPS",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.sp,
+                                    color = if (liveFps >= 45) Color(0xFF34D399) else Color(0xFFFBBF24)
+                                )
+                            }
+                        }
                     }
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (showGamepad) {
+                            Surface(
+                                color = Color(0xFF151B28),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        dispatchStick(0f, 0f)
+                                        useAnalogStick = !useAnalogStick
+                                    }
+                                    .testTag("arcade_pad_mode_btn")
+                            ) {
+                                Text(
+                                    text = if (useAnalogStick) "STICK" else "D-PAD",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.highlightRim,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                         val errorCount = consoleLogs.count { it.level == "ERROR" }
                         IconButton(
                             onClick = { showConsole = !showConsole },
@@ -277,6 +463,7 @@ fun FullscreenArcadeDialog(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showGamepad = !showGamepad
+                                if (!showGamepad) dispatchStick(0f, 0f)
                             },
                             modifier = Modifier
                                 .size(48.dp)
@@ -291,6 +478,7 @@ fun FullscreenArcadeDialog(
                         IconButton(
                             onClick = {
                                 consoleLogs.clear()
+                                liveFps = 0
                                 onReload()
                             },
                             modifier = Modifier
@@ -311,13 +499,18 @@ fun FullscreenArcadeDialog(
                 }
 
                 AnimatedVisibility(visible = showConsole) {
+                    val errors = consoleLogs.filter { it.level == "ERROR" }
                     Surface(
-                        color = Color(0xFF101624),
-                        border = BorderStroke(1.dp, tokens.glowPrimary.copy(alpha = 0.32f)),
+                        color = Color(0xFF101521),
+                        border = BorderStroke(
+                            1.dp,
+                            if (errors.isNotEmpty()) Color(0xFFF87171).copy(alpha = 0.45f)
+                            else Color.White.copy(alpha = 0.14f)
+                        ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
@@ -332,9 +525,26 @@ fun FullscreenArcadeDialog(
                                     text = "ARK CONSOLE (${consoleLogs.size})",
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 10.sp,
-                                    color = tokens.highlightRim
+                                    color = if (errors.isNotEmpty()) Color(0xFFFCA5A5) else tokens.highlightRim
                                 )
-                                TextButton(onClick = { consoleLogs.clear() }) { Text("Clear") }
+                                Row {
+                                    if (errors.isNotEmpty() && onFixErrorsWithAi != null) {
+                                        TextButton(
+                                            onClick = {
+                                                val summary = errors.takeLast(6).joinToString("\n") {
+                                                    "[L${it.line}] ${it.message}"
+                                                }
+                                                onDismiss()
+                                                onFixErrorsWithAi(summary)
+                                            }
+                                        ) {
+                                            Icon(Icons.Outlined.AutoFixHigh, null, Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Fix with AI")
+                                        }
+                                    }
+                                    TextButton(onClick = { consoleLogs.clear() }) { Text("Clear") }
+                                }
                             }
                             if (consoleLogs.isEmpty()) {
                                 Text(
@@ -356,13 +566,13 @@ fun FullscreenArcadeDialog(
                     }
                 }
 
-                // Embedded Game Canvas
+                // Embedded Full-Viewport Game Canvas
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .padding(horizontal = 6.dp)
+                        .clip(RoundedCornerShape(14.dp))
                 ) {
                     ArkWebStageView(
                         project = project,
@@ -371,109 +581,255 @@ fun FullscreenArcadeDialog(
                             if (consoleLogs.size >= 80) consoleLogs.removeAt(0)
                             consoleLogs.add(entry)
                         },
+                        onFpsUpdate = { liveFps = it },
                         onWebViewReady = { activeWebView = it },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                // Ergonomic Handheld Touch D-Pad + A/B Controls
+                // Toggleable Handheld Controller: Dual-Stick Sandbox HUD OR 4-Way D-Pad
                 AnimatedVisibility(
                     visible = showGamepad,
                     enter = fadeIn() + expandVertically(),
                     exit = fadeOut() + shrinkVertically()
                 ) {
                     Surface(
-                        color = Color(0xFF0E1422),
-                        border = BorderStroke(1.dp, tokens.glowPrimary.copy(alpha = 0.28f)),
-                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                        color = Color(0xFF0D111A),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp)
+                            .padding(top = 6.dp)
                             .testTag("arcade_touch_controller")
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // 4-Way Touch D-Pad
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                ArcadePadKeyButton(
-                                    icon = Icons.Outlined.KeyboardArrowUp,
-                                    contentDescription = "D-Pad Up",
-                                    accent = tokens.highlightRim,
-                                    onPressChange = { down ->
-                                        dispatchKey(if (down) "keydown" else "keyup", "ArrowUp", "ArrowUp", 38)
-                                    },
-                                    modifier = Modifier.testTag("arcade_dpad_up")
-                                )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(44.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    ArcadePadKeyButton(
-                                        icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                                        contentDescription = "D-Pad Left",
-                                        accent = tokens.highlightRim,
-                                        onPressChange = { down ->
-                                            dispatchKey(if (down) "keydown" else "keyup", "ArrowLeft", "ArrowLeft", 37)
-                                        },
-                                        modifier = Modifier.testTag("arcade_dpad_left")
-                                    )
-                                    ArcadePadKeyButton(
-                                        icon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                        contentDescription = "D-Pad Right",
-                                        accent = tokens.highlightRim,
-                                        onPressChange = { down ->
-                                            dispatchKey(if (down) "keydown" else "keyup", "ArrowRight", "ArrowRight", 39)
-                                        },
-                                        modifier = Modifier.testTag("arcade_dpad_right")
-                                    )
-                                }
-                                ArcadePadKeyButton(
-                                    icon = Icons.Outlined.KeyboardArrowDown,
-                                    contentDescription = "D-Pad Down",
-                                    accent = tokens.highlightRim,
-                                    onPressChange = { down ->
-                                        dispatchKey(if (down) "keydown" else "keyup", "ArrowDown", "ArrowDown", 40)
-                                    },
-                                    modifier = Modifier.testTag("arcade_dpad_down")
-                                )
-                            }
-
-                            // Dual Action A / B Buttons
+                        if (useAnalogStick) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ArcadeActionRoundButton(
-                                    label = "B",
-                                    subtitle = "PAUSE",
-                                    accent = tokens.glowSecondary,
-                                    onPressChange = { down ->
-                                        dispatchKey(if (down) "keydown" else "keyup", "Enter", "Enter", 13)
-                                    },
-                                    modifier = Modifier.testTag("arcade_btn_b")
+                                AnalogThumbstick(
+                                    accent = tokens.highlightRim,
+                                    onMove = { x, y -> dispatchStick(x, y) },
+                                    modifier = Modifier.testTag("arcade_analog_stick")
                                 )
-                                ArcadeActionRoundButton(
-                                    label = "A",
-                                    subtitle = "ACT",
-                                    accent = tokens.glowPrimary,
-                                    onPressChange = { down ->
-                                        dispatchKey(if (down) "keydown" else "keyup", " ", "Space", 32)
-                                    },
-                                    modifier = Modifier.testTag("arcade_btn_a")
-                                )
+
+                                Column(
+                                    horizontalAlignment = Alignment.End,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        ArcadeActionRoundButton(
+                                            label = "M",
+                                            subtitle = "MAP",
+                                            sizeDp = 46,
+                                            accent = Color(0xFF94A3B8),
+                                            onPressChange = { down ->
+                                                dispatchKey(if (down) "keydown" else "keyup", "m", "KeyM", 77)
+                                            },
+                                            modifier = Modifier.testTag("arcade_btn_map")
+                                        )
+                                        ArcadeActionRoundButton(
+                                            label = "E",
+                                            subtitle = "CAR / USE",
+                                            sizeDp = 48,
+                                            accent = Color(0xFFFACC15),
+                                            onPressChange = { down ->
+                                                dispatchKey(if (down) "keydown" else "keyup", "e", "KeyE", 69)
+                                            },
+                                            modifier = Modifier.testTag("arcade_btn_interact")
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        ArcadeActionRoundButton(
+                                            label = "⚡",
+                                            subtitle = "NITRO",
+                                            sizeDp = 52,
+                                            accent = Color(0xFF38BDF8),
+                                            onPressChange = { down ->
+                                                dispatchKey(if (down) "keydown" else "keyup", "Shift", "ShiftLeft", 16)
+                                            },
+                                            modifier = Modifier.testTag("arcade_btn_sprint")
+                                        )
+                                        ArcadeActionRoundButton(
+                                            label = "B",
+                                            subtitle = "DRIFT",
+                                            sizeDp = 54,
+                                            accent = tokens.glowPrimary,
+                                            onPressChange = { down ->
+                                                dispatchKey(if (down) "keydown" else "keyup", " ", "Space", 32)
+                                            },
+                                            modifier = Modifier.testTag("arcade_btn_a")
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                // 4-Way Touch D-Pad
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    ArcadePadKeyButton(
+                                        icon = Icons.Outlined.KeyboardArrowUp,
+                                        contentDescription = "D-Pad Up",
+                                        accent = tokens.highlightRim,
+                                        onPressChange = { down ->
+                                            dispatchKey(if (down) "keydown" else "keyup", "ArrowUp", "ArrowUp", 38)
+                                        },
+                                        modifier = Modifier.testTag("arcade_dpad_up")
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(44.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ArcadePadKeyButton(
+                                            icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                            contentDescription = "D-Pad Left",
+                                            accent = tokens.highlightRim,
+                                            onPressChange = { down ->
+                                                dispatchKey(if (down) "keydown" else "keyup", "ArrowLeft", "ArrowLeft", 37)
+                                            },
+                                            modifier = Modifier.testTag("arcade_dpad_left")
+                                        )
+                                        ArcadePadKeyButton(
+                                            icon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                            contentDescription = "D-Pad Right",
+                                            accent = tokens.highlightRim,
+                                            onPressChange = { down ->
+                                                dispatchKey(if (down) "keydown" else "keyup", "ArrowRight", "ArrowRight", 39)
+                                            },
+                                            modifier = Modifier.testTag("arcade_dpad_right")
+                                        )
+                                    }
+                                    ArcadePadKeyButton(
+                                        icon = Icons.Outlined.KeyboardArrowDown,
+                                        contentDescription = "D-Pad Down",
+                                        accent = tokens.highlightRim,
+                                        onPressChange = { down ->
+                                            dispatchKey(if (down) "keydown" else "keyup", "ArrowDown", "ArrowDown", 40)
+                                        },
+                                        modifier = Modifier.testTag("arcade_dpad_down")
+                                    )
+                                }
+
+                                // Dual Action A / B Buttons
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ArcadeActionRoundButton(
+                                        label = "B",
+                                        subtitle = "PAUSE",
+                                        accent = tokens.glowSecondary,
+                                        onPressChange = { down ->
+                                            dispatchKey(if (down) "keydown" else "keyup", "Enter", "Enter", 13)
+                                        },
+                                        modifier = Modifier.testTag("arcade_btn_b")
+                                    )
+                                    ArcadeActionRoundButton(
+                                        label = "A",
+                                        subtitle = "ACT",
+                                        accent = tokens.glowPrimary,
+                                        onPressChange = { down ->
+                                            dispatchKey(if (down) "keydown" else "keyup", " ", "Space", 32)
+                                        },
+                                        modifier = Modifier.testTag("arcade_btn_a")
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AnalogThumbstick(
+    accent: Color,
+    onMove: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestOnMove by rememberUpdatedState(onMove)
+    val outerDp = 122.dp
+    val maxRadiusPx = with(LocalDensity.current) { 40.dp.toPx() }
+    var knobOffset by remember { mutableStateOf(Offset.Zero) }
+    var active by remember { mutableStateOf(false) }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(outerDp)
+            .clip(CircleShape)
+            .pointerInput(maxRadiusPx) {
+                detectDragGestures(
+                    onDragStart = { start ->
+                        active = true
+                        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                        val delta = start - center
+                        val dist = hypot(delta.x, delta.y).coerceAtLeast(1f)
+                        val clamped = if (dist > maxRadiusPx) delta * (maxRadiusPx / dist) else delta
+                        knobOffset = clamped
+                        latestOnMove(clamped.x / maxRadiusPx, clamped.y / maxRadiusPx)
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        val next = knobOffset + dragAmount
+                        val dist = hypot(next.x, next.y).coerceAtLeast(1f)
+                        val clamped = if (dist > maxRadiusPx) next * (maxRadiusPx / dist) else next
+                        knobOffset = clamped
+                        latestOnMove(clamped.x / maxRadiusPx, clamped.y / maxRadiusPx)
+                    },
+                    onDragEnd = {
+                        active = false
+                        knobOffset = Offset.Zero
+                        latestOnMove(0f, 0f)
+                    },
+                    onDragCancel = {
+                        active = false
+                        knobOffset = Offset.Zero
+                        latestOnMove(0f, 0f)
+                    }
+                )
+            }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+            val baseR = size.minDimension * 0.46f
+            drawCircle(
+                color = Color(0xFF151B28),
+                radius = baseR,
+                center = center
+            )
+            drawCircle(
+                color = if (active) accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.14f),
+                radius = baseR,
+                center = center,
+                style = Stroke(width = 3f)
+            )
+            val kc = center + knobOffset
+            drawCircle(
+                color = if (active) accent.copy(alpha = 0.45f) else Color(0xFF283247),
+                radius = size.minDimension * 0.21f,
+                center = kc
+            )
+            drawCircle(
+                color = if (active) accent else Color.White.copy(alpha = 0.45f),
+                radius = size.minDimension * 0.21f,
+                center = kc,
+                style = Stroke(width = 3f)
+            )
         }
     }
 }
@@ -487,11 +843,12 @@ private fun ArcadePadKeyButton(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val latestOnPress by rememberUpdatedState(onPressChange)
     var pressed by remember { mutableStateOf(false) }
 
     Surface(
-        color = if (pressed) accent.copy(alpha = 0.34f) else Color(0xFF172033),
-        border = BorderStroke(1.2.dp, if (pressed) accent else Color.White.copy(alpha = 0.16f)),
+        color = if (pressed) accent.copy(alpha = 0.34f) else Color(0xFF151B28),
+        border = BorderStroke(1.dp, if (pressed) accent else Color.White.copy(alpha = 0.14f)),
         shape = RoundedCornerShape(14.dp),
         modifier = modifier
             .size(48.dp)
@@ -501,12 +858,12 @@ private fun ArcadePadKeyButton(
                     onPress = {
                         pressed = true
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onPressChange(true)
+                        latestOnPress(true)
                         try {
                             tryAwaitRelease()
                         } finally {
                             pressed = false
-                            onPressChange(false)
+                            latestOnPress(false)
                         }
                     }
                 )
@@ -528,35 +885,37 @@ private fun ArcadeActionRoundButton(
     label: String,
     subtitle: String,
     accent: Color,
+    sizeDp: Int = 56,
     onPressChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val latestOnPress by rememberUpdatedState(onPressChange)
     var pressed by remember { mutableStateOf(false) }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
         modifier = modifier
     ) {
         Surface(
-            color = if (pressed) accent.copy(alpha = 0.50f) else accent.copy(alpha = 0.22f),
-            border = BorderStroke(1.6.dp, accent),
+            color = if (pressed) accent.copy(alpha = 0.48f) else accent.copy(alpha = 0.20f),
+            border = BorderStroke(1.4.dp, accent.copy(alpha = if (pressed) 1f else 0.72f)),
             shape = CircleShape,
             modifier = Modifier
-                .size(56.dp)
+                .size(sizeDp.dp)
                 .clip(CircleShape)
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onPress = {
                             pressed = true
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onPressChange(true)
+                            latestOnPress(true)
                             try {
                                 tryAwaitRelease()
                             } finally {
                                 pressed = false
-                                onPressChange(false)
+                                latestOnPress(false)
                             }
                         }
                     )
@@ -567,7 +926,7 @@ private fun ArcadeActionRoundButton(
                     text = label,
                     fontFamily = SpaceGroteskFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
+                    fontSize = if (sizeDp < 50) 15.sp else 18.sp,
                     color = Color.White
                 )
             }

@@ -255,11 +255,17 @@ class ChatViewModel(
     }
 
     fun deleteConversation(id: String) {
+        if (_activeConversationId.value == id) {
+            activeGenerationJob?.cancel()
+            activeGenerationJob = null
+            _isGenerating.value = false
+            _streamingContent.value = ""
+            _streamingReasoning.value = ""
+            _activeConversationId.value = null
+        }
         viewModelScope.launch {
+            container.database.messageDao().deleteByConversation(id)
             container.database.conversationDao().deleteById(id)
-            if (_activeConversationId.value == id) {
-                _activeConversationId.value = null
-            }
         }
     }
 
@@ -369,9 +375,35 @@ class ChatViewModel(
     }
 
     fun stopGeneration() {
+        val partialText = _streamingContent.value.trim()
+        val partialReasoning = _streamingReasoning.value.trim()
+        val convId = _activeConversationId.value
+        val provId = _selectedProviderId.value.id
+        val modId = _selectedModelId.value
         activeGenerationJob?.cancel()
         activeGenerationJob = null
         _isGenerating.value = false
+        _streamingContent.value = ""
+        _streamingReasoning.value = ""
+        if (partialText.isNotBlank() && convId != null) {
+            viewModelScope.launch {
+                runCatching {
+                    container.database.messageDao().upsert(
+                        MessageEntity(
+                            id = "msg_${UUID.randomUUID().toString().take(10)}",
+                            conversationId = convId,
+                            role = "assistant",
+                            content = "$partialText\n\n_(Generation stopped)_",
+                            reasoningTrace = partialReasoning,
+                            providerId = provId,
+                            modelId = modId,
+                            tokenCount = (partialText.length / 4).coerceAtLeast(1),
+                            createdAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
     }
 
     fun runMultiModelComparison(
@@ -1345,27 +1377,42 @@ class ChatViewModel(
                 allowPaidFallback = false
             )
 
+            val contentAcc = StringBuilder()
+            val reasoningAcc = StringBuilder()
             var finalContent = ""
             var finalReasoning = ""
             var citations: List<GroundingCitation> = emptyList()
             var tokenEstimate = 0
+            var receivedError = false
 
             adapter.streamChat(request).collect { event ->
                 when (event) {
                     is NormalizedStreamEvent.Delta -> {
-                        _streamingContent.value += event.textDelta
-                        _streamingReasoning.value += event.reasoningDelta
+                        if (event.textDelta.isNotEmpty()) {
+                            contentAcc.append(event.textDelta)
+                            _streamingContent.value = contentAcc.toString()
+                        }
+                        if (event.reasoningDelta.isNotEmpty()) {
+                            reasoningAcc.append(event.reasoningDelta)
+                            _streamingReasoning.value = reasoningAcc.toString()
+                        }
                     }
                     is NormalizedStreamEvent.Completed -> {
-                        finalContent = event.fullText
-                        finalReasoning = event.reasoningTrace.ifBlank { _streamingReasoning.value }
+                        finalContent = event.fullText.ifBlank { contentAcc.toString() }
+                        finalReasoning = event.reasoningTrace.ifBlank { reasoningAcc.toString() }
                         citations = event.citations
                         tokenEstimate = event.estimatedTokens
                     }
                     is NormalizedStreamEvent.Error -> {
+                        receivedError = true
                         _chatError.value = event.message
                     }
                 }
+            }
+
+            if (finalContent.isBlank() && contentAcc.isNotBlank()) {
+                finalContent = contentAcc.toString()
+                finalReasoning = reasoningAcc.toString()
             }
 
             if (finalContent.isNotBlank()) {
@@ -1388,7 +1435,7 @@ class ChatViewModel(
                         providerId = model.providerId.id,
                         modelId = model.id,
                         citationsJson = citationsJson,
-                        tokenCount = tokenEstimate,
+                        tokenCount = tokenEstimate.coerceAtLeast((finalContent.length / 4).coerceAtLeast(1)),
                         createdAtMillis = System.currentTimeMillis()
                     )
                 )
@@ -1402,6 +1449,8 @@ class ChatViewModel(
                         )
                     )
                 }
+            } else if (!receivedError) {
+                _chatError.value = "${model.displayName} returned an empty response. Please retry or switch models."
             }
         } catch (e: CancellationException) {
             throw e
@@ -1421,31 +1470,51 @@ class ChatViewModel(
             "Timer ```aio-action {\"type\":\"set_timer\",\"seconds\":300,\"message\":\"\"}```, " +
             "Checklist ```aio-widget {\"type\":\"checklist\",\"title\":\"\",\"items\":[\"\"]}```, " +
             "Flashcards ```aio-widget {\"type\":\"flashcards\",\"title\":\"\",\"cards\":[{\"front\":\"\",\"back\":\"\"}]}```, " +
-            "Interactive Ark Mini-App/Game/Story ```aio-ark {\"kind\":\"game|story|app|motion\",\"lang\":\"ts|html\",\"title\":\"\",\"subtitle\":\"\",\"code\":\"TypeScript using @aio/game,@aio/motion,@aio/physics,@aio/svg,@aio/net or <html>...\"}```."
+            "Interactive Ark Mini-App/Game/Story ```aio-ark {\"kind\":\"game|open_world|story|app|motion\",\"lang\":\"ts|html\",\"title\":\"\",\"subtitle\":\"\",\"code\":\"TypeScript using @aio/game,@aio/world,@aio/audio,@aio/fx,@aio/motion,@aio/physics,@aio/svg,@aio/net or <html>...\"}```."
 
     private fun resolveEffectiveModel(
         catalog: List<CatalogModel>,
         attachments: List<ChatAttachment>
     ): CatalogModel {
-        val normalizedId = com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(_selectedModelId.value)
+        val rawProvider = _selectedProviderId.value
+        val normalizedId = if (rawProvider == ProviderId.GEMINI) {
+            com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(_selectedModelId.value)
+        } else {
+            _selectedModelId.value
+        }
         val current = catalog.firstOrNull {
-            it.id == normalizedId && it.providerId == _selectedProviderId.value
-        } ?: catalog.firstOrNull { it.id == "gemini-3.8-flash" }
-            ?: CatalogModel(
-                id = "gemini-3.8-flash",
-                providerId = ProviderId.GEMINI,
-                displayName = "Gemini 3.8 Flash",
-                description = "Default fast multimodal model",
-                contextLength = 1_000_000,
+            it.id == normalizedId && it.providerId == rawProvider
+        } ?: if (normalizedId.isNotBlank()) {
+            CatalogModel(
+                id = normalizedId,
+                providerId = rawProvider,
+                displayName = normalizedId.substringAfterLast('/'),
+                description = "Selected ${rawProvider.displayName} model",
+                contextLength = 128_000,
                 promptPricePerMillion = 0.0,
                 completionPricePerMillion = 0.0,
-                isFree = true,
-                capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.VISION)
+                isFree = rawProvider == ProviderId.POLLINATIONS || normalizedId.endsWith(":free"),
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING)
             )
+        } else {
+            catalog.firstOrNull { it.id == "gemini-2.5-flash" || it.id == "gemini-3.8-flash" }
+                ?: CatalogModel(
+                    id = "gemini-3.8-flash",
+                    providerId = ProviderId.GEMINI,
+                    displayName = "Gemini 3.8 Flash",
+                    description = "Default fast multimodal model",
+                    contextLength = 1_000_000,
+                    promptPricePerMillion = 0.0,
+                    completionPricePerMillion = 0.0,
+                    isFree = true,
+                    capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.VISION)
+                )
+        }
 
         val hasMedia = attachments.any { it.bitmap != null || (it.bytes != null && it.mimeType.startsWith("video/")) }
         if (hasMedia && current.providerId != ProviderId.GEMINI) {
-            return catalog.firstOrNull { it.id == "gemini-3.8-flash" } ?: current
+            return catalog.firstOrNull { it.providerId == ProviderId.GEMINI && it.isAvailable && ModelCapability.VISION in it.capabilities }
+                ?: current
         }
         return current
     }

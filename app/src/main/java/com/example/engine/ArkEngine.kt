@@ -2,6 +2,7 @@ package com.example.engine
 
 enum class ArkCategory(val label: String) {
     GAME("Arcade Game"),
+    OPEN_WORLD("Open World"),
     VISUAL_NOVEL("Interactive Story"),
     MINI_APP("Micro-App"),
     MOTION_GRAPHIC("Motion Art"),
@@ -41,6 +42,17 @@ object ArkEngineBuilder {
             try { Object.defineProperty(window, 'localStorage', { value: fallback, configurable: true }); } catch (_) {}
             try { Object.defineProperty(window, 'sessionStorage', { value: fallback, configurable: true }); } catch (_) {}
           }
+          window.__aioStickX = 0;
+          window.__aioStickY = 0;
+          window.__aioSetAnalogStick = function(x, y) {
+            window.__aioStickX = Math.max(-1, Math.min(1, Number(x) || 0));
+            window.__aioStickY = Math.max(-1, Math.min(1, Number(y) || 0));
+            if (window.__aioInputRef) {
+              window.__aioInputRef.stickX = window.__aioStickX;
+              window.__aioInputRef.stickY = window.__aioStickY;
+            }
+            try { window.dispatchEvent(new Event('aio-stick')); } catch (_) {}
+          };
           window.__aioDispatchKey = function(type, key, code, keyCode) {
             try {
               var ev = new KeyboardEvent(type, {
@@ -78,6 +90,7 @@ object ArkEngineBuilder {
     """
 
     fun parseCategory(raw: String): ArkCategory = when (raw.trim().lowercase()) {
+        "open_world", "openworld", "sandbox", "gta", "rpg", "3d" -> ArkCategory.OPEN_WORLD
         "game", "arcade", "arcade_game" -> ArkCategory.GAME
         "story", "novel", "visual_novel" -> ArkCategory.VISUAL_NOVEL
         "app", "mini_app", "widget", "tool" -> ArkCategory.MINI_APP
@@ -114,10 +127,10 @@ object ArkEngineBuilder {
                 ensureRuntimeInstrumented(trimmedCode, category)
             }
             looksLikeHtmlMarkup(trimmedCode) -> {
-                wrapSnippetInArkShell(cleanTitle, trimmedCode, isPureJs = false, isGame = category == ArkCategory.GAME)
+                wrapSnippetInArkShell(cleanTitle, trimmedCode, isPureJs = false, isGame = category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD)
             }
             else -> {
-                wrapSnippetInArkShell(cleanTitle, trimmedCode, isPureJs = true, isGame = category == ArkCategory.GAME)
+                wrapSnippetInArkShell(cleanTitle, trimmedCode, isPureJs = true, isGame = category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD)
             }
         }
         return ArkProject(
@@ -143,7 +156,7 @@ object ArkEngineBuilder {
             title = cleanTitle,
             snippet = jsCode,
             isPureJs = true,
-            isGame = category == ArkCategory.GAME
+            isGame = category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD
         )
         return ArkProject(
             title = cleanTitle,
@@ -170,7 +183,7 @@ object ArkEngineBuilder {
 
     private fun ensureRuntimeInstrumented(fullHtml: String, category: ArkCategory): String {
         if (fullHtml.contains("__aioDispatchKey")) return fullHtml
-        val touchMeta = if (category == ArkCategory.GAME) ARK_TOUCH_RESET_STYLE else ""
+        val touchMeta = if (category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD) ARK_TOUCH_RESET_STYLE else ""
         val viewportMeta = if (!fullHtml.contains("name=\"viewport\"", ignoreCase = true) &&
             !fullHtml.contains("name='viewport'", ignoreCase = true)
         ) {
@@ -218,24 +231,25 @@ object ArkEngineBuilder {
               * { box-sizing: border-box; }
               html, body {
                 margin: 0;
-                background: #0A0E16;
+                padding: 0;
+                background: #0B0D12;
                 color: #F1F5F9;
                 font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-                min-height: 100vh;
+                height: 100%;
                 width: 100%;
+                overflow: hidden;
                 display: flex;
                 flex-direction: column;
                 align-items: center;
                 justify-content: center;
-                padding: 12px;
                 $touchCss
               }
               canvas {
-                border-radius: 16px;
-                border: 1px solid #263248;
-                background: #101622;
+                border-radius: 12px;
+                border: 1px solid #242C3D;
+                background: #0E121B;
                 max-width: 100%;
-                max-height: 82vh;
+                max-height: 100%;
                 touch-action: none;
               }
               button {
@@ -260,6 +274,7 @@ object ArkEngineBuilder {
     fun generateDefaultProject(category: ArkCategory, title: String): ArkProject {
         val safeTitle = title.ifBlank { category.label }
         val html = when (category) {
+            ArkCategory.OPEN_WORLD -> ArkFlagshipTemplates.buildGrandMetroProject(safeTitle).htmlContent
             ArkCategory.GAME -> """
                 <!DOCTYPE html>
                 <html>
@@ -284,7 +299,7 @@ object ArkEngineBuilder {
                   }
                   .hud-bar {
                     width: 100%;
-                    max-width: 360px;
+                    max-width: 440px;
                     display: flex;
                     justify-content: space-between;
                     align-items: center;
@@ -299,12 +314,13 @@ object ArkEngineBuilder {
                     border: 1px solid #2A3B59;
                     border-radius: 18px;
                     box-shadow: 0 14px 36px rgba(37, 99, 235, 0.20);
-                    width: 100%;
-                    max-width: 360px;
+                    width: min(100%, 440px);
                     height: auto;
+                    max-height: calc(100vh - 82px);
+                    object-fit: contain;
                     aspect-ratio: 340 / 380;
                   }
-                  .hint { margin-top: 8px; font-size: 11px; color: #94A3B8; }
+                  .hint { margin-top: 8px; font-size: 11px; color: #94A3B8; text-align: center; }
                 </style>
                 $ARK_RUNTIME_SHIM
                 </head>
@@ -320,7 +336,8 @@ object ArkEngineBuilder {
                     const canvas = document.getElementById('gameCanvas');
                     const ctx = canvas.getContext('2d');
                     let score = 0;
-                    let best = Number(localStorage.getItem('aio_ark_best_score') || '0') || 0;
+                    let best = 0;
+                    try { best = Number(localStorage.getItem('aio_ark_best_score') || '0') || 0; } catch (_) {}
                     let level = 1;
                     let paused = false;
                     let keys = { left: false, right: false, up: false };
@@ -361,8 +378,8 @@ object ArkEngineBuilder {
                       const scaleX = canvas.width / rect.width;
                       paddle.x = Math.max(paddle.w / 2, Math.min(canvas.width - paddle.w / 2, (clientX - rect.left) * scaleX));
                     }
-                    canvas.addEventListener('touchstart', (e) => { e.preventDefault(); movePaddleTo(e.touches[0].clientX); }, { passive: false });
-                    canvas.addEventListener('touchmove', (e) => { e.preventDefault(); movePaddleTo(e.touches[0].clientX); }, { passive: false });
+                    canvas.addEventListener('touchstart', (e) => { e.preventDefault(); if (e.touches && e.touches.length) movePaddleTo(e.touches[0].clientX); }, { passive: false });
+                    canvas.addEventListener('touchmove', (e) => { e.preventDefault(); if (e.touches && e.touches.length) movePaddleTo(e.touches[0].clientX); }, { passive: false });
                     canvas.addEventListener('pointermove', (e) => { if (e.buttons > 0 || e.pointerType === 'mouse') movePaddleTo(e.clientX); });
 
                     window.addEventListener('keydown', (e) => {
@@ -381,12 +398,13 @@ object ArkEngineBuilder {
                     function updateHud() {
                       if (score > best) {
                         best = score;
-                        localStorage.setItem('aio_ark_best_score', String(best));
+                        try { localStorage.setItem('aio_ark_best_score', String(best)); } catch (_) {}
                       }
                       document.getElementById('scoreLbl').innerText = 'SCORE ' + score;
                       document.getElementById('bestLbl').innerText = 'BEST ' + best;
                       document.getElementById('levelLbl').innerText = paused ? 'PAUSED' : ('LVL ' + level);
                     }
+                    let __fpsFrames = 0, __fpsLast = performance.now();
 
                     function loop() {
                       if (!paused) {
@@ -482,6 +500,12 @@ object ArkEngineBuilder {
                       ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 0.68, 0, Math.PI * 2); ctx.fill();
 
                       updateHud();
+                      __fpsFrames++;
+                      const __now = performance.now();
+                      if (__now - __fpsLast >= 700) {
+                        console.log('__AIO_FPS__:' + Math.round((__fpsFrames * 1000) / (__now - __fpsLast)));
+                        __fpsFrames = 0; __fpsLast = __now;
+                      }
                       requestAnimationFrame(loop);
                     }
                     loop();

@@ -36,22 +36,34 @@ class AioContainer(context: Context) {
     val universalVoiceEngine: UniversalVoiceEngine = UniversalVoiceEngine(appContext)
     val voiceSessionCoordinator: VoiceCallSessionCoordinator = VoiceCallSessionCoordinator(appContext)
 
-    val geminiAdapter = GeminiFirebaseAdapter(keyVault)
-    val pollinationsAdapter = PollinationsAdapter(keyVault)
-    val openRouterAdapter = OpenRouterAdapter(keyVault)
+    val httpClient: okhttp3.OkHttpClient = okhttp3.OkHttpClient.Builder()
+        .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    val geminiAdapter = GeminiFirebaseAdapter(keyVault, httpClient)
+    val pollinationsAdapter = PollinationsAdapter(keyVault, httpClient)
+    val openRouterAdapter = OpenRouterAdapter(
+        keyVault = keyVault,
+        client = httpClient.newBuilder().readTimeout(120, java.util.concurrent.TimeUnit.SECONDS).build()
+    )
     val groqAdapter = OpenAiCompatibleAdapter(
         providerId = ProviderId.GROQ,
         baseUrl = "https://api.groq.com/openai/v1",
         secretKey = SecretProviderKey.GROQ,
         keyVault = keyVault,
-        seedModels = DefaultSeedCatalogs.groq
+        seedModels = DefaultSeedCatalogs.groq,
+        client = httpClient
     )
     val cerebrasAdapter = OpenAiCompatibleAdapter(
         providerId = ProviderId.CEREBRAS,
         baseUrl = "https://api.cerebras.ai/v1",
         secretKey = SecretProviderKey.CEREBRAS,
         keyVault = keyVault,
-        seedModels = DefaultSeedCatalogs.cerebras
+        seedModels = DefaultSeedCatalogs.cerebras,
+        client = httpClient
     )
     val cloudflareAdapter = OpenAiCompatibleAdapter(
         providerId = ProviderId.CLOUDFLARE,
@@ -73,29 +85,33 @@ class AioContainer(context: Context) {
             } else {
                 null
             }
-        }
+        },
+        client = httpClient
     )
     val deepSeekAdapter = OpenAiCompatibleAdapter(
         providerId = ProviderId.DEEPSEEK,
         baseUrl = "https://api.deepseek.com",
         secretKey = SecretProviderKey.DEEPSEEK,
         keyVault = keyVault,
-        seedModels = DefaultSeedCatalogs.deepSeek
+        seedModels = DefaultSeedCatalogs.deepSeek,
+        client = httpClient
     )
     val xaiAdapter = OpenAiCompatibleAdapter(
         providerId = ProviderId.XAI,
         baseUrl = "https://api.x.ai/v1",
         secretKey = SecretProviderKey.XAI,
         keyVault = keyVault,
-        seedModels = DefaultSeedCatalogs.xaiGrok
+        seedModels = DefaultSeedCatalogs.xaiGrok,
+        client = httpClient
     )
-    val anthropicAdapter = AnthropicAdapter(keyVault)
+    val anthropicAdapter = AnthropicAdapter(keyVault, httpClient)
     val openAiAdapter = OpenAiCompatibleAdapter(
         providerId = ProviderId.OPENAI,
         baseUrl = "https://api.openai.com/v1",
         secretKey = SecretProviderKey.OPENAI,
         keyVault = keyVault,
-        seedModels = DefaultSeedCatalogs.openAi
+        seedModels = DefaultSeedCatalogs.openAi,
+        client = httpClient
     )
 
     val providerRegistry = ProviderRegistry(

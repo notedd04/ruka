@@ -3,4 +3,7 @@
     <files-path
         name="creative_assets"
         path="creative_assets/" />
+    <cache-path
+        name="ark_exports"
+        path="exports/" />
 </paths>

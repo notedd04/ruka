@@ -210,13 +210,20 @@ fun ArkInteractiveCard(
                             }
                             IconButton(
                                 onClick = {
-                                    val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/html"
-                                        putExtra(Intent.EXTRA_SUBJECT, "${project.title}.html")
-                                        putExtra(Intent.EXTRA_TEXT, project.htmlContent)
-                                    }
-                                    runCatching {
-                                        context.startActivity(Intent.createChooser(send, "Share Ark HTML"))
+                                    com.example.engine.ArkProjectBundler.exportStandaloneHtml(
+                                        context = context,
+                                        title = project.title,
+                                        htmlContent = project.htmlContent
+                                    ).onSuccess { uri ->
+                                        runCatching {
+                                            com.example.engine.ArkProjectBundler.shareExportedUri(
+                                                context = context,
+                                                uri = uri,
+                                                mimeType = "text/html",
+                                                chooserTitle = "Export Ark HTML",
+                                                subject = "${project.title}.html"
+                                            )
+                                        }
                                     }
                                 },
                                 modifier = Modifier.size(48.dp)

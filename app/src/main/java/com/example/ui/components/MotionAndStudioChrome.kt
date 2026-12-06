@@ -659,9 +659,10 @@ fun StudioCard(
 
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(22.dp),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(20.dp),
         border = BorderStroke(
-            width = if (highlighted) 1.3.dp else 1.dp,
+            width = if (highlighted) 1.15.dp else 0.85.dp,
             brush = borderBrush
         ),
         tonalElevation = 0.dp,
@@ -669,14 +670,14 @@ fun StudioCard(
             .fillMaxWidth()
             .aioGlow(
                 enabled = extended && highlighted,
-                cornerRadius = 22.dp,
-                glowSpread = 12.dp,
-                intensity = 0.28f
+                cornerRadius = 20.dp,
+                glowSpread = 10.dp,
+                intensity = 0.16f
             )
             .then(
                 if (onClick != null) {
                     Modifier
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .clickable(onClick = onClick)
                 } else {
                     Modifier
@@ -689,7 +690,7 @@ fun StudioCard(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                tokens.glowPrimary.copy(alpha = if (highlighted) 0.18f else 0.07f),
+                                tokens.glowPrimary.copy(alpha = if (highlighted) 0.11f else 0.04f),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.15f, size.height * 0.10f),
@@ -702,13 +703,13 @@ fun StudioCard(
                         brush = Brush.horizontalGradient(
                             listOf(
                                 Color.Transparent,
-                                tokens.neuHighlightLight.copy(alpha = if (highlighted) 0.55f else 0.28f),
+                                tokens.neuHighlightLight.copy(alpha = if (highlighted) 0.36f else 0.16f),
                                 Color.Transparent
                             )
                         ),
                         start = Offset(18.dp.toPx(), 1.dp.toPx()),
                         end = Offset(size.width - 18.dp.toPx(), 1.dp.toPx()),
-                        strokeWidth = 1.dp.toPx()
+                        strokeWidth = 0.8.dp.toPx()
                     )
                 }
             } else Modifier
@@ -730,18 +731,20 @@ fun SegmentedPillRow(
     Surface(
         color = if (extended) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
         else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(0.85.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = RoundedCornerShape(999.dp),
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            val isDense = items.size >= 4
             items.forEachIndexed { idx, (tagSuffix, label) ->
                 val selected = idx == selectedIndex
                 val bgAlpha by animateFloatAsState(
@@ -764,12 +767,16 @@ fun SegmentedPillRow(
                 ) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = if (isDense) 12.sp else 12.5.sp,
+                            letterSpacing = 0.sp
+                        ),
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+                        modifier = Modifier.padding(horizontal = if (isDense) 4.dp else 6.dp, vertical = 10.dp)
                     )
                 }
             }

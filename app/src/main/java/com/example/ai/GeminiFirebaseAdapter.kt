@@ -53,7 +53,8 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "GeminiFirebaseAdapter"
 
 class GeminiFirebaseAdapter(
-    private val keyVault: EncryptedKeyVault? = null
+    private val keyVault: EncryptedKeyVault? = null,
+    private val baseClient: OkHttpClient? = null
 ) : ProviderAdapter {
 
     override val providerId: ProviderId = ProviderId.GEMINI
@@ -79,10 +80,15 @@ class GeminiFirebaseAdapter(
         return ai ?: throw IllegalStateException("Firebase AI Logic is not initialized for this build.")
     }
 
-    private val restClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(25, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
+    private fun personalKey(): String = keyVault?.getKey(SecretProviderKey.GEMINI).orEmpty().trim()
+
+    private fun isVertexExpressKey(key: String): Boolean = key.startsWith("AQ.", ignoreCase = false)
+
+    private val restClient: OkHttpClient by lazy {
+        (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .callTimeout(120, TimeUnit.SECONDS)
             .build()
     }
 
@@ -216,31 +222,208 @@ class GeminiFirebaseAdapter(
 
     override suspend fun checkHealth(): ProviderHealth {
         val firebaseAi = ai
+        val byokKey = personalKey()
+        val hasByok = byokKey.isNotBlank()
         val activeCatalog = discoveredCatalog ?: geminiCatalog
-        val appCheckVerified = lastAppCheckActive || runCatching {
-            withTimeoutOrNull(1500L) {
-                FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
-            } != null
-        }.getOrDefault(false)
-
         val firebaseReady = firebaseAi != null
-        val availableCount = activeCatalog.count { it.isAvailable }
+        val appCheckVerified = if (firebaseReady) {
+            lastAppCheckActive || runCatching {
+                withTimeoutOrNull(1500L) {
+                    FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
+                } != null
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        val isConfigured = firebaseReady || hasByok
+        val availableCount = activeCatalog.count { it.isAvailable }.coerceAtLeast(if (hasByok) restByokFallbackCatalog().size else 0)
+        val keyKind = if (isVertexExpressKey(byokKey)) "Vertex AI Express key" else "Personal Gemini API key"
         val status = when {
+            firebaseReady && hasByok ->
+                "Firebase AI Logic + $keyKind ready ($availableCount models)"
             firebaseReady && lastVerifiedCount > 0 ->
                 "Firebase AI Logic active · $lastVerifiedCount/${activeCatalog.size} models verified${if (appCheckVerified) " · App Check OK" else ""}"
             firebaseReady && appCheckVerified ->
                 "Firebase AI Logic + App Check active (${activeCatalog.size} models)"
             firebaseReady ->
                 "Firebase AI Logic initialized (${activeCatalog.size} models ready)"
+            hasByok ->
+                "$keyKind active (direct REST · $availableCount models)"
             else ->
-                "Firebase AI Logic uninitialized in this environment"
+                "Add a Gemini API key below (AIza… or AQ.…)"
         }
 
         return ProviderHealth(
             providerId = ProviderId.GEMINI,
-            configured = firebaseReady,
+            configured = isConfigured,
             availableModelCount = availableCount,
             statusMessage = status
+        )
+    }
+
+    private fun restByokFallbackCatalog(): List<CatalogModel> = listOf(
+        CatalogModel(
+            id = "gemini-2.5-flash",
+            providerId = ProviderId.GEMINI,
+            displayName = "Gemini 2.5 Flash",
+            description = "Fast frontier multimodal model for chat, coding, vision, and grounded search via direct Gemini REST.",
+            contextLength = 1_048_576,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.VISION,
+                ModelCapability.SEARCH_GROUNDING,
+                ModelCapability.CODING,
+                ModelCapability.FAST
+            ),
+            providerBadge = "Gemini API",
+            notes = "Served directly with your saved Gemini API key."
+        ),
+        CatalogModel(
+            id = "gemini-2.5-pro",
+            providerId = ProviderId.GEMINI,
+            displayName = "Gemini 2.5 Pro",
+            description = "Deep reasoning, architecture, math, and multi-file game development model via direct Gemini REST.",
+            contextLength = 1_048_576,
+            promptPricePerMillion = null,
+            completionPricePerMillion = null,
+            isFree = false,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.REASONING,
+                ModelCapability.CODING,
+                ModelCapability.VISION,
+                ModelCapability.SEARCH_GROUNDING
+            ),
+            providerBadge = "Gemini API",
+            notes = "Served directly with your saved Gemini API key."
+        ),
+        CatalogModel(
+            id = "gemini-2.5-flash-lite",
+            providerId = ProviderId.GEMINI,
+            displayName = "Gemini 2.5 Flash-Lite",
+            description = "Ultra-low-latency Gemini model ideal for fast replies and voice conversation.",
+            contextLength = 1_048_576,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.VISION,
+                ModelCapability.FAST
+            ),
+            providerBadge = "Gemini API",
+            notes = "Served directly with your saved Gemini API key."
+        ),
+        CatalogModel(
+            id = "gemini-2.0-flash",
+            providerId = ProviderId.GEMINI,
+            displayName = "Gemini 2.0 Flash",
+            description = "Reliable high-speed multimodal Gemini model with broad API tier availability.",
+            contextLength = 1_048_576,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.VISION,
+                ModelCapability.CODING,
+                ModelCapability.FAST
+            ),
+            providerBadge = "Gemini API",
+            notes = "Served directly with your saved Gemini API key."
+        )
+    )
+
+    private fun discoverModelsViaRestKey(apiKey: String): List<CatalogModel> {
+        val fetched = mutableListOf<CatalogModel>()
+        if (!isVertexExpressKey(apiKey)) {
+            runCatching {
+                val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=$encodedKey")
+                    .header("x-goog-api-key", apiKey)
+                    .get()
+                    .build()
+                restClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    val arr = root.optJSONArray("models") ?: return@use
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val rawName = obj.optString("name", "")
+                        val id = rawName.removePrefix("models/").trim()
+                        if (id.isBlank() || !id.startsWith("gemini", ignoreCase = true)) continue
+                        val methods = obj.optJSONArray("supportedGenerationMethods")
+                        var supportsGen = false
+                        if (methods != null) {
+                            for (m in 0 until methods.length()) {
+                                if (methods.optString(m) == "generateContent") {
+                                    supportsGen = true
+                                    break
+                                }
+                            }
+                        }
+                        if (!supportsGen) continue
+                        val display = obj.optString("displayName", id).ifBlank { id }
+                        val desc = obj.optString("description", "Gemini model via personal API key.")
+                        val ctx = obj.optInt("inputTokenLimit", 1_048_576).coerceAtLeast(8_192)
+                        val lower = id.lowercase()
+                        val isFlash = lower.contains("flash")
+                        val isPro = lower.contains("pro") || lower.contains("thinking")
+                        val caps = buildSet {
+                            add(ModelCapability.TEXT)
+                            add(ModelCapability.STREAMING)
+                            add(ModelCapability.VISION)
+                            add(ModelCapability.CODING)
+                            if (isFlash) add(ModelCapability.FAST)
+                            if (isPro) add(ModelCapability.REASONING)
+                            if (lower.contains("2.5") || lower.contains("2.0") || lower.contains("3.")) {
+                                add(ModelCapability.SEARCH_GROUNDING)
+                            }
+                            if (lower.contains("image")) add(ModelCapability.IMAGE_GEN)
+                            if (lower.contains("tts")) add(ModelCapability.TTS)
+                        }
+                        fetched.add(
+                            CatalogModel(
+                                id = id,
+                                providerId = ProviderId.GEMINI,
+                                displayName = display,
+                                description = desc,
+                                contextLength = ctx,
+                                promptPricePerMillion = if (isFlash) 0.0 else null,
+                                completionPricePerMillion = if (isFlash) 0.0 else null,
+                                isFree = isFlash,
+                                isAvailable = true,
+                                capabilities = caps,
+                                providerBadge = "Gemini API Live",
+                                notes = "Discovered live with your personal Gemini API key."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        val baseList = if (fetched.isNotEmpty()) fetched else restByokFallbackCatalog()
+        val byId = LinkedHashMap<String, CatalogModel>()
+        baseList.forEach { byId[it.id] = it }
+        restByokFallbackCatalog().forEach { fallback ->
+            byId.putIfAbsent(fallback.id, fallback.copy(
+                providerBadge = if (isVertexExpressKey(apiKey)) "Vertex AI Express" else "Gemini API"
+            ))
+        }
+        return byId.values.sortedWith(
+            compareByDescending<CatalogModel> { it.id == "gemini-2.5-flash" }
+                .thenByDescending { it.id == "gemini-2.5-pro" }
+                .thenByDescending { it.isFree }
+                .thenBy { it.displayName }
         )
     }
 
@@ -251,10 +434,23 @@ class GeminiFirebaseAdapter(
                 discoveredCatalog?.let { return@withContext Result.success(it) }
             }
 
+            val byokKey = personalKey()
             val firebaseAi = resolveAi()
             if (firebaseAi == null) {
-                return@withContext Result.failure(
-                    IllegalStateException("Firebase AI Logic is not initialized in this build.")
+                if (byokKey.isNotBlank()) {
+                    val restCatalog = discoverModelsViaRestKey(byokKey)
+                    lastVerifiedCount = restCatalog.size
+                    discoveredCatalog = restCatalog
+                    return@withContext Result.success(restCatalog)
+                }
+                return@withContext Result.success(
+                    geminiCatalog.map {
+                        it.copy(
+                            isAvailable = true,
+                            providerBadge = "Setup Key",
+                            notes = "Add a personal Gemini API key in Settings > Providers to enable direct REST streaming."
+                        )
+                    }
                 )
             }
 
@@ -341,7 +537,22 @@ class GeminiFirebaseAdapter(
         val modelId = normalizeLegacyModelId(request.model.id)
         val useSearch = request.enableSearchGrounding
         val useHighThinking = request.enableHighThinking || modelId == "gemini-4-argon"
-        val personalApiKey = keyVault?.getKey(SecretProviderKey.GEMINI).orEmpty().trim()
+        val personalApiKey = personalKey()
+        val firebaseInstance = ai
+
+        // Fast-path directly to Personal Gemini / Vertex Express REST SSE when Firebase AI Logic isn't present.
+        if (firebaseInstance == null && personalApiKey.isNotBlank()) {
+            streamViaRestApiKey(
+                apiKey = personalApiKey,
+                modelId = modelId,
+                request = request,
+                useSearch = useSearch,
+                emitDelta = { delta, reason -> emit(NormalizedStreamEvent.Delta(delta, reason)) },
+                emitDone = { completed -> emit(completed) },
+                emitErr = { err -> emit(err) }
+            )
+            return@flow
+        }
 
         var firebaseError: Exception? = null
         val accumulated = StringBuilder()
@@ -546,79 +757,134 @@ class GeminiFirebaseAdapter(
                 }
             }
 
-            val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:streamGenerateContent?alt=sse&key=$apiKey")
-                .header("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
+            val candidateModels = resolveRestCandidateModels(modelId)
+            val encodedKey = java.net.URLEncoder.encode(apiKey, "UTF-8")
+            val isVertex = isVertexExpressKey(apiKey)
 
-            val fullText = StringBuilder()
-            val citations = mutableListOf<GroundingCitation>()
-            restClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val errBody = resp.body?.string().orEmpty()
-                    emitErr(NormalizedStreamEvent.Error("Gemini API HTTP ${resp.code}: ${errBody.take(220)}"))
-                    return
+            var lastErrorMsg = "Gemini API request failed."
+            for (targetModel in candidateModels) {
+                val urls = if (isVertex) {
+                    listOf(
+                        "https://aiplatform.googleapis.com/v1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey",
+                        "https://generativelanguage.googleapis.com/v1beta/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey"
+                    )
+                } else {
+                    listOf(
+                        "https://generativelanguage.googleapis.com/v1beta/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey",
+                        "https://aiplatform.googleapis.com/v1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey"
+                    )
                 }
-                val body = resp.body ?: run {
-                    emitErr(NormalizedStreamEvent.Error("Gemini REST returned empty body."))
-                    return
-                }
-                BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val line = reader.readLine() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val data = line.removePrefix("data:").trim()
-                        if (data.isBlank() || data == "[DONE]") continue
-                        runCatching {
-                            val json = JSONObject(data)
-                            val candidates = json.optJSONArray("candidates") ?: return@runCatching
-                            val c0 = candidates.optJSONObject(0) ?: return@runCatching
-                            val parts = c0.optJSONObject("content")?.optJSONArray("parts")
-                            if (parts != null) {
-                                for (i in 0 until parts.length()) {
-                                    val p = parts.optJSONObject(i) ?: continue
-                                    val t = p.optString("text", "")
-                                    if (t.isNotEmpty() && t != "null") {
-                                        fullText.append(t)
-                                        emitDelta(t, "")
-                                    }
-                                }
+
+                for (endpointUrl in urls) {
+                    currentCoroutineContext().ensureActive()
+                    val req = Request.Builder()
+                        .url(endpointUrl)
+                        .header("Content-Type", "application/json")
+                        .header("x-goog-api-key", apiKey)
+                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+
+                    val fullText = StringBuilder()
+                    val citations = mutableListOf<GroundingCitation>()
+                    var retryNext = false
+
+                    restClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            val errBody = resp.body?.string().orEmpty()
+                            val readable = extractGoogleApiError(errBody).ifBlank { resp.message }
+                            lastErrorMsg = "Gemini API HTTP ${resp.code} ($targetModel): $readable"
+                            // Retry fallback endpoint or fallback live model alias on 400/401/403/404
+                            if (resp.code in listOf(400, 401, 403, 404)) {
+                                retryNext = true
+                                return@use
                             }
-                            val gChunks = c0.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
-                            if (gChunks != null) {
-                                for (i in 0 until gChunks.length()) {
-                                    val web = gChunks.optJSONObject(i)?.optJSONObject("web") ?: continue
-                                    val title = web.optString("title", "")
-                                    val uri = web.optString("uri", "")
-                                    if (title.isNotBlank() && uri.isNotBlank()) {
-                                        val entry = GroundingCitation(title, uri)
-                                        if (entry !in citations) citations.add(entry)
+                            emitErr(NormalizedStreamEvent.Error(lastErrorMsg))
+                            return
+                        }
+                        val body = resp.body ?: run {
+                            lastErrorMsg = "Gemini REST returned empty body."
+                            retryNext = true
+                            return@use
+                        }
+                        BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val line = reader.readLine() ?: break
+                                if (!line.startsWith("data:")) continue
+                                val data = line.removePrefix("data:").trim()
+                                if (data.isBlank() || data == "[DONE]") continue
+                                runCatching {
+                                    val json = JSONObject(data)
+                                    val candidates = json.optJSONArray("candidates") ?: return@runCatching
+                                    val c0 = candidates.optJSONObject(0) ?: return@runCatching
+                                    val parts = c0.optJSONObject("content")?.optJSONArray("parts")
+                                    if (parts != null) {
+                                        for (i in 0 until parts.length()) {
+                                            val p = parts.optJSONObject(i) ?: continue
+                                            val t = p.optString("text", "")
+                                            if (t.isNotEmpty() && t != "null") {
+                                                fullText.append(t)
+                                                emitDelta(t, "")
+                                            }
+                                        }
+                                    }
+                                    val gChunks = c0.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
+                                    if (gChunks != null) {
+                                        for (i in 0 until gChunks.length()) {
+                                            val web = gChunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                                            val title = web.optString("title", "")
+                                            val uri = web.optString("uri", "")
+                                            if (title.isNotBlank() && uri.isNotBlank()) {
+                                                val entry = GroundingCitation(title, uri)
+                                                if (entry !in citations) citations.add(entry)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+
+                    if (fullText.isNotBlank()) {
+                        emitDone(
+                            NormalizedStreamEvent.Completed(
+                                fullText = fullText.toString(),
+                                citations = citations,
+                                estimatedTokens = (fullText.length / 4).coerceAtLeast(1)
+                            )
+                        )
+                        return
+                    }
+                    if (!retryNext) {
+                        lastErrorMsg = "Gemini REST returned an empty response."
+                    }
                 }
             }
-
-            if (fullText.isBlank()) {
-                emitErr(NormalizedStreamEvent.Error("Gemini REST returned an empty response."))
-            } else {
-                emitDone(
-                    NormalizedStreamEvent.Completed(
-                        fullText = fullText.toString(),
-                        citations = citations,
-                        estimatedTokens = (fullText.length / 4).coerceAtLeast(1)
-                    )
-                )
-            }
+            emitErr(NormalizedStreamEvent.Error(lastErrorMsg))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             emitErr(NormalizedStreamEvent.Error(e.localizedMessage ?: "Personal Gemini API request failed."))
         }
+    }
+
+    private fun resolveRestCandidateModels(modelId: String): List<String> {
+        val mapped = when (modelId) {
+            "gemini-3.8-flash" -> listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash")
+            "gemini-3.5-flash-lite" -> listOf("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash")
+            "gemini-4-argon" -> listOf("gemini-4-argon", "gemini-2.5-pro", "gemini-2.5-flash")
+            else -> listOf(modelId, "gemini-2.5-flash")
+        }
+        return mapped.distinct()
+    }
+
+    private fun extractGoogleApiError(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        return runCatching {
+            val obj = if (trimmed.startsWith("[")) JSONArray(trimmed).optJSONObject(0) else JSONObject(trimmed)
+            obj?.optJSONObject("error")?.optString("message").orEmpty().take(220)
+        }.getOrDefault("").ifBlank { trimmed.take(220) }
     }
 
     suspend fun generateOrEditImage(

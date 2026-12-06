@@ -173,7 +173,7 @@ fun SettingsScreen(
             items = listOf(
                 "general" to "General",
                 "providers" to "Providers",
-                "workspace" to "Workspace (${devFiles.size})"
+                "workspace" to "Workspace"
             ),
             selectedIndex = activeTab,
             onSelect = { activeTab = it },

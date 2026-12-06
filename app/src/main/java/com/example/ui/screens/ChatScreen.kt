@@ -104,6 +104,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -466,51 +467,64 @@ fun ChatScreen(
                     )
                 }
 
-                // Centered Sleek Floating Model Pill (Ref 1 "Nebula AI" style)
-                Surface(
-                    color = if (tokens.isDark) Color(0xFF090B12).copy(alpha = 0.90f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        1.dp,
-                        if (tokens.isDark) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant
-                    ),
-                    shape = RoundedCornerShape(999.dp),
+                // Centered Sleek Floating Model Pill (weighted so right-side Settings gear never squishes)
+                val pillProviderLabel = (currentModel?.providerId ?: selectedProviderId).displayName
+                val pillModelLabel = currentModel?.displayName ?: selectedModelId
+                val pillDisplayText = remember(pillProviderLabel, pillModelLabel) {
+                    formatProviderModelLabel(pillProviderLabel, pillModelLabel)
+                }
+                Box(
                     modifier = Modifier
-                        .widthIn(min = 124.dp, max = 230.dp)
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { showModelPicker = true }
-                        .testTag("chat_select_model_chip")
+                        .weight(1f)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                    Surface(
+                        color = if (tokens.isDark) Color(0xFF0E1320).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.92f),
+                        contentColor = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(
+                            0.9.dp,
+                            if (tokens.isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .widthIn(min = 112.dp, max = 228.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { showModelPicker = true }
+                            .testTag("chat_select_model_chip")
                     ) {
-                        ProviderEmblemIcon(
-                            providerId = (currentModel?.providerId ?: selectedProviderId).id,
-                            tint = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
-                            accent = tokens.highlightRim,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = "${(currentModel?.providerId ?: selectedProviderId).displayName} · ${currentModel?.displayName ?: selectedModelId}",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = if (tokens.isDark) Color.White.copy(alpha = 0.92f) else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = stringResource(R.string.cd_pick_model),
-                            tint = if (tokens.isDark) Color.White.copy(alpha = 0.56f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            ProviderEmblemIcon(
+                                providerId = (currentModel?.providerId ?: selectedProviderId).id,
+                                tint = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
+                                accent = tokens.highlightRim,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = pillDisplayText,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = if (tokens.isDark) Color.White.copy(alpha = 0.92f) else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.cd_pick_model),
+                                tint = if (tokens.isDark) Color.White.copy(alpha = 0.56f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
 
@@ -606,11 +620,29 @@ fun ChatScreen(
                 )
             }
 
-            // Main Conversation Viewport
+            // Main Conversation Viewport with smart near-bottom auto-scroll (zero token jitter)
             val listState = rememberLazyListState()
-            LaunchedEffect(messages.size, streamingContent) {
-                if (messages.isNotEmpty()) {
-                    listState.animateScrollToItem((messages.size - 1).coerceAtLeast(0))
+            val isNearBottom by remember {
+                derivedStateOf {
+                    val info = listState.layoutInfo
+                    val total = info.totalItemsCount
+                    if (total <= 1) true
+                    else {
+                        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        lastVisible >= total - 2
+                    }
+                }
+            }
+            LaunchedEffect(messages.size) {
+                val total = listState.layoutInfo.totalItemsCount
+                if (messages.isNotEmpty() && total > 0 && isNearBottom) {
+                    listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+                }
+            }
+            LaunchedEffect(streamingContent.length / 48) {
+                val total = listState.layoutInfo.totalItemsCount
+                if (isGenerating && total > 0 && isNearBottom) {
+                    listState.scrollToItem((total - 1).coerceAtLeast(0))
                 }
             }
 
@@ -1067,42 +1099,43 @@ fun ChatScreen(
                 }
             }
 
-            // Volumetric Smoked-Glass / Frosted-Porcelain Floating Composer Card
+            // Calm Editorial Floating Composer Card (single crisp surface — no double-box shadow artifact)
             val cardBg = when {
-                !tokens.isDark -> Color.White.copy(alpha = if (extendedVisuals) 0.86f else 0.96f)
-                isGenerating || hasConversationActivity -> Color(0xFF0A0F1D).copy(alpha = 0.84f)
-                else -> Color(0xFF080C17).copy(alpha = 0.80f)
+                !tokens.isDark -> Color(0xFFFFFFFF)
+                isGenerating || hasConversationActivity -> Color(0xFF101522)
+                else -> Color(0xFF0D121E)
             }
             val cardBorderColor = when {
-                !tokens.isDark -> if (isComposerHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.95f)
-                isGenerating -> tokens.highlightRim.copy(alpha = 0.45f)
-                isComposerHighlighted -> tokens.highlightRim.copy(alpha = 0.72f)
-                else -> tokens.glassBorderTop.copy(alpha = 0.48f)
+                !tokens.isDark -> if (isComposerHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
+                isGenerating -> tokens.highlightRim.copy(alpha = 0.42f)
+                isComposerHighlighted -> tokens.highlightRim.copy(alpha = 0.68f)
+                else -> Color.White.copy(alpha = 0.14f)
             }
 
             Surface(
                 color = cardBg,
-                shape = RoundedCornerShape(26.dp),
+                contentColor = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                shape = RoundedCornerShape(24.dp),
                 border = BorderStroke(1.dp, cardBorderColor),
                 tonalElevation = 0.dp,
-                shadowElevation = if (extendedVisuals && (hasConversationActivity || !tokens.isDark)) 14.dp else 0.dp,
+                shadowElevation = if (!tokens.isDark) 3.dp else 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 760.dp)
                     .align(Alignment.CenterHorizontally)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
                     .aioGlow(
-                        enabled = extendedVisuals && (isComposerHighlighted || isGenerating || tokens.isDark),
-                        cornerRadius = 26.dp,
-                        glowSpread = 14.dp,
-                        intensity = if (isComposerHighlighted || isGenerating) 0.30f else 0.16f
+                        enabled = extendedVisuals && tokens.isDark && (isComposerHighlighted || isGenerating),
+                        cornerRadius = 24.dp,
+                        glowSpread = 10.dp,
+                        intensity = 0.18f
                     )
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     TextField(
                         value = composerInput,
@@ -1444,6 +1477,27 @@ fun ChatScreen(
     }
 }
 
+private fun formatProviderModelLabel(providerLabel: String, modelLabel: String): String {
+    val cleanProvider = providerLabel.trim()
+    val cleanModel = modelLabel.trim()
+    if (cleanProvider.isBlank()) return cleanModel
+    if (cleanModel.isBlank()) return cleanProvider
+    val stripped = when {
+        cleanModel.startsWith("$cleanProvider ·", ignoreCase = true) ->
+            cleanModel.substring(cleanProvider.length + 2).trim()
+        cleanModel.startsWith("$cleanProvider:", ignoreCase = true) ->
+            cleanModel.substring(cleanProvider.length + 1).trim()
+        cleanModel.startsWith("$cleanProvider -", ignoreCase = true) ->
+            cleanModel.substring(cleanProvider.length + 2).trim()
+        else -> cleanModel
+    }
+    return if (stripped.isBlank() || stripped.equals(cleanProvider, ignoreCase = true)) {
+        cleanProvider
+    } else {
+        "$cleanProvider · $stripped"
+    }
+}
+
 private data class StarterItem(
     val prompt: String,
     val title: String,
@@ -1524,14 +1578,14 @@ private fun ChatWelcomeStage(
     val starters = remember {
         listOf(
             StarterItem(
-                prompt = "Build a playable HTML5 neon-cobalt arcade game inside an aio-ark block",
-                title = "Playable Ark Game",
+                prompt = "Build a playable open-world 2.5D city driving & mission sandbox game inside an aio-ark block using @aio/game, @aio/world, @aio/physics, @aio/audio, and @aio/fx",
+                title = "GTA City Sandbox",
                 iconKind = StudioIconKind.ARK
             ),
             StarterItem(
-                prompt = "Write an executable symbolic .aio script inside an ```aio code block using @flow, #goal, <||>, and emit => {} to design an offline mobile AI workflow",
-                title = "Symbolic .aio Flow",
-                iconKind = StudioIconKind.LANGUAGE
+                prompt = "Build a playable HTML5 neon-cobalt arcade game inside an aio-ark block",
+                title = "Playable Ark Game",
+                iconKind = StudioIconKind.HUB
             ),
             StarterItem(
                 prompt = "Help me brainstorm project architecture or plan a clear step-by-step workflow",
@@ -1541,42 +1595,54 @@ private fun ChatWelcomeStage(
         )
     }
 
-    // Volumetric Focal Welcome Stage: Luminous Orb, Editorial Display Title, Floating Glass Pill Starters
+    val subtitleModel = remember(activeProviderLabel, activeModelLabel, workspaceName) {
+        val base = formatProviderModelLabel(activeProviderLabel, activeModelLabel)
+        if (workspaceName != "Default" && workspaceName.isNotBlank()) "$base · $workspaceName" else base
+    }
+
+    // Calm Editorial Welcome Stage: compact enough to keep all chips visible above floating composer on small phones
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 80.dp, bottom = 20.dp),
+            .padding(top = 34.dp, bottom = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(24.dp)
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        GlowingNebulaOrb(size = 78.dp, isActive = true)
+        GlowingNebulaOrb(size = 64.dp, isActive = true)
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = "Start Asking",
-                style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.5).sp
+                ),
                 fontFamily = SpaceGroteskFamily,
                 color = if (tokens.isDark) Color.White.copy(alpha = 0.95f) else MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "$activeProviderLabel · $activeModelLabel" + if (workspaceName != "Default") " · $workspaceName" else "",
+                text = subtitleModel,
                 fontFamily = JetBrainsMonoFamily,
                 fontSize = 11.5.sp,
-                color = tokens.highlightRim.copy(alpha = 0.88f),
-                textAlign = TextAlign.Center
+                color = if (tokens.isDark) tokens.highlightRim.copy(alpha = 0.85f) else MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 20.dp)
             )
         }
 
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp)
+                .padding(horizontal = 8.dp)
         ) {
             starters.forEachIndexed { idx, starter ->
                 Surface(

@@ -17,6 +17,7 @@ import com.example.data.local.KnowledgeNodeEntity
 import com.example.data.local.WorkflowEntity
 import com.example.engine.ArkAuditEngine
 import com.example.engine.ArkAuditReport
+import com.example.engine.BundledFileSpec
 import com.example.engine.ArkSdkCatalog
 import com.example.engine.WorkflowCodec
 import com.example.engine.WorkflowEdge
@@ -99,6 +100,9 @@ class StudiosViewModel(
     private val _pendingApproval = MutableStateFlow<WorkflowApprovalPrompt?>(null)
     val pendingApproval: StateFlow<WorkflowApprovalPrompt?> = _pendingApproval.asStateFlow()
 
+    private var activeCodeAssistJob: Job? = null
+    private var activeResearchJob: Job? = null
+
     // --- Development & Ark Operations ---
     fun saveDevFile(file: DevFileEntity) {
         viewModelScope.launch {
@@ -108,16 +112,44 @@ class StudiosViewModel(
 
     fun createDevFile(workspaceId: String, path: String, language: String, content: String) {
         viewModelScope.launch {
+            val normalizedPath = path.trim().removePrefix("./").removePrefix("/").ifBlank { "untitled.html" }
+            val existing = devFiles.value.firstOrNull {
+                it.workspaceId == workspaceId && it.path.trim().removePrefix("./").removePrefix("/").equals(normalizedPath, ignoreCase = true)
+            }
             container.database.devFileDao().upsert(
                 DevFileEntity(
-                    id = "file_${UUID.randomUUID().toString().take(8)}",
+                    id = existing?.id ?: "file_${UUID.randomUUID().toString().take(8)}",
                     workspaceId = workspaceId,
-                    path = path.trim().ifBlank { "untitled.html" },
+                    path = normalizedPath,
                     language = language,
                     content = content,
                     updatedAtMillis = System.currentTimeMillis()
                 )
             )
+        }
+    }
+
+    fun upsertDevFiles(workspaceId: String, specs: List<BundledFileSpec>) {
+        if (specs.isEmpty()) return
+        viewModelScope.launch {
+            val current = devFiles.value.filter { it.workspaceId == workspaceId }
+            val byPath = current.associateBy { it.path.trim().removePrefix("./").removePrefix("/").lowercase() }
+            val baseTime = System.currentTimeMillis()
+            specs.forEachIndexed { idx, spec ->
+                val cleanPath = spec.path.trim().removePrefix("./").removePrefix("/")
+                if (cleanPath.isBlank()) return@forEachIndexed
+                val existing = byPath[cleanPath.lowercase()]
+                container.database.devFileDao().upsert(
+                    DevFileEntity(
+                        id = existing?.id ?: "file_${UUID.randomUUID().toString().take(8)}",
+                        workspaceId = workspaceId,
+                        path = cleanPath,
+                        language = spec.language.ifBlank { cleanPath.substringAfterLast('.', "ts") },
+                        content = spec.content,
+                        updatedAtMillis = baseTime + idx
+                    )
+                )
+            }
         }
     }
 
@@ -127,12 +159,25 @@ class StudiosViewModel(
         }
     }
 
+    fun stopCodeAssist() {
+        activeCodeAssistJob?.cancel()
+        activeCodeAssistJob = null
+        _isDevBusy.value = false
+    }
+
+    fun stopResearch() {
+        activeResearchJob?.cancel()
+        activeResearchJob = null
+        _isResearching.value = false
+    }
+
     fun runCodeAssist(
         prompt: String,
         activeFile: DevFileEntity?,
         model: CatalogModel
     ) {
-        viewModelScope.launch {
+        activeCodeAssistJob?.cancel()
+        activeCodeAssistJob = viewModelScope.launch {
             _isDevBusy.value = true
             _devAiResponse.value = ""
             _devAuditReport.value = null
@@ -184,9 +229,10 @@ class StudiosViewModel(
 
                 var currentResponse = runSinglePass(initialUserPrompt)
                 var candidate = extractTypeScriptCandidate(currentResponse, activeFile)
+                val workspacePaths = devFiles.value.map { it.path }.toSet()
 
                 if (candidate != null) {
-                    var audit = ArkAuditEngine.auditTypeScript(candidate)
+                    var audit = ArkAuditEngine.auditTypeScript(candidate, workspacePaths)
                     var attempts = 0
                     while (!audit.passed && attempts < MAX_SELF_HEAL_ATTEMPTS) {
                         attempts++
@@ -201,12 +247,14 @@ class StudiosViewModel(
                         }
                         currentResponse = runSinglePass(repairPrompt)
                         candidate = extractTypeScriptCandidate(currentResponse, activeFile) ?: break
-                        audit = ArkAuditEngine.auditTypeScript(candidate)
+                        audit = ArkAuditEngine.auditTypeScript(candidate, workspacePaths)
                     }
                     _devAuditReport.value = audit.copy(repairAttemptsUsed = attempts)
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                _devAiResponse.value = "Error: ${e.localizedMessage ?: "Code assist failed."}"
             } finally {
                 _isDevBusy.value = false
             }
@@ -245,7 +293,11 @@ class StudiosViewModel(
             _remoteStatus.value = "Checking $cleanUrl..."
             val startedNanos = System.nanoTime()
             try {
-                val client = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).build()
+                val client = container.httpClient.newBuilder()
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(12, TimeUnit.SECONDS)
+                    .callTimeout(15, TimeUnit.SECONDS)
+                    .build()
                 val req = Request.Builder().url(cleanUrl).build()
                 client.newCall(req).execute().use { resp ->
                     val elapsedMs = ((System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(1L)
@@ -269,7 +321,8 @@ class StudiosViewModel(
     // --- Research Lab ---
     fun runGroundedResearch(question: String, workspaceId: String, model: CatalogModel) {
         if (question.isBlank()) return
-        viewModelScope.launch {
+        activeResearchJob?.cancel()
+        activeResearchJob = viewModelScope.launch {
             _isResearching.value = true
             _researchReport.value = ""
             _researchCitations.value = emptyList()
@@ -285,6 +338,7 @@ class StudiosViewModel(
                     3. Open Hypotheses & Next Experiments
                 """.trimIndent()
 
+                val acc = StringBuilder()
                 adapter.streamChat(
                     NormalizedChatRequest(
                         model = model,
@@ -293,9 +347,15 @@ class StudiosViewModel(
                     )
                 ).collect { ev ->
                     when (ev) {
-                        is NormalizedStreamEvent.Delta -> _researchReport.value += ev.textDelta
+                        is NormalizedStreamEvent.Delta -> {
+                            acc.append(ev.textDelta)
+                            _researchReport.value = acc.toString()
+                        }
                         is NormalizedStreamEvent.Completed -> {
-                            if (_researchReport.value.isBlank()) _researchReport.value = ev.fullText
+                            if (acc.isBlank()) {
+                                acc.append(ev.fullText)
+                                _researchReport.value = ev.fullText
+                            }
                             _researchCitations.value = ev.citations
                         }
                         is NormalizedStreamEvent.Error -> _researchReport.value = "Research Error: ${ev.message}"
@@ -303,6 +363,8 @@ class StudiosViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                _researchReport.value = "Research Error: ${e.localizedMessage ?: "Request failed."}"
             } finally {
                 _isResearching.value = false
             }

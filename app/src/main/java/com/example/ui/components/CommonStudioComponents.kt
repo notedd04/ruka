@@ -331,7 +331,11 @@ fun ModelPickerBottomSheet(
                         isMonogram = true,
                         iconSize = 20.dp
                     )
-                    Text("Choose Model", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = "Choose Model",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
                 FilterChip(
                     selected = freeOnly,
@@ -344,8 +348,21 @@ fun ModelPickerBottomSheet(
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("Search Gemini, Pollinations, OpenRouter (:free)...") },
+                placeholder = {
+                    Text(
+                        text = "Search models...",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        androidx.compose.material3.IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else null,
                 singleLine = true,
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
@@ -368,6 +385,7 @@ fun ModelPickerBottomSheet(
                             tokens.isDark -> tokens.glassSurface
                             else -> MaterialTheme.colorScheme.surfaceContainerLow
                         },
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = when {
                             isSelected -> BorderStroke(1.3.dp, MaterialTheme.colorScheme.primary)
                             tokens.isDark -> BorderStroke(1.dp, tokens.glassBorderTop)
