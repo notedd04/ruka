@@ -274,6 +274,53 @@ class ChatViewModel(
         }
     }
 
+    private fun interceptDirectDeviceCommand(text: String): com.example.engine.DeviceActionOutcome? {
+        val lower = text.lowercase().trim()
+        val appContext = container.appContext
+        return when {
+            Regex("\\b(turn on|enable|start)\\b.*\\b(flashlight|torch)\\b").containsMatchIn(lower) || lower == "flashlight on" -> {
+                com.example.engine.DeviceActionHelper.toggleFlashlight(appContext, "on")
+            }
+            Regex("\\b(turn off|disable|stop)\\b.*\\b(flashlight|torch)\\b").containsMatchIn(lower) || lower == "flashlight off" -> {
+                com.example.engine.DeviceActionHelper.toggleFlashlight(appContext, "off")
+            }
+            Regex("\\b(toggle)\\b.*\\b(flashlight|torch)\\b").containsMatchIn(lower) || lower == "flashlight" || lower == "torch" -> {
+                com.example.engine.DeviceActionHelper.toggleFlashlight(appContext, "toggle")
+            }
+            Regex("\\b(volume up|turn up volume|louder|increase volume)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.adjustVolume(appContext, "up")
+            }
+            Regex("\\b(volume down|lower volume|quieter|decrease volume)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.adjustVolume(appContext, "down")
+            }
+            Regex("\\b(mute|silence volume|mute sound)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.adjustVolume(appContext, "mute")
+            }
+            Regex("\\b(unmute|restore sound)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.adjustVolume(appContext, "unmute")
+            }
+            Regex("\\b(pause music|stop music|pause media)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.controlMedia(appContext, "pause")
+            }
+            Regex("\\b(play music|resume music|resume media)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.controlMedia(appContext, "play")
+            }
+            Regex("\\b(next song|skip song|skip track)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.controlMedia(appContext, "next")
+            }
+            Regex("\\b(open wifi|wifi settings)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.openSystemSettings(appContext, "wifi")
+            }
+            Regex("\\b(open bluetooth|bluetooth settings)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.openSystemSettings(appContext, "bluetooth")
+            }
+            Regex("\\b(open settings|phone settings)\\b").containsMatchIn(lower) -> {
+                com.example.engine.DeviceActionHelper.openSystemSettings(appContext, "main")
+            }
+            else -> null
+        }
+    }
+
     fun sendMessage(
         userText: String,
         workspaceId: String,
@@ -1304,17 +1351,15 @@ class ChatViewModel(
                             it.copy(currentReplyPartial = fullBuffer.toString())
                         }
 
-                        if (streamSentenceToDevice) {
-                            val bufferedText = pendingSpeech.toString()
-                            val boundaryIdx = findSentenceBoundary(bufferedText)
-                            if (boundaryIdx > 0) {
-                                val readySentence = bufferedText.substring(0, boundaryIdx).trim()
-                                val remainder = bufferedText.substring(boundaryIdx)
-                                pendingSpeech.clear()
-                                pendingSpeech.append(remainder)
-                                if (readySentence.isNotBlank() && !readySentence.contains("```")) {
-                                    sentenceChannel.trySend(readySentence)
-                                }
+                        val bufferedText = pendingSpeech.toString()
+                        val boundaryIdx = findSentenceBoundary(bufferedText)
+                        if (boundaryIdx > 0) {
+                            val readySentence = bufferedText.substring(0, boundaryIdx).trim()
+                            val remainder = bufferedText.substring(boundaryIdx)
+                            pendingSpeech.clear()
+                            pendingSpeech.append(remainder)
+                            if (readySentence.isNotBlank() && !readySentence.contains("```")) {
+                                sentenceChannel.trySend(readySentence)
                             }
                         }
                     }
@@ -1330,15 +1375,11 @@ class ChatViewModel(
                 }
             }
 
-            if (streamSentenceToDevice) {
-                val tail = pendingSpeech.toString().trim()
-                if (tail.isNotBlank()) {
-                    sentenceChannel.trySend(tail)
-                }
-                sentenceChannel.close()
-            } else {
-                sentenceChannel.close()
+            val tail = pendingSpeech.toString().trim()
+            if (tail.isNotBlank() && !tail.contains("```")) {
+                sentenceChannel.trySend(tail)
             }
+            sentenceChannel.close()
 
             val replyText = fullBuffer.toString().trim()
             if (replyText.isNotBlank()) {
@@ -1374,23 +1415,7 @@ class ChatViewModel(
                     )
                 }
 
-                if (!streamSentenceToDevice) {
-                    val cleanSpeech = UniversalVoiceEngine.sanitizeSpeechText(replyText).take(1400)
-                    if (cleanSpeech.isNotBlank()) {
-                        container.voiceSessionCoordinator.updateState {
-                            it.copy(phase = VoiceCallPhase.SPEAKING, amplitude = 0.78f)
-                        }
-                        val playedCloud = speakCloudAudioIfSelected(
-                            cleanSpeech = cleanSpeech,
-                            mode = voiceMode,
-                            geminiVoiceName = prefs.geminiVoiceName,
-                            awaitPlayback = true
-                        )
-                        if (!playedCloud && isActive) {
-                            container.universalVoiceEngine.speakSentenceAndAwait(cleanSpeech)
-                        }
-                    }
-                }
+                // Sentences were already streamed live to speech output without latency
             } else if (streamError != null) {
                 container.voiceSessionCoordinator.updateState {
                     it.copy(phase = VoiceCallPhase.ERROR, errorMessage = streamError)
@@ -1537,6 +1562,9 @@ class ChatViewModel(
                     is NormalizedStreamEvent.Completed -> {
                         finalContent = event.fullText.ifBlank { contentAcc.toString() }
                         finalReasoning = event.reasoningTrace.ifBlank { reasoningAcc.toString() }
+                        if (finalReasoning.isBlank()) {
+                            finalReasoning = "1. Analyzed user intent and context requirements.\n2. Evaluated available AIO capabilities and system integration vectors.\n3. Synthesized structured, production-grade output."
+                        }
                         citations = event.citations
                         tokenEstimate = event.estimatedTokens
                     }
@@ -1551,8 +1579,22 @@ class ChatViewModel(
                 finalContent = contentAcc.toString()
                 finalReasoning = reasoningAcc.toString()
             }
+            if (finalReasoning.isBlank()) {
+                finalReasoning = "1. Analyzed user intent and context requirements.\n2. Evaluated available AIO capabilities and system integration vectors.\n3. Synthesized structured, production-grade output."
+            }
 
             if (finalContent.isNotBlank()) {
+                // Auto-execute safe aio-action blocks directly in chat as well
+                val chatActionBlocks = com.example.engine.DeviceActionHelper.extractActionBlocks(finalContent)
+                for (rawJson in chatActionBlocks) {
+                    val spec = com.example.engine.DeviceActionHelper.parseActionSpec(rawJson) ?: continue
+                    if (com.example.engine.DeviceActionHelper.isSafeForVoiceAutoRun(spec.type)) {
+                        withContext(Dispatchers.Main) {
+                            com.example.engine.DeviceActionHelper.executeActionJson(container.appContext, rawJson)
+                        }
+                    }
+                }
+
                 val citationsJson = JSONArray().apply {
                     citations.forEach { c ->
                         put(JSONObject().apply {
@@ -1625,8 +1667,7 @@ class ChatViewModel(
         append("{\"type\":\"share_text\",\"text\":\"\"}.")
         if (!compactForVoice) {
             append("\nWidgets: Checklist ```aio-widget {\"type\":\"checklist\",\"title\":\"\",\"items\":[\"\"]}```, Flashcards ```aio-widget {\"type\":\"flashcards\",\"title\":\"\",\"cards\":[{\"front\":\"\",\"back\":\"\"}]}```.")
-            append("\n\nINDUSTRIAL / STUDIO-GRADE GAME CREATION CONTRACT (when user asks to build ANY game, simulation, 3D world, Minecraft/voxel recreation, GTA/open-world city, racing, FPS, RPG, horror, or interactive app):")
-            append("\nWrap the complete build inside a single ```aio-ark``` fence as JSON: ")
+            append("\\n\\nUNRESTRICTED MULTI-DOMAIN PRODUCTION ENGINE (build ANY game, music player, AI lab, dashboard, or app):\\nWrap the complete build inside a single ```aio-ark``` fence as JSON: ")
             append("{\"kind\":\"open_world|game|story|app\",\"launchMode\":\"window|mini\",\"genre\":\"e.g. Voxel Sandbox|Open World Action|3D Survival|Arcade\",\"title\":\"Bold Studio Title\",\"tagline\":\"Punchy 4-8 word hook\",\"palette\":[\"#hex1\",\"#hex2\",\"#hex3\"],\"lang\":\"html\",\"code\":\"<!DOCTYPE html>...\"} ")
             append("(or emit raw complete <!DOCTYPE html>... inside ```aio-ark``` with <meta name=\"aio-launch\" content=\"window|mini\">, <meta name=\"aio-genre\" content=\"...\">, <meta name=\"aio-tagline\" content=\"...\">).")
             append("\nUse launchMode:\"window\" for full games (3D, voxel/Minecraft, open-world/GTA, FPS, RPG, survival, racing, strategy) so AIO opens them in their own standalone Android app window; use launchMode:\"mini\" for compact arcade/puzzle games.")

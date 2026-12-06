@@ -126,16 +126,21 @@ private sealed interface ParsedDeviceAction {
         val location: String?,
         val description: String?
     ) : ParsedDeviceAction
-
     data class Alarm(
         val hour: Int,
         val minute: Int,
         val message: String?
     ) : ParsedDeviceAction
-
     data class Timer(
         val seconds: Int,
         val message: String?
+    ) : ParsedDeviceAction
+    data class GenericAction(
+        val rawJson: String,
+        val type: String,
+        val title: String,
+        val subtitle: String,
+        val autoRun: Boolean = true
     ) : ParsedDeviceAction
 }
 
@@ -274,7 +279,29 @@ private fun DeviceActionCard(
     val haptic = LocalHapticFeedback.current
     var outcomeMessage by remember(action) { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(action) {
+        if (action is ParsedDeviceAction.GenericAction && action.autoRun) {
+            val outcome = com.example.engine.DeviceActionHelper.executeActionJson(context, action.rawJson)
+            outcomeMessage = outcome.summary
+        }
+    }
+
     val (icon, title, subtitle, buttonLabel) = when (action) {
+        is ParsedDeviceAction.GenericAction -> {
+            val ic = when (action.type.lowercase().trim()) {
+                "play_music", "media_control", "media" -> Icons.Outlined.PlayArrow
+                "volume" -> Icons.Outlined.Refresh
+                else -> Icons.Outlined.PlayArrow
+            }
+            val btn = when (action.type.lowercase().trim()) {
+                "flashlight" -> "Toggle Flashlight"
+                "volume" -> "Adjust Volume"
+                "play_music", "media_control" -> "Control Media"
+                "open_settings" -> "Open Settings"
+                else -> "Run Action"
+            }
+            listOf(ic, action.title, action.subtitle, btn)
+        }
         is ParsedDeviceAction.CalendarEvent -> listOf(
             Icons.Outlined.Event,
             action.title.ifBlank { "Calendar Event" },
@@ -362,6 +389,10 @@ private fun DeviceActionCard(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         val outcome = when (action) {
+                            is ParsedDeviceAction.GenericAction -> DeviceActionHelper.executeActionJson(
+                                context = context,
+                                rawJson = action.rawJson
+                            )
                             is ParsedDeviceAction.CalendarEvent -> DeviceActionHelper.launchCalendarEvent(
                                 context = context,
                                 title = action.title,
@@ -903,100 +934,134 @@ fun parseCitationsJson(raw: String): List<GroundingCitation> = try {
 
 private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? {
     val cleanLang = lang.lowercase().trim()
-    if (cleanLang != "aio-action" && cleanLang != "aio-widget" && cleanLang != "aio-ark") {
-        return null
-    }
     val trimmed = rawBody.trim()
-    if (cleanLang == "aio-ark" && !trimmed.startsWith("{")) {
-        if (trimmed.isBlank()) return null
-        val isHtml = trimmed.contains("<html", ignoreCase = true) ||
-            trimmed.contains("<!doctype", ignoreCase = true) ||
-            trimmed.contains("<canvas", ignoreCase = true)
+    if (trimmed.isBlank()) return null
+
+    // Auto-detect JSON action blocks (e.g. flashlight, media, settings, etc.)
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        val parsedAction = runCatching {
+            val obj = org.json.JSONObject(trimmed)
+            val type = obj.optString("type").lowercase()
+            when (type) {
+                "flashlight" -> {
+                    val st = obj.optString("state", "toggle").uppercase()
+                    MarkdownBlock.DeviceActionBlock(
+                        ParsedDeviceAction.GenericAction(
+                            rawJson = trimmed,
+                            type = "flashlight",
+                            title = "Flashlight Hardware",
+                            subtitle = "State: $st",
+                            autoRun = true
+                        )
+                    )
+                }
+                "volume" -> {
+                    val dir = obj.optString("direction", "up").uppercase()
+                    MarkdownBlock.DeviceActionBlock(
+                        ParsedDeviceAction.GenericAction(
+                            rawJson = trimmed,
+                            type = "volume",
+                            title = "Volume Control",
+                            subtitle = "Direction: $dir",
+                            autoRun = true
+                        )
+                    )
+                }
+                "play_music", "media_control", "media" -> {
+                    val q = obj.optString("query", obj.optString("command", "Control media"))
+                    MarkdownBlock.DeviceActionBlock(
+                        ParsedDeviceAction.GenericAction(
+                            rawJson = trimmed,
+                            type = "play_music",
+                            title = "Media Playback",
+                            subtitle = q,
+                            autoRun = true
+                        )
+                    )
+                }
+                "open_settings" -> {
+                    val sec = obj.optString("section", "main")
+                    MarkdownBlock.DeviceActionBlock(
+                        ParsedDeviceAction.GenericAction(
+                            rawJson = trimmed,
+                            type = "open_settings",
+                            title = "System Settings",
+                            subtitle = "Section: $sec",
+                            autoRun = true
+                        )
+                    )
+                }
+                "open_app", "open_app_settings", "diagnose_app", "device_diagnostics", "search_web", "search_youtube", "open_url", "navigate_maps", "open_play_store", "copy_text", "share_text", "send_email", "draft_sms", "dial" -> {
+                    MarkdownBlock.DeviceActionBlock(
+                        ParsedDeviceAction.GenericAction(
+                            rawJson = trimmed,
+                            type = type,
+                            title = "Device Action: ${type.replaceFirstChar { it.uppercase() }}",
+                            subtitle = obj.optString("query", obj.optString("app", obj.optString("url", ""))),
+                            autoRun = true
+                        )
+                    )
+                }
+                "add_calendar_event" -> {
+                    MarkdownBlock.DeviceActionBlock(
+                        ParsedDeviceAction.CalendarEvent(
+                            title = obj.optString("title", "Event"),
+                            startIso = obj.optString("startIso").takeIf { it.isNotBlank() },
+                            durationMinutes = obj.optInt("durationMinutes", 60),
+                            location = obj.optString("location").takeIf { it.isNotBlank() },
+                            description = obj.optString("description").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+                "set_alarm" -> {
+                    MarkdownBlock.DeviceActionBlock(
+                        ParsedDeviceAction.Alarm(
+                            hour = obj.optInt("hour", 7),
+                            minute = obj.optInt("minute", 0),
+                            message = obj.optString("message").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+                "set_timer" -> {
+                    MarkdownBlock.DeviceActionBlock(
+                        ParsedDeviceAction.Timer(
+                            seconds = obj.optInt("seconds", 300),
+                            message = obj.optString("message").takeIf { it.isNotBlank() }
+                        )
+                    )
+                }
+                else -> null
+            }
+        }.getOrNull()
+        if (parsedAction != null) return parsedAction
+    }
+
+    // Auto-detect HTML / JS / Canvas / Ark code blocks as playable game/app cards
+    val isHtml = trimmed.contains("<html", ignoreCase = true) ||
+        trimmed.contains("<!doctype", ignoreCase = true) ||
+        trimmed.contains("<canvas", ignoreCase = true) ||
+        cleanLang == "html" || cleanLang == "ark" || cleanLang == "aio-ark" ||
+        cleanLang == "javascript" || cleanLang == "js" || cleanLang == "ts" ||
+        trimmed.contains("requestAnimationFrame", ignoreCase = true) ||
+        trimmed.contains("canvas", ignoreCase = true)
+
+    if (isHtml || cleanLang == "html" || cleanLang == "ark" || cleanLang == "aio-ark" || cleanLang == "javascript" || cleanLang == "js") {
         val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
             .find(trimmed)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-            .ifBlank { if (isHtml) "HTML5 Interactive Stage" else "Ark Creation" }
+            .ifBlank { if (isHtml) "HTML5 Interactive Stage" else "Ark Interactive App" }
         val bundle = ArkEngineBuilder.buildHtmlBundle(
             kindRaw = if (trimmed.contains("pointflow", true) || trimmed.contains("pointscape", true)) "open_world" else "game",
             title = extractedTitle,
             subtitle = if (isHtml) "HTML5 Canvas Stage" else "Ark Engine Build",
             rawCode = trimmed,
-            langHint = if (isHtml) "html" else ""
+            langHint = cleanLang.ifBlank { if (isHtml) "html" else "js" }
         )
         return MarkdownBlock.ArkBlock(bundle)
     }
-    return runCatching {
-        val obj = JSONObject(trimmed)
-        val type = obj.optString("type").lowercase()
-        when {
-            cleanLang == "aio-ark" -> {
-                val bundle = ArkEngineBuilder.buildHtmlBundle(
-                    kindRaw = obj.optString("kind", "app"),
-                    title = obj.optString("title", "Ark Creation"),
-                    subtitle = obj.optString("subtitle", ""),
-                    rawCode = obj.optString("code", ""),
-                    langHint = obj.optString("lang", obj.optString("language", ""))
-                )
-                MarkdownBlock.ArkBlock(bundle)
-            }
-            cleanLang == "aio-action" && type == "add_calendar_event" -> {
-                MarkdownBlock.DeviceActionBlock(
-                    ParsedDeviceAction.CalendarEvent(
-                        title = obj.optString("title", "Event"),
-                        startIso = obj.optString("startIso").takeIf { it.isNotBlank() },
-                        durationMinutes = obj.optInt("durationMinutes", 60),
-                        location = obj.optString("location").takeIf { it.isNotBlank() },
-                        description = obj.optString("description").takeIf { it.isNotBlank() }
-                    )
-                )
-            }
-            cleanLang == "aio-action" && type == "set_alarm" -> {
-                MarkdownBlock.DeviceActionBlock(
-                    ParsedDeviceAction.Alarm(
-                        hour = obj.optInt("hour", 7),
-                        minute = obj.optInt("minute", 0),
-                        message = obj.optString("message").takeIf { it.isNotBlank() }
-                    )
-                )
-            }
-            cleanLang == "aio-action" && type == "set_timer" -> {
-                MarkdownBlock.DeviceActionBlock(
-                    ParsedDeviceAction.Timer(
-                        seconds = obj.optInt("seconds", 300),
-                        message = obj.optString("message").takeIf { it.isNotBlank() }
-                    )
-                )
-            }
-            cleanLang == "aio-widget" && type == "checklist" -> {
-                val arr = obj.optJSONArray("items") ?: JSONArray()
-                val items = (0 until arr.length()).mapNotNull { i ->
-                    arr.optString(i).trim().takeIf { it.isNotBlank() }
-                }
-                if (items.isNotEmpty()) {
-                    MarkdownBlock.ChecklistBlock(
-                        title = obj.optString("title", "Action Checklist"),
-                        items = items
-                    )
-                } else null
-            }
-            cleanLang == "aio-widget" && type == "flashcards" -> {
-                val arr = obj.optJSONArray("cards") ?: JSONArray()
-                val cards = (0 until arr.length()).mapNotNull { i ->
-                    val cardObj = arr.optJSONObject(i) ?: return@mapNotNull null
-                    val f = cardObj.optString("front").trim()
-                    val b = cardObj.optString("back").trim()
-                    if (f.isNotBlank() && b.isNotBlank()) FlashcardPair(f, b) else null
-                }
-                if (cards.isNotEmpty()) {
-                    MarkdownBlock.FlashcardsBlock(
-                        title = obj.optString("title", "Study Flashcards"),
-                        cards = cards
-                    )
-                } else null
-            }
-            else -> null
-        }
-    }.getOrNull()
+
+    return null
 }
+
 
 private fun parseMarkdownBlocks(raw: String, isStreaming: Boolean = false): List<MarkdownBlock> {
     val lines = raw.replace("\r\n", "\n").lines()

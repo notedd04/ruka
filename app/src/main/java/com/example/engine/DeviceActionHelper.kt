@@ -144,11 +144,18 @@ object DeviceActionHelper {
     fun needsDiagnosticsContext(userText: String): Boolean =
         DIAGNOSTIC_TRIGGER_REGEX.containsMatchIn(userText)
 
-    fun extractActionBlocks(markdown: String): List<String> =
-        ACTION_FENCE_REGEX.findAll(markdown)
+    fun extractActionBlocks(markdown: String): List<String> {
+        val fromFences = ACTION_FENCE_REGEX.findAll(markdown)
             .map { it.groupValues[1].trim() }
-            .filter { it.startsWith("{") && it.endsWith("}") }
+            .filter { it.startsWith("{") && it.endsWith("}") && it.contains("type") }
             .toList()
+        if (fromFences.isNotEmpty()) return fromFences
+
+        val rawJsonRegex = Regex("\\{\\s*\"type\"\\s*:\\s*\"[a-zA-Z0-9_-]+\"[^}]*\\}")
+        return rawJsonRegex.findAll(markdown)
+            .map { it.value.trim() }
+            .toList()
+    }
 
     /**
      * Actions that are safe and expected to run automatically when spoken during a live voice call

@@ -6,7 +6,11 @@ enum class ArkCategory(val label: String) {
     VISUAL_NOVEL("Interactive Story"),
     MINI_APP("Micro-App"),
     MOTION_GRAPHIC("Motion Art"),
-    GEOMETRY("Geometry Sketch")
+    GEOMETRY("Geometry Sketch"),
+    MUSIC_PLAYER("Music & Audio Player"),
+    AI_PLAYGROUND("AI & Neural Playground"),
+    UTILITY_DASHBOARD("Utility Dashboard"),
+    PRODUCTION_APP("Full Production App")
 }
 
 data class ArkProject(
