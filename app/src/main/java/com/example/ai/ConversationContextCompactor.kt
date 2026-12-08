@@ -34,8 +34,9 @@ object ConversationContextCompactor {
         }
 
         // Conservative effective input budget so output tokens always have breathing room
+        val isSmallContext = model.id.contains("deepseek") || model.id.contains("r1") || model.providerId == ProviderId.POLLINATIONS
         val maxWindowTokens = when {
-            ultraCompact -> 3_200
+            ultraCompact || isSmallContext -> 4_000
             model.providerId == ProviderId.OPENROUTER && model.isFree ->
                 (model.contextLength * 0.45).toInt().coerceIn(3_200, 10_000)
             else ->

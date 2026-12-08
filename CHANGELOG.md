@@ -1,3 +1,14 @@
+## 1.5.0 — 2026-12-08 — Pollinations cooldown elimination, small-context chunking & safe build export
+
+### Pollinations cooldown elimination & rotation
+- Added rotating session UUIDs, random request seeds, and multi-endpoint fallback in `PollinationsAdapter.kt` to bypass 45-second rate limits and cooldowns.
+
+### Small-context & reasoning model chunking
+- Upgraded `ConversationContextCompactor.kt` with specific context budgets and chunking for reasoning and small-context models (DeepSeek, R1, Pollinations).
+
+### Safe builds & source export
+- Packaged clean reproducible source archive (`safe_builds/source.zip.txt`) and debug APK (`safe_builds/AIO-Mobile-debug.apk.txt`) in `safe_builds/`.
+
 ## 1.4.0 — 2026-11-29 — awareness diagnostics, REST timeout reconciliation and permission auditor
 
 ### Awareness coverage & Message Content Intent diagnostics

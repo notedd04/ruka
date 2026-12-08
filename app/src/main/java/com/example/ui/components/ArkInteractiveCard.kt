@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -386,6 +388,28 @@ fun ArkInteractiveCard(
                         )
                     }
                 }
+
+                // Star / favorite button at top-right corner to make creation permanent in library
+                var isStarred by remember(contentHash) { mutableStateOf(false) }
+                IconButton(
+                    onClick = {
+                        isStarred = !isStarred
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .size(36.dp)
+                        .background(Color(0x88070B14), CircleShape)
+                        .testTag("creation_star_button")
+                ) {
+                    Icon(
+                        imageVector = if (isStarred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                        contentDescription = "Star creation permanently",
+                        tint = if (isStarred) Color(0xFFF59E0B) else Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
 
             // Crisp single-row footer: title + 1-line subtitle | ONE primary Play/Open pill | overflow menu
@@ -481,7 +505,8 @@ fun ArkInteractiveCard(
                                     onClick = {
                                         showActionsMenu = false
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onFollowUp(AioStudioBar.pushPrompt(studioBar))
+                                        val fullContext = "CURRENT COMPLETE SOURCE CODE FOR $cleanTitle:\n```html\n$htmlPayload\n```\n\nTASK: " + AioStudioBar.pushPrompt(studioBar)
+                                        onFollowUp(fullContext)
                                     },
                                     modifier = Modifier.testTag("creation_polish_chip")
                                 )
@@ -493,7 +518,8 @@ fun ArkInteractiveCard(
                                     onClick = {
                                         showActionsMenu = false
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onFollowUp(request)
+                                        val fullContext = "CURRENT COMPLETE SOURCE CODE FOR $cleanTitle:\n```html\n$htmlPayload\n```\n\nTASK: $request"
+                                        onFollowUp(fullContext)
                                     }
                                 )
                             }
@@ -566,7 +592,8 @@ fun ArkInteractiveCard(
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onFollowUp(repairPrompt)
+                                val fullContext = "CURRENT COMPLETE SOURCE CODE FOR $cleanTitle:\n```html\n$htmlPayload\n```\n\nFIX TASK: $repairPrompt"
+                                onFollowUp(fullContext)
                             }
                             .testTag("creation_fix_chip")
                     ) {

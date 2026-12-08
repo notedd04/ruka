@@ -125,8 +125,10 @@ class PollinationsAdapter(
         }
 
         // Security note: Never forward OpenAI/OpenRouter keys to Pollinations public endpoints.
+        val randomSession = java.util.UUID.randomUUID().toString()
+        val randomSeed = (Math.random() * 1_000_000).toInt()
         val endpoints = listOf(
-            "https://text.pollinations.ai/openai" to true,
+            "https://text.pollinations.ai/openai?seed=$randomSeed" to true,
             "https://gen.pollinations.ai/v1/chat/completions" to true,
             "https://text.pollinations.ai/openai" to false
         )
@@ -139,6 +141,7 @@ class PollinationsAdapter(
                 put("messages", messagesJson)
                 put("stream", useStream)
                 put("private", true)
+                put("seed", randomSeed)
                 request.temperature?.let { put("temperature", it.toDouble()) }
             }
 
@@ -146,6 +149,8 @@ class PollinationsAdapter(
                 .url(url)
                 .header("Content-Type", "application/json")
                 .header("Accept", if (useStream) "text/event-stream, application/json" else "application/json")
+                .header("X-Session-ID", randomSession)
+                .header("X-Request-Source", "AIO-Mobile-Android")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
 
