@@ -2,7 +2,10 @@ package com.example
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -11,6 +14,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.HapticFeedbackConstants
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
@@ -32,12 +39,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +77,7 @@ import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -85,6 +98,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -112,22 +126,256 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+import androidx.compose.foundation.layout.height
+import org.json.JSONArray
+import org.json.JSONObject
+
 class GameWindowActivity : ComponentActivity() {
 
     private var activeWebView: WebView? = null
     private var immersiveEnabled: Boolean = true
     private var currentTitle: String = "App"
+    private var currentThumbPath: String = ""
+    private var currentAppScope: String = "default"
     private var launchIntentState by mutableStateOf<Intent?>(null)
     private var lastLoadedKey: String? = null
+    private var toastSink: ((String) -> Unit)? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
-    private class RuntimeErrorBridge(
+    private inner class AioNativeRuntimeBridge(
         private val onError: (String) -> Unit
     ) {
+        private fun prefs() = getSharedPreferences("aio_creation_$currentAppScope", Context.MODE_PRIVATE)
+
         @JavascriptInterface
         fun reportError(message: String) {
             if (message.isNotBlank()) onError(message.take(360))
         }
+
+        @JavascriptInterface
+        fun haptic(style: String?) {
+            val normalized = (style ?: "light").trim().lowercase()
+            runOnUiThread {
+                triggerNativeHaptic(normalized)
+            }
+        }
+
+        @JavascriptInterface
+        fun setOrientation(mode: String?) {
+            val normalized = (mode ?: "auto").trim().lowercase()
+            runOnUiThread {
+                applyRequestedOrientation(normalized)
+            }
+        }
+
+        @JavascriptInterface
+        fun keepScreenOn(enabled: Boolean) {
+            runOnUiThread {
+                if (enabled) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun saveData(key: String?, value: String?): Boolean {
+            val k = key?.trim().orEmpty()
+            if (k.isEmpty() || k.length > 128) return false
+            val v = value ?: ""
+            if (v.length > 2_000_000) return false
+            return runCatching {
+                prefs().edit().putString(k, v).apply()
+                true
+            }.getOrDefault(false)
+        }
+
+        @JavascriptInterface
+        fun loadData(key: String?): String {
+            val k = key?.trim().orEmpty()
+            if (k.isEmpty()) return ""
+            return runCatching { prefs().getString(k, "") ?: "" }.getOrDefault("")
+        }
+
+        @JavascriptInterface
+        fun hasData(key: String?): Boolean {
+            val k = key?.trim().orEmpty()
+            if (k.isEmpty()) return false
+            return runCatching { prefs().contains(k) }.getOrDefault(false)
+        }
+
+        @JavascriptInterface
+        fun removeData(key: String?): Boolean {
+            val k = key?.trim().orEmpty()
+            if (k.isEmpty()) return false
+            return runCatching {
+                prefs().edit().remove(k).apply()
+                true
+            }.getOrDefault(false)
+        }
+
+        @JavascriptInterface
+        fun listKeys(): String = runCatching {
+            val arr = JSONArray()
+            prefs().all.keys.sorted().forEach { arr.put(it) }
+            arr.toString()
+        }.getOrDefault("[]")
+
+        @JavascriptInterface
+        fun getViewport(): String = buildViewportJson(activeWebView)
+
+        @JavascriptInterface
+        fun toast(message: String?) {
+            val clean = message?.trim().orEmpty().take(120)
+            if (clean.isEmpty()) return
+            runOnUiThread {
+                toastSink?.invoke(clean)
+            }
+        }
+
+        @JavascriptInterface
+        fun share(title: String?, text: String?) {
+            val body = text?.trim().orEmpty()
+            if (body.isEmpty()) return
+            val subject = title?.trim().orEmpty().ifBlank { currentTitle }
+            runOnUiThread {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, subject)
+                    putExtra(Intent.EXTRA_TEXT, body)
+                }
+                runCatching { startActivity(Intent.createChooser(sendIntent, "Share $subject")) }
+            }
+        }
+
+        @JavascriptInterface
+        fun close() {
+            runOnUiThread { finish() }
+        }
+    }
+
+    private fun triggerNativeHaptic(style: String) {
+        runCatching {
+            val durationMs = when (style) {
+                "tick", "selection" -> 10L
+                "light" -> 16L
+                "medium", "impact" -> 30L
+                "heavy" -> 48L
+                "success" -> 24L
+                "warning" -> 36L
+                "error" -> 58L
+                else -> style.toLongOrNull()?.coerceIn(8L, 180L) ?: 18L
+            }
+            val amplitude = when (style) {
+                "tick", "selection" -> 45
+                "light" -> 75
+                "medium", "impact" -> 145
+                "heavy", "error" -> 230
+                "success" -> 130
+                "warning" -> 185
+                else -> VibrationEffect.DEFAULT_AMPLITUDE
+            }
+            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator != null && vibrator.hasVibrator()) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val effect = when (style) {
+                        "success" -> VibrationEffect.createWaveform(longArrayOf(0, 16, 40, 26), intArrayOf(0, 110, 0, 180), -1)
+                        "error" -> VibrationEffect.createWaveform(longArrayOf(0, 28, 36, 42), intArrayOf(0, 200, 0, 230), -1)
+                        else -> VibrationEffect.createOneShot(durationMs, amplitude)
+                    }
+                    vibrator.vibrate(effect)
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(durationMs)
+                }
+                return
+            }
+            val flag = when (style) {
+                "heavy", "error" -> HapticFeedbackConstants.LONG_PRESS
+                else -> HapticFeedbackConstants.CLOCK_TICK
+            }
+            activeWebView?.performHapticFeedback(flag)
+        }
+    }
+
+    private fun applyRequestedOrientation(mode: String) {
+        requestedOrientation = when (mode.trim().lowercase()) {
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    private fun extractDeclaredOrientation(html: String): String? {
+        if (html.isBlank()) return null
+        val match = Regex(
+            """<meta[^>]*name\s*=\s*["']aio-orientation["'][^>]*content\s*=\s*["'](landscape|portrait|auto)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html) ?: Regex(
+            """<meta[^>]*content\s*=\s*["'](landscape|portrait|auto)["'][^>]*name\s*=\s*["']aio-orientation["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)
+        return match?.groupValues?.getOrNull(1)?.lowercase()
+    }
+
+    private fun buildViewportJson(webView: WebView?): String {
+        val dm = resources.displayMetrics
+        val dpr = dm.density.coerceAtLeast(1f)
+        val pxW = (webView?.width?.takeIf { it > 0 } ?: dm.widthPixels)
+        val pxH = (webView?.height?.takeIf { it > 0 } ?: dm.heightPixels)
+        val cssW = (pxW / dpr).roundToInt().coerceAtLeast(1)
+        val cssH = (pxH / dpr).roundToInt().coerceAtLeast(1)
+        val orientation = if (cssW >= cssH) "landscape" else "portrait"
+        var safeTop = 0
+        var safeBottom = 0
+        if (!immersiveEnabled && webView != null) {
+            val insets = androidx.core.view.ViewCompat.getRootWindowInsets(webView)
+                ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            if (insets != null) {
+                safeTop = (insets.top / dpr).roundToInt()
+                safeBottom = (insets.bottom / dpr).roundToInt()
+            }
+        }
+        return JSONObject()
+            .put("width", cssW)
+            .put("height", cssH)
+            .put("dpr", dpr.toDouble())
+            .put("orientation", orientation)
+            .put("safeTop", safeTop)
+            .put("safeBottom", safeBottom)
+            .toString()
+    }
+
+    private fun pushNativeViewportToWebView(webView: WebView?) {
+        val wv = webView ?: return
+        if (wv.width <= 0 || wv.height <= 0) return
+        val json = buildViewportJson(wv)
+        val js = """
+            (function(){
+              try {
+                var vp = $json;
+                window.__AIO_VIEWPORT__ = vp;
+                var r = document.documentElement;
+                if (r) {
+                  r.style.setProperty('--aio-vw', vp.width + 'px');
+                  r.style.setProperty('--aio-vh', vp.height + 'px');
+                  r.style.setProperty('--aio-dpr', String(vp.dpr));
+                  r.style.setProperty('--aio-safe-top', vp.safeTop + 'px');
+                  r.style.setProperty('--aio-safe-bottom', vp.safeBottom + 'px');
+                }
+                if (typeof window.__aioHealLayout === 'function') window.__aioHealLayout();
+                window.dispatchEvent(new Event('resize'));
+                window.dispatchEvent(new CustomEvent('aio-viewport', { detail: vp }));
+              } catch(_) {}
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js, null)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -240,16 +488,47 @@ class GameWindowActivity : ComponentActivity() {
                     } else ""
                 }
 
+                LaunchedEffect(loadKey, preparedHtml, thumbPath, appHash) {
+                    currentTitle = gameTitle
+                    currentThumbPath = thumbPath
+                    currentAppScope = appHash.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank {
+                        gameTitle.hashCode().toUInt().toString(16)
+                    }
+                    extractDeclaredOrientation(preparedHtml)?.let { declared ->
+                        applyRequestedOrientation(declared)
+                    }
+                }
+
                 var isExpandedControl by remember { mutableStateOf(false) }
                 var isImmersive by remember { mutableStateOf(true) }
+                var isLandscapeLocked by remember(loadKey) {
+                    mutableStateOf(
+                        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                            extractDeclaredOrientation(preparedHtml) == "landscape"
+                    )
+                }
                 var isLoading by remember(loadKey) { mutableStateOf(true) }
                 var loadError by remember(loadKey) { mutableStateOf<String?>(null) }
                 var showConsoleDialog by remember { mutableStateOf(false) }
                 var snapshotToast by remember { mutableStateOf<String?>(null) }
-                var pillOffsetX by remember { mutableFloatStateOf(0f) }
-                var pillOffsetY by remember { mutableFloatStateOf(0f) }
+                var handleOffsetY by remember { mutableFloatStateOf(0f) }
+                var handleIdleDimmed by remember { mutableStateOf(false) }
                 val runtimeLogs = remember(loadKey) { mutableStateListOf<String>() }
                 val runtimeErrors = remember(loadKey) { mutableStateListOf<String>() }
+
+                LaunchedEffect(Unit) {
+                    toastSink = { msg -> snapshotToast = msg }
+                }
+
+                LaunchedEffect(isExpandedControl, handleOffsetY) {
+                    if (isExpandedControl) {
+                        handleIdleDimmed = false
+                    } else {
+                        handleIdleDimmed = false
+                        delay(2200L)
+                        handleIdleDimmed = true
+                    }
+                }
                 var jsAlertText by remember { mutableStateOf<String?>(null) }
                 var jsAlertResult by remember { mutableStateOf<JsResult?>(null) }
                 var jsConfirmText by remember { mutableStateOf<String?>(null) }
@@ -341,22 +620,19 @@ class GameWindowActivity : ComponentActivity() {
                                     @Suppress("DEPRECATION")
                                     settings.databaseEnabled = true
 
-                                    // Sync JS viewport whenever immersive system bars toggle or device rotates
+                                    // Sync real native CSS viewport whenever immersive system bars toggle or device rotates
                                     addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                                         val newW = right - left
                                         val newH = bottom - top
                                         val oldW = oldRight - oldLeft
                                         val oldH = oldBottom - oldTop
                                         if (newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
-                                            (v as? WebView)?.evaluateJavascript(
-                                                "(function(){try{window.dispatchEvent(new Event('resize'));}catch(_){}})();",
-                                                null
-                                            )
+                                            pushNativeViewportToWebView(v as? WebView)
                                         }
                                     }
 
                                     addJavascriptInterface(
-                                        RuntimeErrorBridge { msg ->
+                                        AioNativeRuntimeBridge { msg ->
                                             runOnUiThread {
                                                 if (runtimeErrors.size < 30 && msg !in runtimeErrors) {
                                                     runtimeErrors.add(msg)
@@ -443,11 +719,9 @@ class GameWindowActivity : ComponentActivity() {
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             super.onPageFinished(view, url)
                                             isLoading = false
-                                            // Kick responsive layouts after WebView attaches full bounds
-                                            view?.evaluateJavascript(
-                                                "(function(){try{window.dispatchEvent(new Event('resize'));}catch(_){}})();",
-                                                null
-                                            )
+                                            // Inject real native WebView bounds + heal collapsed canvases/overflow
+                                            pushNativeViewportToWebView(view)
+                                            view?.postDelayed({ pushNativeViewportToWebView(view) }, 160L)
                                             // Auto-capture a real live thumbnail once first frames paint
                                             if (thumbPath.isNotBlank()) {
                                                 val target = view ?: return
@@ -697,169 +971,240 @@ class GameWindowActivity : ComponentActivity() {
                         }
                     }
 
-                    // Draggable, unobtrusive translucent AIO handle pill so the app owns the full screen
-                    Box(
+                    // Tap outside the expanded toolbar to collapse cleanly
+                    if (isExpandedControl) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { isExpandedControl = false }
+                        )
+                    }
+
+                    // Slim edge-docked grab handle flush against the right edge at CenterEnd —
+                    // never overlaps top-right Pause, Settings, or title headers in games/apps.
+                    val handleAlpha by animateFloatAsState(
+                        targetValue = when {
+                            isExpandedControl -> 1f
+                            runtimeErrors.isNotEmpty() -> 0.85f
+                            handleIdleDimmed -> 0.28f
+                            else -> 0.68f
+                        },
+                        animationSpec = tween(durationMillis = 320),
+                        label = "aio_edge_handle_alpha"
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .statusBarsPadding()
-                            .padding(top = 10.dp, end = 10.dp)
-                            .align(Alignment.TopEnd)
-                            .offset { IntOffset(pillOffsetX.roundToInt(), pillOffsetY.roundToInt()) }
+                            .align(Alignment.CenterEnd)
+                            .offset { IntOffset(0, handleOffsetY.roundToInt().coerceIn(-380, 380)) }
                             .pointerInput(Unit) {
-                                detectDragGestures { change, dragAmount ->
+                                detectVerticalDragGestures { change, dragAmount ->
                                     change.consume()
-                                    pillOffsetX += dragAmount.x
-                                    pillOffsetY += dragAmount.y
+                                    handleOffsetY = (handleOffsetY + dragAmount).coerceIn(-380f, 380f)
                                 }
                             }
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color(0xB8090D18),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                            shadowElevation = 6.dp
+                        AnimatedVisibility(
+                            visible = isExpandedControl,
+                            enter = fadeIn(tween(160)) + slideInHorizontally(tween(180)) { it / 2 },
+                            exit = fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { it / 2 }
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = Color(0xE6090D18),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                                shadowElevation = 10.dp,
+                                modifier = Modifier.padding(end = 6.dp)
                             ) {
-                                AnimatedVisibility(visible = isExpandedControl) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            val nextLandscape = !isLandscapeLocked
+                                            isLandscapeLocked = nextLandscape
+                                            applyRequestedOrientation(if (nextLandscape) "landscape" else "portrait")
+                                            snapshotToast = if (nextLandscape) "Landscape" else "Portrait"
+                                            isExpandedControl = false
+                                        },
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .testTag("app_window_rotate_btn")
                                     ) {
-                                        IconButton(
-                                            onClick = {
-                                                runtimeErrors.clear()
-                                                runtimeLogs.clear()
-                                                loadError = null
-                                                isLoading = true
-                                                reloadCounter++
-                                                if (isRemoteUrl) {
-                                                    activeWebView?.reload()
-                                                } else {
-                                                    activeWebView?.loadDataWithBaseURL(
-                                                        ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
-                                                        preparedHtml,
-                                                        "text/html",
-                                                        "utf-8",
-                                                        null
-                                                    )
-                                                }
-                                                isExpandedControl = false
-                                            },
-                                            modifier = Modifier.size(38.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Refresh,
-                                                contentDescription = "Reload app",
-                                                tint = Color.White.copy(alpha = 0.9f),
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
+                                        Icon(
+                                            Icons.Outlined.ScreenRotation,
+                                            contentDescription = "Rotate screen",
+                                            tint = Color.White.copy(alpha = 0.92f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
 
-                                        if (thumbPath.isNotBlank()) {
-                                            IconButton(
-                                                onClick = {
-                                                    isExpandedControl = false
-                                                    activeWebView?.postDelayed({ captureThumbnail(forceToast = true) }, 160L)
-                                                },
-                                                modifier = Modifier.size(38.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Outlined.CameraAlt,
-                                                    contentDescription = "Update card thumbnail",
-                                                    tint = Color.White.copy(alpha = 0.9f),
-                                                    modifier = Modifier.size(17.dp)
+                                    IconButton(
+                                        onClick = {
+                                            runtimeErrors.clear()
+                                            runtimeLogs.clear()
+                                            loadError = null
+                                            isLoading = true
+                                            reloadCounter++
+                                            if (isRemoteUrl) {
+                                                activeWebView?.reload()
+                                            } else {
+                                                activeWebView?.loadDataWithBaseURL(
+                                                    ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                                                    preparedHtml,
+                                                    "text/html",
+                                                    "utf-8",
+                                                    null
                                                 )
                                             }
-                                        }
+                                            isExpandedControl = false
+                                        },
+                                        modifier = Modifier.size(42.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Refresh,
+                                            contentDescription = "Reload app",
+                                            tint = Color.White.copy(alpha = 0.92f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
 
+                                    if (thumbPath.isNotBlank()) {
                                         IconButton(
                                             onClick = {
-                                                isImmersive = !isImmersive
-                                                immersiveEnabled = isImmersive
-                                                configureFullscreenWindow(hideSystemBars = isImmersive)
+                                                isExpandedControl = false
+                                                activeWebView?.postDelayed({ captureThumbnail(forceToast = true) }, 160L)
                                             },
-                                            modifier = Modifier.size(38.dp)
+                                            modifier = Modifier.size(42.dp)
                                         ) {
                                             Icon(
-                                                if (isImmersive) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
-                                                contentDescription = if (isImmersive) "Show system bars" else "Immersive fullscreen",
-                                                tint = Color.White.copy(alpha = 0.9f),
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
-
-                                        IconButton(
-                                            onClick = { showConsoleDialog = true },
-                                            modifier = Modifier.size(38.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.BugReport,
-                                                contentDescription = "Console logs",
-                                                tint = if (runtimeErrors.isNotEmpty()) Color(0xFFF87171) else Color.White.copy(alpha = 0.86f),
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
-
-                                        IconButton(
-                                            onClick = {
-                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(Intent.EXTRA_SUBJECT, "$gameTitle.html")
-                                                    putExtra(
-                                                        Intent.EXTRA_TEXT,
-                                                        if (rawHtml.isNotBlank()) rawHtml else gamePath
-                                                    )
-                                                }
-                                                runCatching { startActivity(Intent.createChooser(sendIntent, "Share $gameTitle")) }
-                                            },
-                                            modifier = Modifier.size(38.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Share,
-                                                contentDescription = "Share app source",
-                                                tint = Color.White.copy(alpha = 0.9f),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-
-                                        IconButton(
-                                            onClick = { finish() },
-                                            modifier = Modifier.size(38.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = "Close app",
-                                                tint = Color(0xFFFCA5A5),
+                                                Icons.Outlined.CameraAlt,
+                                                contentDescription = "Update card thumbnail",
+                                                tint = Color.White.copy(alpha = 0.92f),
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
-                                        Spacer(Modifier.width(2.dp))
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            isImmersive = !isImmersive
+                                            immersiveEnabled = isImmersive
+                                            configureFullscreenWindow(hideSystemBars = isImmersive)
+                                            activeWebView?.postDelayed({ pushNativeViewportToWebView(activeWebView) }, 140L)
+                                            isExpandedControl = false
+                                        },
+                                        modifier = Modifier.size(42.dp)
+                                    ) {
+                                        Icon(
+                                            if (isImmersive) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                                            contentDescription = if (isImmersive) "Show system bars" else "Immersive fullscreen",
+                                            tint = Color.White.copy(alpha = 0.92f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            isExpandedControl = false
+                                            showConsoleDialog = true
+                                        },
+                                        modifier = Modifier.size(42.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.BugReport,
+                                            contentDescription = "Console logs",
+                                            tint = if (runtimeErrors.isNotEmpty()) Color(0xFFF87171) else Color.White.copy(alpha = 0.88f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
+                                    if (runtimeErrors.isNotEmpty() && !isRemoteUrl) {
+                                        IconButton(
+                                            onClick = {
+                                                isExpandedControl = false
+                                                sendFixToChatAndClose(gameTitle, runtimeErrors.toList())
+                                            },
+                                            modifier = Modifier.size(42.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.AutoFixHigh,
+                                                contentDescription = "Fix errors in chat",
+                                                tint = Color(0xFF38BDF8),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            isExpandedControl = false
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, "$gameTitle.html")
+                                                putExtra(
+                                                    Intent.EXTRA_TEXT,
+                                                    if (rawHtml.isNotBlank()) rawHtml else gamePath
+                                                )
+                                            }
+                                            runCatching { startActivity(Intent.createChooser(sendIntent, "Share $gameTitle")) }
+                                        },
+                                        modifier = Modifier.size(42.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Share,
+                                            contentDescription = "Share app source",
+                                            tint = Color.White.copy(alpha = 0.92f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = { finish() },
+                                        modifier = Modifier.size(42.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Close app",
+                                            tint = Color(0xFFFCA5A5),
+                                            modifier = Modifier.size(19.dp)
+                                        )
                                     }
                                 }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (isExpandedControl) Color(0xFF38BDF8)
-                                            else Color.White.copy(alpha = 0.14f)
-                                        )
-                                        .clickable { isExpandedControl = !isExpandedControl }
-                                        .testTag("app_window_aio_pill"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "AIO",
-                                        fontFamily = JetBrainsMonoFamily,
-                                        color = if (isExpandedControl) Color(0xFF05070E) else Color.White.copy(alpha = 0.92f),
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
                             }
+                        }
+
+                        // Generous invisible edge hit area around the slim 5dp capsule tab
+                        Box(
+                            contentAlignment = Alignment.CenterEnd,
+                            modifier = Modifier
+                                .width(24.dp)
+                                .height(64.dp)
+                                .alpha(handleAlpha)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { isExpandedControl = !isExpandedControl }
+                                .testTag("app_window_aio_pill")
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp),
+                                color = when {
+                                    isExpandedControl -> Color(0xFF38BDF8)
+                                    runtimeErrors.isNotEmpty() -> Color(0xFFEF4444)
+                                    else -> Color(0xD9F8FAFC)
+                                },
+                                border = BorderStroke(0.75.dp, Color(0x8005070E)),
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .width(if (isExpandedControl) 7.dp else 5.dp)
+                                    .height(48.dp)
+                            ) {}
                         }
                     }
 
@@ -1021,7 +1366,12 @@ class GameWindowActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        activeWebView?.onPause()
+        val wv = activeWebView
+        val path = currentThumbPath
+        if (wv != null && path.isNotBlank() && !File(path).exists() && wv.width >= 64 && wv.height >= 64) {
+            runCatching { captureWebViewThumbnail(wv, path) { _, _ -> } }
+        }
+        wv?.onPause()
         super.onPause()
     }
 
@@ -1031,6 +1381,7 @@ class GameWindowActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        toastSink = null
         activeWebView?.apply {
             stopLoading()
             removeJavascriptInterface("__aioNativeBridge")
@@ -1087,21 +1438,143 @@ class GameWindowActivity : ComponentActivity() {
     }
 
     private fun injectWindowRuntimeBridge(html: String): String {
-        if (html.contains("__aioNativeBridge")) return html
+        if (html.contains("window.__AIO_BRIDGE_READY__")) return html
+        val initialVpJson = buildViewportJson(activeWebView)
         val bridgeScript = """
             <script>
             (function(){
+              if (window.__AIO_BRIDGE_READY__) return;
+              window.__AIO_BRIDGE_READY__ = true;
+              var initVp = $initialVpJson;
+              window.__AIO_VIEWPORT__ = initVp;
+              try {
+                var rootEl = document.documentElement;
+                if (rootEl && initVp.width > 0 && initVp.height > 0) {
+                  rootEl.style.setProperty('--aio-vw', initVp.width + 'px');
+                  rootEl.style.setProperty('--aio-vh', initVp.height + 'px');
+                  rootEl.style.setProperty('--aio-dpr', String(initVp.dpr || 1));
+                  rootEl.style.setProperty('--aio-safe-top', (initVp.safeTop || 0) + 'px');
+                  rootEl.style.setProperty('--aio-safe-bottom', (initVp.safeBottom || 0) + 'px');
+                }
+              } catch(_) {}
+
+              function b() { return window.__aioNativeBridge || null; }
+              var aioApi = {
+                isNative: true,
+                haptic: function(style) {
+                  try { var nb = b(); if (nb && nb.haptic) nb.haptic(String(style || 'light')); } catch(_) {}
+                },
+                setOrientation: function(mode) {
+                  try { var nb = b(); if (nb && nb.setOrientation) nb.setOrientation(String(mode || 'auto')); } catch(_) {}
+                },
+                keepScreenOn: function(enabled) {
+                  try { var nb = b(); if (nb && nb.keepScreenOn) nb.keepScreenOn(!!enabled); } catch(_) {}
+                },
+                saveData: function(key, value) {
+                  var serialized = (typeof value === 'string') ? value : JSON.stringify(value);
+                  try {
+                    var nb = b();
+                    if (nb && nb.saveData) return !!nb.saveData(String(key), String(serialized));
+                  } catch(_) {}
+                  try { window.localStorage.setItem(String(key), String(serialized)); return true; } catch(_) { return false; }
+                },
+                loadData: function(key, fallback) {
+                  try {
+                    var nb = b();
+                    if (nb && nb.hasData && nb.loadData) {
+                      if (!nb.hasData(String(key))) return (fallback === undefined ? null : fallback);
+                      return nb.loadData(String(key));
+                    }
+                  } catch(_) {}
+                  try {
+                    var v = window.localStorage.getItem(String(key));
+                    return v === null ? (fallback === undefined ? null : fallback) : v;
+                  } catch(_) { return (fallback === undefined ? null : fallback); }
+                },
+                loadJson: function(key, fallback) {
+                  var raw = aioApi.loadData(key, null);
+                  if (raw === null || raw === '') return (fallback === undefined ? null : fallback);
+                  try { return JSON.parse(raw); } catch(_) { return (fallback === undefined ? null : fallback); }
+                },
+                removeData: function(key) {
+                  try { var nb = b(); if (nb && nb.removeData) nb.removeData(String(key)); } catch(_) {}
+                  try { window.localStorage.removeItem(String(key)); } catch(_) {}
+                },
+                listKeys: function() {
+                  try {
+                    var nb = b();
+                    if (nb && nb.listKeys) return JSON.parse(nb.listKeys() || '[]');
+                  } catch(_) {}
+                  return [];
+                },
+                getViewport: function() {
+                  try {
+                    var nb = b();
+                    if (nb && nb.getViewport) {
+                      var parsed = JSON.parse(nb.getViewport());
+                      if (parsed && parsed.width > 0) {
+                        window.__AIO_VIEWPORT__ = parsed;
+                        return parsed;
+                      }
+                    }
+                  } catch(_) {}
+                  return window.__AIO_VIEWPORT__ || {
+                    width: window.innerWidth || 360,
+                    height: window.innerHeight || 720,
+                    dpr: window.devicePixelRatio || 1,
+                    orientation: (window.innerWidth >= window.innerHeight) ? 'landscape' : 'portrait',
+                    safeTop: 0,
+                    safeBottom: 0
+                  };
+                },
+                toast: function(msg) {
+                  try { var nb = b(); if (nb && nb.toast) nb.toast(String(msg || '')); } catch(_) {}
+                },
+                share: function(title, text) {
+                  try { var nb = b(); if (nb && nb.share) nb.share(String(title || ''), String(text || '')); } catch(_) {}
+                },
+                close: function() {
+                  try { var nb = b(); if (nb && nb.close) nb.close(); } catch(_) {}
+                }
+              };
+              window.AIO = aioApi;
+
+              // Route navigator.vibrate cleanly through native Android Vibrator so WebView haptics always work
+              try {
+                if (typeof navigator !== 'undefined') {
+                  var nativeVib = function(pattern) {
+                    var nb = b();
+                    if (!nb || !nb.haptic) return false;
+                    if (typeof pattern === 'number') {
+                      if (pattern <= 0) return true;
+                      nb.haptic(String(Math.round(pattern)));
+                      return true;
+                    }
+                    if (Array.isArray(pattern) && pattern.length > 0) {
+                      var ms = Number(pattern[0]) || 18;
+                      nb.haptic(String(Math.round(ms)));
+                      return true;
+                    }
+                    nb.haptic('light');
+                    return true;
+                  };
+                  Object.defineProperty(navigator, 'vibrate', { value: nativeVib, configurable: true });
+                }
+              } catch(_) {}
+
               window.addEventListener('error', function(e){
                 try {
-                  if (window.__aioNativeBridge) {
-                    window.__aioNativeBridge.reportError((e.message || 'Script error') + ' (L' + (e.lineno || 0) + ')');
+                  var nb = b();
+                  if (nb && nb.reportError) {
+                    nb.reportError((e.message || 'Script error') + ' (L' + (e.lineno || 0) + ')');
                   }
                 } catch(_) {}
               });
               window.addEventListener('unhandledrejection', function(e){
                 try {
                   var r = e.reason ? (e.reason.message || String(e.reason)) : 'Promise rejected';
-                  if (window.__aioNativeBridge) window.__aioNativeBridge.reportError(r);
+                  var nb = b();
+                  if (nb && nb.reportError) nb.reportError(r);
                 } catch(_) {}
               });
             })();

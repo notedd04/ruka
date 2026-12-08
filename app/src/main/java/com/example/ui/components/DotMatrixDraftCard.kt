@@ -50,7 +50,8 @@ data class StreamingDraftInfo(
     val title: String,
     val kindLabel: String,
     val progressPercent: Int,
-    val isFinalizing: Boolean = false
+    val isFinalizing: Boolean = false,
+    val isVerifying: Boolean = false
 )
 
 private val TITLE_JSON_REGEX = Regex(""""title"\s*:\s*"([^"]+)"""")
@@ -65,12 +66,20 @@ fun estimateDraftProgressPercent(bodyLength: Int): Int {
 fun detectStreamingDraftInfo(lang: String, partialBody: String): StreamingDraftInfo? {
     val cleanLang = lang.lowercase().trim()
     val linesCount = partialBody.lines().size
-    val isArkOrWeb = cleanLang == "aio-ark" || cleanLang == "aio" || cleanLang == "html" || cleanLang == "svg" || cleanLang == "htm"
-    val isSubstantialCode = linesCount >= 3 && cleanLang != "aio-action" && cleanLang != "aio-widget"
+    val isActionFence = cleanLang in setOf("aio-action", "action", "tool", "device-action", "aio-widget", "widget")
+    if (isActionFence) return null
+    val trimmedHead = partialBody.trimStart().take(320)
+    val looksLikeWebOrAio = trimmedHead.contains("<!doctype", ignoreCase = true) ||
+        trimmedHead.contains("<html", ignoreCase = true) ||
+        trimmedHead.startsWith("@title") ||
+        trimmedHead.contains("<svg", ignoreCase = true)
+    val isArkOrWeb = cleanLang in setOf("aio-ark", "aio", "ark", "html", "svg", "htm") || looksLikeWebOrAio
+    val isSubstantialCode = linesCount >= 3 && cleanLang != "json"
     if (!isArkOrWeb && !isSubstantialCode) return null
 
     val title = TITLE_JSON_REGEX.find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         .ifBlank { Regex("(?m)^(?:@title|title:)[ \\t]*(.+)$").find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty() }
+        .ifBlank { Regex("<title>([^<\\n]{1,42})</title>", RegexOption.IGNORE_CASE).find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty() }
         .ifBlank {
             when (cleanLang) {
                 "aio-ark", "aio" -> "Making your creation"
@@ -105,6 +114,7 @@ fun DotMatrixDraftCard(
     draftTitle: String = "Making your creation",
     kindLabel: String = "DRAFT",
     isFinalizing: Boolean = false,
+    isVerifying: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalAioVisualTokens.current
@@ -146,7 +156,19 @@ fun DotMatrixDraftCard(
         ) {
             Text(
                 text = buildAnnotatedString {
-                    if (isFinalizing) {
+                    if (isVerifying) {
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
+                            append("Verifying ")
+                        }
+                        withStyle(
+                            SpanStyle(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                                fontWeight = FontWeight.Normal
+                            )
+                        ) {
+                            append("& fixing code…")
+                        }
+                    } else if (isFinalizing) {
                         withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
                             append("Finishing ")
                         }

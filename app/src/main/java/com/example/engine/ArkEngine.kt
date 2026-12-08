@@ -95,14 +95,151 @@ object ArkEngineBuilder {
           });
           var lastBootW = window.innerWidth || 0;
           var lastBootH = window.innerHeight || 0;
+          var healingLayout = false;
+          function getRealViewport() {
+            var nv = window.__AIO_VIEWPORT__;
+            var vw = (nv && nv.width > 0) ? nv.width : (window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0) || 0);
+            var vh = (nv && nv.height > 0) ? nv.height : (window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0) || 0);
+            return { w: vw, h: vh };
+          }
+          function syncViewportVars() {
+            var vp = getRealViewport();
+            try {
+              var de = document.documentElement;
+              if (vp.w > 0 && vp.h > 0 && de && de.style && typeof de.style.setProperty === 'function') {
+                de.style.setProperty('--aio-vw', vp.w + 'px');
+                de.style.setProperty('--aio-vh', vp.h + 'px');
+                de.style.setProperty('--aio-dpr', String(window.devicePixelRatio || 1));
+              }
+            } catch (_) {}
+            return vp;
+          }
+          function healLayout() {
+            if (healingLayout || !document.body || !document.documentElement) return;
+            healingLayout = true;
+            try {
+              var vp = syncViewportVars();
+              var vw = vp.w;
+              var vh = vp.h;
+              if (vw < 120 || vh < 120) return;
+
+              // Reset any prior auto-fit zoom before re-measuring (e.g. after rotation)
+              if (document.body.dataset && document.body.dataset.aioZoomed === '1') {
+                document.body.style.zoom = '';
+                document.body.dataset.aioZoomed = '';
+              }
+
+              // 1. Heal collapsed fullscreen canvas stages (e.g. HTML5 default 150px height when parent used min-height:100%)
+              var hasDocFlow = document.querySelectorAll('article, form').length > 0 || document.querySelectorAll('section').length >= 3;
+              var canvases = document.getElementsByTagName('canvas');
+              if (!hasDocFlow && canvases.length > 0 && canvases.length <= 3) {
+                var primary = null;
+                var bestArea = 0;
+                for (var ci = 0; ci < canvases.length; ci++) {
+                  var cr = canvases[ci].getBoundingClientRect();
+                  var area = cr.width * cr.height;
+                  if (cr.width >= vw * 0.55 && area >= bestArea) {
+                    bestArea = area;
+                    primary = canvases[ci];
+                  }
+                }
+                if (primary) {
+                  var pr = primary.getBoundingClientRect();
+                  var bodyH = Math.max(document.body.getBoundingClientRect().height, document.body.scrollHeight || 0);
+                  var collapsedBody = bodyH > 0 && bodyH < vh * 0.62;
+                  var collapsedCanvas = pr.height > 0 && pr.height <= Math.min(260, vh * 0.44);
+                  if (collapsedBody && collapsedCanvas) {
+                    document.documentElement.style.height = vh + 'px';
+                    document.body.style.height = vh + 'px';
+                    document.body.style.minHeight = vh + 'px';
+                    document.body.style.margin = '0';
+                    document.body.style.overflow = 'hidden';
+                    var node = primary.parentElement;
+                    var hops = 0;
+                    while (node && node !== document.body && hops < 6) {
+                      var nr = node.getBoundingClientRect();
+                      var ns = window.getComputedStyle(node);
+                      if (nr.height < vh * 0.65 && ns.position !== 'fixed') {
+                        var parentStyle = node.parentElement ? window.getComputedStyle(node.parentElement) : null;
+                        if (parentStyle && parentStyle.display.indexOf('flex') >= 0 && parentStyle.flexDirection.indexOf('column') >= 0) {
+                          node.style.flex = '1 1 auto';
+                          node.style.minHeight = '0';
+                        } else {
+                          node.style.height = '100%';
+                        }
+                        node.style.width = '100%';
+                      }
+                      node = node.parentElement;
+                      hops++;
+                    }
+                    var pStyle = primary.parentElement ? window.getComputedStyle(primary.parentElement) : null;
+                    if (pStyle && pStyle.display.indexOf('flex') >= 0 && pStyle.flexDirection.indexOf('column') >= 0) {
+                      primary.style.flex = '1 1 auto';
+                      primary.style.minHeight = '0';
+                      primary.style.height = '100%';
+                    } else {
+                      primary.style.height = '100%';
+                    }
+                    primary.style.width = '100%';
+                    primary.style.display = 'block';
+                    try { window.dispatchEvent(new Event('resize')); } catch (_) {}
+                  }
+                }
+              }
+
+              // 2. Contain horizontal overflow on narrow mobile screens (e.g. fixed-width step sequencers / transport bars)
+              var docOverflow = (document.documentElement.scrollWidth || 0) - vw;
+              if (docOverflow > 4) {
+                var all = document.body.querySelectorAll('div, section, main, header, nav, ul, table, fieldset');
+                var limit = Math.min(all.length, 240);
+                for (var i = 0; i < limit; i++) {
+                  var el = all[i];
+                  if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 4 && el.getBoundingClientRect().right > vw + 2) {
+                    var cs = window.getComputedStyle(el);
+                    if (cs.position !== 'fixed' && cs.overflowX !== 'auto' && cs.overflowX !== 'scroll') {
+                      el.style.maxWidth = '100%';
+                      el.style.overflowX = 'auto';
+                      el.style.webkitOverflowScrolling = 'touch';
+                    }
+                  }
+                }
+                // Fix pill/button labels overflowing their own pill border
+                var btns = document.body.querySelectorAll('button, [role="button"], .pill, .chip');
+                var bLimit = Math.min(btns.length, 160);
+                for (var bi = 0; bi < bLimit; bi++) {
+                  var b = btns[bi];
+                  if (b.clientWidth > 20 && b.scrollWidth > b.clientWidth + 3) {
+                    b.style.flexShrink = '0';
+                    b.style.whiteSpace = 'nowrap';
+                    b.style.width = 'auto';
+                  }
+                }
+                var remaining = (document.documentElement.scrollWidth || 0) - vw;
+                if (remaining > 10) {
+                  var sw = document.documentElement.scrollWidth;
+                  var scale = Math.max(0.58, Math.min(1, (vw - 2) / sw));
+                  if (scale < 0.985) {
+                    document.body.style.zoom = scale.toFixed(4);
+                    if (document.body.dataset) document.body.dataset.aioZoomed = '1';
+                  }
+                }
+              }
+            } catch (_) {
+            } finally {
+              healingLayout = false;
+            }
+          }
+          window.__aioHealLayout = healLayout;
           function notifyViewportIfChanged() {
-            var nw = window.innerWidth || (document.documentElement ? document.documentElement.clientWidth : 0) || 0;
-            var nh = window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0) || 0;
+            var vp = syncViewportVars();
+            var nw = vp.w;
+            var nh = vp.h;
             if (nw > 0 && nh > 0 && (nw !== lastBootW || nh !== lastBootH)) {
               lastBootW = nw;
               lastBootH = nh;
               try { window.dispatchEvent(new Event('resize')); } catch (_) {}
             }
+            healLayout();
           }
           if (typeof ResizeObserver !== 'undefined') {
             try {
@@ -116,10 +253,18 @@ object ArkEngineBuilder {
               requestAnimationFrame(notifyViewportIfChanged);
             });
           }
-          window.addEventListener('DOMContentLoaded', notifyViewportIfChanged);
+          window.addEventListener('DOMContentLoaded', function() {
+            notifyViewportIfChanged();
+            setTimeout(healLayout, 80);
+          });
           window.addEventListener('load', function() {
             notifyViewportIfChanged();
+            setTimeout(healLayout, 140);
+            setTimeout(healLayout, 480);
+          });
+          window.addEventListener('orientationchange', function() {
             setTimeout(notifyViewportIfChanged, 120);
+            setTimeout(healLayout, 360);
           });
           // Track and auto-resume any Web Audio context on first user gesture inside Android WebView
           try {
@@ -164,9 +309,30 @@ object ArkEngineBuilder {
         }
 
     private const val ARK_TOUCH_RESET_STYLE = """
-        <style>
-          html, body { touch-action: none; -webkit-user-select: none; user-select: none; overscroll-behavior: none; }
-          canvas { touch-action: none; }
+        <style data-aio-runtime="stage">
+          *, *::before, *::after { box-sizing: border-box; }
+          html, body {
+            width: 100% !important;
+            height: 100% !important;
+            height: var(--aio-vh, 100dvh) !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            overflow: hidden !important;
+            touch-action: none;
+            -webkit-user-select: none;
+            user-select: none;
+            overscroll-behavior: none;
+          }
+          canvas { display: block; max-width: 100%; touch-action: none; }
+        </style>
+    """
+
+    private const val ARK_RESPONSIVE_BASE_STYLE = """
+        <style data-aio-runtime="responsive">
+          *, *::before, *::after { box-sizing: border-box; }
+          html { width: 100%; height: 100%; overflow-x: hidden; }
+          body { width: 100%; max-width: 100vw; min-height: 100%; min-height: var(--aio-vh, 100dvh); overflow-x: hidden; }
+          img, svg, video, canvas { max-width: 100%; }
         </style>
     """
 
@@ -341,14 +507,18 @@ object ArkEngineBuilder {
 
     private fun ensureRuntimeInstrumented(fullHtml: String, category: ArkCategory): String {
         if (fullHtml.contains("__aioDispatchKey")) return fullHtml
-        val touchMeta = if (shouldLockTouchScroll(fullHtml, category)) ARK_TOUCH_RESET_STYLE else ""
+        val layoutMeta = if (shouldLockTouchScroll(fullHtml, category)) {
+            ARK_TOUCH_RESET_STYLE
+        } else {
+            ARK_RESPONSIVE_BASE_STYLE
+        }
         val viewportMeta = if (!fullHtml.contains("name=\"viewport\"", ignoreCase = true) &&
             !fullHtml.contains("name='viewport'", ignoreCase = true)
         ) {
             """<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">"""
         } else ""
         val shim = runtimeShimFor(fullHtml)
-        val injection = "$viewportMeta\n$touchMeta\n$shim"
+        val injection = "$viewportMeta\n$layoutMeta\n$shim"
         val headCloseIdx = fullHtml.indexOf("</head>", ignoreCase = true)
         if (headCloseIdx >= 0) {
             return fullHtml.substring(0, headCloseIdx) + "\n$injection\n" + fullHtml.substring(headCloseIdx)
@@ -369,9 +539,9 @@ object ArkEngineBuilder {
     ): String {
         val lockViewport = isPureJs || (isGame && shouldLockTouchScroll(snippet, ArkCategory.GAME))
         val touchCss = if (lockViewport) {
-            "height: 100%; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; touch-action: none; overscroll-behavior: none; user-select: none; -webkit-user-select: none;"
+            "height: 100%; height: var(--aio-vh, 100dvh); overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; touch-action: none; overscroll-behavior: none; user-select: none; -webkit-user-select: none;"
         } else {
-            "min-height: 100%; overflow-y: auto; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);"
+            "min-height: 100%; min-height: var(--aio-vh, 100dvh); overflow-x: hidden; overflow-y: auto; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);"
         }
         val bodyPayload = if (isPureJs) {
             """

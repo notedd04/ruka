@@ -7,6 +7,7 @@
     <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -73,10 +74,16 @@
         android:theme="@style/Theme.MyApplication">
         <meta-data
             android:name="android.max_aspect"
-            android:value="2.4" />
+            android:value="4.0" />
+        <meta-data
+            android:name="android.notch_support"
+            android:value="true" />
         <meta-data
             android:name="notch.config"
             android:value="portrait|landscape" />
+        <meta-data
+            android:name="android.vendor.full_screen"
+            android:value="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -26,11 +26,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Share
@@ -38,7 +40,10 @@ import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -234,6 +239,7 @@ fun ArkInteractiveCard(
     var capturedThumb by remember(contentHash) { mutableStateOf<ImageBitmap?>(null) }
     var showInspectDialog by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
+    var showActionsMenu by remember { mutableStateOf(false) }
     var copiedCode by remember { mutableStateOf(false) }
 
     // Automatically reload real captured screenshot thumbnail when returning from GameWindowActivity
@@ -282,32 +288,50 @@ fun ArkInteractiveCard(
         }
     }
 
-    val cardShape = RoundedCornerShape(24.dp)
-    val cardBg = if (tokens.isDark) Color(0xFF0A0E19) else MaterialTheme.colorScheme.surfaceContainerLowest
+    val cardShape = RoundedCornerShape(22.dp)
+    val cardBg = if (tokens.isDark) Color(0xFF0B101D) else MaterialTheme.colorScheme.surfaceContainerLowest
     val borderColor = if (tokens.isDark) {
-        palette.accentPrimary.copy(alpha = 0.28f)
+        Color.White.copy(alpha = 0.11f)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+    }
+    val subtitleLine = remember(description, genre) {
+        description
+            .replace(" · AIO Create", "")
+            .replace(" · Ark Creation Engine", "")
+            .trim()
+            .ifBlank { genre }
+    }
+    val categoryTag = remember(genre) {
+        genre.uppercase()
+            .replace("ARCADE GAME", "GAME")
+            .replace("MICRO-APP", "APP")
+            .replace("FULL PRODUCTION APP", "APP")
+            .replace("MUSIC & AUDIO PLAYER", "AUDIO")
+            .replace("UTILITY DASHBOARD", "DASHBOARD")
+            .replace("INTERACTIVE STORY", "STORY")
+            .replace("AI & NEURAL PLAYGROUND", "AI LAB")
+            .trim()
+            .take(14)
     }
 
     Surface(
         shape = cardShape,
         color = cardBg,
         border = BorderStroke(1.dp, borderColor),
-        shadowElevation = if (tokens.isDark) 10.dp else 4.dp,
+        shadowElevation = if (tokens.isDark) 6.dp else 2.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
             .testTag("creation_app_card")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // 16:9 Storefront Hero Thumbnail (real captured WebView screenshot after first run,
-            // bespoke palette-extracted procedural cover art before first run)
+            // Clean 16:9 edge-to-edge hero preview (tap anywhere to launch fullscreen)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9.4f)
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
                     .clickable { launchStandaloneApp() }
                     .testTag("creation_hero_thumbnail")
             ) {
@@ -328,333 +352,242 @@ fun ArkInteractiveCard(
                     )
                 }
 
-                // Cinematic bottom readability scrim
+                // Soft vignette rim for clean separation from the footer
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0.0f to Color.Black.copy(alpha = 0.26f),
-                                0.42f to Color.Transparent,
-                                0.72f to Color(0xCC060912),
-                                1.0f to Color(0xFA070A13)
+                                0.0f to Color.Black.copy(alpha = 0.14f),
+                                0.65f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.34f)
                             )
                         )
                 )
 
-                // Top-left & top-right minimal badges
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                // Single quiet category pill when waiting for first live screenshot
+                if (realThumb == null && categoryTag.isNotBlank()) {
                     Surface(
-                        color = Color(0xB8090D18),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (realThumb != null) Color(0xFF34D399) else palette.accentPrimary)
-                            )
-                            Text(
-                                text = "${sizeKb} KB · OFFLINE",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color.White.copy(alpha = 0.90f),
-                                letterSpacing = 0.5.sp
-                            )
-                        }
-                    }
-
-                    if (studioBar != null) {
-                        val tierTint = when (studioBar.tier) {
-                            StudioTier.STUDIO -> Color(0xFF34D399)
-                            StudioTier.POLISHED -> palette.accentPrimary
-                            StudioTier.WORKING -> Color(0xFFFBBF24)
-                            StudioTier.PROTOTYPE -> Color(0xFFF87171)
-                        }
-                        Surface(
-                            color = Color(0xC2090D18),
-                            border = BorderStroke(1.dp, tierTint.copy(alpha = 0.48f)),
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .clickable { showQualityDialog = true }
-                                .testTag("creation_quality_badge")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                if (studioBar.tier == StudioTier.STUDIO || studioBar.tier == StudioTier.POLISHED) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Verified,
-                                        contentDescription = null,
-                                        tint = tierTint,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "${studioBar.tier.label.uppercase()} · ${studioBar.score}",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tierTint
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Bottom hero title + tagline overlaid seamlessly over dark scrim
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        color = Color(0x88070B14),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp)
                     ) {
                         Text(
-                            text = cleanTitle,
-                            fontFamily = SpaceGroteskFamily,
-                            fontSize = 20.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = categoryTag,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White.copy(alpha = 0.88f),
+                            letterSpacing = 0.7.sp,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.5.dp)
                         )
-                        val subtitleLine = description
-                            .replace(" · AIO Create", "")
-                            .replace(" · Ark Creation Engine", "")
-                            .trim()
-                            .ifBlank { if (realThumb != null) "Tap to resume full-screen app" else "Standalone full-screen app" }
-                        Text(
-                            text = subtitleLine,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.74f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Tactile frosted floating launch glyph on corner of artwork
-                    Surface(
-                        color = palette.accentPrimary.copy(alpha = 0.92f),
-                        shape = CircleShape,
-                        shadowElevation = 6.dp,
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "$openLabel $cleanTitle",
-                                tint = if (palette.accentPrimary.luminance() > 0.55f) Color(0xFF05070E) else Color.White,
-                                modifier = Modifier.size(21.dp)
-                            )
-                        }
                     }
                 }
             }
 
-            // Clean, balanced action footer
+            // Crisp single-row footer: title + 1-line subtitle | ONE primary Play/Open pill | overflow menu
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { launchStandaloneApp() },
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = cleanTitle,
+                            fontFamily = SpaceGroteskFamily,
+                            fontSize = 16.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitleLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     val primaryCtaBg = palette.accentPrimary
                     val primaryCtaFg = if (primaryCtaBg.luminance() > 0.54f) Color(0xFF060912) else Color.White
+                    val isPlayAction = openLabel.equals("Play", ignoreCase = true)
                     Button(
                         onClick = { launchStandaloneApp() },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = primaryCtaBg,
                             contentColor = primaryCtaFg
                         ),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                            .height(44.dp)
                             .testTag("creation_launch_button")
                     ) {
                         Icon(
-                            imageVector = if (openLabel.equals("Play", ignoreCase = true)) Icons.Default.PlayArrow else Icons.Outlined.OpenInFull,
+                            imageVector = if (isPlayAction) Icons.Default.PlayArrow else Icons.Outlined.OpenInFull,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(if (isPlayAction) 18.dp else 15.dp)
                         )
-                        Spacer(Modifier.width(7.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
-                            text = if (openLabel.equals("Play", ignoreCase = true)) "Play Fullscreen" else "Open App",
+                            text = if (isPlayAction) "Play" else "Open",
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
+                            fontSize = 13.5.sp,
                             maxLines = 1
                         )
                     }
 
-                    Surface(
-                        color = if (tokens.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            1.dp,
-                            if (tokens.isDark) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.size(48.dp)
-                    ) {
+                    Box {
                         IconButton(
-                            onClick = { showInspectDialog = true },
+                            onClick = { showActionsMenu = true },
                             modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("creation_inspect_button")
+                                .size(44.dp)
+                                .testTag("creation_overflow_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Code,
-                                contentDescription = "Inspect source code",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(19.dp)
+                                imageVector = Icons.Outlined.MoreHoriz,
+                                contentDescription = "More creation actions",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                    }
-
-                    Surface(
-                        color = if (tokens.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            1.dp,
-                            if (tokens.isDark) Color.White.copy(alpha = 0.12f) else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        IconButton(
-                            onClick = { onLaunchMiniPlayer(cleanTitle, htmlPayload) },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .testTag("creation_studio_button")
+                        DropdownMenu(
+                            expanded = showActionsMenu,
+                            onDismissRequest = { showActionsMenu = false }
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.OpenInNew,
-                                contentDescription = "Open in workspace editor",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp)
+                            val pushNeeded = studioBar != null && studioBar.tier != StudioTier.STUDIO
+                            if (pushNeeded && studioBar != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Upgrade quality") },
+                                    leadingIcon = { Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showActionsMenu = false
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onFollowUp(AioStudioBar.pushPrompt(studioBar))
+                                    },
+                                    modifier = Modifier.testTag("creation_polish_chip")
+                                )
+                            }
+                            refinements.take(3).forEach { (label, request) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    leadingIcon = { Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showActionsMenu = false
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onFollowUp(request)
+                                    }
+                                )
+                            }
+                            if (pushNeeded || refinements.isNotEmpty()) {
+                                HorizontalDivider()
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Edit in Studio") },
+                                leadingIcon = { Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showActionsMenu = false
+                                    onLaunchMiniPlayer(cleanTitle, htmlPayload)
+                                },
+                                modifier = Modifier.testTag("creation_studio_button")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("View source (${sizeKb} KB)") },
+                                leadingIcon = { Icon(Icons.Outlined.Code, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showActionsMenu = false
+                                    showInspectDialog = true
+                                },
+                                modifier = Modifier.testTag("creation_inspect_button")
+                            )
+                            if (studioBar != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Quality report · ${studioBar.score}/100") },
+                                    leadingIcon = { Icon(Icons.Outlined.Verified, null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        showActionsMenu = false
+                                        showQualityDialog = true
+                                    },
+                                    modifier = Modifier.testTag("creation_quality_badge")
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Share HTML") },
+                                leadingIcon = { Icon(Icons.Outlined.Share, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showActionsMenu = false
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "$cleanTitle.html")
+                                        putExtra(Intent.EXTRA_TEXT, htmlPayload)
+                                    }
+                                    runCatching { context.startActivity(Intent.createChooser(sendIntent, "Share $cleanTitle")) }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Copy HTML") },
+                                leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showActionsMenu = false
+                                    clipboard.setText(AnnotatedString(htmlPayload))
+                                    copiedCode = true
+                                }
                             )
                         }
                     }
                 }
 
-                // Subtle single-row quick upgrades / fix pill strip (no clutter!)
-                val pushNeeded = studioBar != null && studioBar.tier != StudioTier.STUDIO
-                if (repairPrompt != null || pushNeeded || refinements.isNotEmpty()) {
-                    Row(
+                // Surface an inline one-tap fix action ONLY when static lint found real errors
+                if (repairPrompt != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onFollowUp(repairPrompt)
+                            }
+                            .testTag("creation_fix_chip")
                     ) {
-                        if (repairPrompt != null) {
-                            Surface(
-                                color = Color(0xFFEF4444).copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.42f)),
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onFollowUp(repairPrompt)
-                                    }
-                                    .testTag("creation_fix_chip")
-                            ) {
-                                Text(
-                                    text = "Fix issues",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFFFCA5A5),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                        if (pushNeeded && studioBar != null) {
-                            Surface(
-                                color = palette.accentPrimary.copy(alpha = if (tokens.isDark) 0.14f else 0.10f),
-                                border = BorderStroke(1.dp, palette.accentPrimary.copy(alpha = 0.35f)),
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onFollowUp(AioStudioBar.pushPrompt(studioBar))
-                                    }
-                                    .testTag("creation_polish_chip")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.AutoFixHigh,
-                                        contentDescription = null,
-                                        tint = palette.accentPrimary,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = "Upgrade quality",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                        refinements.forEach { (label, request) ->
-                            Surface(
-                                color = if (tokens.isDark) Color.White.copy(alpha = 0.045f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (tokens.isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onFollowUp(request)
-                                    }
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoFixHigh,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Fix code issues",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
                         }
                     }
                 }
@@ -810,13 +743,6 @@ internal fun ProceduralCoverArt(
 ) {
     val seed = remember(title) { abs(title.hashCode()) }
     val motif = seed % 4
-    val initials = remember(title) {
-        title.split(Regex("""[\s\-_]+"""))
-            .filter { it.isNotBlank() }
-            .take(2)
-            .joinToString("") { it.first().uppercase() }
-            .ifBlank { "A" }
-    }
 
     Box(modifier = modifier) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -988,47 +914,12 @@ internal fun ProceduralCoverArt(
             // Crisp top-edge specular highlight rim
             drawLine(
                 brush = Brush.horizontalGradient(
-                    listOf(Color.Transparent, Color.White.copy(alpha = 0.28f), Color.Transparent)
+                    listOf(Color.Transparent, Color.White.copy(alpha = 0.24f), Color.Transparent)
                 ),
                 start = Offset(0f, 1f),
                 end = Offset(w, 1f),
-                strokeWidth = 1.2.dp.toPx()
+                strokeWidth = 1.dp.toPx()
             )
-        }
-
-        // Sleek frosted monogram emblem floating upper-left/center (gives real app-icon presence)
-        Surface(
-            color = Color(0x880B101D),
-            border = BorderStroke(1.2.dp, palette.accentPrimary.copy(alpha = 0.55f)),
-            shape = RoundedCornerShape(16.dp),
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 18.dp, bottom = 18.dp)
-                .size(54.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                palette.accentPrimary.copy(alpha = 0.26f),
-                                palette.accentSecondary.copy(alpha = 0.12f)
-                            )
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = initials,
-                    fontFamily = SpaceGroteskFamily,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    letterSpacing = (-0.5).sp
-                )
-            }
         }
     }
 }

@@ -215,7 +215,14 @@ class StudiosViewModel(
                 val systemPrompt = buildString {
                     append("You are a senior software and creation engineer inside AIO Mobile. ")
                     append("Hold every creation to shipped Studio Bar quality — original art direction, complete screens/states, responsive touch controls, offline Web Audio/storage, and zero placeholder stubs.\n\n")
-                    append(com.example.engine.AioCreationCatalog.creationPrompt())
+                    val dm = container.appContext.resources.displayMetrics
+                    val dpr = dm.density.coerceAtLeast(1f)
+                    val wCss = (dm.widthPixels / dpr).toInt().coerceAtLeast(320)
+                    val hCss = (dm.heightPixels / dpr).toInt().coerceAtLeast(480)
+                    val shortSide = minOf(wCss, hCss)
+                    val longSide = maxOf(wCss, hCss)
+                    val dprLabel = String.format(java.util.Locale.US, "%.2f", dpr)
+                    append(com.example.engine.AioCreationCatalog.creationPrompt("${shortSide}x${longSide} CSS px portrait (${longSide}x${shortSide} landscape), DPR $dprLabel"))
                     append("\n\nOnly when the user is editing an existing multi-file TypeScript workspace project (or explicitly asks for multi-file TypeScript), emit ```file:src/name.ts blocks.")
                 }
 

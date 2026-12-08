@@ -85,13 +85,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import android.app.Activity
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -130,6 +133,7 @@ import com.example.data.local.ConversationEntity
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.engine.NaturalVoiceOption
+import com.example.engine.UniversalVoiceEngine
 import com.example.ui.components.AioOrbitalEmblem
 import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.EmptyStudioState
@@ -546,6 +550,7 @@ fun UniversalVoiceCallOverlay(
     // 0: Animated AIO App Icon Vector, 1: 3D Fibonacci Dot Matrix Sphere
     var visualStyle by remember { mutableIntStateOf(0) }
     var showVoiceSettings by remember { mutableStateOf(false) }
+    var showTranscript by remember { mutableStateOf(false) }
 
     val animatedAmp by animateFloatAsState(
         targetValue = if (state.isMuted) 0f else state.amplitude.coerceIn(0f, 1f),
@@ -594,62 +599,37 @@ fun UniversalVoiceCallOverlay(
         label = "vc_breathe"
     )
 
-    Dialog(
-        onDismissRequest = onMinimize,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        val dialogView = androidx.compose.ui.platform.LocalView.current
-        if (!dialogView.isInEditMode) {
-            androidx.compose.runtime.SideEffect {
-                val dialogWindow = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
-                dialogWindow?.let { win ->
-                    androidx.core.view.WindowCompat.setDecorFitsSystemWindows(win, false)
-                    win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
-                    win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                    win.addFlags(
-                        android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
-                            android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                    )
-                    win.setDimAmount(0f)
-                    win.setLayout(
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        win.attributes = win.attributes.apply {
-                            width = android.view.WindowManager.LayoutParams.MATCH_PARENT
-                            height = android.view.WindowManager.LayoutParams.MATCH_PARENT
-                            layoutInDisplayCutoutMode =
-                                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                        }
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        win.attributes = win.attributes.apply {
-                            width = android.view.WindowManager.LayoutParams.MATCH_PARENT
-                            height = android.view.WindowManager.LayoutParams.MATCH_PARENT
-                            layoutInDisplayCutoutMode =
-                                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                        }
-                    }
-                    val ctrl = androidx.core.view.WindowCompat.getInsetsController(win, dialogView)
-                    ctrl.isAppearanceLightStatusBars = false
-                    ctrl.isAppearanceLightNavigationBars = false
-                    ctrl.systemBarsBehavior =
-                        androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    @Suppress("DEPRECATION")
-                    win.statusBarColor = android.graphics.Color.TRANSPARENT
-                    @Suppress("DEPRECATION")
-                    win.navigationBarColor = android.graphics.Color.TRANSPARENT
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        win.isNavigationBarContrastEnforced = false
-                        win.isStatusBarContrastEnforced = false
-                    }
-                }
+    BackHandler(enabled = true) {
+        if (showTranscript) {
+            showTranscript = false
+        } else {
+            onMinimize()
+        }
+    }
+
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    if (!hostView.isInEditMode) {
+        DisposableEffect(hostView) {
+            val win = (hostView.context as? Activity)?.window
+            val ctrl = win?.let { androidx.core.view.WindowCompat.getInsetsController(it, hostView) }
+            val prevLightStatus = ctrl?.isAppearanceLightStatusBars
+            val prevLightNav = ctrl?.isAppearanceLightNavigationBars
+            ctrl?.isAppearanceLightStatusBars = false
+            ctrl?.isAppearanceLightNavigationBars = false
+            onDispose {
+                if (prevLightStatus != null) ctrl.isAppearanceLightStatusBars = prevLightStatus
+                if (prevLightNav != null) ctrl.isAppearanceLightNavigationBars = prevLightNav
             }
         }
+    }
 
+    // Rendered as a true in-window full-bleed surface so Oppo ColorOS and other OEM ROMs
+    // never letterbox or clip the call screen inside a compatibility Dialog window.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF03050A))
+    ) {
         val isError = state.phase == VoiceCallPhase.ERROR
         val isActiveSpeech = state.phase == VoiceCallPhase.SPEAKING || state.phase == VoiceCallPhase.LISTENING
         val isThinking = state.phase == VoiceCallPhase.THINKING || state.phase == VoiceCallPhase.CONNECTING
@@ -776,40 +756,70 @@ fun UniversalVoiceCallOverlay(
                         }
                     }
 
-                    Surface(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            visualStyle = if (visualStyle == 0) 1 else 0
-                        },
-                        shape = CircleShape,
-                        color = Color(0xFF0E111A).copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("vc_orb_style_toggle")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            if (visualStyle == 0) {
-                                Canvas(modifier = Modifier.size(18.dp)) {
-                                    val step = size.minDimension / 3f
-                                    val start = step * 0.5f
-                                    val r = 1.6.dp.toPx()
-                                    for (gx in 0..2) {
-                                        for (gy in 0..2) {
-                                            drawCircle(
-                                                color = Color.White.copy(alpha = if (gx == 1 && gy == 1) 0.95f else 0.68f),
-                                                radius = r,
-                                                center = Offset(start + gx * step, start + gy * step)
-                                            )
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showTranscript = !showTranscript
+                            },
+                            shape = CircleShape,
+                            color = if (showTranscript) phaseAccent.copy(alpha = 0.22f) else Color(0xFF0E111A).copy(alpha = 0.85f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (showTranscript) phaseAccent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f)
+                            ),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("vc_transcript_toggle")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                                    contentDescription = if (showTranscript) "Hide transcript" else "Show transcript",
+                                    tint = Color.White.copy(alpha = if (showTranscript) 1f else 0.84f),
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                visualStyle = if (visualStyle == 0) 1 else 0
+                            },
+                            shape = CircleShape,
+                            color = Color(0xFF0E111A).copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("vc_orb_style_toggle")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (visualStyle == 0) {
+                                    Canvas(modifier = Modifier.size(18.dp)) {
+                                        val step = size.minDimension / 3f
+                                        val start = step * 0.5f
+                                        val r = 1.6.dp.toPx()
+                                        for (gx in 0..2) {
+                                            for (gy in 0..2) {
+                                                drawCircle(
+                                                    color = Color.White.copy(alpha = if (gx == 1 && gy == 1) 0.95f else 0.68f),
+                                                    radius = r,
+                                                    center = Offset(start + gx * step, start + gy * step)
+                                                )
+                                            }
                                         }
                                     }
+                                } else {
+                                    AioOrbitalEmblem(
+                                        tint = Color.White.copy(alpha = 0.90f),
+                                        accent = tokens.highlightRim,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                            } else {
-                                AioOrbitalEmblem(
-                                    tint = Color.White.copy(alpha = 0.90f),
-                                    accent = tokens.highlightRim,
-                                    modifier = Modifier.size(20.dp)
-                                )
                             }
                         }
                     }
@@ -901,12 +911,15 @@ fun UniversalVoiceCallOverlay(
 
                     Spacer(Modifier.height(if (isCompact) 20.dp else 28.dp))
 
-                    // Minimal quiet caption: live spoken text only when active, otherwise a single subtle status word
+                    // Clean live caption: strips raw aio-action JSON/fences so only natural speech shows
+                    val cleanReplyPartial = remember(state.currentReplyPartial) {
+                        UniversalVoiceEngine.sanitizeLiveCaption(state.currentReplyPartial)
+                    }
                     val subtleCaption = when {
                         isError && !state.errorMessage.isNullOrBlank() -> state.errorMessage
                         state.isMuted -> "Muted"
                         state.liveUserPartial.isNotBlank() -> state.liveUserPartial
-                        state.currentReplyPartial.isNotBlank() -> state.currentReplyPartial
+                        cleanReplyPartial.isNotBlank() -> cleanReplyPartial
                         state.phase == VoiceCallPhase.CONNECTING -> "Connecting"
                         state.phase == VoiceCallPhase.THINKING -> "Thinking"
                         state.phase == VoiceCallPhase.SPEAKING -> "Speaking"
@@ -914,22 +927,86 @@ fun UniversalVoiceCallOverlay(
                         else -> ""
                     }
                     if (subtleCaption.isNotBlank()) {
-                        val isLiveSentence = state.liveUserPartial.isNotBlank() || state.currentReplyPartial.isNotBlank()
+                        val isLiveSentence = state.liveUserPartial.isNotBlank() || cleanReplyPartial.isNotBlank()
                         Text(
                             text = subtleCaption,
                             fontFamily = if (isLiveSentence) SpaceGroteskFamily else JetBrainsMonoFamily,
                             fontSize = if (isLiveSentence) 15.sp else 11.sp,
                             letterSpacing = if (isLiveSentence) 0.sp else 1.2.sp,
                             lineHeight = 21.sp,
-                            color = if (isError) Color(0xFFFCA5A5) else Color.White.copy(alpha = if (isLiveSentence) 0.86f else 0.46f),
+                            color = if (isError) Color(0xFFFCA5A5) else Color.White.copy(alpha = if (isLiveSentence) 0.88f else 0.48f),
                             textAlign = TextAlign.Center,
-                            maxLines = if (isLiveSentence) 2 else 1,
+                            maxLines = if (isLiveSentence) 3 else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 360.dp)
                                 .padding(horizontal = 16.dp)
                         )
+                    }
+                    AnimatedVisibility(
+                        visible = showTranscript,
+                        enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+                        exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
+                    ) {
+                        val transcriptListState = rememberLazyListState()
+                        LaunchedEffect(state.transcriptTurns.size, showTranscript) {
+                            if (showTranscript && state.transcriptTurns.isNotEmpty()) {
+                                transcriptListState.animateScrollToItem(state.transcriptTurns.lastIndex)
+                            }
+                        }
+                        Surface(
+                            color = Color(0xFF0C101A).copy(alpha = 0.90f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 420.dp)
+                                .padding(top = 14.dp)
+                                .heightIn(min = 84.dp, max = if (isCompact) 140.dp else 190.dp)
+                                .testTag("vc_transcript_panel")
+                        ) {
+                            if (state.transcriptTurns.isEmpty()) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Start talking — your conversation appears here.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.50f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            } else {
+                                LazyColumn(
+                                    state = transcriptListState,
+                                    contentPadding = PaddingValues(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(state.transcriptTurns) { turn ->
+                                        val displayText = if (turn.isUser) turn.text else UniversalVoiceEngine.sanitizeLiveCaption(turn.text).ifBlank { "Done." }
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalAlignment = if (turn.isUser) Alignment.End else Alignment.Start
+                                        ) {
+                                            Text(
+                                                text = if (turn.isUser) "YOU" else "AIO",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 9.sp,
+                                                color = if (turn.isUser) Color.White.copy(alpha = 0.48f) else tokens.highlightRim.copy(alpha = 0.85f)
+                                            )
+                                            Text(
+                                                text = displayText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = Color.White.copy(alpha = if (turn.isUser) 0.78f else 0.94f),
+                                                textAlign = if (turn.isUser) TextAlign.End else TextAlign.Start
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     if (!state.activeActionReceipt.isNullOrBlank()) {
                         Spacer(Modifier.height(10.dp))
@@ -1012,85 +1089,118 @@ fun UniversalVoiceCallOverlay(
                         val canInterrupt = state.phase == VoiceCallPhase.SPEAKING || state.phase == VoiceCallPhase.THINKING
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 18.dp else 24.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 22.dp else 28.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Surface(
-                                color = if (state.isMuted) Color(0xFF1F2430) else Color(0xFF141824),
-                                border = BorderStroke(
-                                    1.2.dp,
-                                    if (state.isMuted) Color(0xFFF87171).copy(alpha = 0.80f) else Color.White.copy(alpha = 0.24f)
-                                ),
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(if (isCompact) 58.dp else 64.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onToggleMute()
-                                    }
-                                    .testTag("vc_mute_btn")
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = if (state.isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
-                                        contentDescription = if (state.isMuted) "Unmute Microphone" else "Mute Microphone",
-                                        tint = if (state.isMuted) Color(0xFFFCA5A5) else Color.White,
-                                        modifier = Modifier.size(25.dp)
-                                    )
-                                }
-                            }
-
-                            if (hasSendableSpeech || canInterrupt || state.isFallbackCaptureActive) {
                                 Surface(
-                                    color = phaseAccent.copy(alpha = 0.20f),
-                                    border = BorderStroke(1.2.dp, phaseAccent.copy(alpha = 0.72f)),
+                                    color = if (state.isMuted) Color(0xFF1F2430) else Color(0xFF141824),
+                                    border = BorderStroke(
+                                        1.2.dp,
+                                        if (state.isMuted) Color(0xFFF87171).copy(alpha = 0.80f) else Color.White.copy(alpha = 0.22f)
+                                    ),
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .size(if (isCompact) 58.dp else 64.dp)
                                         .clip(CircleShape)
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            when {
-                                                state.isFallbackCaptureActive -> onToggleFallbackRecording(true)
-                                                hasSendableSpeech -> onCommitSpeechTurn()
-                                                canInterrupt -> onInterruptOrSpeakTap()
-                                            }
+                                            onToggleMute()
                                         }
-                                        .testTag("vc_primary_turn_action_btn")
+                                        .testTag("vc_mute_btn")
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            imageVector = if (canInterrupt) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
-                                            contentDescription = if (canInterrupt) "Interrupt AIO" else "Send speech now",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
+                                            imageVector = if (state.isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                                            contentDescription = if (state.isMuted) "Unmute Microphone" else "Mute Microphone",
+                                            tint = if (state.isMuted) Color(0xFFFCA5A5) else Color.White,
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                 }
+                                Text(
+                                    text = if (state.isMuted) "Unmute" else "Mute",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.sp,
+                                    color = Color.White.copy(alpha = 0.56f)
+                                )
                             }
 
-                            Surface(
-                                color = Color(0xFF211014),
-                                border = BorderStroke(1.2.dp, Color(0xFFEF4444).copy(alpha = 0.65f)),
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(if (isCompact) 58.dp else 64.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onEndCall()
+                            if (hasSendableSpeech || canInterrupt || state.isFallbackCaptureActive) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        color = phaseAccent.copy(alpha = 0.20f),
+                                        border = BorderStroke(1.2.dp, phaseAccent.copy(alpha = 0.72f)),
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .size(if (isCompact) 58.dp else 64.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                when {
+                                                    state.isFallbackCaptureActive -> onToggleFallbackRecording(true)
+                                                    hasSendableSpeech -> onCommitSpeechTurn()
+                                                    canInterrupt -> onInterruptOrSpeakTap()
+                                                }
+                                            }
+                                            .testTag("vc_primary_turn_action_btn")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = if (canInterrupt) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
+                                                contentDescription = if (canInterrupt) "Interrupt AIO" else "Send speech now",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
                                     }
-                                    .testTag("stop_live_voice_confirm")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.CallEnd,
-                                        contentDescription = "End Call",
-                                        tint = Color(0xFFF87171),
-                                        modifier = Modifier.size(24.dp)
+                                    Text(
+                                        text = if (canInterrupt) "Stop" else "Send",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.sp,
+                                        color = Color.White.copy(alpha = 0.68f)
                                     )
                                 }
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    color = Color(0xFF211014),
+                                    border = BorderStroke(1.2.dp, Color(0xFFEF4444).copy(alpha = 0.65f)),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(if (isCompact) 58.dp else 64.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onEndCall()
+                                        }
+                                        .testTag("stop_live_voice_confirm")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CallEnd,
+                                            contentDescription = "End Call",
+                                            tint = Color(0xFFF87171),
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "End",
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.sp,
+                                    color = Color(0xFFFCA5A5).copy(alpha = 0.72f)
+                                )
                             }
                         }
                     }

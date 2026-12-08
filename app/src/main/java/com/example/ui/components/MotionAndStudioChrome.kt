@@ -592,78 +592,38 @@ fun StudioCard(
     val tokens = LocalAioVisualTokens.current
     val primary = MaterialTheme.colorScheme.primary
     val containerColor = when {
-        highlighted && extended -> tokens.glassSurfaceElevated
-        highlighted -> MaterialTheme.colorScheme.surface
-        extended -> if (tokens.isDark) tokens.glassSurface else tokens.glassSurface
+        highlighted -> if (tokens.isDark) tokens.glassSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerHigh
+        extended -> if (tokens.isDark) tokens.glassSurface else MaterialTheme.colorScheme.surfaceContainerLow
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
-    val borderBrush: Brush = when {
-        highlighted -> Brush.linearGradient(
-            listOf(tokens.highlightRim.copy(alpha = 0.88f), primary.copy(alpha = 0.58f))
-        )
-        extended -> Brush.linearGradient(
-            listOf(tokens.glassBorderTop, tokens.glassBorderBottom)
-        )
-        else -> SolidColor(MaterialTheme.colorScheme.outlineVariant)
+    val borderColor = when {
+        highlighted -> primary.copy(alpha = if (tokens.isDark) 0.42f else 0.34f)
+        tokens.isDark -> Color.White.copy(alpha = 0.085f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
     }
 
     Surface(
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
-            width = if (highlighted) 1.15.dp else 0.85.dp,
-            brush = borderBrush
+            width = if (highlighted) 1.dp else 0.75.dp,
+            color = borderColor
         ),
         tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .aioGlow(
-                enabled = extended && highlighted,
-                cornerRadius = 20.dp,
-                glowSpread = 10.dp,
-                intensity = 0.16f
-            )
             .then(
                 if (onClick != null) {
                     Modifier
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable(onClick = onClick)
                 } else {
                     Modifier
                 }
             )
     ) {
-        Box(
-            modifier = if (extended) {
-                Modifier.drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                tokens.glowPrimary.copy(alpha = if (highlighted) 0.11f else 0.04f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.15f, size.height * 0.10f),
-                            radius = size.maxDimension * 0.65f
-                        ),
-                        center = Offset(size.width * 0.15f, size.height * 0.10f),
-                        radius = size.maxDimension * 0.65f
-                    )
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            listOf(
-                                Color.Transparent,
-                                tokens.neuHighlightLight.copy(alpha = if (highlighted) 0.36f else 0.16f),
-                                Color.Transparent
-                            )
-                        ),
-                        start = Offset(18.dp.toPx(), 1.dp.toPx()),
-                        end = Offset(size.width - 18.dp.toPx(), 1.dp.toPx()),
-                        strokeWidth = 0.8.dp.toPx()
-                    )
-                }
-            } else Modifier
-        ) {
+        Box {
             content()
         }
     }

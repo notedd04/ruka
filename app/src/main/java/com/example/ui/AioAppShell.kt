@@ -284,6 +284,34 @@ fun AioAppShell(
         }
     }
 
+    var activePendingPermissionAction by remember {
+        mutableStateOf<com.example.engine.PendingPermissionAction?>(null)
+    }
+    val deviceActionPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = activePendingPermissionAction
+        activePendingPermissionAction = null
+        if (pending != null) {
+            if (granted) {
+                val retryOutcome = com.example.engine.DeviceActionHelper.executeActionJson(context, pending.rawJson)
+                android.widget.Toast.makeText(context, retryOutcome.summary, android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                android.widget.Toast.makeText(
+                    context,
+                    "Permission denied — tap the command card to retry anytime.",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+    val pendingDevicePermission by com.example.engine.PendingDevicePermissionBus.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingDevicePermission) {
+        val req = com.example.engine.PendingDevicePermissionBus.consume() ?: return@LaunchedEffect
+        activePendingPermissionAction = req
+        deviceActionPermissionLauncher.launch(req.permission)
+    }
+
     val conversations by chatViewModel.conversations.collectAsStateWithLifecycle()
     val activeConvId by chatViewModel.activeConversationId.collectAsStateWithLifecycle()
     val activeMessages by chatViewModel.activeMessages.collectAsStateWithLifecycle()

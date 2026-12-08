@@ -74,6 +74,7 @@ import com.example.ui.theme.SpaceGroteskFamily
 enum class ActivityKind {
     THINKING,
     BUILDING,
+    VERIFYING,
     RESPONDING,
     DONE
 }
@@ -166,8 +167,22 @@ object ReasoningStatusParser {
             )
         }
 
-        // Live streaming state analysis — prevents jarring flip back to "Thinking..." once building/finished
+        // Live streaming state analysis — keeps phase monotonic (THINKING -> BUILDING -> VERIFYING -> RESPONDING)
+        val isAutoFixing = headings.lastOrNull()?.let { last ->
+            last.contains("auto-fix", ignoreCase = true) ||
+                last.contains("repairing", ignoreCase = true) ||
+                last.contains("verifying", ignoreCase = true)
+        } == true
         val fenceState = inspectCreationFenceState(streamingContent)
+        if (isAutoFixing && (fenceState.insideCreationFence || fenceState.hasClosedCreationFence)) {
+            val titlePart = fenceState.title?.let { "Verifying $it" } ?: "Verifying & fixing code"
+            return ReasoningSummary(
+                statusLabel = titlePart,
+                steps = headings,
+                kind = ActivityKind.VERIFYING,
+                hasExpandableTrace = hasTrace
+            )
+        }
         if (fenceState.insideCreationFence) {
             val titlePart = fenceState.title?.let { "Building $it" } ?: "Building creation"
             return ReasoningSummary(
@@ -227,7 +242,18 @@ object ReasoningStatusParser {
         var currentBodyStart = 0
         var hasClosedCreation = false
         var lastTitle: String? = null
-        val creationLangs = setOf("aio-ark", "aio", "ark", "html", "htm", "svg")
+        val explicitCreationLangs = setOf("aio-ark", "aio", "ark", "html", "htm", "svg")
+        fun isCreationFence(lang: String, body: String): Boolean {
+            if (lang in explicitCreationLangs) return true
+            if (lang == "aio-action" || lang == "action" || lang == "tool" || lang == "aio-widget") return false
+            val head = body.trimStart().take(360)
+            return head.contains("<!doctype html", ignoreCase = true) ||
+                head.contains("<html", ignoreCase = true) ||
+                head.startsWith("@title") ||
+                head.contains("\n@kind") ||
+                (lang in setOf("json", "") && head.contains("\"code\"") && (head.contains("<html", ignoreCase = true) || head.contains("<!doctype", ignoreCase = true) || head.contains("<canvas", ignoreCase = true))) ||
+                (lang in setOf("ts", "typescript") && (head.contains("from '@aio/") || head.contains("from \"@aio/")))
+        }
 
         val bodyBuilder = StringBuilder()
         for (idx in lines.indices) {
@@ -239,19 +265,19 @@ object ReasoningStatusParser {
                     currentBodyStart = idx + 1
                     bodyBuilder.clear()
                 } else {
-                    if (currentLang in creationLangs) {
+                    if (isCreationFence(currentLang, bodyBuilder.toString())) {
                         hasClosedCreation = true
                         extractDraftTitle(bodyBuilder.toString())?.let { lastTitle = it }
                     }
                     inFence = false
                     currentLang = ""
                 }
-            } else if (inFence && currentLang in creationLangs && bodyBuilder.length < 1600) {
+            } else if (inFence && bodyBuilder.length < 1600) {
                 if (idx > currentBodyStart) bodyBuilder.append('\n')
                 bodyBuilder.append(lines[idx])
             }
         }
-        val insideCreation = inFence && currentLang in creationLangs
+        val insideCreation = inFence && isCreationFence(currentLang, bodyBuilder.toString())
         if (insideCreation) {
             extractDraftTitle(bodyBuilder.toString())?.let { lastTitle = it }
         }
@@ -330,6 +356,7 @@ fun ReasoningStatusHeader(
     val accent = when (summary.kind) {
         ActivityKind.THINKING -> tokens.glowPrimary
         ActivityKind.BUILDING -> tokens.highlightRim
+        ActivityKind.VERIFYING -> Color(0xFF34D399)
         ActivityKind.RESPONDING -> tokens.glowSecondary
         ActivityKind.DONE -> MaterialTheme.colorScheme.onSurfaceVariant
     }

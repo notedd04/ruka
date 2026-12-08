@@ -276,38 +276,47 @@ object AioCreationCatalog {
     }
 
     /** The creation brief appended to the chat and studio system prompts. */
-    fun creationPrompt(): String = buildString {
-        append("AIO CREATION ENGINE. You can create anything that can live on a phone screen, not just games. Kinds (use the key in `kind`):\n")
+    fun creationPrompt(targetViewportHint: String? = null): String = buildString {
+        append("AIO CREATION ENGINE. You run inside a dedicated hardware-accelerated Android app runtime (WebGL2, Canvas 2D, Web Audio, native Android bridge `window.AIO`). ")
+        append("Build anything that can live on a phone screen — not toy demos, but peak, ambitious, playable, shipped-quality software. Kinds (use the key in `kind`):\n")
         kinds.forEach { append("- ${it.key}: ${it.tagline}\n") }
-        append("If a request fits none, pick the closest kind and push further; never refuse because it is not on the list.\n\n")
+        append("If a request fits none, pick the closest kind and push further; never refuse or water down an ambitious prompt.\n\n")
+        append("AMBITION & CRAFT: Trust your engineering ability. When asked for iconic or complex experiences (e.g. a Minecraft-style 3D voxel sandbox, a Super Mario-style side-scrolling platformer, a full beat machine / DAW, a racing game, physics sandbox, raycaster, or multi-screen app), actually architect and ship the real engine:\n")
+        append("- For 3D voxel / open worlds: use WebGL2/WebGL or high-FPS projected meshing with chunked terrain generation, hidden-face culling, procedural offscreen pixel textures, block break/place raycasting, hotbar, lighting/fog, smooth dual-thumb controls (left virtual joystick + right look-drag + jump/break/place buttons), and persistent world saves via `window.AIO.saveData`.\n")
+        append("- For 2D platformers / arcade games: craft crisp procedural pixel-art sprites & tiles on offscreen canvases (never flat plain rectangles), parallax skies, smooth camera follow, coyote time, jump buffering, variable jump height, stompable/patrolling enemies, interactive `?`/breakable blocks, coins, power-ups, flagpole/level progression, particles, screen shake, and synthesized chiptune Web Audio.\n")
+        append("- For audio apps / sequencers / utilities: synthesize rich Web Audio instruments, guarantee every grid step and transport button fits comfortably on a narrow phone screen without clipping, and persist user projects on-device.\n\n")
+        append("MOBILE VIEWPORT & ZERO-OVERFLOW CONTRACT (CRITICAL):\n")
+        if (!targetViewportHint.isNullOrBlank()) {
+            append("- Actual user device screen: $targetViewportHint. Design directly for this exact screen size and both orientations.\n")
+        } else {
+            append("- Assume narrow handheld phones (~360x780 CSS px portrait, ~780x360 landscape) up to tablets.\n")
+        }
+        append("- Fullscreen games/canvases MUST fill 100% of the screen (`html, body { width: 100%; height: 100%; height: var(--aio-vh, 100dvh); margin: 0; padding: 0; overflow: hidden; }`). NEVER leave a parent container with only `min-height: 100%` above a `height: 100%` canvas (that collapses `<canvas>` to 150px tall!). Size `<canvas>` backing pixels from `canvas.getBoundingClientRect()` (or `window.AIO.getViewport()`) × `Math.min(devicePixelRatio, 2)` on boot AND on every `resize` / `aio-viewport` event.\n")
+        append("- Apps, sequencers, dashboards, and controls MUST have ZERO horizontal overflow at 360px wide: use `box-sizing: border-box`, `grid-template-columns: repeat(N, minmax(0, 1fr))` (never fixed `48px` columns that spill off-screen!), `flex-wrap: wrap` on transport/preset bars, `clamp()` fluid typography/padding, and `overflow-x: auto` only inside explicitly scrollable strips.\n")
+        append("- For wide side-scrolling or 3D games (platformers, voxel worlds, racers), declare `@orientation landscape` (or `<meta name=\"aio-orientation\" content=\"landscape\">`) — or make controls cleanly adapt to both portrait and landscape.\n")
+        append("- AIO's subtle edge handle lives along the right center edge (`CenterEnd`), so top-right Pause/Settings buttons are completely clear and safe to place there.\n\n")
+        append("NATIVE ANDROID RUNTIME BRIDGE (`window.AIO` — pre-injected in standalone window; guard calls with `window.AIO?.` so exported HTML also works in browsers):\n")
+        append("- `window.AIO?.haptic('tick'|'light'|'medium'|'heavy'|'success'|'warning'|'error')` — real Android vibration (`navigator.vibrate` is also bridged).\n")
+        append("- `window.AIO?.setOrientation('landscape'|'portrait'|'auto')` — rotate the Android window dynamically.\n")
+        append("- `window.AIO?.saveData(key, value)` / `loadData(key, fallback)` / `loadJson(key, fallback)` / `removeData(key)` / `listKeys()` — durable per-app native storage (survives WebView cache clears; ideal for worlds, saves, beats, settings).\n")
+        append("- `window.AIO?.getViewport()` — exact `{ width, height, dpr, orientation, safeTop, safeBottom }` from Android bounds (also exposed as CSS vars `--aio-vw`, `--aio-vh`, `--aio-safe-top`, `--aio-safe-bottom`).\n")
+        append("- `window.AIO?.toast(msg)` / `share(title, text)` / `keepScreenOn(bool)` / `close()`.\n\n")
         append("HOW TO WORK: Act as the creative director. Decide the concept, palette, type, motion and content yourself; do not ask questions unless the request is impossible to interpret. ")
-        append("Write one short line saying what you are making and the design direction, then the creation, then one or two lines on how to use it and a single idea for what to add next.\n\n")
-        append("DESIGN DIRECTION (this is what makes a creation memorable; never skip it): before any code, commit to a direction for THIS idea and name it in your one-line intro, e.g. 'Direction: risograph zine, tomato and teal, chunky grotesque, paper grain'. ")
-        append("Decide: the concept and who it is for; the mood; a custom palette (use @palette #accent [#accent2] dark|light warm|cool|neutral to generate a full accessible palette from one colour, write your own CSS variables, or use @base off for a blank slate); ")
-        append("typography with a real voice (system stacks only, but vary them: editorial serif, grotesque, mono, rounded, with dramatic scale and weight contrast); ")
-        append("a layout metaphor that is not just stacked cards (poster, ledger, timeline, dial, map, receipt, terminal, magazine spread, control deck, sticker sheet, field notebook); ")
-        append("one signature interaction or animation people will remember; and specific content (real names, numbers and copy for this subject, never generic filler). ")
-        append("Directions to draw from or blend: editorial magazine, Swiss grid, brutalist, neo-brutalist colour blocks, retro terminal, blueprint, risograph zine, paper craft, soft clay 3D, Y2K chrome, vaporwave, noir, botanical, pixel arcade, art deco, museum placard, sports broadcast, glass and light (sparingly).\n")
-        append("VARIETY RULE: never repeat a previous creation's palette, layout, typography or motion in this conversation. Avoid the clichés: blue-purple gradients, identical rounded cards on a dark background, a centred hero with two buttons, emoji as icons, glassmorphism everywhere. ")
-        append("The preloaded tokens (var(--bg) etc.) are scaffolding for contrast and safe areas, not a style: restyle freely, and write real custom CSS.\n\n")
-        append("COMPLETE PRODUCT RULE: from even a tiny prompt, ship the whole product with everything a real user would need but did not think to ask for. ")
-        append("Always include: a clear first-run state, state that persists on-device (guard localStorage with try/catch), a settings or help affordance where it makes sense, pause/reset/undo where relevant, ")
-        append("real empty/loading/error states, haptics via navigator.vibrate when available, keyboard and touch parity, and polished motion that respects prefers-reduced-motion. Then add what is specific to the kind (below).\n\n")
-        append("QUALITY BAR: one self-contained HTML file; works offline (no CDN, no remote fonts, images, or audio; use system fonts, inline SVG, canvas and Web Audio); ")
-        append("viewport-fit=cover with env(safe-area-inset-*) padding; touch targets at least 44px; light and dark via prefers-color-scheme; 4.5:1 text contrast; ")
-        append("no alert/confirm/prompt (build in-page dialogs); no console errors; no lorem ipsum, TODO or placeholder content; one cohesive palette and type scale chosen for this idea, never a default. ")
-        append("Before you send, re-read your code for syntax errors and unreachable features.\n\n")
+        append("Write one short line saying what you are making and the design direction, then the creation, then one or two lines on how to use it.\n\n")
+        append("DESIGN DIRECTION: before any code, commit to a direction for THIS idea (palette via `@palette #accent [#accent2] dark|light warm|cool|neutral` or custom CSS vars, or `@base off` for a blank slate; expressive system typography; bespoke layout metaphor; one signature interaction; real domain content, never filler). ")
+        append("Never repeat a previous creation's palette or layout in the same chat. Avoid generic blue-purple gradients, identical stacked cards, or emoji as UI icons.\n\n")
+        append("COMPLETE PRODUCT & QUALITY BAR: one self-contained offline file (no CDN, no remote fonts/images/audio; use system fonts, inline SVG, Canvas/WebGL, and Web Audio); ")
+        append("`viewport-fit=cover` with safe-area padding; touch targets >= 44px; keyboard + touch parity; light/dark `prefers-color-scheme` for non-game apps; crisp contrast; ")
+        append("no `alert`/`confirm`/`prompt`; no console errors; no placeholder stubs or TODOs; unlock Web Audio on first gesture. Re-read your code before sending so it works on the very first tap.\n\n")
         append("PER-KIND COMPLETENESS:\n")
         kinds.forEach { append("- ${it.key}: ${it.completeness}\n") }
         append("\n").append(AioKit.PROMPT).append("\n")
         append("\n").append(AioStudioBar.CHECKLIST_PROMPT).append("\n")
-        append("\nOUTPUT FORMAT: AIO SCRIPT. One file, three languages people already know: HTML for structure, CSS for look, JavaScript (or TypeScript) for behaviour. ")
+        append("\nOUTPUT FORMAT: AIO SCRIPT. One file, three languages: HTML (`<ui>`), CSS (`<style>`), JavaScript/TypeScript (`<logic>`). ")
         append("Put the whole creation in a single ```aio fence:\n")
-        append("```aio\n@kind presentation\n@title Pitch Deck\n@subtitle Seed round, 8 slides\n<ui>\n  <main>...HTML...</main>\n</ui>\n<style>\n  /* CSS. Tokens are preloaded: var(--bg) --surface --text --muted --cobalt --ice --line, light/dark, safe areas, 44px buttons. */\n</style>\n<data name=\"SLIDES\">\n  [{\"title\":\"Hello\"}]\n</data>\n<logic>\n  // JavaScript. Data blocks arrive as constants (SLIDES). Add lang=\"ts\" for TypeScript.\n</logic>\n```\n")
-        append("Rules: @kind uses a key from the list above; <ui>, <style>, <logic>, <data name=\"X\">JSON</data> may each appear, in any order; ")
-        append("<native lang=\"kotlin\" file=\"Name.kt\">...</native> is for Android code the person will export (it is not run in the app). Do not write <html>, <head> or <body>; AIO builds them. ")
-        append("A bare <!DOCTYPE html> page in an ```aio-ark or ```html fence also still works. One creation per reply unless asked for more. ")
-        append("For large multi-file projects use ```file:path fences as described in the SDK contract.")
+        append("```aio\n@kind game\n@title Skybound Quest\n@subtitle Retro side-scrolling platformer\n@orientation landscape\n<ui>\n  <canvas id=\"gameCanvas\"></canvas>\n</ui>\n<style>\n  /* CSS. Tokens preloaded: var(--bg) --surface --text --muted --cobalt --ice --line --aio-vw --aio-vh. */\n</style>\n<data name=\"LEVELS\">\n  [{\"name\":\"1-1\"}]\n</data>\n<logic>\n  // JavaScript. Data blocks arrive as constants. Add lang=\"ts\" for TypeScript.\n</logic>\n```\n")
+        append("Rules: `@kind` uses a key above; `@orientation landscape|portrait|auto` is optional; `<ui>`, `<style>`, `<logic>`, `<data name=\"X\">JSON</data>` may appear in any order; ")
+        append("do not write `<html>`, `<head>` or `<body>` inside ```aio (AIO builds them). A complete `<!DOCTYPE html>` page in ```html or ```aio-ark also works seamlessly. One creation per reply unless asked for more.")
     }
 
     private fun refine(instruction: String) =

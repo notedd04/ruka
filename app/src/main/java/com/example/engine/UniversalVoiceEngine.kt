@@ -272,7 +272,7 @@ class UniversalVoiceEngine(context: Context) {
 
                         val flushedManually = forceFlushVad.getAndSet(false)
                         val maxFramesReached = speechBytes.size() >= sampleRate * 2 * 16
-                        if (flushedManually || silentFramesAfterSpeech >= 32 || maxFramesReached) {
+                        if (flushedManually || silentFramesAfterSpeech >= 24 || maxFramesReached) {
                             val pcm = speechBytes.toByteArray()
                             inSpeech = false
                             consecutiveVoiceFrames = 0
@@ -450,9 +450,9 @@ class UniversalVoiceEngine(context: Context) {
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 560L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 300L)
                 }
                 recognizer.startListening(intent)
             } catch (e: Exception) {
@@ -785,6 +785,7 @@ class UniversalVoiceEngine(context: Context) {
         fun sanitizeSpeechText(input: String): String {
             return input
                 .replace(Regex("```[\\s\\S]*?```"), " ")
+                .replace(Regex("```[\\s\\S]*$"), " ")
                 .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
                 .replace(Regex("https?://\\S+"), " ")
                 .replace(Regex("`([^`]*)`"), "$1")
@@ -794,5 +795,120 @@ class UniversalVoiceEngine(context: Context) {
                 .replace(Regex("\\s+"), " ")
                 .trim()
         }
+
+        /**
+         * Strips complete and still-streaming fenced code/action blocks so live captions
+         * on the Voice Call overlay never display raw JSON or code syntax.
+         */
+        fun sanitizeLiveCaption(input: String): String = sanitizeSpeechText(input)
+    }
+}
+
+/**
+ * Fence-aware incremental sentence chunker for low-latency streaming voice replies.
+ * Skips markdown fenced blocks (e.g. `aio-action` JSON or code) without halting speech
+ * for text that precedes or follows them, and splits long opening clauses early so
+ * first-audio playback starts as soon as a natural phrase completes.
+ */
+class VoiceSpeechChunker(
+    private val minSentenceChars: Int = 10,
+    private val firstClauseSplitChars: Int = 58
+) {
+    private val buffer = StringBuilder()
+    private val fenceCarry = StringBuilder()
+    private var inFence = false
+    private var emittedAny = false
+
+    fun append(delta: String): List<String> {
+        if (delta.isEmpty()) return emptyList()
+        val combined = if (fenceCarry.isNotEmpty()) {
+            val s = fenceCarry.toString() + delta
+            fenceCarry.clear()
+            s
+        } else {
+            delta
+        }
+
+        var i = 0
+        while (i < combined.length) {
+            if (combined.startsWith("```", i)) {
+                inFence = !inFence
+                if (!inFence && buffer.isNotEmpty() && !buffer.last().isWhitespace()) {
+                    buffer.append(' ')
+                }
+                i += 3
+                continue
+            }
+            // Hold 1–2 trailing backticks in case a ``` marker is split across chunks
+            if (combined[i] == '`' && i >= combined.length - 2) {
+                fenceCarry.append(combined.substring(i))
+                break
+            }
+            if (!inFence) {
+                buffer.append(combined[i])
+            }
+            i++
+        }
+
+        return drainReadyChunks()
+    }
+
+    fun flush(): List<String> {
+        if (fenceCarry.isNotEmpty() && !inFence) {
+            buffer.append(fenceCarry)
+        }
+        fenceCarry.clear()
+        val out = drainReadyChunks().toMutableList()
+        val tail = UniversalVoiceEngine.sanitizeSpeechText(buffer.toString())
+        buffer.clear()
+        if (tail.isNotBlank()) {
+            emittedAny = true
+            out.add(tail)
+        }
+        return out
+    }
+
+    private fun drainReadyChunks(): List<String> {
+        val ready = mutableListOf<String>()
+        while (true) {
+            val text = buffer.toString()
+            val cut = findBoundary(text)
+            if (cut <= 0) break
+            val slice = UniversalVoiceEngine.sanitizeSpeechText(text.substring(0, cut))
+            val remainder = text.substring(cut).trimStart()
+            buffer.clear()
+            buffer.append(remainder)
+            if (slice.isNotBlank()) {
+                emittedAny = true
+                ready.add(slice)
+            }
+        }
+        return ready
+    }
+
+    private fun findBoundary(text: String): Int {
+        if (text.length <= minSentenceChars) return -1
+        for (i in minSentenceChars until text.length - 1) {
+            val ch = text[i]
+            val next = text[i + 1]
+            if ((ch == '.' || ch == '!' || ch == '?' || ch == '\n') && next.isWhitespace()) {
+                // Avoid splitting abbreviations like "e.g. " or decimals like "3.5"
+                if (ch == '.' && i > 0 && text[i - 1].isDigit() && next.isDigit()) continue
+                return i + 1
+            }
+            if ((ch == ';' || ch == ':') && next.isWhitespace() && i >= 26) {
+                return i + 1
+            }
+        }
+        // For fast time-to-first-audio, allow a natural comma/dash split on the opening chunk
+        if (!emittedAny && text.length >= firstClauseSplitChars) {
+            for (i in 24 until text.length - 1) {
+                val ch = text[i]
+                if ((ch == ',' || ch == '—') && text[i + 1].isWhitespace()) {
+                    return i + 1
+                }
+            }
+        }
+        return -1
     }
 }

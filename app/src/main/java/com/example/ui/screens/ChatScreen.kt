@@ -57,8 +57,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -621,6 +624,17 @@ fun ChatScreen(
                                 },
                                 modifier = Modifier.testTag("chat_context_inspector_btn")
                             )
+                            if (showStudiosTrigger) {
+                                DropdownMenuItem(
+                                    text = { Text("All Tools") },
+                                    leadingIcon = { Icon(Icons.Outlined.Apps, null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onOpenStudios()
+                                    },
+                                    modifier = Modifier.testTag("open_studios_sheet_btn")
+                                )
+                            }
                             val activeConv = conversations.firstOrNull { it.id == activeConversationId }
                             if (activeConv != null && messages.isNotEmpty()) {
                                 DropdownMenuItem(
@@ -634,22 +648,6 @@ fun ChatScreen(
                                     modifier = Modifier.testTag("chat_export_md_btn")
                                 )
                             }
-                        }
-                    }
-
-                    if (showStudiosTrigger) {
-                        IconButton(
-                            onClick = onOpenStudios,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("open_studios_sheet_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Apps,
-                                contentDescription = "All tools",
-                                tint = if (tokens.isDark) Color.White.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(21.dp)
-                            )
                         }
                     }
                 }
@@ -968,9 +966,14 @@ fun ChatScreen(
                                     )
 
                                     if (streamingContent.isNotBlank()) {
+                                        val isAutoVerifying = remember(streamingReasoning) {
+                                            streamingReasoning.contains("Auto-fixing code issues", ignoreCase = true) &&
+                                                !streamingReasoning.contains("Verified creation ready", ignoreCase = true)
+                                        }
                                         MarkdownMessageContent(
                                             markdown = streamingContent,
                                             isStreaming = true,
+                                            isVerifying = isAutoVerifying,
                                             onOpenArkInStudio = onOpenArkInStudio,
                                             onSendFollowUp = onSendMessage
                                         )
@@ -1196,89 +1199,79 @@ fun ChatScreen(
             Surface(
                 color = cardBg,
                 contentColor = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 border = BorderStroke(1.dp, cardBorderColor),
                 tonalElevation = 0.dp,
-                shadowElevation = if (!tokens.isDark) 3.dp else if (isGenerating) 14.dp else 0.dp,
+                shadowElevation = if (!tokens.isDark) 2.dp else if (isGenerating) 10.dp else 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 760.dp)
                     .align(Alignment.CenterHorizontally)
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.Bottom
                 ) {
-                    TextField(
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showToolsTray = !showToolsTray
+                        },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("chat_tools_toggle_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = "Toggle attachments and tools",
+                            tint = if (tokens.isDark) tokens.glowPrimary.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(21.dp)
+                                .graphicsLayer { rotationZ = plusRotation }
+                        )
+                    }
+
+                    val inputTextColor = if (tokens.isDark) Color.White.copy(alpha = 0.94f) else MaterialTheme.colorScheme.onSurface
+                    val placeholderColor = if (tokens.isDark) Color.White.copy(alpha = 0.44f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    BasicTextField(
                         value = composerInput,
                         onValueChange = { composerInput = it },
-                        placeholder = {
-                            Text(
-                                text = "Type something",
-                                color = if (tokens.isDark) Color.White.copy(alpha = 0.42f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 15.sp,
-                            lineHeight = 21.sp,
-                            color = if (tokens.isDark) Color.White.copy(alpha = 0.94f) else MaterialTheme.colorScheme.onSurface
+                            lineHeight = 20.sp,
+                            color = inputTextColor
                         ),
+                        cursorBrush = SolidColor(if (tokens.isDark) tokens.glowPrimary else MaterialTheme.colorScheme.primary),
                         maxLines = 5,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            disabledContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent
-                        ),
+                        decorationBox = { innerTextField ->
+                            Box(
+                                contentAlignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .padding(horizontal = 4.dp, vertical = 10.dp)
+                            ) {
+                                if (composerInput.isEmpty()) {
+                                    Text(
+                                        text = "Message AIO…",
+                                        color = placeholderColor,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .weight(1f)
                             .testTag("chat_composer_input")
                     )
 
-                    // Bottom Action Bar inside Composer: Token hint (left) · + · Mic · Circular Send/Stop/Voice (right)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        if (composerInput.length >= 16) {
-                            val estTokens = (composerInput.length / 4).coerceAtLeast(4)
-                            Text(
-                                text = "~${estTokens}t",
-                                fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (extendedVisuals) tokens.highlightRim.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 12.dp)
-                            )
-                        }
-                        Spacer(Modifier.weight(1f))
-
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showToolsTray = !showToolsTray
-                            },
-                            modifier = Modifier
-                                .size(44.dp)
-                                .testTag("chat_tools_toggle_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Add,
-                                contentDescription = "Toggle attachments and tools",
-                                tint = if (tokens.isDark) tokens.glowPrimary.copy(alpha = 0.88f) else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier
-                                    .size(21.dp)
-                                    .graphicsLayer { rotationZ = plusRotation }
-                            )
-                        }
-
+                    if (!isGenerating && (!hasSendable || isRecordingAudio)) {
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1293,20 +1286,19 @@ fun ChatScreen(
                                 contentDescription = stringResource(R.string.cd_mic_transcribe),
                                 tint = when {
                                     isRecordingAudio -> MaterialTheme.colorScheme.error
-                                    tokens.isDark -> tokens.glowPrimary.copy(alpha = 0.82f)
+                                    tokens.isDark -> tokens.glowPrimary.copy(alpha = 0.84f)
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                    }
 
-                        Spacer(Modifier.width(4.dp))
-
-                        val actionMode = when {
-                            isGenerating -> 2
-                            hasSendable -> 1
-                            else -> 0
-                        }
+                    val actionMode = when {
+                        isGenerating -> 2
+                        hasSendable -> 1
+                        else -> 0
+                    }
                         AnimatedContent(
                             targetState = actionMode,
                             transitionSpec = {
@@ -1410,7 +1402,6 @@ fun ChatScreen(
                                         }
                                     }
                                 }
-                            }
                         }
                     }
                 }

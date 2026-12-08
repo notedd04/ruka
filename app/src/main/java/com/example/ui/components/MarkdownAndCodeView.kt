@@ -29,19 +29,30 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.Flip
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Button
@@ -116,6 +127,7 @@ private sealed interface MarkdownBlock {
     data class FlashcardsBlock(val title: String, val cards: List<FlashcardPair>) : MarkdownBlock
     data class ArkBlock(val project: ArkProject) : MarkdownBlock
     data class StreamingDraftBlock(val info: StreamingDraftInfo) : MarkdownBlock
+    data class StreamingActionBlock(val label: String) : MarkdownBlock
 }
 
 private sealed interface ParsedDeviceAction {
@@ -154,10 +166,13 @@ fun MarkdownMessageContent(
     markdown: String,
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
+    isVerifying: Boolean = false,
     onOpenArkInStudio: (ArkProject) -> Unit = {},
     onSendFollowUp: (String) -> Unit = {}
 ) {
-    val blocks = remember(markdown, isStreaming) { parseMarkdownBlocks(markdown, isStreaming) }
+    val blocks = remember(markdown, isStreaming, isVerifying) {
+        parseMarkdownBlocks(markdown, isStreaming, isVerifying)
+    }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -264,8 +279,35 @@ fun MarkdownMessageContent(
                         progressPercent = block.info.progressPercent,
                         draftTitle = block.info.title,
                         kindLabel = block.info.kindLabel,
-                        isFinalizing = block.info.isFinalizing
+                        isFinalizing = block.info.isFinalizing,
+                        isVerifying = block.info.isVerifying
                     )
+                }
+                is MarkdownBlock.StreamingActionBlock -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PlayArrow,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = block.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -280,22 +322,77 @@ private fun DeviceActionCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var outcomeMessage by remember(action) { mutableStateOf<String?>(null) }
+    var needsPermission by remember(action) { mutableStateOf<String?>(null) }
     val isSafeAutoExecuted = action is ParsedDeviceAction.GenericAction &&
         com.example.engine.DeviceActionHelper.isSafeForVoiceAutoRun(action.type)
 
+    fun runActionNow() {
+        val outcome = when (action) {
+            is ParsedDeviceAction.GenericAction -> DeviceActionHelper.executeActionJson(
+                context = context,
+                rawJson = action.rawJson
+            )
+            is ParsedDeviceAction.CalendarEvent -> DeviceActionHelper.launchCalendarEvent(
+                context = context,
+                title = action.title,
+                startIso = action.startIso,
+                durationMinutes = action.durationMinutes,
+                location = action.location,
+                description = action.description
+            )
+            is ParsedDeviceAction.Alarm -> DeviceActionHelper.launchSetAlarm(
+                context = context,
+                hour = action.hour,
+                minute = action.minute,
+                message = action.message
+            )
+            is ParsedDeviceAction.Timer -> DeviceActionHelper.launchSetTimer(
+                context = context,
+                seconds = action.seconds,
+                message = action.message
+            )
+        }
+        needsPermission = outcome.requiredPermission
+        outcomeMessage = outcome.summary
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            needsPermission = null
+            runActionNow()
+        } else {
+            outcomeMessage = "Permission denied — enable it in App Settings to run this command."
+        }
+    }
+
     val (icon, title, subtitle, buttonLabel) = when (action) {
         is ParsedDeviceAction.GenericAction -> {
-            val ic = when (action.type.lowercase().trim()) {
-                "play_music", "media_control", "media" -> Icons.Outlined.PlayArrow
-                "volume" -> Icons.Outlined.Refresh
+            val typeLower = action.type.lowercase().trim()
+            val ic = when (typeLower) {
+                "flashlight" -> Icons.Outlined.FlashlightOn
+                "volume" -> Icons.AutoMirrored.Outlined.VolumeUp
+                "play_music", "media_control", "media" -> Icons.Outlined.MusicNote
+                "open_settings", "open_app_settings", "diagnose_app", "device_diagnostics" -> Icons.Outlined.Settings
+                "open_app", "open_url", "open_play_store", "navigate_maps" -> Icons.AutoMirrored.Outlined.OpenInNew
+                "search_web", "search_youtube" -> Icons.Outlined.Search
+                "copy_text" -> Icons.Outlined.ContentCopy
+                "share_text" -> Icons.Outlined.Share
+                "send_email" -> Icons.Outlined.Email
+                "draft_sms" -> Icons.Outlined.Sms
+                "dial" -> Icons.Outlined.Phone
                 else -> Icons.Outlined.PlayArrow
             }
-            val btn = when (action.type.lowercase().trim()) {
-                "flashlight" -> "Toggle Flashlight"
-                "volume" -> "Adjust Volume"
-                "play_music", "media_control" -> "Control Media"
-                "open_settings" -> "Open Settings"
-                else -> "Run Action"
+            val btn = when {
+                needsPermission != null -> "Allow & Run"
+                typeLower == "flashlight" -> "Toggle"
+                typeLower == "volume" -> "Adjust"
+                typeLower == "play_music" || typeLower == "media_control" -> "Control"
+                typeLower == "open_settings" || typeLower == "open_app_settings" -> "Open"
+                typeLower == "copy_text" -> "Copy"
+                typeLower == "share_text" -> "Share"
+                else -> "Run"
             }
             listOf(ic, action.title, action.subtitle, btn)
         }
@@ -308,7 +405,7 @@ private fun DeviceActionCard(
                 append(" · ${action.durationMinutes} min")
                 if (!action.location.isNullOrBlank()) append(" · ${action.location}")
             },
-            "Add to Calendar"
+            "Add Event"
         )
         is ParsedDeviceAction.Alarm -> listOf(
             Icons.Outlined.Alarm,
@@ -332,7 +429,7 @@ private fun DeviceActionCard(
     }
 
     StudioCard(
-        highlighted = true,
+        highlighted = needsPermission != null,
         modifier = modifier.testTag("inline_device_action_card")
     ) {
         Column(
@@ -353,7 +450,7 @@ private fun DeviceActionCard(
                             imageVector = icon,
                             contentDescription = title,
                             tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -361,13 +458,19 @@ private fun DeviceActionCard(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
-                        fontFamily = SpaceGroteskFamily
+                        fontFamily = SpaceGroteskFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -377,40 +480,26 @@ private fun DeviceActionCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = outcomeMessage ?: if (isSafeAutoExecuted) "Ready · Tap to run again" else "Tap to run device action",
+                    text = outcomeMessage ?: if (isSafeAutoExecuted) "Executed · Tap to run again" else "Tap to run device action",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (outcomeMessage != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(end = 10.dp)
                 )
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val outcome = when (action) {
-                            is ParsedDeviceAction.GenericAction -> DeviceActionHelper.executeActionJson(
-                                context = context,
-                                rawJson = action.rawJson
-                            )
-                            is ParsedDeviceAction.CalendarEvent -> DeviceActionHelper.launchCalendarEvent(
-                                context = context,
-                                title = action.title,
-                                startIso = action.startIso,
-                                durationMinutes = action.durationMinutes,
-                                location = action.location,
-                                description = action.description
-                            )
-                            is ParsedDeviceAction.Alarm -> DeviceActionHelper.launchSetAlarm(
-                                context = context,
-                                hour = action.hour,
-                                minute = action.minute,
-                                message = action.message
-                            )
-                            is ParsedDeviceAction.Timer -> DeviceActionHelper.launchSetTimer(
-                                context = context,
-                                seconds = action.seconds,
-                                message = action.message
-                            )
+                        val pendingPerm = needsPermission
+                        if (pendingPerm != null) {
+                            permissionLauncher.launch(pendingPerm)
+                        } else {
+                            runActionNow()
+                            val requested = needsPermission
+                            if (requested != null) {
+                                permissionLauncher.launch(requested)
+                            }
                         }
-                        outcomeMessage = outcome.summary
                     },
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.testTag("launch_device_action_btn")
@@ -1115,7 +1204,11 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
 }
 
 
-private fun parseMarkdownBlocks(raw: String, isStreaming: Boolean = false): List<MarkdownBlock> {
+private fun parseMarkdownBlocks(
+    raw: String,
+    isStreaming: Boolean = false,
+    isVerifying: Boolean = false
+): List<MarkdownBlock> {
     val lines = raw.replace("\r\n", "\n").lines()
     val result = mutableListOf<MarkdownBlock>()
     var i = 0
@@ -1138,12 +1231,18 @@ private fun parseMarkdownBlocks(raw: String, isStreaming: Boolean = false): List
                     i++
                 }
                 val body = sb.toString()
+                val cleanLang = lang.lowercase().trim()
                 if (!hasClosingFence && isStreaming) {
-                    val draft = detectStreamingDraftInfo(lang, body)
-                    if (draft != null) {
-                        result.add(MarkdownBlock.StreamingDraftBlock(draft))
+                    val isActionFence = cleanLang in setOf("aio-action", "action", "tool", "device-action")
+                    if (isActionFence) {
+                        result.add(MarkdownBlock.StreamingActionBlock("Running device command…"))
                     } else {
-                        result.add(MarkdownBlock.CodeFence(lang, body))
+                        val draft = detectStreamingDraftInfo(lang, body)
+                        if (draft != null) {
+                            result.add(MarkdownBlock.StreamingDraftBlock(draft.copy(isVerifying = isVerifying)))
+                        } else {
+                            result.add(MarkdownBlock.CodeFence(lang, body))
+                        }
                     }
                 } else if (isStreaming) {
                     val special = tryParseSpecialFence(lang, body)
@@ -1154,7 +1253,8 @@ private fun parseMarkdownBlocks(raw: String, isStreaming: Boolean = false): List
                                     title = special.project.title,
                                     kindLabel = special.project.category.label.uppercase(),
                                     progressPercent = 99,
-                                    isFinalizing = true
+                                    isFinalizing = !isVerifying,
+                                    isVerifying = isVerifying
                                 )
                             )
                         )

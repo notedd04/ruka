@@ -274,51 +274,62 @@ class ChatViewModel(
         }
     }
 
-    private fun interceptDirectDeviceCommand(text: String): com.example.engine.DeviceActionOutcome? {
-        val lower = text.lowercase().trim()
-        val appContext = container.appContext
-        return when {
-            Regex("\\b(turn on|enable|start)\\b.*\\b(flashlight|torch)\\b").containsMatchIn(lower) || lower == "flashlight on" -> {
-                com.example.engine.DeviceActionHelper.toggleFlashlight(appContext, "on")
-            }
-            Regex("\\b(turn off|disable|stop)\\b.*\\b(flashlight|torch)\\b").containsMatchIn(lower) || lower == "flashlight off" -> {
-                com.example.engine.DeviceActionHelper.toggleFlashlight(appContext, "off")
-            }
-            Regex("\\b(toggle)\\b.*\\b(flashlight|torch)\\b").containsMatchIn(lower) || lower == "flashlight" || lower == "torch" -> {
-                com.example.engine.DeviceActionHelper.toggleFlashlight(appContext, "toggle")
-            }
-            Regex("\\b(volume up|turn up volume|louder|increase volume)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.adjustVolume(appContext, "up")
-            }
-            Regex("\\b(volume down|lower volume|quieter|decrease volume)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.adjustVolume(appContext, "down")
-            }
-            Regex("\\b(mute|silence volume|mute sound)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.adjustVolume(appContext, "mute")
-            }
-            Regex("\\b(unmute|restore sound)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.adjustVolume(appContext, "unmute")
-            }
-            Regex("\\b(pause music|stop music|pause media)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.controlMedia(appContext, "pause")
-            }
-            Regex("\\b(play music|resume music|resume media)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.controlMedia(appContext, "play")
-            }
-            Regex("\\b(next song|skip song|skip track)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.controlMedia(appContext, "next")
-            }
-            Regex("\\b(open wifi|wifi settings)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.openSystemSettings(appContext, "wifi")
-            }
-            Regex("\\b(open bluetooth|bluetooth settings)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.openSystemSettings(appContext, "bluetooth")
-            }
-            Regex("\\b(open settings|phone settings)\\b").containsMatchIn(lower) -> {
-                com.example.engine.DeviceActionHelper.openSystemSettings(appContext, "main")
-            }
-            else -> null
+    private data class DirectCommandMatch(
+        val rawJson: String,
+        val outcome: com.example.engine.DeviceActionOutcome
+    )
+
+    private fun interceptDirectDeviceCommand(text: String): DirectCommandMatch? {
+        val trimmed = text.trim()
+        // Never intercept long messages or requests asking to build/code/explain something
+        if (trimmed.length > 72 || trimmed.contains('?')) return null
+        val lower = trimmed.lowercase()
+        val isBuildOrQuestion = Regex("\\b(build|create|make|code|write|design|develop|explain|how|why|what|app|game|website|script|html|tutorial)\\b")
+            .containsMatchIn(lower)
+        if (isBuildOrQuestion) return null
+
+        val rawJson: String = when {
+            Regex("\\b(turn on|switch on|enable|start)\\b.*\\b(flashlight|torch)\\b|\\b(flashlight|torch)\\b.*\\b(on)\\b").containsMatchIn(lower) ->
+                """{"type":"flashlight","state":"on"}"""
+            Regex("\\b(turn off|switch off|disable|stop)\\b.*\\b(flashlight|torch)\\b|\\b(flashlight|torch)\\b.*\\b(off)\\b").containsMatchIn(lower) ->
+                """{"type":"flashlight","state":"off"}"""
+            Regex("\\b(toggle|flash)\\b.*\\b(flashlight|torch)\\b").containsMatchIn(lower) || lower == "flashlight" || lower == "torch" ->
+                """{"type":"flashlight","state":"toggle"}"""
+            Regex("\\b(volume up|turn up( the)? volume|louder|increase( the)? volume)\\b").containsMatchIn(lower) ->
+                """{"type":"volume","direction":"up"}"""
+            Regex("\\b(volume down|lower( the)? volume|quieter|decrease( the)? volume|turn down( the)? volume)\\b").containsMatchIn(lower) ->
+                """{"type":"volume","direction":"down"}"""
+            Regex("\\b(mute( the)? (volume|sound|audio)|silence volume)\\b").containsMatchIn(lower) || lower == "mute" ->
+                """{"type":"volume","direction":"mute"}"""
+            Regex("\\b(unmute|restore sound)\\b").containsMatchIn(lower) ->
+                """{"type":"volume","direction":"unmute"}"""
+            Regex("\\b(pause music|stop music|pause media|pause song)\\b").containsMatchIn(lower) ->
+                """{"type":"media_control","command":"pause"}"""
+            Regex("\\b(resume music|resume media|play music)\\b").containsMatchIn(lower) ->
+                """{"type":"media_control","command":"play"}"""
+            Regex("\\b(next song|skip song|skip track|next track)\\b").containsMatchIn(lower) ->
+                """{"type":"media_control","command":"next"}"""
+            Regex("\\b(previous song|prev song|previous track|last track)\\b").containsMatchIn(lower) ->
+                """{"type":"media_control","command":"previous"}"""
+            Regex("\\b(open wifi|wifi settings|open wi-fi|wi-fi settings)\\b").containsMatchIn(lower) ->
+                """{"type":"open_settings","section":"wifi"}"""
+            Regex("\\b(open bluetooth|bluetooth settings)\\b").containsMatchIn(lower) ->
+                """{"type":"open_settings","section":"bluetooth"}"""
+            Regex("\\b(open settings|phone settings|device settings)\\b").containsMatchIn(lower) ->
+                """{"type":"open_settings","section":"main"}"""
+            else -> return null
         }
+
+        val outcome = com.example.engine.DeviceActionHelper.executeActionJson(container.appContext, rawJson)
+        val neededPerm = outcome.requiredPermission
+        if (!outcome.launched && neededPerm != null) {
+            com.example.engine.PendingDevicePermissionBus.request(
+                permission = neededPerm,
+                rawJson = rawJson,
+                rationale = outcome.summary
+            )
+        }
+        return DirectCommandMatch(rawJson = rawJson, outcome = outcome)
     }
 
     fun sendMessage(
@@ -360,6 +371,36 @@ class ChatViewModel(
             )
             container.database.messageDao().upsert(userMsg)
             _pendingAttachments.value = emptyList()
+
+            // Instant local fast-path for unambiguous hardware/device commands (no network roundtrip)
+            if (attachments.isEmpty() && trimmed.isNotEmpty()) {
+                val direct = withContext(Dispatchers.Main) { interceptDirectDeviceCommand(trimmed) }
+                if (direct != null) {
+                    val replyLine = when {
+                        direct.outcome.launched -> "Done — ${direct.outcome.summary}."
+                        direct.outcome.requiredPermission != null ->
+                            "${direct.outcome.summary}. Approve the permission prompt and I'll run it automatically."
+                        else -> direct.outcome.summary
+                    }
+                    val assistantContent = "$replyLine\n\n```aio-action\n${direct.rawJson}\n```"
+                    val doneAt = System.currentTimeMillis()
+                    container.database.messageDao().upsert(
+                        MessageEntity(
+                            id = "msg_${UUID.randomUUID().toString().take(10)}",
+                            conversationId = convId,
+                            role = "assistant",
+                            content = assistantContent,
+                            providerId = model.providerId.id,
+                            modelId = model.id,
+                            createdAtMillis = doneAt
+                        )
+                    )
+                    _isGenerating.value = false
+                    _streamingContent.value = ""
+                    _streamingReasoning.value = ""
+                    return@launch
+                }
+            }
 
             executeStreamingCompletion(
                 convId = convId,
@@ -1022,7 +1063,8 @@ class ChatViewModel(
         pipeline: VoicePipelineMode = VoicePipelineMode.CONTINUOUS_VAD
     ) = coroutineScope {
         val voiceEngine = container.universalVoiceEngine
-        voiceEngine.ensureTtsReady()
+        // Warm up TTS asynchronously so live mic listening starts without blocking
+        launch { voiceEngine.ensureTtsReady() }
 
         val partialObserver = launch {
             voiceEngine.partialText.collect { partial ->
@@ -1312,23 +1354,110 @@ class ChatViewModel(
 
         val prefs = container.preferencesStore.preferences.first()
         val voiceMode = prefs.voiceNaturalnessMode
-        val streamSentenceToDevice = voiceMode == VoiceNaturalnessMode.AUTO_NEURAL_DEVICE
+        val geminiVoiceName = prefs.geminiVoiceName
 
-        val sentenceChannel = Channel<String>(Channel.UNLIMITED)
-        val ttsSpeakerJob = if (streamSentenceToDevice) {
-            launch {
-                for (sentence in sentenceChannel) {
-                    if (!isActive) break
-                    container.voiceSessionCoordinator.updateState {
-                        it.copy(phase = VoiceCallPhase.SPEAKING, amplitude = 0.72f)
-                    }
-                    container.universalVoiceEngine.speakSentenceAndAwait(sentence)
-                }
+        // Instant zero-latency fast-path for direct spoken device commands (e.g., "turn on flashlight")
+        val directVoiceCmd = withContext(Dispatchers.Main) { interceptDirectDeviceCommand(userSpokenText) }
+        if (directVoiceCmd != null) {
+            val spokenConfirm = when {
+                directVoiceCmd.outcome.launched -> directVoiceCmd.outcome.summary
+                directVoiceCmd.outcome.requiredPermission != null ->
+                    "${directVoiceCmd.outcome.summary}. Please allow permission to finish."
+                else -> directVoiceCmd.outcome.summary
             }
-        } else null
+            val savedReply = "$spokenConfirm\n\n```aio-action\n${directVoiceCmd.rawJson}\n```"
+            container.database.messageDao().upsert(
+                MessageEntity(
+                    id = "msg_${UUID.randomUUID().toString().take(10)}",
+                    conversationId = convId,
+                    role = "assistant",
+                    content = savedReply,
+                    providerId = model.providerId.id,
+                    modelId = model.id,
+                    createdAtMillis = System.currentTimeMillis()
+                )
+            )
+            container.voiceSessionCoordinator.updateState {
+                it.copy(
+                    phase = VoiceCallPhase.SPEAKING,
+                    amplitude = 0.70f,
+                    currentReplyPartial = spokenConfirm,
+                    activeActionReceipt = directVoiceCmd.outcome.summary,
+                    transcriptTurns = (it.transcriptTurns + VoiceTranscriptTurn(isUser = false, text = spokenConfirm)).takeLast(40)
+                )
+            }
+            val playedCloud = if (voiceMode != VoiceNaturalnessMode.AUTO_NEURAL_DEVICE) {
+                kotlinx.coroutines.withTimeoutOrNull(3_200L) {
+                    speakCloudAudioIfSelected(
+                        cleanSpeech = spokenConfirm,
+                        mode = voiceMode,
+                        geminiVoiceName = geminiVoiceName,
+                        awaitPlayback = true
+                    )
+                } == true
+            } else false
+            if (!playedCloud) {
+                container.universalVoiceEngine.speakSentenceAndAwait(spokenConfirm)
+            }
+            container.voiceSessionCoordinator.updateState { it.copy(currentReplyPartial = "") }
+            return@coroutineScope
+        }
+
+        // Low-latency pipelined sentence TTS for ALL voice modes (device neural + prefetched cloud TTS with instant fallback)
+        val cloudVoiceEnabled = voiceMode != VoiceNaturalnessMode.AUTO_NEURAL_DEVICE
+        val audioQueue = Channel<Pair<String, kotlinx.coroutines.Deferred<ByteArray?>?>>(Channel.UNLIMITED)
+        val enqueueSpeechChunk: (String) -> Unit = { sentence ->
+            val clean = com.example.engine.UniversalVoiceEngine.sanitizeSpeechText(sentence)
+            if (clean.isNotBlank()) {
+                val prefetch = if (cloudVoiceEnabled) {
+                    async(Dispatchers.IO) {
+                        kotlinx.coroutines.withTimeoutOrNull(4_200L) {
+                            when (voiceMode) {
+                                VoiceNaturalnessMode.GEMINI_NATURAL ->
+                                    container.geminiAdapter.synthesizeSpeech(clean, geminiVoiceName).getOrNull()
+                                VoiceNaturalnessMode.OPENAI_TTS ->
+                                    container.openAiAdapter.synthesizeSpeechWithOpenAi(clean).getOrNull()
+                                VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> null
+                            }
+                        }
+                    }
+                } else null
+                audioQueue.trySend(clean to prefetch)
+            }
+        }
+
+        val ttsSpeakerJob = launch {
+            for ((sentence, prefetchedAudio) in audioQueue) {
+                if (!isActive) break
+                val audioBytes = runCatching { prefetchedAudio?.await() }.getOrNull()
+                container.voiceSessionCoordinator.updateState {
+                    it.copy(phase = VoiceCallPhase.SPEAKING, amplitude = 0.72f)
+                }
+                if (audioBytes != null && audioBytes.isNotEmpty()) {
+                    val played = container.audioMediaHelper.playAudioBytesAndAwait(audioBytes).isSuccess
+                    if (played) {
+                        container.voiceSessionCoordinator.updateState {
+                            it.copy(
+                                isUsingGeminiNaturalVoice = voiceMode == VoiceNaturalnessMode.GEMINI_NATURAL,
+                                lastTtsNotice = null
+                            )
+                        }
+                        continue
+                    }
+                } else if (cloudVoiceEnabled) {
+                    container.voiceSessionCoordinator.updateState {
+                        it.copy(
+                            isUsingGeminiNaturalVoice = false,
+                            lastTtsNotice = "Using instant phone voice for faster response"
+                        )
+                    }
+                }
+                container.universalVoiceEngine.speakSentenceAndAwait(sentence)
+            }
+        }
 
         val fullBuffer = StringBuilder()
-        val pendingSpeech = StringBuilder()
+        val speechChunker = com.example.engine.VoiceSpeechChunker()
         var streamError: String? = null
 
         activeVoiceTurnJob = coroutineContext[Job]
@@ -1345,28 +1474,19 @@ class ChatViewModel(
             ).collect { ev ->
                 when (ev) {
                     is NormalizedStreamEvent.Delta -> {
-                        fullBuffer.append(ev.textDelta)
-                        pendingSpeech.append(ev.textDelta)
-                        container.voiceSessionCoordinator.updateState {
-                            it.copy(currentReplyPartial = fullBuffer.toString())
-                        }
-
-                        val bufferedText = pendingSpeech.toString()
-                        val boundaryIdx = findSentenceBoundary(bufferedText)
-                        if (boundaryIdx > 0) {
-                            val readySentence = bufferedText.substring(0, boundaryIdx).trim()
-                            val remainder = bufferedText.substring(boundaryIdx)
-                            pendingSpeech.clear()
-                            pendingSpeech.append(remainder)
-                            if (readySentence.isNotBlank() && !readySentence.contains("```")) {
-                                sentenceChannel.trySend(readySentence)
+                        if (ev.textDelta.isNotEmpty()) {
+                            fullBuffer.append(ev.textDelta)
+                            val liveClean = com.example.engine.UniversalVoiceEngine.sanitizeLiveCaption(fullBuffer.toString())
+                            container.voiceSessionCoordinator.updateState {
+                                it.copy(currentReplyPartial = liveClean)
                             }
+                            speechChunker.append(ev.textDelta).forEach(enqueueSpeechChunk)
                         }
                     }
                     is NormalizedStreamEvent.Completed -> {
-                        if (fullBuffer.isEmpty()) {
+                        if (fullBuffer.isEmpty() && ev.fullText.isNotBlank()) {
                             fullBuffer.append(ev.fullText)
-                            pendingSpeech.append(ev.fullText)
+                            speechChunker.append(ev.fullText).forEach(enqueueSpeechChunk)
                         }
                     }
                     is NormalizedStreamEvent.Error -> {
@@ -1375,11 +1495,8 @@ class ChatViewModel(
                 }
             }
 
-            val tail = pendingSpeech.toString().trim()
-            if (tail.isNotBlank() && !tail.contains("```")) {
-                sentenceChannel.trySend(tail)
-            }
-            sentenceChannel.close()
+            speechChunker.flush().forEach(enqueueSpeechChunk)
+            audioQueue.close()
 
             val replyText = fullBuffer.toString().trim()
             if (replyText.isNotBlank()) {
@@ -1403,6 +1520,14 @@ class ChatViewModel(
                         val outcome = withContext(Dispatchers.Main) {
                             DeviceActionHelper.executeActionJson(container.appContext, rawJson)
                         }
+                        val neededPerm = outcome.requiredPermission
+                        if (!outcome.launched && neededPerm != null) {
+                            com.example.engine.PendingDevicePermissionBus.request(
+                                permission = neededPerm,
+                                rawJson = rawJson,
+                                rationale = outcome.summary
+                            )
+                        }
                         if (firstReceipt == null) firstReceipt = outcome.summary
                     }
                 }
@@ -1414,34 +1539,20 @@ class ChatViewModel(
                         transcriptTurns = (it.transcriptTurns + assistantTurn).takeLast(40)
                     )
                 }
-
-                // Sentences were already streamed live to speech output without latency
             } else if (streamError != null) {
                 container.voiceSessionCoordinator.updateState {
                     it.copy(phase = VoiceCallPhase.ERROR, errorMessage = streamError)
                 }
             }
 
-            ttsSpeakerJob?.join()
+            ttsSpeakerJob.join()
         } catch (e: CancellationException) {
-            sentenceChannel.close()
-            ttsSpeakerJob?.cancel()
+            audioQueue.close()
+            ttsSpeakerJob.cancel()
             throw e
         } finally {
             activeVoiceTurnJob = null
         }
-    }
-
-    private fun findSentenceBoundary(text: String): Int {
-        if (text.contains("```")) return -1
-        for (i in 18 until text.length - 1) {
-            val ch = text[i]
-            val next = text[i + 1]
-            if ((ch == '.' || ch == '!' || ch == '?' || ch == '\n') && next.isWhitespace()) {
-                return i + 1
-            }
-        }
-        return -1
     }
 
     fun exportConversationMarkdown(conv: ConversationEntity, messages: List<MessageEntity>): String =
@@ -1644,13 +1755,21 @@ class ChatViewModel(
                     }
                 }
 
-                // Auto-execute safe aio-action blocks directly in chat as well
+                // Auto-execute safe aio-action blocks directly in chat as well, prompting for permission if required
                 val chatActionBlocks = com.example.engine.DeviceActionHelper.extractActionBlocks(finalContent)
                 for (rawJson in chatActionBlocks) {
                     val spec = com.example.engine.DeviceActionHelper.parseActionSpec(rawJson) ?: continue
                     if (com.example.engine.DeviceActionHelper.isSafeForVoiceAutoRun(spec.type)) {
-                        withContext(Dispatchers.Main) {
+                        val outcome = withContext(Dispatchers.Main) {
                             com.example.engine.DeviceActionHelper.executeActionJson(container.appContext, rawJson)
+                        }
+                        val neededPerm = outcome.requiredPermission
+                        if (!outcome.launched && neededPerm != null) {
+                            com.example.engine.PendingDevicePermissionBus.request(
+                                permission = neededPerm,
+                                rawJson = rawJson,
+                                rationale = outcome.summary
+                            )
                         }
                     }
                 }
@@ -1748,7 +1867,16 @@ class ChatViewModel(
         if (!compactForVoice) {
             append("\nWidgets: Checklist ```aio-widget {\"type\":\"checklist\",\"title\":\"\",\"items\":[\"\"]}```, Flashcards ```aio-widget {\"type\":\"flashcards\",\"title\":\"\",\"cards\":[{\"front\":\"\",\"back\":\"\"}]}```.")
             append("\n\n")
-            append(com.example.engine.AioCreationCatalog.creationPrompt())
+            val dm = container.appContext.resources.displayMetrics
+            val dpr = dm.density.coerceAtLeast(1f)
+            val wCss = (dm.widthPixels / dpr).toInt().coerceAtLeast(320)
+            val hCss = (dm.heightPixels / dpr).toInt().coerceAtLeast(480)
+            val shortSide = minOf(wCss, hCss)
+            val longSide = maxOf(wCss, hCss)
+            val orient = if (wCss >= hCss) "landscape" else "portrait"
+            val dprLabel = String.format(java.util.Locale.US, "%.2f", dpr)
+            val viewportHint = "${shortSide}x${longSide} CSS px portrait (${longSide}x${shortSide} landscape), DPR $dprLabel, currently $orient"
+            append(com.example.engine.AioCreationCatalog.creationPrompt(viewportHint))
         }
     }
 

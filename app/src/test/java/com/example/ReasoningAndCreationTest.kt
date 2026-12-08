@@ -293,4 +293,134 @@ class ReasoningAndCreationTest {
         val tiny = standard.copy(contextLength = 4_096)
         assertEquals(1_840, ConversationContextCompactor.recommendedMaxOutputTokens(tiny, 2_000))
     }
+
+    @Test
+    fun `VoiceSpeechChunker streams sentences around split aio-action fences without dropping tail`() {
+        val chunker = com.example.engine.VoiceSpeechChunker()
+        val emitted = mutableListOf<String>()
+        val deltas = listOf(
+            "Turning on your ",
+            "flashlight now. ",
+            "``",
+            "`aio-action\n{\"type\":\"flashlight\",\"state\":\"on\"}\n``",
+            "`\nAll set, ",
+            "let me know if you need anything else."
+        )
+        deltas.forEach { emitted.addAll(chunker.append(it)) }
+        emitted.addAll(chunker.flush())
+
+        assertTrue(emitted.size >= 2)
+        assertTrue(emitted.first().contains("Turning on your flashlight now"))
+        assertTrue(emitted.last().contains("anything else"))
+        assertTrue(emitted.none { it.contains("aio-action") || it.contains("\"flashlight\"") })
+    }
+
+    @Test
+    fun `VoiceSpeechChunker splits long opening clause early for low first-audio latency`() {
+        val chunker = com.example.engine.VoiceSpeechChunker()
+        val firstBatch = chunker.append(
+            "Sure thing, I checked your battery and storage levels right away, and everything looks completely healthy "
+        )
+        assertTrue("Expected an early clause chunk before sentence end", firstBatch.isNotEmpty())
+        assertTrue(firstBatch.first().length < 75)
+        val rest = chunker.flush()
+        assertTrue(rest.isNotEmpty())
+    }
+
+    @Test
+    fun `sanitizeLiveCaption hides both closed and in-flight open code fences`() {
+        val inFlight = "Opening Wi-Fi settings now. ```aio-action\n{\"type\":\"open_settings\""
+        assertEquals(
+            "Opening Wi-Fi settings now.",
+            com.example.engine.UniversalVoiceEngine.sanitizeLiveCaption(inFlight)
+        )
+    }
+
+    @Test
+    fun `ReasoningStatusParser enters VERIFYING on auto-fix and detects blank HTML creation fences`() {
+        val htmlStream = "Here you go:\n```\n<!DOCTYPE html>\n<html><head><title>Synth Pad</title></head><body>"
+        val building = ReasoningStatusParser.summarize(
+            reasoningTrace = "**Designing oscillator**",
+            streamingContent = htmlStream,
+            isStreaming = true
+        )
+        assertEquals(ActivityKind.BUILDING, building.kind)
+        assertEquals("Building Synth Pad", building.statusLabel)
+
+        val verifying = ReasoningStatusParser.summarize(
+            reasoningTrace = "**Designing oscillator**\n\n**Auto-fixing code issues**\nRepairing 1 issue.",
+            streamingContent = "$htmlStream</body></html>\n```",
+            isStreaming = true
+        )
+        assertEquals(ActivityKind.VERIFYING, verifying.kind)
+        assertEquals("Verifying Synth Pad", verifying.statusLabel)
+    }
+
+    @Test
+    fun `extractActionBlocks supports action and json fences for known actions while ignoring unrelated JSON`() {
+        val jsonActionMd = """
+            ```json
+            {"type":"flashlight","state":"on"}
+            ```
+        """.trimIndent()
+        val extracted = com.example.engine.DeviceActionHelper.extractActionBlocks(jsonActionMd)
+        assertEquals(1, extracted.size)
+        assertTrue(extracted.single().contains("\"flashlight\""))
+
+        val unrelatedMd = """
+            ```json
+            {"name":"demo","type":"module"}
+            ```
+        """.trimIndent()
+        assertTrue(com.example.engine.DeviceActionHelper.extractActionBlocks(unrelatedMd).isEmpty())
+    }
+
+    @Test
+    fun `AioFormat supports orientation directive and injects full-height 100dvh CSS for games`() {
+        val src = """
+            @kind game
+            @title Super Plumber
+            @orientation landscape
+            <ui><div id="wrap"><canvas id="game"></canvas></div></ui>
+            <logic>const c = document.getElementById('game');</logic>
+        """.trimIndent()
+        val compiled = com.example.engine.AioFormat.compile(src)
+        assertEquals("landscape", compiled.orientation)
+        assertTrue(compiled.html.contains("""<meta name="aio-orientation" content="landscape">"""))
+        assertTrue(compiled.html.contains("html{margin:0;width:100%;height:100%;overflow-x:hidden}"))
+        assertTrue(compiled.html.contains("var(--aio-vh,100dvh);max-height:var(--aio-vh,100dvh);overflow:hidden"))
+    }
+
+    @Test
+    fun `ArkEngine injects stage full-viewport CSS for games, responsive CSS for apps, and layout auto-heal`() {
+        val marioHtml = """
+            <!DOCTYPE html>
+            <html><head><title>Mario</title></head>
+            <body><div style="height:100%"><canvas id="game"></canvas></div><script>requestAnimationFrame(()=>{});</script></body></html>
+        """.trimIndent()
+        val gameOut = ArkEngineBuilder.buildHtmlBundle("game", "Mario", "", marioHtml).htmlContent
+        assertTrue(gameOut.contains("""data-aio-runtime="stage""""))
+        assertTrue(gameOut.contains("height: var(--aio-vh, 100dvh) !important;"))
+        assertTrue(gameOut.contains("window.__aioHealLayout = healLayout"))
+
+        val beatsHtml = """
+            <!DOCTYPE html>
+            <html><head><title>Typewriter Beats</title></head>
+            <body><main><section><button>Play</button></section><section><div>Steps</div></section></main></body></html>
+        """.trimIndent()
+        val appOut = ArkEngineBuilder.buildHtmlBundle("app", "Typewriter Beats", "", beatsHtml).htmlContent
+        assertTrue(appOut.contains("""data-aio-runtime="responsive""""))
+        assertFalse(appOut.contains("""data-aio-runtime="stage""""))
+        assertTrue(appOut.contains("overflow-x: hidden"))
+        assertTrue(appOut.contains("window.__aioHealLayout = healLayout"))
+    }
+
+    @Test
+    fun `creationPrompt embeds real device viewport metrics and native window AIO contract`() {
+        val prompt = com.example.engine.AioCreationCatalog.creationPrompt("360x780 CSS px portrait (780x360 landscape), DPR 3.00")
+        assertTrue(prompt.contains("360x780 CSS px portrait"))
+        assertTrue(prompt.contains("window.AIO"))
+        assertTrue(prompt.contains("@orientation landscape"))
+        assertTrue(prompt.contains("minmax(0, 1fr)"))
+    }
 }

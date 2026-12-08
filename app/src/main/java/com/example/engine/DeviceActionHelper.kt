@@ -32,11 +32,45 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
 data class DeviceActionOutcome(
     val launched: Boolean,
     val summary: String,
-    val detail: String? = null
+    val detail: String? = null,
+    val requiredPermission: String? = null
 )
+
+data class PendingPermissionAction(
+    val permission: String,
+    val rawJson: String,
+    val rationale: String
+)
+
+/**
+ * lightweight one-shot bus so any auto-run device command that needs a runtime Android
+ * permission (such as CAMERA for torch on restrictive OEM ROMs) opens the system dialog
+ * immediately and retries the exact action once granted.
+ */
+object PendingDevicePermissionBus {
+    private val _pending = MutableStateFlow<PendingPermissionAction?>(null)
+    val pending: StateFlow<PendingPermissionAction?> = _pending.asStateFlow()
+
+    fun request(permission: String, rawJson: String, rationale: String) {
+        _pending.value = PendingPermissionAction(permission, rawJson, rationale)
+    }
+
+    fun consume(): PendingPermissionAction? {
+        val current = _pending.value
+        _pending.value = null
+        return current
+    }
+}
 
 data class DeviceDiagnosticsSnapshot(
     val deviceModel: String,
@@ -96,9 +130,40 @@ object DeviceActionHelper {
     private var torchEnabledState = false
 
     private val ACTION_FENCE_REGEX = Regex(
-        "```aio-action\\s*([\\s\\S]*?)```",
+        "```(?:aio-action|device-action|action|tool|json)?[ \\t]*\\r?\\n([\\s\\S]*?)```",
         RegexOption.IGNORE_CASE
     )
+
+    val KNOWN_ACTION_TYPES: Set<String> = setOf(
+        "play_music",
+        "media_control",
+        "media",
+        "open_app",
+        "open_app_settings",
+        "diagnose_app",
+        "device_diagnostics",
+        "open_settings",
+        "search_web",
+        "search_youtube",
+        "open_url",
+        "navigate_maps",
+        "open_play_store",
+        "set_alarm",
+        "set_timer",
+        "add_calendar_event",
+        "flashlight",
+        "volume",
+        "copy_text",
+        "share_text",
+        "send_email",
+        "draft_sms",
+        "dial"
+    )
+
+    private fun extractJsonActionType(jsonCandidate: String): String? {
+        val match = Regex("\"type\"\\s*:\\s*\"([a-zA-Z0-9_-]+)\"").find(jsonCandidate) ?: return null
+        return match.groupValues[1].lowercase().trim()
+    }
 
     private val DIAGNOSTIC_TRIGGER_REGEX = Regex(
         "\\b(crash|crashes|crashing|crashed|freeze|freezes|freezing|frozen|lag|lagging|laggy|slow|keeps closing|keeps stopping|force close|won't open|wont open|not responding|anr|overheat|overheating|hot|battery drain|storage full|out of memory|low memory|low ram|troubleshoot|diagnose|phone health|device status)\\b",
@@ -145,15 +210,25 @@ object DeviceActionHelper {
         DIAGNOSTIC_TRIGGER_REGEX.containsMatchIn(userText)
 
     fun extractActionBlocks(markdown: String): List<String> {
-        val fromFences = ACTION_FENCE_REGEX.findAll(markdown)
+        val explicitFences = Regex("```aio-action\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+            .findAll(markdown)
             .map { it.groupValues[1].trim() }
-            .filter { it.startsWith("{") && it.endsWith("}") && it.contains("type") }
+            .filter { it.startsWith("{") && it.endsWith("}") && extractJsonActionType(it) in KNOWN_ACTION_TYPES }
             .toList()
-        if (fromFences.isNotEmpty()) return fromFences
+        if (explicitFences.isNotEmpty()) return explicitFences
 
-        val rawJsonRegex = Regex("\\{\\s*\"type\"\\s*:\\s*\"[a-zA-Z0-9_-]+\"[^}]*\\}")
+        val fromAnyFence = ACTION_FENCE_REGEX.findAll(markdown)
+            .map { it.groupValues[1].trim() }
+            .filter { it.startsWith("{") && it.endsWith("}") && extractJsonActionType(it) in KNOWN_ACTION_TYPES }
+            .distinct()
+            .toList()
+        if (fromAnyFence.isNotEmpty()) return fromAnyFence
+
+        val rawJsonRegex = Regex("\\{\\s*\"type\"\\s*:\\s*\"([a-zA-Z0-9_-]+)\"[^\\{\\}]*\\}")
         return rawJsonRegex.findAll(markdown)
+            .filter { it.groupValues[1].lowercase().trim() in KNOWN_ACTION_TYPES }
             .map { it.value.trim() }
+            .distinct()
             .toList()
     }
 
@@ -869,6 +944,10 @@ object DeviceActionHelper {
     }
 
     fun toggleFlashlight(context: Context, state: String = "toggle"): DeviceActionOutcome {
+        val hasCameraPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
         return try {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val cameraId = cm.cameraIdList.firstOrNull { id ->
@@ -888,8 +967,24 @@ object DeviceActionHelper {
             cm.setTorchMode(cameraId, target)
             torchEnabledState = target
             DeviceActionOutcome(true, if (target) "Flashlight turned ON" else "Flashlight turned OFF")
+        } catch (se: SecurityException) {
+            DeviceActionOutcome(
+                launched = false,
+                summary = "Camera permission needed for flashlight",
+                detail = se.localizedMessage,
+                requiredPermission = Manifest.permission.CAMERA
+            )
         } catch (e: Exception) {
-            DeviceActionOutcome(false, e.localizedMessage ?: "Flashlight unavailable right now.")
+            if (!hasCameraPerm) {
+                DeviceActionOutcome(
+                    launched = false,
+                    summary = "Allow Camera permission to toggle flashlight",
+                    detail = e.localizedMessage,
+                    requiredPermission = Manifest.permission.CAMERA
+                )
+            } else {
+                DeviceActionOutcome(false, e.localizedMessage ?: "Flashlight unavailable right now.")
+            }
         }
     }
 
