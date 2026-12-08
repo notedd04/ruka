@@ -22,6 +22,42 @@ object AioLint {
     private val IMG_NO_ALT = Regex("""<img\b(?![^>]*\balt\s*=)[^>]*>""", RegexOption.IGNORE_CASE)
     private val NOT_FUNCTIONS = setOf("if", "return", "event", "this", "console", "window", "document", "aio", "Math", "JSON", "location", "history", "alert", "confirm", "prompt")
 
+    private val SCRIPT_BLOCK = Regex("""<script\b([^>]*)>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
+    private val NON_JS_SCRIPT_TYPE = Regex("""\btype\s*=\s*["']\s*(?:application/(?:json|ld\+json)|importmap|speculationrules|text/(?:plain|html|template|x-template))\s*["']""", RegexOption.IGNORE_CASE)
+    private val UNCLOSED_SCRIPT = Regex("""<script\b(?![^>]*\bsrc\s*=)[^>]*>(?![\s\S]*</script>)([\s\S]*)$""", RegexOption.IGNORE_CASE)
+    private val STRIP_NON_UI = Regex("""<script\b[\s\S]*?</script>|<style\b[\s\S]*?</style>|<!--[\s\S]*?-->""", RegexOption.IGNORE_CASE)
+
+    fun checkHtml(html: String): List<AioLintFinding> {
+        val out = mutableListOf<AioLintFinding>()
+        val scripts = mutableListOf<String>()
+        SCRIPT_BLOCK.findAll(html).forEach { match ->
+            val attrs = match.groupValues[1]
+            if (attrs.contains("src=", ignoreCase = true) || Regex("""\bsrc\s*=""" , RegexOption.IGNORE_CASE).containsMatchIn(attrs)) return@forEach
+            if (NON_JS_SCRIPT_TYPE.containsMatchIn(attrs)) return@forEach
+            val body = match.groupValues[2]
+            if (body.isNotBlank()) {
+                balance(body)?.let { out += AioLintFinding(LintSeverity.ERROR, "Code problem: $it") }
+                scripts += body
+            }
+        }
+        val withoutClosed = html.replace(SCRIPT_BLOCK, "")
+        val unclosed = UNCLOSED_SCRIPT.find(withoutClosed)
+        if (unclosed != null) {
+            out += AioLintFinding(LintSeverity.ERROR, "A <script> block is never closed (the code looks cut off).")
+            val trailingBody = unclosed.groupValues[1]
+            if (trailingBody.isNotBlank()) {
+                balance(trailingBody)?.let { out += AioLintFinding(LintSeverity.ERROR, "Code problem: $it") }
+                scripts += trailingBody
+            }
+        }
+        val ui = html.replace(STRIP_NON_UI, "")
+        if (scripts.isNotEmpty()) {
+            val combined = scripts.joinToString("\n")
+            out += check(ui, combined).filterNot { it.message.startsWith("Code problem:") }
+        }
+        return out.distinctBy { it.message }.sortedBy { it.severity.ordinal }
+    }
+
     fun check(ui: String, logic: String): List<AioLintFinding> {
         val out = mutableListOf<AioLintFinding>()
         balance(logic)?.let { out += AioLintFinding(LintSeverity.ERROR, "Code problem: $it") }
@@ -169,5 +205,12 @@ object AioRepair {
         append("Keep the design direction, content and every feature; do not shorten or simplify anything.\n\nProblems found:\n")
         findings.filter { it.severity == LintSeverity.ERROR }.forEach { append("- ").append(it.message).append('\n') }
         append("\nCurrent file:\n```aio\n").append(source.trim()).append("\n```")
+    }
+
+    fun promptHtml(source: String, findings: List<AioLintFinding>): String = buildString {
+        append("This HTML creation has problems that stop it from working. Fix every one and return the COMPLETE corrected creation in a single ```aio or ```html fence, with only one line of commentary saying what you fixed. ")
+        append("Keep the design direction, content and every feature; do not shorten or simplify anything.\n\nProblems found:\n")
+        findings.filter { it.severity == LintSeverity.ERROR }.forEach { append("- ").append(it.message).append('\n') }
+        append("\nCurrent file:\n```html\n").append(source.trim()).append("\n```")
     }
 }

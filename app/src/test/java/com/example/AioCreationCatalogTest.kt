@@ -209,9 +209,10 @@ class AioCreationCatalogTest {
     fun brokenAioScriptGetsARepairPrompt() {
         val broken = "@kind app\n<ui><div id=\"a\"></div></ui>\n<logic>function f() { if (1) {</logic>"
         val project = ArkEngineBuilder.buildHtmlBundle("auto", "", "", broken)
-        assertNotNull(project.repairPrompt)
-        assertTrue(project.repairPrompt!!.contains("COMPLETE corrected file"))
-        assertTrue(project.repairPrompt!!.contains("cut off"))
+        val repair = project.repairPrompt
+        assertNotNull(repair)
+        assertTrue(repair!!.contains("COMPLETE corrected file"))
+        assertTrue(repair.contains("cut off"))
         val fine = ArkEngineBuilder.buildHtmlBundle("auto", "", "", "@kind app\n<ui><p>hi</p></ui>\n<logic>let a = 1;</logic>")
         assertNull(fine.repairPrompt)
     }

@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -129,6 +130,8 @@ fun DevToolkitScreen(
     onRunCodeAssist: (prompt: String, activeFile: DevFileEntity?, model: CatalogModel) -> Unit,
     onStopCodeAssist: () -> Unit = {},
     onPingRemote: (String) -> Unit,
+    requestedFileId: String? = null,
+    onConsumeRequestedFileId: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -155,6 +158,35 @@ fun DevToolkitScreen(
     var showAuditDrawer by remember { mutableStateOf(false) }
     var exportNotice by remember { mutableStateOf<String?>(null) }
     val consoleLogs = remember { mutableStateListOf<StageConsoleEntry>() }
+
+    LaunchedEffect(requestedFileId, files) {
+        val targetId = requestedFileId ?: return@LaunchedEffect
+        val targetFile = files.firstOrNull { it.id == targetId } ?: return@LaunchedEffect
+        selectedFileId = targetFile.id
+        editorContent = targetFile.content
+        val ext = targetFile.path.substringAfterLast('.', "").lowercase()
+        val lang = targetFile.language.lowercase()
+        val runnable = ext in setOf("aio", "html", "htm", "svg") ||
+            lang in setOf("aio", "aio-ark", "html", "htm", "svg") ||
+            targetFile.content.contains("<!doctype html", ignoreCase = true) ||
+            targetFile.content.contains("<html", ignoreCase = true)
+        if (runnable) {
+            val cleanTitle = targetFile.path.substringAfterLast('/').substringBeforeLast('.').replace('_', ' ').ifBlank { "Creation" }
+            arkProject = ArkEngineBuilder.buildHtmlBundle(
+                kindRaw = "auto",
+                title = cleanTitle,
+                subtitle = "",
+                rawCode = targetFile.content,
+                langHint = targetFile.language.ifBlank { ext }
+            )
+            activePresetKey = "workspace"
+            consoleLogs.clear()
+            liveFps = 0
+            stageReloadNonce++
+        }
+        activeTab = 1
+        onConsumeRequestedFileId()
+    }
 
     val workspacePaths = remember(files) { files.map { it.path }.toSet() }
     val isTsFile = remember(activeFile?.id, activeFile?.language, editorContent) {

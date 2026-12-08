@@ -1,7 +1,12 @@
 package com.example
 
+import com.example.ai.CatalogModel
+import com.example.ai.ConversationContextCompactor
+import com.example.ai.ModelCapability
+import com.example.ai.ProviderId
 import com.example.engine.AioCreationCatalog
 import com.example.engine.ArkEngineBuilder
+import com.example.engine.CreationLibraryHelper
 import com.example.ui.components.ActivityKind
 import com.example.ui.components.CreationThumbnailStore
 import com.example.ui.components.ReasoningStatusParser
@@ -122,5 +127,170 @@ class ReasoningAndCreationTest {
         assertEquals(16, h1.length)
         assertEquals(h1, h2)
         assertTrue(h1.all { it in '0'..'9' || it in 'a'..'f' })
+    }
+
+    @Test
+    fun `aio script detects case-insensitive directives single quotes and enveloped aio blocks`() {
+        val mixedCase = """
+            @Kind music
+            @Title Pocket Beat
+            <ui><button id='play'>Play</button></ui>
+            <logic>document.getElementById('play').onclick = () => {};</logic>
+            <native lang='kotlin' file='Beat.kt'>class Beat</native>
+        """.trimIndent()
+        assertTrue(com.example.engine.AioFormat.isAioSource(mixedCase))
+        val compiled = com.example.engine.AioFormat.compile(mixedCase)
+        assertEquals("Pocket Beat", compiled.title)
+        assertEquals("music", compiled.kind)
+        assertEquals("Beat.kt", compiled.natives.first().fileName)
+
+        val enveloped = "title: Fallback\n---\n$mixedCase"
+        val project = ArkEngineBuilder.buildHtmlBundle("auto", "", "", enveloped)
+        assertEquals("Pocket Beat", project.title)
+        assertEquals(com.example.engine.ArkCategory.MUSIC_PLAYER, project.category)
+        assertTrue(project.htmlContent.contains("<button id='play'>"))
+    }
+
+    @Test
+    fun `clean aio and html creations omit legacy ark sdk while sdk imports still receive it`() {
+        val cleanHtml = "<!DOCTYPE html><html><head><title>Synth</title></head><body><button id=\"go\">Go</button><script>document.getElementById('go').onclick = () => {};</script></body></html>"
+        val cleanProject = ArkEngineBuilder.buildHtmlBundle("app", "Synth", "", cleanHtml)
+        assertTrue(cleanProject.htmlContent.contains("__aioDispatchKey"))
+        assertFalse(cleanProject.htmlContent.contains("'@aio/world'"))
+        assertEquals(null, cleanProject.repairPrompt)
+
+        val sdkTs = "import { createStage } from '@aio/game';\nconst stage = createStage('gameCanvas');"
+        val sdkProject = ArkEngineBuilder.buildHtmlBundle("game", "Legacy Demo", "", sdkTs, langHint = "ts")
+        assertTrue(sdkProject.htmlContent.contains("'@aio/game'"))
+    }
+
+    @Test
+    fun `html fragment containing prose words type or interface is not hijacked into typescript bundler`() {
+        val fragment = "<main id=\"app\"><h1>Design Guide</h1><p>This interface guide covers type scale and spacing.</p></main>"
+        val project = ArkEngineBuilder.buildHtmlBundle("document", "Guide", "", fragment)
+        assertTrue(project.htmlContent.contains("<h1>Design Guide</h1>"))
+        assertFalse(project.htmlContent.contains("window.ctx = window.canvas.getContext('2d')"))
+        assertTrue(project.htmlContent.contains("overflow-y: auto"))
+    }
+
+    @Test
+    fun `raw html with truncated script gets a lint repair prompt and scrollable canvas pages keep scrolling`() {
+        val brokenHtml = """
+            <!DOCTYPE html>
+            <html><head><title>Broken</title></head>
+            <body><div id="app"></div><script>function start() { if (true) { document.getElementById('missing').textContent = 'x';</script></body></html>
+        """.trimIndent()
+        val brokenProject = ArkEngineBuilder.buildHtmlBundle("app", "Broken", "", brokenHtml)
+        val repair = brokenProject.repairPrompt
+        assertNotNull(repair)
+        assertTrue(repair!!.contains("COMPLETE corrected creation"))
+        assertTrue(repair.contains("cut off"))
+
+        val scrollableDashboard = """
+            <!DOCTYPE html>
+            <html><head><title>Dash</title></head>
+            <body><section><canvas id="chart"></canvas></section><section><p>Details</p></section></body></html>
+        """.trimIndent()
+        val dashProject = ArkEngineBuilder.buildHtmlBundle("game", "Dash", "", scrollableDashboard)
+        assertFalse(dashProject.htmlContent.contains("html, body { touch-action: none;"))
+    }
+
+    @Test
+    fun `extractCreationsFromMarkdown handles closed aio, closed html, and truncated unclosed fences`() {
+        val md = """
+            Here is your playable game:
+            ```aio
+            @kind game
+            @title Orbit Hop
+            <ui><canvas id="gameCanvas"></canvas></ui>
+            <logic>const c = document.getElementById('gameCanvas');</logic>
+            ```
+
+            And a micro-app:
+            ```html
+            <!DOCTYPE html>
+            <html><head><title>Quick Timer</title></head><body><button id="go">Start</button></body></html>
+            ```
+
+            And a cut-off reply:
+            ```html
+            <!DOCTYPE html>
+            <html><head><title>Half Built</title></head><body><canvas id="c"></canvas><script>function loop() {
+        """.trimIndent()
+
+        val extracted = CreationLibraryHelper.extractCreationsFromMarkdown(md)
+        assertEquals(3, extracted.size)
+        assertEquals("Orbit Hop", extracted[0].project.title)
+        assertTrue(extracted[0].isAioScript)
+        assertFalse(extracted[0].isTruncatedFence)
+
+        assertEquals("Quick Timer", extracted[1].project.title)
+        assertFalse(extracted[1].isAioScript)
+        assertFalse(extracted[1].isTruncatedFence)
+
+        assertEquals("Half Built", extracted[2].project.title)
+        assertTrue(extracted[2].isTruncatedFence)
+        assertTrue(CreationLibraryHelper.errorCount(extracted[2]) >= 1)
+    }
+
+    @Test
+    fun `replaceCreationFence swaps only target fence while preserving surrounding prose`() {
+        val originalMd = """
+            Intro line before card.
+            ```html
+            <!DOCTYPE html>
+            <html><head><title>Broken</title></head><body><script>function f() {</script></body></html>
+            ```
+            Outro line after card.
+        """.trimIndent()
+
+        val fixedMd = """
+            ```html
+            <!DOCTYPE html>
+            <html><head><title>Fixed</title></head><body><button id="ok">OK</button><script>function f() { return 1; }</script></body></html>
+            ```
+        """.trimIndent()
+
+        val original = CreationLibraryHelper.extractCreationsFromMarkdown(originalMd).single()
+        val replacement = CreationLibraryHelper.extractCreationsFromMarkdown(fixedMd).single()
+        val swapped = CreationLibraryHelper.replaceCreationFence(originalMd, original, replacement)
+
+        assertTrue(swapped.startsWith("Intro line before card."))
+        assertTrue(swapped.endsWith("Outro line after card."))
+        assertTrue(swapped.contains("<title>Fixed</title>"))
+        assertFalse(swapped.contains("<title>Broken</title>"))
+    }
+
+    @Test
+    fun `stripNestedFence unwraps accidental triple backticks cleanly`() {
+        val nested = "```html\n<!DOCTYPE html><html><body>Hi</body></html>\n```"
+        assertEquals("<!DOCTYPE html><html><body>Hi</body></html>", CreationLibraryHelper.stripNestedFence(nested))
+        val plain = "<!DOCTYPE html><html><body>Plain</body></html>"
+        assertEquals(plain, CreationLibraryHelper.stripNestedFence(plain))
+    }
+
+    @Test
+    fun `recommendedMaxOutputTokens allocates 16k for standard or free and 32k for reasoning models`() {
+        val standard = CatalogModel(
+            id = "gemini-flash",
+            providerId = ProviderId.GEMINI,
+            displayName = "Gemini Flash",
+            description = "Fast",
+            contextLength = 128_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.CODING)
+        )
+        val reasoning = standard.copy(
+            id = "gemini-argon",
+            displayName = "Gemini Argon",
+            capabilities = setOf(ModelCapability.CODING, ModelCapability.REASONING)
+        )
+        assertEquals(16_384, ConversationContextCompactor.recommendedMaxOutputTokens(standard, 2_000))
+        assertEquals(32_768, ConversationContextCompactor.recommendedMaxOutputTokens(reasoning, 2_000))
+        // Still clamps when context window is nearly full
+        val tiny = standard.copy(contextLength = 4_096)
+        assertEquals(1_840, ConversationContextCompactor.recommendedMaxOutputTokens(tiny, 2_000))
     }
 }

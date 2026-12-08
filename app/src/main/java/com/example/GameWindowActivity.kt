@@ -13,14 +13,17 @@ import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -57,15 +60,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,11 +98,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.doOnLayout
 import com.example.engine.ArkEngineBuilder
+import com.example.engine.PendingCreationFixBus
 import com.example.ui.theme.AioMobileTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 import kotlinx.coroutines.delay
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.Executors
@@ -108,6 +117,8 @@ class GameWindowActivity : ComponentActivity() {
     private var activeWebView: WebView? = null
     private var immersiveEnabled: Boolean = true
     private var currentTitle: String = "App"
+    private var launchIntentState by mutableStateOf<Intent?>(null)
+    private var lastLoadedKey: String? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private class RuntimeErrorBridge(
@@ -119,52 +130,134 @@ class GameWindowActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        currentTitle = intent.getStringExtra("EXTRA_GAME_TITLE")?.ifBlank { "App" } ?: "App"
+        val thumbPath = intent.getStringExtra("EXTRA_THUMB_PATH").orEmpty()
+        applyTaskDescription(
+            title = currentTitle,
+            bitmap = if (thumbPath.isNotEmpty() && File(thumbPath).exists()) {
+                runCatching { BitmapFactory.decodeFile(thumbPath) }.getOrNull()
+            } else null
+        )
+        launchIntentState = intent
+    }
+
+    private fun loadWhenSized(
+        webView: WebView,
+        isRemoteUrl: Boolean,
+        gamePath: String,
+        preparedHtml: String,
+        loadKey: String
+    ) {
+        val dispatchLoad = {
+            if (!isFinishing && !isDestroyed) {
+                lastLoadedKey = loadKey
+                if (isRemoteUrl) {
+                    webView.loadUrl(gamePath)
+                } else {
+                    // Use local HTTPS origin so localStorage, ES modules, WebGL2, and Audio work cleanly
+                    webView.loadDataWithBaseURL(
+                        ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                        preparedHtml,
+                        "text/html",
+                        "utf-8",
+                        null
+                    )
+                }
+            }
+        }
+        if (webView.width > 0 && webView.height > 0) {
+            dispatchLoad()
+        } else {
+            webView.doOnLayout { dispatchLoad() }
+        }
+    }
+
+    private fun sendFixToChatAndClose(gameTitle: String, errors: List<String>) {
+        val details = errors.filter { it.isNotBlank() }.take(6).joinToString("\n")
+        val prompt = buildString {
+            append("Fix these runtime errors in \"$gameTitle\" and return the complete working creation:")
+            if (details.isNotBlank()) {
+                append("\n\n")
+                append(details)
+            }
+        }
+        PendingCreationFixBus.enqueue(prompt)
+        runCatching {
+            val backIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            startActivity(backIntent)
+        }
+        finish()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         configureFullscreenWindow(hideSystemBars = true)
+        launchIntentState = intent
 
-        val gamePath = intent.getStringExtra("EXTRA_GAME_PATH") ?: ""
-        val gameTitle = intent.getStringExtra("EXTRA_GAME_TITLE")?.ifBlank { "App" } ?: "App"
-        val thumbPath = intent.getStringExtra("EXTRA_THUMB_PATH").orEmpty()
-        currentTitle = gameTitle
+        val initialTitle = intent.getStringExtra("EXTRA_GAME_TITLE")?.ifBlank { "App" } ?: "App"
+        val initialThumbPath = intent.getStringExtra("EXTRA_THUMB_PATH").orEmpty()
+        currentTitle = initialTitle
 
         // Present as an independent native app entry in Android Recents
         applyTaskDescription(
-            title = gameTitle,
-            bitmap = if (thumbPath.isNotEmpty() && File(thumbPath).exists()) {
-                runCatching { BitmapFactory.decodeFile(thumbPath) }.getOrNull()
+            title = initialTitle,
+            bitmap = if (initialThumbPath.isNotEmpty() && File(initialThumbPath).exists()) {
+                runCatching { BitmapFactory.decodeFile(initialThumbPath) }.getOrNull()
             } else null
         )
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val isRemoteUrl = gamePath.startsWith("http://", ignoreCase = true) ||
-            gamePath.startsWith("https://", ignoreCase = true)
-        val rawHtml = if (!isRemoteUrl && gamePath.isNotEmpty()) {
-            val f = File(gamePath)
-            if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrElse { "" } else ""
-        } else ""
-        val preparedHtml = if (rawHtml.isNotBlank()) {
-            injectWindowRuntimeBridge(ArkEngineBuilder.ensurePlayableHtml(rawHtml))
-        } else ""
-
         setContent {
             AioMobileTheme {
+                val activeIntent = launchIntentState ?: intent
+                val gamePath = activeIntent.getStringExtra("EXTRA_GAME_PATH") ?: ""
+                val gameTitle = activeIntent.getStringExtra("EXTRA_GAME_TITLE")?.ifBlank { "App" } ?: "App"
+                val thumbPath = activeIntent.getStringExtra("EXTRA_THUMB_PATH").orEmpty()
+                val appHash = activeIntent.getStringExtra("EXTRA_APP_HASH").orEmpty()
+                val loadKey = "$gamePath|$appHash|$gameTitle"
+
+                val isRemoteUrl = remember(gamePath) {
+                    gamePath.startsWith("http://", ignoreCase = true) ||
+                        gamePath.startsWith("https://", ignoreCase = true)
+                }
+                val rawHtml = remember(loadKey) {
+                    if (!isRemoteUrl && gamePath.isNotEmpty()) {
+                        val f = File(gamePath)
+                        if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrElse { "" } else ""
+                    } else ""
+                }
+                val preparedHtml = remember(loadKey, rawHtml) {
+                    if (rawHtml.isNotBlank()) {
+                        injectWindowRuntimeBridge(ArkEngineBuilder.ensurePlayableHtml(rawHtml))
+                    } else ""
+                }
+
                 var isExpandedControl by remember { mutableStateOf(false) }
                 var isImmersive by remember { mutableStateOf(true) }
-                var isLoading by remember { mutableStateOf(true) }
-                var loadError by remember { mutableStateOf<String?>(null) }
+                var isLoading by remember(loadKey) { mutableStateOf(true) }
+                var loadError by remember(loadKey) { mutableStateOf<String?>(null) }
                 var showConsoleDialog by remember { mutableStateOf(false) }
                 var snapshotToast by remember { mutableStateOf<String?>(null) }
                 var pillOffsetX by remember { mutableFloatStateOf(0f) }
                 var pillOffsetY by remember { mutableFloatStateOf(0f) }
-                val runtimeLogs = remember { mutableStateListOf<String>() }
-                val runtimeErrors = remember { mutableStateListOf<String>() }
+                val runtimeLogs = remember(loadKey) { mutableStateListOf<String>() }
+                val runtimeErrors = remember(loadKey) { mutableStateListOf<String>() }
                 var jsAlertText by remember { mutableStateOf<String?>(null) }
                 var jsAlertResult by remember { mutableStateOf<JsResult?>(null) }
-                var reloadCounter by remember { mutableStateOf(0) }
+                var jsConfirmText by remember { mutableStateOf<String?>(null) }
+                var jsConfirmResult by remember { mutableStateOf<JsResult?>(null) }
+                var jsPromptText by remember { mutableStateOf<String?>(null) }
+                var jsPromptDraft by remember { mutableStateOf("") }
+                var jsPromptResult by remember { mutableStateOf<JsPromptResult?>(null) }
+                var reloadCounter by remember(loadKey) { mutableStateOf(0) }
 
                 LaunchedEffect(snapshotToast) {
                     if (snapshotToast != null) {
@@ -173,10 +266,10 @@ class GameWindowActivity : ComponentActivity() {
                     }
                 }
 
-                // Never hang forever on the loading spinner if a script stalls DOMContentLoaded
-                LaunchedEffect(reloadCounter, isLoading) {
+                // Never hang on the loading spinner if a script stalls onPageCommitVisible/onPageFinished
+                LaunchedEffect(loadKey, reloadCounter, isLoading) {
                     if (isLoading) {
-                        delay(3500L)
+                        delay(1800L)
                         isLoading = false
                     }
                 }
@@ -215,16 +308,28 @@ class GameWindowActivity : ComponentActivity() {
                         AndroidView(
                             factory = { ctx ->
                                 WebView(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
                                     setBackgroundColor(android.graphics.Color.parseColor("#05070E"))
                                     setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+                                    }
                                     isFocusable = true
                                     isFocusableInTouchMode = true
                                     overScrollMode = View.OVER_SCROLL_NEVER
 
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
-                                    settings.loadWithOverviewMode = true
+                                    // Keep true 1:1 device-width CSS pixels instead of Chromium's 980px desktop overview zoom-out
+                                    settings.loadWithOverviewMode = false
                                     settings.useWideViewPort = true
+                                    settings.textZoom = 100
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                        settings.offscreenPreRaster = true
+                                    }
                                     settings.setSupportZoom(false)
                                     settings.builtInZoomControls = false
                                     settings.displayZoomControls = false
@@ -235,6 +340,20 @@ class GameWindowActivity : ComponentActivity() {
                                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                     @Suppress("DEPRECATION")
                                     settings.databaseEnabled = true
+
+                                    // Sync JS viewport whenever immersive system bars toggle or device rotates
+                                    addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                                        val newW = right - left
+                                        val newH = bottom - top
+                                        val oldW = oldRight - oldLeft
+                                        val oldH = oldBottom - oldTop
+                                        if (newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
+                                            (v as? WebView)?.evaluateJavascript(
+                                                "(function(){try{window.dispatchEvent(new Event('resize'));}catch(_){}})();",
+                                                null
+                                            )
+                                        }
+                                    }
 
                                     addJavascriptInterface(
                                         RuntimeErrorBridge { msg ->
@@ -274,9 +393,53 @@ class GameWindowActivity : ComponentActivity() {
                                             jsAlertResult = result
                                             return true
                                         }
+
+                                        override fun onJsConfirm(
+                                            view: WebView?,
+                                            url: String?,
+                                            message: String?,
+                                            result: JsResult?
+                                        ): Boolean {
+                                            jsConfirmText = message ?: ""
+                                            jsConfirmResult = result
+                                            return true
+                                        }
+
+                                        override fun onJsPrompt(
+                                            view: WebView?,
+                                            url: String?,
+                                            message: String?,
+                                            defaultValue: String?,
+                                            result: JsPromptResult?
+                                        ): Boolean {
+                                            jsPromptText = message ?: ""
+                                            jsPromptDraft = defaultValue ?: ""
+                                            jsPromptResult = result
+                                            return true
+                                        }
                                     }
 
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldInterceptRequest(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): WebResourceResponse? {
+                                            val path = request?.url?.path?.lowercase().orEmpty()
+                                            if (path.endsWith("/favicon.ico") || path.endsWith("/favicon.png")) {
+                                                return WebResourceResponse(
+                                                    "image/x-icon",
+                                                    "UTF-8",
+                                                    ByteArrayInputStream(ByteArray(0))
+                                                )
+                                            }
+                                            return super.shouldInterceptRequest(view, request)
+                                        }
+
+                                        override fun onPageCommitVisible(view: WebView?, url: String?) {
+                                            super.onPageCommitVisible(view, url)
+                                            isLoading = false
+                                        }
+
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             super.onPageFinished(view, url)
                                             isLoading = false
@@ -292,14 +455,14 @@ class GameWindowActivity : ComponentActivity() {
                                                     if (!isFinishing && !isDestroyed) {
                                                         captureWebViewThumbnail(target, thumbPath) { saved, bmp ->
                                                             if (saved && bmp != null) {
-                                                                applyTaskDescription(gameTitle, bmp)
+                                                                applyTaskDescription(currentTitle, bmp)
                                                             } else {
                                                                 // Retry once after animated title/WebGL finishes warming up
                                                                 target.postDelayed({
                                                                     if (!isFinishing && !isDestroyed) {
                                                                         captureWebViewThumbnail(target, thumbPath) { ok2, bmp2 ->
                                                                             if (ok2 && bmp2 != null) {
-                                                                                applyTaskDescription(gameTitle, bmp2)
+                                                                                applyTaskDescription(currentTitle, bmp2)
                                                                             }
                                                                         }
                                                                     }
@@ -327,24 +490,18 @@ class GameWindowActivity : ComponentActivity() {
                                             detail: RenderProcessGoneDetail?
                                         ): Boolean {
                                             isLoading = false
-                                            loadError = "Renderer crashed. Tap reload to restart $gameTitle."
+                                            loadError = "Renderer crashed. Tap reload to restart $currentTitle."
                                             return true
                                         }
                                     }
 
-                                    if (isRemoteUrl) {
-                                        loadUrl(gamePath)
-                                    } else {
-                                        // Use local HTTPS origin so localStorage, ES modules, WebGL2, and Audio work cleanly
-                                        loadDataWithBaseURL(
-                                            ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
-                                            preparedHtml,
-                                            "text/html",
-                                            "utf-8",
-                                            null
-                                        )
-                                    }
+                                    loadWhenSized(this, isRemoteUrl, gamePath, preparedHtml, loadKey)
                                     activeWebView = this
+                                }
+                            },
+                            update = { wv ->
+                                if (lastLoadedKey != loadKey) {
+                                    loadWhenSized(wv, isRemoteUrl, gamePath, preparedHtml, loadKey)
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -442,22 +599,31 @@ class GameWindowActivity : ComponentActivity() {
                                         fontSize = 11.sp,
                                         color = Color(0xFFFCA5A5)
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                val errList = buildList {
+                                                    loadError?.let { add(it) }
+                                                    addAll(runtimeErrors)
+                                                }
+                                                sendFixToChatAndClose(gameTitle, errList)
+                                            },
+                                            modifier = Modifier.testTag("app_load_error_fix_btn")
+                                        ) {
+                                            Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Fix in Chat")
+                                        }
                                         TextButton(onClick = {
                                             loadError = null
                                             runtimeErrors.clear()
                                             isLoading = true
                                             reloadCounter++
-                                            if (isRemoteUrl) {
-                                                activeWebView?.loadUrl(gamePath)
-                                            } else {
-                                                activeWebView?.loadDataWithBaseURL(
-                                                    ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
-                                                    preparedHtml,
-                                                    "text/html",
-                                                    "utf-8",
-                                                    null
-                                                )
+                                            activeWebView?.let { wv ->
+                                                loadWhenSized(wv, isRemoteUrl, gamePath, preparedHtml, loadKey)
                                             }
                                         }) {
                                             Text("Reload")
@@ -732,7 +898,22 @@ class GameWindowActivity : ComponentActivity() {
                                 }
                             },
                             confirmButton = {
-                                TextButton(onClick = { showConsoleDialog = false }) { Text("Close") }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (runtimeErrors.isNotEmpty() && !isRemoteUrl) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                showConsoleDialog = false
+                                                sendFixToChatAndClose(gameTitle, runtimeErrors.toList())
+                                            },
+                                            modifier = Modifier.testTag("app_console_fix_in_chat_btn")
+                                        ) {
+                                            Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Fix in Chat")
+                                        }
+                                    }
+                                    TextButton(onClick = { showConsoleDialog = false }) { Text("Close") }
+                                }
                             },
                             dismissButton = {
                                 if (runtimeLogs.isNotEmpty()) {
@@ -760,6 +941,70 @@ class GameWindowActivity : ComponentActivity() {
                                     jsAlertResult = null
                                     jsAlertText = null
                                 }) { Text("OK") }
+                            }
+                        )
+                    }
+
+                    if (jsConfirmText != null) {
+                        AlertDialog(
+                            onDismissRequest = {
+                                jsConfirmResult?.cancel()
+                                jsConfirmResult = null
+                                jsConfirmText = null
+                            },
+                            title = { Text(gameTitle, fontFamily = SpaceGroteskFamily) },
+                            text = { Text(jsConfirmText.orEmpty()) },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    jsConfirmResult?.confirm()
+                                    jsConfirmResult = null
+                                    jsConfirmText = null
+                                }) { Text("OK") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    jsConfirmResult?.cancel()
+                                    jsConfirmResult = null
+                                    jsConfirmText = null
+                                }) { Text("Cancel") }
+                            }
+                        )
+                    }
+
+                    if (jsPromptText != null) {
+                        AlertDialog(
+                            onDismissRequest = {
+                                jsPromptResult?.cancel()
+                                jsPromptResult = null
+                                jsPromptText = null
+                            },
+                            title = { Text(gameTitle, fontFamily = SpaceGroteskFamily) },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (!jsPromptText.isNullOrBlank()) {
+                                        Text(jsPromptText.orEmpty())
+                                    }
+                                    OutlinedTextField(
+                                        value = jsPromptDraft,
+                                        onValueChange = { jsPromptDraft = it },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    jsPromptResult?.confirm(jsPromptDraft)
+                                    jsPromptResult = null
+                                    jsPromptText = null
+                                }) { Text("OK") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    jsPromptResult?.cancel()
+                                    jsPromptResult = null
+                                    jsPromptText = null
+                                }) { Text("Cancel") }
                             }
                         )
                     }

@@ -66,6 +66,7 @@ import androidx.compose.material.icons.automirrored.outlined.CompareArrows
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
@@ -76,6 +77,7 @@ import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Psychology
@@ -194,6 +196,7 @@ fun ChatScreen(
     voiceCallState: VoiceCallUiState,
     compareResults: List<Pair<String, String>>,
     showStudiosTrigger: Boolean = true,
+    hasBottomNavBar: Boolean = false,
     onOpenStudios: () -> Unit,
     onSelectConversation: (ConversationEntity) -> Unit,
     onNewConversation: () -> Unit,
@@ -479,14 +482,14 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .navigationBarsPadding()
+                .then(if (hasBottomNavBar) Modifier else Modifier.navigationBarsPadding())
                 .imePadding()
         ) {
-            // Minimal Ref-1 Header: Unboxed History · Centered Dark Pill Model Selector · Unboxed Overflow & Settings
+            // Minimal Header: History Menu · Centered Pill Model Selector · Overflow & Tools
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -500,10 +503,10 @@ fun ChatScreen(
                         .testTag("chat_open_history_btn")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = "Back or History",
+                        imageVector = Icons.Outlined.Menu,
+                        contentDescription = "Chat history",
                         tint = if (tokens.isDark) Color.White.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
 
@@ -642,8 +645,8 @@ fun ChatScreen(
                                 .testTag("open_studios_sheet_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Settings,
-                                contentDescription = "Open AIO Studios & Settings",
+                                imageVector = Icons.Outlined.Apps,
+                                contentDescription = "All tools",
                                 tint = if (tokens.isDark) Color.White.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(21.dp)
                             )
@@ -1652,34 +1655,24 @@ private fun ChatWelcomeStage(
     val starters = remember {
         listOf(
             StarterItem(
-                prompt = "Build a playable open-world 2.5D city driving & mission sandbox game as an AIO creation using @aio/game, @aio/world, @aio/physics, @aio/audio, and @aio/fx",
-                title = "GTA City Sandbox",
+                prompt = "Build a fast, playable arcade game with crisp touch controls, sound effects, score counter, and restart screen",
+                title = "Arcade Game",
                 iconKind = StudioIconKind.ARK
             ),
             StarterItem(
-                prompt = "Build a playable HTML5 neon-cobalt arcade game as an AIO creation",
-                title = "Arcade Game",
+                prompt = "Build a clean, practical focus timer and daily task micro-app with local storage",
+                title = "Micro-App",
                 iconKind = StudioIconKind.HUB
             ),
             StarterItem(
-                prompt = "Make me a pitch deck for a startup idea you invent, with real content and a strong close",
+                prompt = "Make me a crisp pitch deck for an original startup idea with real content and keyboard/swipe navigation",
                 title = "Pitch Deck",
-                iconKind = StudioIconKind.ARK
+                iconKind = StudioIconKind.CHAT
             ),
             StarterItem(
-                prompt = "Build a landing page for a small local business you invent, with a working contact form",
+                prompt = "Build a responsive landing page for a modern local business with interactive sections",
                 title = "Landing Page",
                 iconKind = StudioIconKind.HUB
-            ),
-            StarterItem(
-                prompt = "Create a live dashboard with KPIs and charts for a coffee shop, with a range selector",
-                title = "Data Dashboard",
-                iconKind = StudioIconKind.ARK
-            ),
-            StarterItem(
-                prompt = "Help me brainstorm project architecture or plan a clear step-by-step workflow",
-                title = "Plan & Synthesize",
-                iconKind = StudioIconKind.CHAT
             )
         )
     }
@@ -1689,63 +1682,67 @@ private fun ChatWelcomeStage(
         if (workspaceName != "Default" && workspaceName.isNotBlank()) "$base · $workspaceName" else base
     }
 
-    // Adaptive Welcome Stage: scales cleanly from compact small phones to tall flagship phones & tablets
+    // Calm, spacious welcome stage sized cleanly for compact phones and tablets
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
                 top = when {
-                    isCompact -> 10.dp
-                    isSpacious -> (viewportHeight * 0.14f).coerceAtMost(96.dp)
-                    else -> 28.dp
+                    isCompact -> 12.dp
+                    isSpacious -> (viewportHeight * 0.16f).coerceAtMost(108.dp)
+                    else -> 36.dp
                 },
-                bottom = if (isCompact) 10.dp else 20.dp
+                bottom = if (isCompact) 12.dp else 20.dp
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (isCompact) 12.dp else 18.dp)
     ) {
-        GlowingNebulaOrb(size = if (isCompact) 48.dp else if (isSpacious) 72.dp else 62.dp, isActive = true)
+        GlowingNebulaOrb(size = if (isCompact) 42.dp else 54.dp, isActive = true)
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 4.dp else 6.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = "Start Asking",
-                style = MaterialTheme.typography.headlineLarge.copy(
-                    fontSize = if (isCompact) 26.sp else if (isSpacious) 35.sp else 31.sp,
+                text = "Ask or build anything",
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontSize = if (isCompact) 23.sp else if (isSpacious) 30.sp else 26.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.5).sp
+                    letterSpacing = (-0.4).sp
                 ),
                 fontFamily = SpaceGroteskFamily,
-                color = if (tokens.isDark) Color.White.copy(alpha = 0.95f) else MaterialTheme.colorScheme.onSurface,
+                color = if (tokens.isDark) Color.White.copy(alpha = 0.94f) else MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
             Text(
                 text = subtitleModel,
                 fontFamily = JetBrainsMonoFamily,
-                fontSize = if (isCompact) 10.5.sp else 11.5.sp,
-                color = if (tokens.isDark) tokens.highlightRim.copy(alpha = 0.85f) else MaterialTheme.colorScheme.primary,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 16.dp)
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onBrowseModels)
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag("empty_state_action_button")
             )
         }
 
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 6.dp else 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp)
+                .padding(horizontal = 8.dp)
         ) {
             starters.forEachIndexed { idx, starter ->
                 Surface(
-                    color = if (tokens.isDark) tokens.glassSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = if (tokens.isDark) Color(0xFF0E121D) else MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(
                         1.dp,
-                        if (tokens.isDark) tokens.glassBorderTop.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.55f else 0.85f)
                     ),
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
@@ -1754,45 +1751,13 @@ private fun ChatWelcomeStage(
                         .clickable { onSelectStarter(starter.prompt) }
                         .testTag("chat_starter_card_$idx")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(
-                            horizontal = if (isCompact) 12.dp else 16.dp,
-                            vertical = if (isCompact) 9.dp else 11.dp
-                        ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AioStudioIcon(
-                            kind = starter.iconKind,
-                            tint = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
-                            accent = tokens.highlightRim,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = starter.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (tokens.isDark) Color.White.copy(alpha = 0.92f) else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                    Text(
+                        text = starter.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
+                    )
                 }
-            }
-
-            Surface(
-                color = if (tokens.isDark) tokens.glassSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, tokens.highlightRim.copy(alpha = 0.50f)),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onBrowseModels)
-                    .testTag("empty_state_action_button")
-            ) {
-                Text(
-                    text = "Models",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = tokens.highlightRim,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)
-                )
             }
         }
     }

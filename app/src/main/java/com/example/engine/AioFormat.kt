@@ -39,9 +39,9 @@ data class AioCompiled(
 object AioFormat {
 
     private val HEADER = Regex("^@(\\w+)[ \\t]+(.+)$")
-    private val START = Regex("^@(kind|title|subtitle|base|use|theme|palette|font)\\b")
+    private val START = Regex("^@(kind|title|subtitle|base|use|theme|palette|font)\\b", RegexOption.IGNORE_CASE)
     private val OPEN = Regex("<(ui|style|logic|data|native)\\b([^>]*)>", RegexOption.IGNORE_CASE)
-    private val ATTR = Regex("(\\w+)\\s*=\\s*\"([^\"]*)\"")
+    private val ATTR = Regex("""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
     private val IDENT = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
     fun isAioSource(text: String): Boolean {
@@ -76,7 +76,10 @@ object AioFormat {
         while (i < text.length) {
             val open = OPEN.find(text, i) ?: break
             val tag = open.groupValues[1].lowercase()
-            val attrs = ATTR.findAll(open.groupValues[2]).associate { it.groupValues[1].lowercase() to it.groupValues[2] }
+            val attrs = ATTR.findAll(open.groupValues[2]).associate { match ->
+                val value = match.groups[2]?.value ?: match.groups[3]?.value.orEmpty()
+                match.groupValues[1].lowercase() to value
+            }
             val bodyStart = open.range.last + 1
             val closeIdx = text.indexOf("</" + tag + ">", bodyStart, ignoreCase = true)
             val body: String
@@ -184,8 +187,9 @@ object AioFormat {
     val BASE_CSS: String = """:root{color-scheme:dark light;--bg:#070A12;--surface:#0E1424;--surface2:#141C33;--line:#1F2A48;--text:#F4F7FF;--muted:#93A3C7;--cobalt:#3D6BFF;--ice:#9FE8FF;--ok:#4ADE80;--warn:#FBBF24;--bad:#F87171;--font:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--disp:"Space Grotesk",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 @media (prefers-color-scheme:light){:root{--bg:#F5F7FD;--surface:#FFFFFF;--surface2:#EEF2FC;--line:#D9E0F2;--text:#0B1020;--muted:#55648A;--cobalt:#2F5BFF;--ice:#0A7FA8}}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font);line-height:1.5;-webkit-text-size-adjust:100%}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font-family:var(--font);line-height:1.5;-webkit-text-size-adjust:100%}
 body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+canvas#gameCanvas{display:block;width:100vw;height:100vh}
 h1,h2,h3{font-family:var(--disp);line-height:1.15;margin:0;letter-spacing:-.02em}
 button{font:inherit;color:inherit;min-height:44px;min-width:44px;border:1px solid var(--line);background:var(--surface2);border-radius:12px;padding:0 16px;cursor:pointer;transition:transform .12s ease,background .2s ease,border-color .2s ease}
 button:active{transform:scale(.96)}

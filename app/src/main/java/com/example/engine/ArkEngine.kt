@@ -40,7 +40,7 @@ object ArkEngineBuilder {
 
     const val ARK_ORIGIN_BASE_URL = "https://aio.ark.local/"
 
-    private const val ARK_RUNTIME_SHIM = """
+    private const val ARK_CORE_SHIM = """
         <script>
         (function() {
           try {
@@ -87,11 +87,11 @@ object ArkEngineBuilder {
             } catch (_) {}
           };
           window.addEventListener('error', function(e) {
-            console.error('[Ark Runtime] ' + (e.message || 'Script error') + ' (L' + (e.lineno || 0) + ')');
+            console.error('[AIO Runtime] ' + (e.message || 'Script error') + ' (L' + (e.lineno || 0) + ')');
           });
           window.addEventListener('unhandledrejection', function(e) {
             var reason = e.reason ? (e.reason.message || String(e.reason)) : 'Promise rejected';
-            console.error('[Ark Async] ' + reason);
+            console.error('[AIO Async] ' + reason);
           });
           var lastBootW = window.innerWidth || 0;
           var lastBootH = window.innerHeight || 0;
@@ -116,12 +116,52 @@ object ArkEngineBuilder {
               requestAnimationFrame(notifyViewportIfChanged);
             });
           }
+          window.addEventListener('DOMContentLoaded', notifyViewportIfChanged);
+          window.addEventListener('load', function() {
+            notifyViewportIfChanged();
+            setTimeout(notifyViewportIfChanged, 120);
+          });
+          // Track and auto-resume any Web Audio context on first user gesture inside Android WebView
+          try {
+            var trackedCtxs = [];
+            var OrigAC = window.AudioContext || window.webkitAudioContext;
+            if (OrigAC && !OrigAC.__aioWrapped) {
+              var WrappedAC = function() {
+                var instance = new OrigAC();
+                trackedCtxs.push(instance);
+                return instance;
+              };
+              WrappedAC.prototype = OrigAC.prototype;
+              WrappedAC.__aioWrapped = true;
+              if (window.AudioContext) window.AudioContext = WrappedAC;
+              if (window.webkitAudioContext) window.webkitAudioContext = WrappedAC;
+              var unlockAudio = function() {
+                for (var i = 0; i < trackedCtxs.length; i++) {
+                  try { if (trackedCtxs[i] && trackedCtxs[i].state === 'suspended') trackedCtxs[i].resume(); } catch (_) {}
+                }
+              };
+              window.addEventListener('pointerdown', unlockAudio, { passive: true });
+              window.addEventListener('touchstart', unlockAudio, { passive: true });
+              window.addEventListener('keydown', unlockAudio, { passive: true });
+            }
+          } catch (_) {}
         })();
         </script>
-        <script>
-        ${ArkSdkCatalog.BUNDLED_ARK_SDK_JS}
-        </script>
     """
+
+    // Only bundle the legacy @aio/ Ark SDK shim when a creation explicitly imports or references it.
+    internal fun usesLegacyArkSdk(source: String): Boolean =
+        source.contains("@aio/") ||
+            source.contains("ArkSDK") ||
+            source.contains("__aioProjectModules") ||
+            source.contains("__aioRequire")
+
+    private fun runtimeShimFor(source: String, forceLegacySdk: Boolean = false): String =
+        if (forceLegacySdk || usesLegacyArkSdk(source)) {
+            "$ARK_CORE_SHIM\n<script>\n${ArkSdkCatalog.BUNDLED_ARK_SDK_JS}\n</script>"
+        } else {
+            ARK_CORE_SHIM
+        }
 
     private const val ARK_TOUCH_RESET_STYLE = """
         <style>
@@ -129,6 +169,16 @@ object ArkEngineBuilder {
           canvas { touch-action: none; }
         </style>
     """
+
+    private fun shouldLockTouchScroll(fullHtml: String, category: ArkCategory): Boolean {
+        if (category != ArkCategory.GAME && category != ArkCategory.OPEN_WORLD) return false
+        val lower = fullHtml.lowercase()
+        val hasScrollableDoc = lower.contains("<article") ||
+            lower.contains("<form") ||
+            Regex("""overflow-y\s*:\s*(?:auto|scroll)""").containsMatchIn(lower) ||
+            Regex("""<section\b""").findAll(lower).count() >= 2
+        return !hasScrollableDoc
+    }
 
     /** Routes a kind string to a category. Blank or "auto" infers from [code]; unknown text becomes a micro-app. */
     fun parseCategory(raw: String, code: String = ""): ArkCategory {
@@ -144,25 +194,31 @@ object ArkEngineBuilder {
         rawCode: String,
         langHint: String = ""
     ): ArkProject {
-        val aio = if (AioFormat.isAioSource(rawCode)) AioFormat.compile(rawCode) else null
-        val envelope = if (aio == null) AioCreationCatalog.parseEnvelope(rawCode) else null
-        val effectiveRaw = aio?.html ?: envelope?.code ?: rawCode
+        val cleanedInput = CreationLibraryHelper.stripNestedFence(rawCode)
+        val directAio = AioFormat.isAioSource(cleanedInput)
+        val envelope = if (!directAio) AioCreationCatalog.parseEnvelope(cleanedInput) else null
+        val unwrappedCode = CreationLibraryHelper.stripNestedFence(envelope?.code ?: cleanedInput)
+        val aio = if (AioFormat.isAioSource(unwrappedCode)) AioFormat.compile(unwrappedCode) else null
+        val effectiveRaw = aio?.html ?: unwrappedCode
         val effectiveKind = aio?.kind ?: envelope?.kind ?: kindRaw
         val effectiveLang = if (aio != null) "html" else envelope?.lang ?: langHint
         val category = parseCategory(effectiveKind, effectiveRaw)
         val cleanTitle = (aio?.title ?: envelope?.title ?: title).trim().ifBlank { category.label }
         val cleanSubtitle = (aio?.subtitle ?: envelope?.subtitle ?: subtitle).trim().ifBlank { "${category.label} · AIO Create" }
         val trimmedCode = effectiveRaw.trim()
+        val isHtmlDocOrMarkup = trimmedCode.contains("<html", ignoreCase = true) ||
+            trimmedCode.contains("<!doctype", ignoreCase = true) ||
+            looksLikeHtmlMarkup(trimmedCode)
         val isTs = aio == null && (
             effectiveLang.equals("ts", ignoreCase = true) ||
                 effectiveLang.equals("typescript", ignoreCase = true) ||
-                ArkAuditEngine.looksLikeTypeScriptOrSdk(trimmedCode)
+                (!isHtmlDocOrMarkup && ArkAuditEngine.looksLikeTypeScriptOrSdk(trimmedCode))
             )
         if (isTs && trimmedCode.isNotBlank()) {
             return buildTypeScriptBundle(
                 kindRaw = kindRaw,
                 title = cleanTitle,
-                subtitle = subtitle.trim().ifBlank { "TypeScript @aio/* · Ark Engine" },
+                subtitle = subtitle.trim().ifBlank { "TypeScript · AIO Create" },
                 tsCode = trimmedCode
             )
         }
@@ -179,34 +235,48 @@ object ArkEngineBuilder {
                 wrapSnippetInArkShell(cleanTitle, trimmedCode, isPureJs = true, isGame = category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD)
             }
         }
+        val htmlLint = if (aio == null && isHtmlDocOrMarkup && !trimmedCode.contains("__aioProjectModules")) {
+            AioLint.checkHtml(trimmedCode)
+        } else {
+            emptyList()
+        }
+        val repairPrompt = when {
+            aio != null -> aio.lint
+                .takeIf { findings -> findings.any { it.severity == LintSeverity.ERROR } }
+                ?.let { AioRepair.prompt(unwrappedCode, it) }
+            htmlLint.any { it.severity == LintSeverity.ERROR } -> AioRepair.promptHtml(trimmedCode, htmlLint)
+            else -> null
+        }
+        val lintNotes = aio?.diagnostics ?: htmlLint.filter { it.severity == LintSeverity.ERROR }.map { it.message }
         return ArkProject(
             title = cleanTitle,
             description = cleanSubtitle,
             category = category,
             htmlContent = html,
-            qualityNotes = ((aio?.diagnostics ?: emptyList()) + AioCreationCatalog.qualityNotes(trimmedCode, category)).take(4),
+            qualityNotes = (lintNotes + AioCreationCatalog.qualityNotes(trimmedCode, category)).distinct().take(4),
             nativeFiles = aio?.natives?.associate { it.fileName to it.code } ?: emptyMap(),
             studioBar = if (trimmedCode.contains("<")) AioStudioBar.evaluate(trimmedCode, category) else null,
-            repairPrompt = aio?.lint?.takeIf { l -> l.any { it.severity == LintSeverity.ERROR } }?.let { AioRepair.prompt(rawCode, it) }
+            repairPrompt = repairPrompt
         )
     }
 
     fun buildTypeScriptBundle(
         kindRaw: String = "game",
         title: String,
-        subtitle: String = "TypeScript @aio/* · Ark Engine",
+        subtitle: String = "TypeScript · AIO Create",
         tsCode: String
     ): ArkProject {
         val category = parseCategory(kindRaw)
-        val cleanTitle = title.trim().ifBlank { "TypeScript Ark Stage" }
-        val cleanSubtitle = subtitle.trim().ifBlank { "TypeScript @aio/* · Ark Engine" }
+        val cleanTitle = title.trim().ifBlank { "TypeScript Creation" }
+        val cleanSubtitle = subtitle.trim().ifBlank { "TypeScript · AIO Create" }
         val audit = ArkAuditEngine.auditTypeScript(tsCode)
         val jsCode = audit.transpiledJsPreview
         val html = wrapSnippetInArkShell(
             title = cleanTitle,
             snippet = jsCode,
             isPureJs = true,
-            isGame = category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD
+            isGame = category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD,
+            forceLegacySdk = usesLegacyArkSdk(tsCode) || usesLegacyArkSdk(jsCode)
         )
         return ArkProject(
             title = cleanTitle,
@@ -236,9 +306,9 @@ object ArkEngineBuilder {
      * safe localStorage fallback, ResizeObserver kick, and runtime instrumentation without double-wrapping.
      */
     fun ensurePlayableHtml(rawHtml: String): String {
-        val trimmed = rawHtml.trim()
+        val trimmed = CreationLibraryHelper.stripNestedFence(rawHtml)
         if (trimmed.isBlank()) return ""
-        val unwrapped = AioCreationCatalog.parseEnvelope(trimmed)?.code ?: trimmed
+        val unwrapped = CreationLibraryHelper.stripNestedFence(AioCreationCatalog.parseEnvelope(trimmed)?.code ?: trimmed)
         val htmlCandidate = if (AioFormat.isAioSource(unwrapped)) {
             AioFormat.compile(unwrapped).html
         } else {
@@ -271,13 +341,14 @@ object ArkEngineBuilder {
 
     private fun ensureRuntimeInstrumented(fullHtml: String, category: ArkCategory): String {
         if (fullHtml.contains("__aioDispatchKey")) return fullHtml
-        val touchMeta = if (category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD) ARK_TOUCH_RESET_STYLE else ""
+        val touchMeta = if (shouldLockTouchScroll(fullHtml, category)) ARK_TOUCH_RESET_STYLE else ""
         val viewportMeta = if (!fullHtml.contains("name=\"viewport\"", ignoreCase = true) &&
             !fullHtml.contains("name='viewport'", ignoreCase = true)
         ) {
             """<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">"""
         } else ""
-        val injection = "$viewportMeta\n$touchMeta\n$ARK_RUNTIME_SHIM"
+        val shim = runtimeShimFor(fullHtml)
+        val injection = "$viewportMeta\n$touchMeta\n$shim"
         val headCloseIdx = fullHtml.indexOf("</head>", ignoreCase = true)
         if (headCloseIdx >= 0) {
             return fullHtml.substring(0, headCloseIdx) + "\n$injection\n" + fullHtml.substring(headCloseIdx)
@@ -293,9 +364,15 @@ object ArkEngineBuilder {
         title: String,
         snippet: String,
         isPureJs: Boolean,
-        isGame: Boolean
+        isGame: Boolean,
+        forceLegacySdk: Boolean = false
     ): String {
-        val touchCss = if (isGame) "touch-action: none; overscroll-behavior: none; user-select: none; -webkit-user-select: none;" else ""
+        val lockViewport = isPureJs || (isGame && shouldLockTouchScroll(snippet, ArkCategory.GAME))
+        val touchCss = if (lockViewport) {
+            "height: 100%; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; touch-action: none; overscroll-behavior: none; user-select: none; -webkit-user-select: none;"
+        } else {
+            "min-height: 100%; overflow-y: auto; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);"
+        }
         val bodyPayload = if (isPureJs) {
             """
             <canvas id="gameCanvas" width="360" height="400"></canvas>
@@ -308,12 +385,13 @@ object ArkEngineBuilder {
         } else {
             snippet
         }
+        val shim = runtimeShimFor(snippet, forceLegacySdk = forceLegacySdk)
         return """
             <!DOCTYPE html>
             <html>
             <head>
             <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
             <title>$title</title>
             <style>
               * { box-sizing: border-box; }
@@ -323,21 +401,12 @@ object ArkEngineBuilder {
                 background: #0B0D12;
                 color: #F1F5F9;
                 font-family: -apple-system, BlinkMacSystemFont, sans-serif;
-                height: 100%;
                 width: 100%;
-                overflow: hidden;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
                 $touchCss
               }
               canvas {
                 background: #0E121B;
-                width: 100%;
-                height: 100%;
                 max-width: 100vw;
-                max-height: 100vh;
                 display: block;
                 touch-action: none;
               }
@@ -351,7 +420,7 @@ object ArkEngineBuilder {
                 cursor: pointer;
               }
             </style>
-            $ARK_RUNTIME_SHIM
+            $shim
             </head>
             <body>
             $bodyPayload
@@ -425,7 +494,7 @@ object ArkEngineBuilder {
                     pointer-events: none;
                   }
                 </style>
-                $ARK_RUNTIME_SHIM
+                $ARK_CORE_SHIM
                 </head>
                 <body>
                   <div class="hud-bar">
@@ -727,7 +796,7 @@ object ArkEngineBuilder {
                   button { flex: 1; min-width: 120px; background: #1C222D; border: 1px solid #4F8BFF; color: #fff; padding: 10px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; cursor: pointer; }
                   button:active { background: #2563EB; }
                 </style>
-                $ARK_RUNTIME_SHIM
+                $ARK_CORE_SHIM
                 </head>
                 <body>
                   <div class="scene">
@@ -803,7 +872,7 @@ object ArkEngineBuilder {
                   button { flex: 1; padding: 12px; border-radius: 999px; border: 1px solid #2B3445; background: #1C222D; color: #fff; font-weight: 600; cursor: pointer; }
                   button.primary { background: #2563EB; border-color: #4F8BFF; }
                 </style>
-                $ARK_RUNTIME_SHIM
+                $ARK_CORE_SHIM
                 </head>
                 <body>
                   <div class="card">
@@ -855,7 +924,7 @@ object ArkEngineBuilder {
                   canvas { background: #141820; border: 1px solid #2B3445; border-radius: 16px; max-width: 92vw; }
                   .title { margin-bottom: 10px; font-size: 13px; font-weight: 600; color: #93B8FF; letter-spacing: 0.6px; }
                 </style>
-                $ARK_RUNTIME_SHIM
+                $ARK_CORE_SHIM
                 </head>
                 <body>
                   <div class="title">$safeTitle</div>

@@ -125,9 +125,9 @@ object ConversationContextCompactor {
     fun recommendedMaxOutputTokens(model: CatalogModel, estimatedInputTokens: Int): Int {
         val rawCeiling = (model.contextLength - estimatedInputTokens - 256).coerceAtLeast(1_024)
         val tierCap = when {
-            ModelCapability.REASONING in model.capabilities -> 12_288
-            model.providerId == ProviderId.OPENROUTER && model.isFree -> 8_192
-            else -> 6_144
+            ModelCapability.REASONING in model.capabilities -> 32_768
+            model.providerId == ProviderId.OPENROUTER && model.isFree -> 16_384
+            else -> 16_384
         }
         return minOf(rawCeiling, tierCap).coerceAtLeast(1_024)
     }

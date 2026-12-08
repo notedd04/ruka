@@ -447,8 +447,8 @@ $loaderScript
         val zipFile = File(dir, "$slug-web-release.zip")
         val manifestJson = """
 {
-  "name": ${jsString(title.ifBlank { "Ark Game" })},
-  "short_name": ${jsString(title.take(16).ifBlank { "ArkGame" })},
+  "name": ${jsString(title.ifBlank { "AIO App" })},
+  "short_name": ${jsString(title.take(16).ifBlank { "AIOApp" })},
   "start_url": "./index.html",
   "display": "fullscreen",
   "orientation": "any",
@@ -457,8 +457,8 @@ $loaderScript
 }
         """.trimIndent()
         val readme = """
-$title — Publishable Web / PWA Game Build
-Exported from AIO Mobile · Ark Studio
+$title — Publishable Web / PWA Build
+Exported from AIO Mobile · AIO Create
 
 How to publish:
 1. Double-click `index.html` to play offline in any desktop or mobile browser.

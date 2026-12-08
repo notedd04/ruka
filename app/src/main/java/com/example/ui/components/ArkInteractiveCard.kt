@@ -120,7 +120,7 @@ object CreationThumbnailStore {
     }
 }
 
-private data class ExtractedCoverPalette(
+internal data class ExtractedCoverPalette(
     val bgDeep: Color,
     val bgMid: Color,
     val accentPrimary: Color,
@@ -129,7 +129,7 @@ private data class ExtractedCoverPalette(
 
 private val HEX_COLOR_REGEX = Regex("""#([0-9a-fA-F]{6})\b""")
 
-private fun extractPaletteFromHtml(html: String, titleSeed: Int, fallbackPrimary: Color, fallbackSecondary: Color): ExtractedCoverPalette {
+internal fun extractPaletteFromHtml(html: String, titleSeed: Int, fallbackPrimary: Color, fallbackSecondary: Color): ExtractedCoverPalette {
     val found = LinkedHashSet<Color>()
     // Inspect style/head portion first for author's intentional palette tokens
     val sample = html.take(6000)
@@ -265,6 +265,7 @@ fun ArkInteractiveCard(
             FileOutputStream(htmlFile).use { it.write(htmlPayload.toByteArray(Charsets.UTF_8)) }
 
             val intent = Intent(context, GameWindowActivity::class.java).apply {
+                data = android.net.Uri.parse("aio://app/$contentHash")
                 putExtra("EXTRA_GAME_PATH", htmlFile.absolutePath)
                 putExtra("EXTRA_GAME_TITLE", cleanTitle)
                 putExtra("EXTRA_THUMB_PATH", thumbFile.absolutePath)
@@ -801,7 +802,7 @@ fun ArkInteractiveCard(
  * live WebView screenshot is captured. Reflects the real hex palette extracted from the HTML.
  */
 @Composable
-private fun ProceduralCoverArt(
+internal fun ProceduralCoverArt(
     title: String,
     genre: String,
     palette: ExtractedCoverPalette,

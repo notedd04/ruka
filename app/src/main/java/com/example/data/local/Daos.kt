@@ -59,6 +59,9 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE conversationId = :conversationId")
     suspend fun deleteByConversation(conversationId: String)
 
+    @Query("SELECT * FROM messages WHERE role = 'assistant' AND (content LIKE '%```%' OR content LIKE '%<!doctype%' OR content LIKE '%<!DOCTYPE%' OR content LIKE '%@kind %') ORDER BY createdAtMillis DESC LIMIT 120")
+    fun observeCreationCandidateMessages(): Flow<List<MessageEntity>>
+
     @Query("DELETE FROM messages WHERE conversationId IN (SELECT id FROM conversations WHERE workspaceId = :workspaceId)")
     suspend fun deleteByWorkspace(workspaceId: String)
 }

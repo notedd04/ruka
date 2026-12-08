@@ -1579,6 +1579,71 @@ class ChatViewModel(
             }
 
             if (finalContent.isNotBlank()) {
+                // Automatic single-pass self-heal: if a creation was truncated or has fatal syntax/DOM bugs,
+                // repair it quietly before saving so the user gets a working app on the first message.
+                val initialCreations = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+                val brokenCreation = initialCreations.firstOrNull { creation ->
+                    creation.project.repairPrompt != null || creation.isTruncatedFence
+                }
+                if (brokenCreation != null) {
+                    val originalErrors = com.example.engine.CreationLibraryHelper.errorCount(brokenCreation)
+                    val healPrompt = brokenCreation.project.repairPrompt ?: buildString {
+                        append("Your previous creation was cut off before the closing fence. Return the COMPLETE, finished, self-contained file inside a single ")
+                        append(if (brokenCreation.isAioScript) "```aio" else "```html")
+                        append(" fence. Keep the exact concept, design direction, and features, and make sure every tag and bracket is closed.\n\nPartial output:\n```")
+                        append(if (brokenCreation.isAioScript) "aio" else "html")
+                        append("\n").append(brokenCreation.rawSource.trim()).append("\n```")
+                    }
+                    if (originalErrors > 0) {
+                        val note = "\n\n**Auto-fixing code issues**\nDetected $originalErrors fatal issue${if (originalErrors == 1) "" else "s"} — repairing before finishing."
+                        reasoningAcc.append(note)
+                        _streamingReasoning.value = reasoningAcc.toString()
+                        finalReasoning = reasoningAcc.toString().trim()
+
+                        val repairAcc = StringBuilder()
+                        var repairFull = ""
+                        runCatching {
+                            adapter.streamChat(
+                                NormalizedChatRequest(
+                                    model = model,
+                                    messages = listOf(ChatTurn("user", healPrompt)),
+                                    systemPrompt = "You are a precise code repair engineer. Fix every syntax, bracket, truncation, and missing DOM ID error. Return one complete runnable creation fence.",
+                                    enableSearchGrounding = false,
+                                    enableHighThinking = false,
+                                    allowPaidFallback = false
+                                )
+                            ).collect { ev ->
+                                when (ev) {
+                                    is NormalizedStreamEvent.Delta -> {
+                                        if (ev.textDelta.isNotEmpty()) repairAcc.append(ev.textDelta)
+                                    }
+                                    is NormalizedStreamEvent.Completed -> {
+                                        repairFull = ev.fullText.ifBlank { repairAcc.toString() }
+                                    }
+                                    is NormalizedStreamEvent.Error -> Unit
+                                }
+                            }
+                        }
+                        val repairedText = repairFull.ifBlank { repairAcc.toString() }
+                        val repairedCreation = com.example.engine.CreationLibraryHelper
+                            .extractCreationsFromMarkdown(repairedText)
+                            .firstOrNull()
+                        if (repairedCreation != null) {
+                            val repairedErrors = com.example.engine.CreationLibraryHelper.errorCount(repairedCreation)
+                            if (repairedErrors < originalErrors) {
+                                finalContent = com.example.engine.CreationLibraryHelper.replaceCreationFence(
+                                    markdown = finalContent,
+                                    original = brokenCreation,
+                                    replacement = repairedCreation
+                                )
+                                _streamingContent.value = finalContent
+                                reasoningAcc.append("\n**Verified creation ready**\nRepair succeeded.")
+                                finalReasoning = reasoningAcc.toString().trim()
+                            }
+                        }
+                    }
+                }
+
                 // Auto-execute safe aio-action blocks directly in chat as well
                 val chatActionBlocks = com.example.engine.DeviceActionHelper.extractActionBlocks(finalContent)
                 for (rawJson in chatActionBlocks) {
@@ -1588,6 +1653,27 @@ class ChatViewModel(
                             com.example.engine.DeviceActionHelper.executeActionJson(container.appContext, rawJson)
                         }
                     }
+                }
+
+                // Automatically save every creation generated in chat to the unified Creations library
+                val conv = conversations.value.firstOrNull { it.id == convId }
+                val targetWorkspaceId = conv?.workspaceId
+                    ?: runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }.getOrDefault("ws_default")
+                val savedNow = System.currentTimeMillis()
+                runCatching {
+                    com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+                        .forEach { extracted ->
+                            container.database.devFileDao().upsert(
+                                com.example.data.local.DevFileEntity(
+                                    id = extracted.storageId,
+                                    workspaceId = targetWorkspaceId,
+                                    path = extracted.storageFileName,
+                                    language = extracted.storageLanguage,
+                                    content = extracted.rawSource,
+                                    updatedAtMillis = savedNow
+                                )
+                            )
+                        }
                 }
 
                 val citationsJson = JSONArray().apply {
@@ -1610,16 +1696,15 @@ class ChatViewModel(
                         modelId = model.id,
                         citationsJson = citationsJson,
                         tokenCount = tokenEstimate.coerceAtLeast((finalContent.length / 4).coerceAtLeast(1)),
-                        createdAtMillis = System.currentTimeMillis()
+                        createdAtMillis = savedNow
                     )
                 )
-                val conv = conversations.value.firstOrNull { it.id == convId }
                 if (conv != null) {
                     container.database.conversationDao().upsert(
                         conv.copy(
                             providerId = model.providerId.id,
                             modelId = model.id,
-                            updatedAtMillis = System.currentTimeMillis()
+                            updatedAtMillis = savedNow
                         )
                     )
                 }

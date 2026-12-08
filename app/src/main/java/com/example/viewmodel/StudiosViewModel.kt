@@ -15,6 +15,7 @@ import com.example.data.local.DevFileEntity
 import com.example.data.local.deleteKnowledgeNodeCascade
 import com.example.data.local.KnowledgeEdgeEntity
 import com.example.data.local.KnowledgeNodeEntity
+import com.example.data.local.MessageEntity
 import com.example.data.local.WorkflowEntity
 import com.example.engine.ArkAuditEngine
 import com.example.engine.ArkAuditReport
@@ -55,6 +56,14 @@ class StudiosViewModel(
     // Development & Ark Toolkit
     val devFiles: StateFlow<List<DevFileEntity>> = container.database.devFileDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Backfills creations authored in older chats into the unified Creations gallery
+    val creationCandidateMessages: StateFlow<List<MessageEntity>> = container.database.messageDao()
+        .observeCreationCandidateMessages()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _requestedFileId = MutableStateFlow<String?>(null)
+    val requestedFileId: StateFlow<String?> = _requestedFileId.asStateFlow()
 
     private val _devAiResponse = MutableStateFlow("")
     val devAiResponse: StateFlow<String> = _devAiResponse.asStateFlow()
@@ -111,15 +120,33 @@ class StudiosViewModel(
         }
     }
 
-    fun createDevFile(workspaceId: String, path: String, language: String, content: String) {
+    fun openFileInEditor(fileId: String) {
+        _requestedFileId.value = fileId
+    }
+
+    fun consumeRequestedFileId() {
+        _requestedFileId.value = null
+    }
+
+    fun createDevFile(
+        workspaceId: String,
+        path: String,
+        language: String,
+        content: String,
+        openInEditor: Boolean = false
+    ) {
+        val normalizedPath = path.trim().removePrefix("./").removePrefix("/").ifBlank { "untitled.html" }
+        val existing = devFiles.value.firstOrNull {
+            it.workspaceId == workspaceId && it.path.trim().removePrefix("./").removePrefix("/").equals(normalizedPath, ignoreCase = true)
+        }
+        val targetId = existing?.id ?: "file_${UUID.randomUUID().toString().take(8)}"
+        if (openInEditor) {
+            _requestedFileId.value = targetId
+        }
         viewModelScope.launch {
-            val normalizedPath = path.trim().removePrefix("./").removePrefix("/").ifBlank { "untitled.html" }
-            val existing = devFiles.value.firstOrNull {
-                it.workspaceId == workspaceId && it.path.trim().removePrefix("./").removePrefix("/").equals(normalizedPath, ignoreCase = true)
-            }
             container.database.devFileDao().upsert(
                 DevFileEntity(
-                    id = existing?.id ?: "file_${UUID.randomUUID().toString().take(8)}",
+                    id = targetId,
                     workspaceId = workspaceId,
                     path = normalizedPath,
                     language = language,
@@ -187,10 +214,9 @@ class StudiosViewModel(
                 val adapter = container.providerRegistry.get(model.providerId) ?: container.geminiAdapter
                 val systemPrompt = buildString {
                     append("You are a senior software and creation engineer inside AIO Mobile. ")
-                    append("Prefer clean, type-safe TypeScript using the bundled @aio/* SDK packages or self-contained HTML5/Canvas inside ```ts or ```aio-ark blocks.\n\n")
-                    append(ArkSdkCatalog.ARK_TS_PROMPT_CONTRACTS)
-                    append("\n\n")
+                    append("Hold every creation to shipped Studio Bar quality — original art direction, complete screens/states, responsive touch controls, offline Web Audio/storage, and zero placeholder stubs.\n\n")
                     append(com.example.engine.AioCreationCatalog.creationPrompt())
+                    append("\n\nOnly when the user is editing an existing multi-file TypeScript workspace project (or explicitly asks for multi-file TypeScript), emit ```file:src/name.ts blocks.")
                 }
 
                 val initialUserPrompt = buildString {

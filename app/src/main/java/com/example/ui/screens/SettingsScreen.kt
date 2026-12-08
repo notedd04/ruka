@@ -153,7 +153,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
 
-    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0: General, 1: Providers, 2: Workspace
+    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0: General, 1: Voice, 2: Providers
     var authError by remember { mutableStateOf<String?>(null) }
     var editingKey by remember { mutableStateOf<SecretProviderKey?>(null) }
     var keyDraft by remember { mutableStateOf("") }
@@ -162,12 +162,6 @@ fun SettingsScreen(
     val configuredKeyCount = remember(keyStatuses) { keyStatuses.count { it.isConfigured } }
     val activeWorkspace = remember(workspaces, preferences.activeWorkspaceId) {
         workspaces.firstOrNull { it.id == preferences.activeWorkspaceId } ?: workspaces.firstOrNull()
-    }
-    val orderedFiles = remember(devFiles, preferences.activeWorkspaceId) {
-        devFiles.sortedWith(
-            compareByDescending<DevFileEntity> { it.workspaceId == preferences.activeWorkspaceId }
-                .thenByDescending { it.updatedAtMillis }
-        )
     }
 
     LaunchedEffect(Unit) {
@@ -178,8 +172,8 @@ fun SettingsScreen(
         SegmentedPillRow(
             items = listOf(
                 "general" to "General",
-                "providers" to "Providers",
-                "workspace" to "Workspace"
+                "voice" to "Voice",
+                "providers" to "Providers"
             ),
             selectedIndex = activeTab,
             onSelect = { activeTab = it },
@@ -617,6 +611,19 @@ fun SettingsScreen(
             }
         }
 
+        } // end General top section
+
+        if (activeTab == 1) {
+        item {
+            VibrantStudioHeroBanner(
+                title = "Voice & Call",
+                subtitle = "$voiceLabel · Tune natural speech, input engine & floating orb.",
+                badge = "VOICE ENGINE",
+                studioIconKind = StudioIconKind.VOICE_WAVE,
+                style = StudioGradientStyle.AURORA
+            )
+        }
+
         // Natural Voice & System-Wide Floating Orb
         item {
             StudioCard {
@@ -878,6 +885,9 @@ fun SettingsScreen(
             }
         }
 
+        } // end Voice tab
+
+        if (activeTab == 0) {
         // Optional Google Sign-In & Backup
         item {
             StudioCard {
@@ -1013,9 +1023,42 @@ fun SettingsScreen(
             }
         }
 
+        // Compact pointer to Projects/Workspaces (single source of truth; saved creations live in Creations tab)
+        item {
+            StudioCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Active Project",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = SpaceGroteskFamily
+                        )
+                        Text(
+                            text = "${activeWorkspace?.name ?: "Default"} · ${workspaces.size.coerceAtLeast(1)} workspace${if (workspaces.size == 1) "" else "s"}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenWorkspaces,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.testTag("settings_workspace_manage_btn")
+                    ) {
+                        Text("Manage")
+                    }
+                }
+            }
+        }
+
         } // end General tab
 
-        if (activeTab == 1) {
+        if (activeTab == 2) {
         item {
             VibrantStudioHeroBanner(
                 title = "AI Providers",
@@ -1158,239 +1201,6 @@ fun SettingsScreen(
             }
         }
         } // end Providers tab
-
-        if (activeTab == 2) {
-            item {
-                VibrantStudioHeroBanner(
-                    title = activeWorkspace?.name ?: "Workspace & Apps",
-                    subtitle = "${orderedFiles.size} saved apps & files across ${workspaces.size.coerceAtLeast(1)} workspaces. HTML5 & Pointscape games launch directly in Create.",
-                    badge = "ARK WORKSPACE",
-                    studioIconKind = StudioIconKind.ARK,
-                    style = StudioGradientStyle.OCEAN
-                )
-            }
-
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = onOpenArkStudio,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("settings_workspace_open_ark_btn")
-                    ) {
-                        Icon(Icons.Outlined.VideogameAsset, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Open Create")
-                    }
-                    OutlinedButton(
-                        onClick = onOpenWorkspaces,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("settings_workspace_manage_btn")
-                    ) {
-                        Icon(Icons.Outlined.FolderCopy, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Manage Projects")
-                    }
-                }
-            }
-
-            item {
-                val wsTokens = LocalAioVisualTokens.current
-                StudioCard {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Apps & Games Created with AIO",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontFamily = SpaceGroteskFamily
-                            )
-                            Text(
-                                text = "${orderedFiles.size}",
-                                fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        if (orderedFiles.isEmpty()) {
-                            EmptyStudioState(
-                                icon = Icons.Outlined.Code,
-                                title = "No Apps Saved Yet",
-                                subtitle = "Ask AIO in Chat to build a game or micro-app, or create an HTML5 / Pointscape 3D file in Create."
-                            )
-                        } else {
-                            orderedFiles.forEach { file ->
-                                val wsName = workspaces.firstOrNull { it.id == file.workspaceId }?.name ?: "Default"
-                                val isRunnable = file.language.equals("html", ignoreCase = true) ||
-                                    file.path.endsWith(".html", ignoreCase = true) ||
-                                    file.language.equals("typescript", ignoreCase = true) ||
-                                    file.path.endsWith(".ts", ignoreCase = true)
-                                val updatedLabel = remember(file.updatedAtMillis) {
-                                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(file.updatedAtMillis))
-                                }
-                                Surface(
-                                    color = wsTokens.glassSurfaceElevated,
-                                    border = BorderStroke(1.dp, wsTokens.glassBorderTop),
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .clickable {
-                                            if (file.workspaceId != preferences.activeWorkspaceId) {
-                                                onSelectWorkspace(file.workspaceId)
-                                            }
-                                            onOpenArkStudio()
-                                        }
-                                        .testTag("settings_workspace_file_${file.id}")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.size(40.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = if (isRunnable) Icons.Outlined.VideogameAsset else Icons.Outlined.Code,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            Text(
-                                                text = file.path,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "$wsName · ${file.language.uppercase()} · ${(file.content.length / 1024f).let { kb -> if (kb < 1f) "${file.content.length} B" else "${"%.1f".format(kb)} KB" }} · $updatedLabel",
-                                                fontFamily = JetBrainsMonoFamily,
-                                                fontSize = 10.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        OutlinedButton(
-                                            onClick = {
-                                                if (file.workspaceId != preferences.activeWorkspaceId) {
-                                                    onSelectWorkspace(file.workspaceId)
-                                                }
-                                                onOpenArkStudio()
-                                            },
-                                            shape = RoundedCornerShape(999.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                                        ) {
-                                            Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(if (isRunnable) "Play" else "Open", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                val wsTokens = LocalAioVisualTokens.current
-                StudioCard {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Workspaces",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontFamily = SpaceGroteskFamily
-                        )
-                        workspaces.forEach { ws ->
-                            val isActive = ws.id == preferences.activeWorkspaceId
-                            val fileCount = devFiles.count { it.workspaceId == ws.id }
-                            Surface(
-                                color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
-                                else wsTokens.glassSurfaceElevated,
-                                border = BorderStroke(
-                                    width = if (isActive) 1.5.dp else 1.dp,
-                                    color = if (isActive) MaterialTheme.colorScheme.primary else wsTokens.glassBorderTop
-                                ),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable { onSelectWorkspace(ws.id) }
-                                    .testTag("settings_workspace_row_${ws.id}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = ws.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
-                                        )
-                                        if (ws.description.isNotBlank()) {
-                                            Text(
-                                                text = ws.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            text = "$fileCount ${if (fileCount == 1) "file" else "files"}",
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 10.sp,
-                                            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (isActive) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CheckCircle,
-                                            contentDescription = "Active workspace",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } // end Workspace tab
             }
         }
     }

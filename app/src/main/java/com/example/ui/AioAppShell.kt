@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -55,6 +56,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Biotech
@@ -63,6 +67,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Mic
@@ -74,9 +79,13 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
@@ -127,6 +136,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ai.ProviderId
 import com.example.core.security.authStateFlow
 import com.example.engine.DeviceActionHelper
+import com.example.engine.PendingCreationFixBus
 import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.FloatingStudiosSheet
 import com.example.ui.components.KineticIntroOverlay
@@ -134,6 +144,7 @@ import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.ProviderSetupSheet
 import com.example.ui.components.StudioIconKind
 import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.CreationsScreen
 import com.example.ui.screens.CreativeStudioScreen
 import com.example.ui.screens.DevToolkitScreen
 import com.example.ui.screens.ExtensionsScreen
@@ -186,7 +197,7 @@ fun AioAppShell(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
 
-    var showIntro by rememberSaveable { mutableStateOf(false) }
+    var showIntro by rememberSaveable { mutableStateOf(true) }
     var showStudiosSheet by remember { mutableStateOf(false) }
     var setupProviderTarget by remember { mutableStateOf<ProviderId?>(null) }
     var canDrawOverlay by remember { mutableStateOf(voiceCoordinator.canDrawSystemOverlay()) }
@@ -208,14 +219,15 @@ fun AioAppShell(
 
     val destinations = remember {
         listOf(
-            StudioNavDestination("chat", "Chat", "Chat", Icons.AutoMirrored.Outlined.Chat, true),
-            StudioNavDestination("creative", "Creative Studio", "Create", Icons.Outlined.Palette, true),
-            StudioNavDestination("models", "AI Models", "Models", Icons.Outlined.ModelTraining, true),
-            StudioNavDestination("research", "Web Research", "Research", Icons.Outlined.Biotech, true),
-            StudioNavDestination("dev", "Game Studio", "Games", Icons.Outlined.Code, true),
+            StudioNavDestination("chat", "Chat", "Chat", Icons.Outlined.ChatBubbleOutline, true),
+            StudioNavDestination("creations", "Creations", "Creations", Icons.Outlined.GridView, true),
+            StudioNavDestination("creative", "Image & Voice", "Media", Icons.Outlined.Palette),
+            StudioNavDestination("models", "AI Models", "Models", Icons.Outlined.ModelTraining),
+            StudioNavDestination("research", "Deep Research", "Research", Icons.Outlined.Biotech),
+            StudioNavDestination("dev", "Code Editor", "Editor", Icons.Outlined.Code),
             StudioNavDestination("workspaces", "Projects", "Projects", Icons.Outlined.FolderCopy),
-            StudioNavDestination("knowledge", "Knowledge Graph", "Graph", Icons.Outlined.Hub),
-            StudioNavDestination("workflows", "Workflows", "Flows", Icons.Outlined.AccountTree, true),
+            StudioNavDestination("knowledge", "Knowledge Map", "Graph", Icons.Outlined.Hub),
+            StudioNavDestination("workflows", "Workflows", "Flows", Icons.Outlined.AccountTree),
             StudioNavDestination("extensions", "Extensions", "Add-ons", Icons.Outlined.Extension),
             StudioNavDestination("settings", "Settings", "Settings", Icons.Outlined.Settings),
             StudioNavDestination("home", "Hub", "Hub", Icons.Outlined.Home)
@@ -298,6 +310,9 @@ fun AioAppShell(
     val creativePlayingPath by creativeViewModel.playingFilePath.collectAsStateWithLifecycle()
 
     val devFiles by studiosViewModel.devFiles.collectAsStateWithLifecycle()
+    val creationCandidateMessages by studiosViewModel.creationCandidateMessages.collectAsStateWithLifecycle()
+    val requestedFileId by studiosViewModel.requestedFileId.collectAsStateWithLifecycle()
+    val pendingFixPrompt by PendingCreationFixBus.pendingPrompt.collectAsStateWithLifecycle()
     val devAiResponse by studiosViewModel.devAiResponse.collectAsStateWithLifecycle()
     val devAuditReport by studiosViewModel.devAuditReport.collectAsStateWithLifecycle()
     val devHealAttempt by studiosViewModel.devHealAttempt.collectAsStateWithLifecycle()
@@ -332,6 +347,19 @@ fun AioAppShell(
     val latestSystemPrompt by androidx.compose.runtime.rememberUpdatedState(activeWorkspace?.systemInstructions.orEmpty())
     val latestKnowledgeSummary by androidx.compose.runtime.rememberUpdatedState(workspaceKnowledgeSummary)
     val latestCatalog by androidx.compose.runtime.rememberUpdatedState(catalog)
+
+    // Automatically route runtime "Fix in Chat" requests from standalone GameWindowActivity into Chat
+    LaunchedEffect(pendingFixPrompt) {
+        val prompt = PendingCreationFixBus.consume() ?: return@LaunchedEffect
+        navigateTo("chat")
+        chatViewModel.sendMessage(
+            userText = prompt,
+            workspaceId = latestWorkspaceId,
+            workspaceSystemPrompt = latestSystemPrompt,
+            knowledgeContextSummary = latestKnowledgeSummary,
+            catalog = latestCatalog
+        )
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -376,95 +404,96 @@ fun AioAppShell(
 
     val tokens = LocalAioVisualTokens.current
 
+    val isTopLevelTab = currentRoute == "chat" || currentRoute == "creations" || currentRoute == "settings"
+
     Box(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isWideScreen = maxWidth >= 600.dp
+            val showBottomNav = !isWideScreen && isTopLevelTab
 
-            Row(modifier = Modifier.fillMaxSize()) {
-                if (isWideScreen) {
-                    NavigationRail(
-                        containerColor = if (preferences.extendedVisuals) tokens.glassSurface.copy(alpha = 0.88f)
-                        else MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
-                    ) {
-                        Spacer(Modifier.size(8.dp))
-                        destinations.filter { it.inWideRail }.forEach { dest ->
-                            NavigationRailItem(
-                                selected = currentRoute == dest.route,
-                                onClick = { navigateTo(dest.route) },
-                                icon = { Icon(dest.icon, dest.shortLabel) },
-                                label = { Text(dest.shortLabel) }
-                            )
-                        }
-                        NavigationRailItem(
-                            selected = showStudiosSheet,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showStudiosSheet = true
-                            },
-                            icon = { Icon(Icons.Outlined.Apps, "All Tools") },
-                            label = { Text("Tools") }
-                        )
-                        Spacer(Modifier.weight(1f))
-                        NavigationRailItem(
-                            selected = currentRoute == "settings",
-                            onClick = { navigateTo("settings") },
-                            icon = { Icon(Icons.Outlined.Settings, "Settings") },
-                            label = { Text("Settings") }
-                        )
-                    }
-                }
-
-                // Stable container bounds: studio top bars & nav padding live inside each destination so transitions never jump
-                NavHost(
-                    navController = navController,
-                    startDestination = "chat",
-                    enterTransition = {
-                        fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                            slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 28 }
-                    },
-                    exitTransition = { fadeOut(tween(150, easing = FastOutSlowInEasing)) },
-                    popEnterTransition = {
-                        fadeIn(tween(200, easing = FastOutSlowInEasing))
-                    },
-                    popExitTransition = {
-                        fadeOut(tween(180, easing = FastOutSlowInEasing)) +
-                            slideOutVertically(tween(180, easing = FastOutSlowInEasing)) { it / 28 }
-                    },
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxSize()
+                        .fillMaxWidth()
                 ) {
-                    composable("chat") {
-                        ChatScreen(
-                            conversations = conversations,
-                            activeConversationId = activeConvId,
-                            messages = activeMessages,
-                            catalog = catalog,
-                            selectedModelId = selectedModelId,
-                            selectedProviderId = selectedProviderId,
-                            connectedProviderIds = connectedProviderIds,
-                            searchGroundingEnabled = searchGrounding,
-                            highThinkingEnabled = highThinking,
-                            streamingContent = streamingContent,
-                            streamingReasoning = streamingReasoning,
-                            isGenerating = isGenerating,
-                            chatError = chatError,
-                            compactionNotice = compactionNotice,
-                            pendingAttachments = pendingAttachments,
-                            customInstructions = customInstructions,
-                            includeWorkspaceKnowledge = includeKnowledge,
-                            workspaceName = activeWorkspace?.name ?: "Default",
-                            workspacePrompt = activeWorkspace?.systemInstructions.orEmpty(),
-                            knowledgeContextSummary = workspaceKnowledgeSummary,
-                            knowledgeCount = knowledgeNodes.size,
-                            workspaceId = preferences.activeWorkspaceId,
-                            requirePaidApproval = preferences.requirePaidApproval,
-                            isRecordingAudio = isRecordingChatAudio,
-                            transcribedDraft = transcribedDraft,
-                            voiceCallState = voiceCallState,
-                            compareResults = compareResults,
-                            showStudiosTrigger = !isWideScreen,
+                    if (isWideScreen) {
+                        NavigationRail(
+                            containerColor = if (tokens.isDark) Color(0xFF070A12)
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                        ) {
+                            Spacer(Modifier.size(8.dp))
+                            destinations.filter { it.inWideRail }.forEach { dest ->
+                                NavigationRailItem(
+                                    selected = currentRoute == dest.route,
+                                    onClick = { navigateTo(dest.route) },
+                                    icon = { Icon(dest.icon, dest.shortLabel) },
+                                    label = { Text(dest.shortLabel) }
+                                )
+                            }
+                            NavigationRailItem(
+                                selected = showStudiosSheet,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showStudiosSheet = true
+                                },
+                                icon = { Icon(Icons.Outlined.Apps, "All Tools") },
+                                label = { Text("Tools") }
+                            )
+                            Spacer(Modifier.weight(1f))
+                            NavigationRailItem(
+                                selected = currentRoute == "settings",
+                                onClick = { navigateTo("settings") },
+                                icon = { Icon(Icons.Outlined.Settings, "Settings") },
+                                label = { Text("Settings") }
+                            )
+                        }
+                    }
+
+                    // Stable container bounds: studio top bars & nav padding live inside each destination so transitions never jump
+                    NavHost(
+                        navController = navController,
+                        startDestination = "chat",
+                        enterTransition = { fadeIn(tween(180, easing = FastOutSlowInEasing)) },
+                        exitTransition = { fadeOut(tween(130, easing = FastOutSlowInEasing)) },
+                        popEnterTransition = { fadeIn(tween(180, easing = FastOutSlowInEasing)) },
+                        popExitTransition = { fadeOut(tween(140, easing = FastOutSlowInEasing)) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                    ) {
+                        composable("chat") {
+                            ChatScreen(
+                                conversations = conversations,
+                                activeConversationId = activeConvId,
+                                messages = activeMessages,
+                                catalog = catalog,
+                                selectedModelId = selectedModelId,
+                                selectedProviderId = selectedProviderId,
+                                connectedProviderIds = connectedProviderIds,
+                                searchGroundingEnabled = searchGrounding,
+                                highThinkingEnabled = highThinking,
+                                streamingContent = streamingContent,
+                                streamingReasoning = streamingReasoning,
+                                isGenerating = isGenerating,
+                                chatError = chatError,
+                                compactionNotice = compactionNotice,
+                                pendingAttachments = pendingAttachments,
+                                customInstructions = customInstructions,
+                                includeWorkspaceKnowledge = includeKnowledge,
+                                workspaceName = activeWorkspace?.name ?: "Default",
+                                workspacePrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                knowledgeContextSummary = workspaceKnowledgeSummary,
+                                knowledgeCount = knowledgeNodes.size,
+                                workspaceId = preferences.activeWorkspaceId,
+                                requirePaidApproval = preferences.requirePaidApproval,
+                                isRecordingAudio = isRecordingChatAudio,
+                                transcribedDraft = transcribedDraft,
+                                voiceCallState = voiceCallState,
+                                compareResults = compareResults,
+                                showStudiosTrigger = !isWideScreen,
+                                hasBottomNavBar = showBottomNav,
                             onOpenStudios = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showStudiosSheet = true
@@ -529,14 +558,79 @@ fun AioAppShell(
                                 val slug = proj.title.lowercase()
                                     .replace(Regex("[^a-z0-9]+"), "_")
                                     .trim('_')
-                                    .ifBlank { "ark_scene" }
+                                    .ifBlank { "creation" }
                                 studiosViewModel.createDevFile(
                                     workspaceId = preferences.activeWorkspaceId,
-                                    path = "${slug}.html",
+                                    path = "creations/${slug}.html",
                                     language = "html",
-                                    content = proj.htmlContent
+                                    content = proj.htmlContent,
+                                    openInEditor = true
                                 )
                                 navigateTo("dev")
+                            }
+                        )
+                    }
+
+                    composable("creations") {
+                        CreationsScreen(
+                            devFiles = devFiles,
+                            creationMessages = creationCandidateMessages,
+                            creativeAssets = creativeAssets,
+                            playingAudioPath = creativePlayingPath,
+                            onTogglePlayAudio = { creativeViewModel.togglePlayAudioPath(it) },
+                            onNewCreationPrompt = { prompt ->
+                                chatViewModel.startNewConversation(preferences.activeWorkspaceId)
+                                if (prompt.isNotBlank()) {
+                                    chatViewModel.sendMessage(
+                                        userText = prompt,
+                                        workspaceId = preferences.activeWorkspaceId,
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
+                                }
+                                navigateTo("chat")
+                            },
+                            onOpenInChatToImprove = { _, prompt ->
+                                navigateTo("chat")
+                                chatViewModel.sendMessage(
+                                    userText = prompt,
+                                    workspaceId = preferences.activeWorkspaceId,
+                                    workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                    knowledgeContextSummary = workspaceKnowledgeSummary,
+                                    catalog = catalog
+                                )
+                            },
+                            onEditInCodeStudio = { file ->
+                                if (file.workspaceId != preferences.activeWorkspaceId) {
+                                    mainViewModel.setActiveWorkspace(file.workspaceId)
+                                }
+                                studiosViewModel.openFileInEditor(file.id)
+                                navigateTo("dev")
+                            },
+                            onSaveAndEditChatCreation = { title, language, rawSource ->
+                                val slug = title.lowercase()
+                                    .replace(Regex("[^a-z0-9]+"), "_")
+                                    .trim('_')
+                                    .take(36)
+                                    .ifBlank { "creation" }
+                                val ext = if (language.equals("aio", ignoreCase = true)) "aio" else "html"
+                                studiosViewModel.createDevFile(
+                                    workspaceId = preferences.activeWorkspaceId,
+                                    path = "creations/${slug}.$ext",
+                                    language = ext,
+                                    content = rawSource,
+                                    openInEditor = true
+                                )
+                                navigateTo("dev")
+                            },
+                            onOpenMediaForge = { navigateTo("creative") },
+                            onOpenCodeStudio = { navigateTo("dev") },
+                            onDeleteDevFile = { studiosViewModel.deleteDevFile(it) },
+                            onDeleteCreativeAsset = { creativeViewModel.deleteAsset(it) },
+                            onOpenToolsSheet = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showStudiosSheet = true
                             }
                         )
                     }
@@ -627,11 +721,11 @@ fun AioAppShell(
 
                     composable("dev") {
                         StudioScreenFrame(
-                            title = "Game Studio",
+                            title = "Code Editor",
                             isVoiceCallMinimized = voiceCallState.isOpen && voiceCallState.isMinimized,
                             isVoiceMuted = voiceCallState.isMuted,
                             onExpandVoiceCall = { chatViewModel.setVoiceCallMinimized(false) },
-                            onBackToChat = { navigateTo("chat") },
+                            onBackToChat = { navigateTo("creations") },
                             onOpenStudios = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 showStudiosSheet = true
@@ -666,7 +760,9 @@ fun AioAppShell(
                                     studiosViewModel.runCodeAssist(prompt, file, model)
                                 },
                                 onStopCodeAssist = { studiosViewModel.stopCodeAssist() },
-                                onPingRemote = { studiosViewModel.pingRemoteCompanion(it) }
+                                onPingRemote = { studiosViewModel.pingRemoteCompanion(it) },
+                                requestedFileId = requestedFileId,
+                                onConsumeRequestedFileId = { studiosViewModel.consumeRequestedFileId() }
                             )
                         }
                     }
@@ -882,14 +978,41 @@ fun AioAppShell(
                     }
 
                     composable("settings") {
-                        StudioScreenFrame(
-                            title = "Settings",
-                            onBackToChat = { navigateTo("chat") },
-                            onOpenStudios = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showStudiosSheet = true
-                            }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(if (tokens.isDark) Color(0xFF000000) else MaterialTheme.colorScheme.background)
+                                .windowInsetsPadding(WindowInsets.statusBars)
                         ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Settings",
+                                    fontFamily = SpaceGroteskFamily,
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showStudiosSheet = true
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("settings_tools_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Apps,
+                                        contentDescription = "All tools",
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
                             SettingsScreen(
                                 preferences = preferences,
                                 keyStatuses = keyStatuses,
@@ -930,9 +1053,74 @@ fun AioAppShell(
                                 devFiles = devFiles,
                                 onSelectWorkspace = { mainViewModel.setActiveWorkspace(it) },
                                 onOpenArkStudio = { navigateTo("dev") },
-                                onOpenWorkspaces = { navigateTo("workspaces") }
+                                onOpenWorkspaces = { navigateTo("workspaces") },
+                                modifier = Modifier.weight(1f)
                             )
                         }
+                    }
+                    }
+                }
+
+                if (showBottomNav) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.4f else 0.7f)
+                    )
+                    NavigationBar(
+                        containerColor = if (tokens.isDark) Color(0xFF06080F) else MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets.navigationBars,
+                        modifier = Modifier.testTag("aio_bottom_nav")
+                    ) {
+                        val navColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = if (tokens.isDark) 0.16f else 0.12f),
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == "chat",
+                            onClick = { navigateTo("chat") },
+                            icon = {
+                                Icon(
+                                    imageVector = if (currentRoute == "chat") Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline,
+                                    contentDescription = "Chat",
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            },
+                            label = { Text("Chat", style = MaterialTheme.typography.labelSmall) },
+                            colors = navColors,
+                            modifier = Modifier.testTag("bottom_nav_chat")
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == "creations",
+                            onClick = { navigateTo("creations") },
+                            icon = {
+                                Icon(
+                                    imageVector = if (currentRoute == "creations") Icons.Filled.GridView else Icons.Outlined.GridView,
+                                    contentDescription = "Creations",
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            },
+                            label = { Text("Creations", style = MaterialTheme.typography.labelSmall) },
+                            colors = navColors,
+                            modifier = Modifier.testTag("bottom_nav_creations")
+                        )
+                        NavigationBarItem(
+                            selected = currentRoute == "settings",
+                            onClick = { navigateTo("settings") },
+                            icon = {
+                                Icon(
+                                    imageVector = if (currentRoute == "settings") Icons.Filled.Settings else Icons.Outlined.Settings,
+                                    contentDescription = "Settings",
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            },
+                            label = { Text("Settings", style = MaterialTheme.typography.labelSmall) },
+                            colors = navColors,
+                            modifier = Modifier.testTag("bottom_nav_settings")
+                        )
                     }
                 }
             }
