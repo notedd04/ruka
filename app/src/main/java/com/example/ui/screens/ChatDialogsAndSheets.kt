@@ -46,7 +46,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -57,6 +60,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.PushPin
@@ -603,17 +607,28 @@ fun UniversalVoiceCallOverlay(
                 val dialogWindow = (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
                 dialogWindow?.let { win ->
                     androidx.core.view.WindowCompat.setDecorFitsSystemWindows(win, false)
+                    win.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
+                    win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    win.addFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
+                            android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    )
+                    win.setDimAmount(0f)
                     win.setLayout(
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                         android.view.ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         win.attributes = win.attributes.apply {
+                            width = android.view.WindowManager.LayoutParams.MATCH_PARENT
+                            height = android.view.WindowManager.LayoutParams.MATCH_PARENT
                             layoutInDisplayCutoutMode =
                                 android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                         }
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         win.attributes = win.attributes.apply {
+                            width = android.view.WindowManager.LayoutParams.MATCH_PARENT
+                            height = android.view.WindowManager.LayoutParams.MATCH_PARENT
                             layoutInDisplayCutoutMode =
                                 android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                         }
@@ -621,6 +636,8 @@ fun UniversalVoiceCallOverlay(
                     val ctrl = androidx.core.view.WindowCompat.getInsetsController(win, dialogView)
                     ctrl.isAppearanceLightStatusBars = false
                     ctrl.isAppearanceLightNavigationBars = false
+                    ctrl.systemBarsBehavior =
+                        androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     @Suppress("DEPRECATION")
                     win.statusBarColor = android.graphics.Color.TRANSPARENT
                     @Suppress("DEPRECATION")
@@ -689,93 +706,110 @@ fun UniversalVoiceCallOverlay(
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Ultra-clean top bar: Minimize (left) · Switch App Icon / Dot Matrix (right)
+                // Clean top bar: Minimize (left) · Tappable Voice Badge (center) · Style Toggle (right)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onMinimize()
                         },
+                        shape = CircleShape,
+                        color = Color(0xFF0E111A).copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("vc_minimize_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Minimize voice call",
-                            tint = Color.White.copy(alpha = 0.72f),
-                            modifier = Modifier.size(22.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = "Minimize voice call",
+                                tint = Color.White.copy(alpha = 0.84f),
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                     }
 
-                    // Subtle right controls: Voice Settings + Switch App Icon / Dot Matrix
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    // Quiet centered voice engine badge (opens voice settings on tap)
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showVoiceSettings = true
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFF0E111A).copy(alpha = 0.86f),
+                        border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.30f)),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("vc_voice_settings_btn")
                     ) {
-                        Surface(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showVoiceSettings = true
-                            },
-                            shape = CircleShape,
-                            color = Color(0xFF0E111A).copy(alpha = 0.85f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("vc_voice_settings_btn")
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Tune,
-                                    contentDescription = "Voice settings",
-                                    tint = Color.White.copy(alpha = 0.82f),
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(phaseAccent)
+                            )
+                            Text(
+                                text = state.activeVoiceBadge.ifBlank { "AIO VOICE" }.uppercase(),
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                letterSpacing = 0.7.sp,
+                                color = Color.White.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = "Voice settings",
+                                tint = Color.White.copy(alpha = 0.62f),
+                                modifier = Modifier.size(13.dp)
+                            )
                         }
+                    }
 
-                        Surface(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                visualStyle = if (visualStyle == 0) 1 else 0
-                            },
-                            shape = CircleShape,
-                            color = Color(0xFF0E111A).copy(alpha = 0.85f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("vc_orb_style_toggle")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (visualStyle == 0) {
-                                    // Show compact 3x3 dot matrix glyph to switch to Dot Matrix
-                                    Canvas(modifier = Modifier.size(18.dp)) {
-                                        val step = size.minDimension / 3f
-                                        val start = step * 0.5f
-                                        val r = 1.6.dp.toPx()
-                                        for (gx in 0..2) {
-                                            for (gy in 0..2) {
-                                                drawCircle(
-                                                    color = Color.White.copy(alpha = if (gx == 1 && gy == 1) 0.95f else 0.68f),
-                                                    radius = r,
-                                                    center = Offset(start + gx * step, start + gy * step)
-                                                )
-                                            }
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            visualStyle = if (visualStyle == 0) 1 else 0
+                        },
+                        shape = CircleShape,
+                        color = Color(0xFF0E111A).copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("vc_orb_style_toggle")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (visualStyle == 0) {
+                                Canvas(modifier = Modifier.size(18.dp)) {
+                                    val step = size.minDimension / 3f
+                                    val start = step * 0.5f
+                                    val r = 1.6.dp.toPx()
+                                    for (gx in 0..2) {
+                                        for (gy in 0..2) {
+                                            drawCircle(
+                                                color = Color.White.copy(alpha = if (gx == 1 && gy == 1) 0.95f else 0.68f),
+                                                radius = r,
+                                                center = Offset(start + gx * step, start + gy * step)
+                                            )
                                         }
                                     }
-                                } else {
-                                    // Show compact AIO orbital app icon emblem to switch back to App Icon
-                                    AioOrbitalEmblem(
-                                        tint = Color.White.copy(alpha = 0.90f),
-                                        accent = tokens.highlightRim,
-                                        modifier = Modifier.size(20.dp)
-                                    )
                                 }
+                            } else {
+                                AioOrbitalEmblem(
+                                    tint = Color.White.copy(alpha = 0.90f),
+                                    accent = tokens.highlightRim,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
@@ -972,8 +1006,13 @@ fun UniversalVoiceCallOverlay(
                             }
                         }
                     } else {
+                        val hasSendableSpeech = state.phase == VoiceCallPhase.LISTENING &&
+                            state.liveUserPartial.isNotBlank() &&
+                            !state.liveUserPartial.startsWith("Tap", ignoreCase = true)
+                        val canInterrupt = state.phase == VoiceCallPhase.SPEAKING || state.phase == VoiceCallPhase.THINKING
+
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(28.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 18.dp else 24.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
@@ -984,7 +1023,7 @@ fun UniversalVoiceCallOverlay(
                                 ),
                                 shape = CircleShape,
                                 modifier = Modifier
-                                    .size(64.dp)
+                                    .size(if (isCompact) 58.dp else 64.dp)
                                     .clip(CircleShape)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -997,8 +1036,37 @@ fun UniversalVoiceCallOverlay(
                                         imageVector = if (state.isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
                                         contentDescription = if (state.isMuted) "Unmute Microphone" else "Mute Microphone",
                                         tint = if (state.isMuted) Color(0xFFFCA5A5) else Color.White,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(25.dp)
                                     )
+                                }
+                            }
+
+                            if (hasSendableSpeech || canInterrupt || state.isFallbackCaptureActive) {
+                                Surface(
+                                    color = phaseAccent.copy(alpha = 0.20f),
+                                    border = BorderStroke(1.2.dp, phaseAccent.copy(alpha = 0.72f)),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(if (isCompact) 58.dp else 64.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            when {
+                                                state.isFallbackCaptureActive -> onToggleFallbackRecording(true)
+                                                hasSendableSpeech -> onCommitSpeechTurn()
+                                                canInterrupt -> onInterruptOrSpeakTap()
+                                            }
+                                        }
+                                        .testTag("vc_primary_turn_action_btn")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (canInterrupt) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
+                                            contentDescription = if (canInterrupt) "Interrupt AIO" else "Send speech now",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
 
@@ -1007,7 +1075,7 @@ fun UniversalVoiceCallOverlay(
                                 border = BorderStroke(1.2.dp, Color(0xFFEF4444).copy(alpha = 0.65f)),
                                 shape = CircleShape,
                                 modifier = Modifier
-                                    .size(64.dp)
+                                    .size(if (isCompact) 58.dp else 64.dp)
                                     .clip(CircleShape)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1046,7 +1114,13 @@ fun UniversalVoiceCallOverlay(
                         }
                     },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 380.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Text(
                                 text = "VOICE ENGINE · ${state.activeVoiceBadge}",
                                 fontFamily = JetBrainsMonoFamily,

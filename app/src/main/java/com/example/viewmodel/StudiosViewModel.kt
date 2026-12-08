@@ -12,6 +12,7 @@ import com.example.ai.NormalizedChatRequest
 import com.example.ai.NormalizedStreamEvent
 import com.example.core.AioContainer
 import com.example.data.local.DevFileEntity
+import com.example.data.local.deleteKnowledgeNodeCascade
 import com.example.data.local.KnowledgeEdgeEntity
 import com.example.data.local.KnowledgeNodeEntity
 import com.example.data.local.WorkflowEntity
@@ -185,9 +186,11 @@ class StudiosViewModel(
             try {
                 val adapter = container.providerRegistry.get(model.providerId) ?: container.geminiAdapter
                 val systemPrompt = buildString {
-                    append("You are a senior software and interactive Ark creation engineer inside AIO Mobile. ")
+                    append("You are a senior software and creation engineer inside AIO Mobile. ")
                     append("Prefer clean, type-safe TypeScript using the bundled @aio/* SDK packages or self-contained HTML5/Canvas inside ```ts or ```aio-ark blocks.\n\n")
                     append(ArkSdkCatalog.ARK_TS_PROMPT_CONTRACTS)
+                    append("\n\n")
+                    append(com.example.engine.AioCreationCatalog.creationPrompt())
                 }
 
                 val initialUserPrompt = buildString {
@@ -238,7 +241,7 @@ class StudiosViewModel(
                         attempts++
                         _devHealAttempt.value = attempts
                         val repairPrompt = buildString {
-                            append("The TypeScript Ark code failed automated in-app audit (attempt $attempts/$MAX_SELF_HEAL_ATTEMPTS).\n")
+                            append("The TypeScript code failed automated in-app audit (attempt $attempts/$MAX_SELF_HEAL_ATTEMPTS).\n")
                             append("Fix ONLY the reported issues and return a complete clean ```ts block:\n")
                             append(audit.formatDiagnostics())
                             append("\n\nPrevious code:\n```ts\n")
@@ -417,8 +420,7 @@ class StudiosViewModel(
 
     fun deleteKnowledgeNode(id: String) {
         viewModelScope.launch {
-            container.database.knowledgeDao().deleteEdgesForNode(id)
-            container.database.knowledgeDao().deleteNodeById(id)
+            container.database.deleteKnowledgeNodeCascade(id)
         }
     }
 

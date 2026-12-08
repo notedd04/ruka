@@ -16,6 +16,7 @@ import com.example.ai.NormalizedStreamEvent
 import com.example.ai.ProviderId
 import com.example.core.AioContainer
 import com.example.data.local.ConversationEntity
+import com.example.data.local.deleteConversationCascade
 import com.example.data.local.MessageEntity
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
@@ -269,8 +270,7 @@ class ChatViewModel(
             _activeConversationId.value = null
         }
         viewModelScope.launch {
-            container.database.messageDao().deleteByConversation(id)
-            container.database.conversationDao().deleteById(id)
+            container.database.deleteConversationCascade(id)
         }
     }
 
@@ -1500,8 +1500,9 @@ class ChatViewModel(
             } else null
 
             val systemPrompt = buildString {
-                append("You are AIO, a sharp, warm, proactive personal AI assistant and studio game-creation engine living on the user's Android phone (running on ${model.displayName}).")
+                append("You are AIO, a sharp, warm, proactive personal AI assistant and universal creation engine living on the user's Android phone (running on ${model.displayName}).")
                 append("\nBe genuinely helpful, grounded, and decisive. When the user asks you to play music, open an app, troubleshoot a crashing app, toggle flashlight, adjust volume, search/navigate, or schedule something, emit the appropriate ```aio-action {...}``` block so they have immediate real control on their phone.")
+                append("\nWhen using internal reasoning/thinking, separate phases with crisp 2-5 word bold activity headings on their own line (for example **Planning layout**, **Building physics loop**, **Wiring audio & controls**, **Checking edge cases**) so the user sees live status titles.")
                 if (!liveDiagLine.isNullOrBlank()) {
                     append("\n\nLive Device Diagnostics Snapshot (real measurements from this phone):\n$liveDiagLine")
                     append("\nUse these real measurements to diagnose root causes (e.g., low free RAM, full storage, thermal throttling, outdated WebView/app cache) and include an `open_app_settings` (for Clear Cache / Force Stop) or `open_play_store` action block when a specific app is named.")
@@ -1561,10 +1562,7 @@ class ChatViewModel(
                     }
                     is NormalizedStreamEvent.Completed -> {
                         finalContent = event.fullText.ifBlank { contentAcc.toString() }
-                        finalReasoning = event.reasoningTrace.ifBlank { reasoningAcc.toString() }
-                        if (finalReasoning.isBlank()) {
-                            finalReasoning = "1. Analyzed user intent and context requirements.\n2. Evaluated available AIO capabilities and system integration vectors.\n3. Synthesized structured, production-grade output."
-                        }
+                        finalReasoning = event.reasoningTrace.ifBlank { reasoningAcc.toString() }.trim()
                         citations = event.citations
                         tokenEstimate = event.estimatedTokens
                     }
@@ -1577,10 +1575,7 @@ class ChatViewModel(
 
             if (finalContent.isBlank() && contentAcc.isNotBlank()) {
                 finalContent = contentAcc.toString()
-                finalReasoning = reasoningAcc.toString()
-            }
-            if (finalReasoning.isBlank()) {
-                finalReasoning = "1. Analyzed user intent and context requirements.\n2. Evaluated available AIO capabilities and system integration vectors.\n3. Synthesized structured, production-grade output."
+                finalReasoning = reasoningAcc.toString().trim()
             }
 
             if (finalContent.isNotBlank()) {
@@ -1667,9 +1662,8 @@ class ChatViewModel(
         append("{\"type\":\"share_text\",\"text\":\"\"}.")
         if (!compactForVoice) {
             append("\nWidgets: Checklist ```aio-widget {\"type\":\"checklist\",\"title\":\"\",\"items\":[\"\"]}```, Flashcards ```aio-widget {\"type\":\"flashcards\",\"title\":\"\",\"cards\":[{\"front\":\"\",\"back\":\"\"}]}```.")
-            append("\n\nUNIVERSAL APPLICATION CREATION (when asked to build ANY app, game, player, tool, or experience):\n")
-            append("Create complete, self-contained HTML/JS/CSS software wrapped inside a single ```aio-ark``` fence as JSON: {title: App Title, code: <!DOCTYPE html>...} (or raw <!DOCTYPE html> inside ```aio-ark```).\n")
-            append("The app runs directly as its own independent full-screen application. Include all required UI, interactive controls, animations, offline audio/logic, and responsive scaling so it feels like a real installed application without TODO stubs.\n")
+            append("\n\n")
+            append(com.example.engine.AioCreationCatalog.creationPrompt())
         }
     }
 

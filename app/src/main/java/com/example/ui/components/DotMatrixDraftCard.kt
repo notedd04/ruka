@@ -49,7 +49,8 @@ import kotlin.math.sqrt
 data class StreamingDraftInfo(
     val title: String,
     val kindLabel: String,
-    val progressPercent: Int
+    val progressPercent: Int,
+    val isFinalizing: Boolean = false
 )
 
 private val TITLE_JSON_REGEX = Regex(""""title"\s*:\s*"([^"]+)"""")
@@ -64,25 +65,27 @@ fun estimateDraftProgressPercent(bodyLength: Int): Int {
 fun detectStreamingDraftInfo(lang: String, partialBody: String): StreamingDraftInfo? {
     val cleanLang = lang.lowercase().trim()
     val linesCount = partialBody.lines().size
-    val isArkOrWeb = cleanLang == "aio-ark" || cleanLang == "html" || cleanLang == "svg" || cleanLang == "htm"
+    val isArkOrWeb = cleanLang == "aio-ark" || cleanLang == "aio" || cleanLang == "html" || cleanLang == "svg" || cleanLang == "htm"
     val isSubstantialCode = linesCount >= 3 && cleanLang != "aio-action" && cleanLang != "aio-widget"
     if (!isArkOrWeb && !isSubstantialCode) return null
 
     val title = TITLE_JSON_REGEX.find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        .ifBlank { Regex("(?m)^(?:@title|title:)[ \\t]*(.+)$").find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty() }
         .ifBlank {
             when (cleanLang) {
-                "aio-ark" -> "Interactive Ark Build"
+                "aio-ark", "aio" -> "Making your creation"
                 "html", "htm" -> "HTML5 App Draft"
                 "svg" -> "Vector Graphic"
                 else -> "${cleanLang.uppercase().ifBlank { "Code" }} Draft"
             }
         }
     val rawKind = KIND_JSON_REGEX.find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        .ifBlank { Regex("(?m)^(?:@kind|kind:)[ \\t]*(\\S+)").find(partialBody)?.groupValues?.getOrNull(1).orEmpty() }
     val kindLabel = when (rawKind.lowercase()) {
         "game", "arcade", "arcade_game" -> "GAME"
         "story", "novel", "visual_novel" -> "STORY"
         "app", "mini_app", "widget" -> "APP"
-        else -> if (cleanLang == "aio-ark") "ARK" else cleanLang.uppercase().ifBlank { "DRAFT" }
+        else -> com.example.engine.AioCreationCatalog.resolve(rawKind)?.label?.uppercase() ?: if (cleanLang == "aio-ark" || cleanLang == "aio") "CREATION" else cleanLang.uppercase().ifBlank { "DRAFT" }
     }
     return StreamingDraftInfo(
         title = title,
@@ -99,8 +102,9 @@ fun detectStreamingDraftInfo(lang: String, partialBody: String): StreamingDraftI
 @Composable
 fun DotMatrixDraftCard(
     progressPercent: Int,
-    draftTitle: String = "Interactive Ark Build",
+    draftTitle: String = "Making your creation",
     kindLabel: String = "DRAFT",
+    isFinalizing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalAioVisualTokens.current
@@ -142,16 +146,30 @@ fun DotMatrixDraftCard(
         ) {
             Text(
                 text = buildAnnotatedString {
-                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
-                        append("Making the first ")
-                    }
-                    withStyle(
-                        SpanStyle(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.56f),
-                            fontWeight = FontWeight.Normal
-                        )
-                    ) {
-                        append("draft")
+                    if (isFinalizing) {
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
+                            append("Finishing ")
+                        }
+                        withStyle(
+                            SpanStyle(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                                fontWeight = FontWeight.Normal
+                            )
+                        ) {
+                            append("package…")
+                        }
+                    } else {
+                        withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)) {
+                            append("Building ")
+                        }
+                        withStyle(
+                            SpanStyle(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
+                                fontWeight = FontWeight.Normal
+                            )
+                        ) {
+                            append("creation")
+                        }
                     }
                 },
                 style = MaterialTheme.typography.titleMedium,
@@ -247,11 +265,11 @@ fun DotMatrixDraftCard(
                         .testTag("dot_matrix_progress_pill")
                 ) {
                     Text(
-                        text = "${progressPercent.coerceIn(1, 99)}%",
+                        text = if (isFinalizing) "READY" else "${progressPercent.coerceIn(1, 99)}%",
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        color = if (tokens.isDark) Color.White else Color(0xFF475569),
+                        fontSize = if (isFinalizing) 11.sp else 13.sp,
+                        color = if (isFinalizing) tokens.highlightRim else if (tokens.isDark) Color.White else Color(0xFF475569),
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                     )
                 }

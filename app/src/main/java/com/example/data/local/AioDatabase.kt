@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.withTransaction
+import androidx.room.migration.Migration
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -23,8 +26,8 @@ import kotlinx.coroutines.withContext
         ExtensionEntity::class,
         ProactiveJobEntity::class
     ],
-    version = 2,
-    exportSchema = false
+    version = AioDatabase.CURRENT_VERSION,
+    exportSchema = true
 )
 abstract class AioDatabase : RoomDatabase() {
     abstract fun workspaceDao(): WorkspaceDao
@@ -38,21 +41,115 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun extensionDao(): ExtensionDao
 
     companion object {
+        const val CURRENT_VERSION = 2
+        const val DB_NAME = "aio_mobile_studio.db"
+        private const val MAX_BACKUPS = 3
+
+        /**
+         * Every schema change from here on must add a [Migration] to this list and a matching
+         * schema JSON (exported to app/schemas). Destructive fallback is deliberately NOT enabled
+         * for any version except the unreleased-schema v1, whose layout was never exported and
+         * cannot be migrated safely; it is backed up first (see [backupBeforeUpgrade]).
+         */
+        val MIGRATIONS: Array<Migration> = emptyArray()
+
         @Volatile
         private var INSTANCE: AioDatabase? = null
 
         fun getInstance(context: Context): AioDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    AioDatabase::class.java,
-                    "aio_mobile_studio.db"
-                )
-                    .fallbackToDestructiveMigration()
-                    .build()
-                    .also { INSTANCE = it }
+                INSTANCE ?: run {
+                    val appContext = context.applicationContext
+                    backupBeforeUpgrade(appContext)
+                    Room.databaseBuilder(appContext, AioDatabase::class.java, DB_NAME)
+                        .addMigrations(*MIGRATIONS)
+                        .fallbackToDestructiveMigrationFrom(1)
+                        .build()
+                }.also { INSTANCE = it }
             }
         }
+
+        /**
+         * If the on-disk database is older than [CURRENT_VERSION], copy it (with its WAL/SHM
+         * sidecars) into databases/backups before Room touches it. Never throws: a failed backup
+         * must not stop the app from opening.
+         */
+        private fun backupBeforeUpgrade(context: Context) {
+            try {
+                val dbFile = context.getDatabasePath(DB_NAME)
+                if (!dbFile.exists()) return
+                val onDisk = android.database.sqlite.SQLiteDatabase.openDatabase(
+                    dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+                ).use { it.version }
+                if (onDisk <= 0 || onDisk >= CURRENT_VERSION) return
+
+                val dir = File(dbFile.parentFile, "backups").apply { mkdirs() }
+                val stamp = System.currentTimeMillis()
+                listOf("", "-wal", "-shm").forEach { suffix ->
+                    val src = File(dbFile.path + suffix)
+                    if (src.exists()) src.copyTo(File(dir, "pre_v${onDisk}_to_v${CURRENT_VERSION}_${stamp}.db$suffix"), overwrite = true)
+                }
+                dir.listFiles { f -> f.name.endsWith(".db") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.drop(MAX_BACKUPS)
+                    ?.forEach { old ->
+                        old.delete()
+                        File(old.path + "-wal").delete()
+                        File(old.path + "-shm").delete()
+                    }
+            } catch (_: Throwable) {
+                // Best effort only. Never log database contents.
+            }
+        }
+    }
+}
+
+/**
+ * Deletes a workspace and every row that belongs to it in one transaction.
+ * Returns the media file paths of removed creative assets so the caller can delete the files
+ * only after the commit succeeded.
+ */
+suspend fun AioDatabase.deleteWorkspaceCascade(workspaceId: String): List<String> =
+    withTransaction {
+        val mediaPaths = creativeAssetDao().filePathsForWorkspace(workspaceId)
+        messageDao().deleteByWorkspace(workspaceId)
+        conversationDao().deleteByWorkspace(workspaceId)
+        knowledgeDao().deleteEdgesByWorkspace(workspaceId)
+        knowledgeDao().deleteNodesByWorkspace(workspaceId)
+        workflowDao().deleteByWorkspace(workspaceId)
+        devFileDao().deleteByWorkspace(workspaceId)
+        creativeAssetDao().deleteByWorkspace(workspaceId)
+        extensionDao().deleteJobsByWorkspace(workspaceId)
+        workspaceDao().deleteById(workspaceId)
+        mediaPaths
+    }
+
+suspend fun AioDatabase.deleteConversationCascade(conversationId: String) = withTransaction {
+    messageDao().deleteByConversation(conversationId)
+    conversationDao().deleteById(conversationId)
+}
+
+suspend fun AioDatabase.deleteKnowledgeNodeCascade(nodeId: String) = withTransaction {
+    knowledgeDao().deleteEdgesForNode(nodeId)
+    knowledgeDao().deleteNodeById(nodeId)
+}
+
+/** Deletes the row first; returns the file path to remove after commit (null if unknown). */
+suspend fun AioDatabase.deleteCreativeAssetRow(assetId: String): String? = withTransaction {
+    val path = creativeAssetDao().getById(assetId)?.filePath
+    creativeAssetDao().deleteById(assetId)
+    path
+}
+
+/** Removes a media file only if it lives inside the app's private storage. */
+fun deleteManagedMediaFile(context: Context, path: String?) {
+    if (path.isNullOrBlank()) return
+    try {
+        val file = File(path).canonicalFile
+        val roots = listOfNotNull(context.filesDir, context.cacheDir, context.getExternalFilesDir(null))
+            .map { it.canonicalFile }
+        if (roots.any { file.path.startsWith(it.path + File.separator) } && file.isFile) file.delete()
+    } catch (_: Throwable) {
     }
 }
 
@@ -73,9 +170,9 @@ object SeedDataInitializer {
             db.workspaceDao().upsert(
                 WorkspaceEntity(
                     id = "ws_ark_studio",
-                    name = "Ark Creation Studio",
+                    name = "Creation Studio",
                     description = "Build playable arcade games, interactive fiction, micro-apps, and motion art directly on-device.",
-                    systemInstructions = "Generate self-contained, touch-responsive interactive HTML5/Canvas Ark creations with crisp visuals.",
+                    systemInstructions = "Generate self-contained, touch-responsive interactive HTML5/Canvas creations with crisp visuals.",
                     projectTarget = "CobaltDeflector",
                     createdAtMillis = now - 2000,
                     updatedAtMillis = now - 2000
@@ -195,7 +292,7 @@ object SeedDataInitializer {
             db.extensionDao().upsertExtension(
                 ExtensionEntity(
                     id = "ext_ark_engine",
-                    name = "Ark Creation Runtime",
+                    name = "Creation Runtime",
                     version = "2.0.0",
                     description = "Compiles interactive games, branching stories, micro-apps, and motion scenes in an isolated WebView stage.",
                     category = "DEV",
@@ -288,7 +385,7 @@ object SeedDataInitializer {
                 ModelCollectionEntity(
                     id = "col_coding",
                     name = "Coding Models",
-                    description = "Software engineering, .aio scripting, and Ark creation specialists",
+                    description = "Software engineering, .aio scripting, and creation specialists",
                     modelIdsCsv = "claude-sonnet-4,deepseek-chat,gemini-4-argon,qwen/qwen3-coder:free",
                     createdAtMillis = now,
                     updatedAtMillis = now

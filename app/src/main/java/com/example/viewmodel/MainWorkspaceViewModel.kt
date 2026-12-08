@@ -17,6 +17,7 @@ import com.example.core.AioContainer
 import com.example.core.security.KeySourceStatus
 import com.example.core.security.SecretProviderKey
 import com.example.data.local.AppPreferences
+import com.example.data.local.deleteWorkspaceCascade
 import com.example.data.local.ExtensionEntity
 import com.example.data.local.ModelCollectionEntity
 import com.example.data.local.ProactiveJobEntity
@@ -260,7 +261,8 @@ class MainWorkspaceViewModel(
     fun deleteWorkspace(id: String) {
         viewModelScope.launch {
             if (workspaces.value.size > 1) {
-                container.database.workspaceDao().deleteById(id)
+                val mediaPaths = container.database.deleteWorkspaceCascade(id)
+                mediaPaths.forEach { com.example.data.local.deleteManagedMediaFile(container.appContext, it) }
                 val fallback = workspaces.value.firstOrNull { it.id != id }?.id
                 if (fallback != null) container.preferencesStore.setActiveWorkspace(fallback)
             }

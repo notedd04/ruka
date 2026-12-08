@@ -100,7 +100,7 @@ import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
 
 private val FENCED_CODE_REGEX = Regex(
-    "```(?:aio-ark|typescript|ts|html|kotlin|js|javascript|python)?\\s*([\\s\\S]*?)```",
+    "```(?:aio-ark|aio(?![-\\w])|typescript|ts|html|kotlin|js|javascript|python)?\\s*([\\s\\S]*?)```",
     RegexOption.IGNORE_CASE
 )
 
@@ -203,7 +203,7 @@ fun DevToolkitScreen(
 
     fun routeRuntimeErrorsToBuilder(errorText: String) {
         assistPrompt = buildString {
-            append("Fix these runtime errors from the live Ark Stage while preserving all game features:\n\n")
+            append("Fix these runtime errors from the live preview while preserving all game features:\n\n")
             append(errorText)
             if (activeFile != null) {
                 append("\n\nCheck ${activeFile.path} and output clean updated ```file:... or ```ts code.")
@@ -265,7 +265,7 @@ fun DevToolkitScreen(
                 ) {
                     item {
                         StudioBannerHeader(
-                            title = "Ark Game Studio",
+                            title = "Create Studio",
                             subtitle = "Multi-file TypeScript & HTML5/WebGL engine with 2.5D city worlds, vehicle physics, procedural SFX, analog controls, and publishable ZIP/PWA exports.",
                             badge = "ARK 2.0",
                             icon = Icons.Outlined.Code,
@@ -359,12 +359,10 @@ fun DevToolkitScreen(
                                 label = { Text("Neon Orbital (TS)") },
                                 modifier = Modifier.testTag("ark_preset_ts_game")
                             )
-                            listOf(
-                                ArkCategory.GAME to "Cobalt Deflector",
-                                ArkCategory.VISUAL_NOVEL to "Orbital Relay",
-                                ArkCategory.MINI_APP to "Focus Chronometer",
-                                ArkCategory.MOTION_GRAPHIC to "Harmonic Wave"
-                            ).forEach { (cat, defaultTitle) ->
+                            com.example.engine.AioCreationCatalog.kinds
+                                .filter { it.category != ArkCategory.OPEN_WORLD }
+                                .map { it.category to it.sampleTitle }
+                                .forEach { (cat, defaultTitle) ->
                                 val key = cat.name.lowercase()
                                 FilterChip(
                                     selected = activePresetKey == key,
@@ -434,7 +432,7 @@ fun DevToolkitScreen(
                                                 .size(48.dp)
                                                 .testTag("ark_fullscreen_btn")
                                         ) {
-                                            Icon(Icons.Outlined.Fullscreen, contentDescription = "Fullscreen Ark Stage")
+                                            Icon(Icons.Outlined.Fullscreen, contentDescription = "Fullscreen preview")
                                         }
                                         IconButton(
                                             onClick = {
@@ -444,7 +442,7 @@ fun DevToolkitScreen(
                                             },
                                             modifier = Modifier.size(48.dp)
                                         ) {
-                                            Icon(Icons.Outlined.Refresh, contentDescription = "Reset Ark Stage")
+                                            Icon(Icons.Outlined.Refresh, contentDescription = "Reset preview")
                                         }
                                     }
                                 }
@@ -916,7 +914,7 @@ fun DevToolkitScreen(
                                 listOf(
                                     "<canvas>" to "\n<canvas id=\"gameCanvas\"></canvas>\n",
                                     "RAF Loop" to "\n<script>\nfunction loop(t) {\n  requestAnimationFrame(loop);\n}\nrequestAnimationFrame(loop);\n</script>\n",
-                                    "Console Log" to "\nconsole.log('Ark check:', Date.now());\n"
+                                    "Console Log" to "\nconsole.log('Check:', Date.now());\n"
                                 )
                             }
                             snippets.forEach { (label, snippet) ->
@@ -1019,7 +1017,7 @@ fun DevToolkitScreen(
                         ) {
                             item {
                                 VibrantStudioHeroBanner(
-                                    title = "AI Game & Ark Builder",
+                                    title = "AI Creation Builder",
                                     subtitle = "Workspace: ${files.size} file(s) · Active: ${activeFile?.path ?: "None"} · ${selectedModel?.displayName ?: "Unavailable"}",
                                     badge = "MULTI-FILE ARCHITECT",
                                     icon = Icons.Outlined.BugReport,
@@ -1237,7 +1235,7 @@ fun DevToolkitScreen(
                                     item {
                                         StudioCard {
                                             Text(
-                                                text = "Generated multi-file game architectures, debugging fixes, and interactive Ark bundles appear here side by side.",
+                                                text = "Generated multi-file game architectures, debugging fixes, and finished creations appear here side by side.",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.padding(16.dp)
@@ -1319,7 +1317,7 @@ fun DevToolkitScreen(
         AlertDialog(
             onDismissRequest = { confirmDeleteFile = null },
             title = { Text("Delete ${target.path}?") },
-            text = { Text("This removes the file from your local Ark workspace.", style = MaterialTheme.typography.bodySmall) },
+            text = { Text("This removes the file from your local workspace.", style = MaterialTheme.typography.bodySmall) },
             confirmButton = {
                 Button(onClick = {
                     onDeleteFile(target.id)
@@ -1363,7 +1361,7 @@ fun DevToolkitScreen(
                         cleanLang.equals("html", true) ->
                             ArkEngineBuilder.generateDefaultProject(ArkCategory.GAME, newPath.ifBlank { "Ark Bundle" }).htmlContent
                         cleanLang.equals("json", true) -> "{\n  \"version\": 1\n}\n"
-                        else -> "// Created in AIO Ark Studio\n"
+                        else -> "// Created in AIO Create\n"
                     }
                     val defaultExt = when (cleanLang.lowercase()) {
                         "ts", "typescript" -> "ts"

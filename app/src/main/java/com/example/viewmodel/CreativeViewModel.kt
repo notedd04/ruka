@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.AioContainer
 import com.example.data.local.CreativeAssetEntity
+import com.example.data.local.deleteCreativeAssetRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -249,7 +250,8 @@ class CreativeViewModel(
                 if (target != null && playingFilePath.value == target.filePath) {
                     container.audioMediaHelper.stopPlayback()
                 }
-                container.database.creativeAssetDao().deleteById(id)
+                val removedPath = container.database.deleteCreativeAssetRow(id)
+                com.example.data.local.deleteManagedMediaFile(container.appContext, removedPath)
             } catch (e: CancellationException) {
                 throw e
             }

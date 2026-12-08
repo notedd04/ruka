@@ -1163,7 +1163,7 @@ fun SettingsScreen(
             item {
                 VibrantStudioHeroBanner(
                     title = activeWorkspace?.name ?: "Workspace & Apps",
-                    subtitle = "${orderedFiles.size} saved apps & files across ${workspaces.size.coerceAtLeast(1)} workspaces. HTML5 & Pointscape games launch directly in Ark Studio.",
+                    subtitle = "${orderedFiles.size} saved apps & files across ${workspaces.size.coerceAtLeast(1)} workspaces. HTML5 & Pointscape games launch directly in Create.",
                     badge = "ARK WORKSPACE",
                     studioIconKind = StudioIconKind.ARK,
                     style = StudioGradientStyle.OCEAN
@@ -1185,7 +1185,7 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Outlined.VideogameAsset, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Open Ark Studio")
+                        Text("Open Create")
                     }
                     OutlinedButton(
                         onClick = onOpenWorkspaces,
@@ -1230,7 +1230,7 @@ fun SettingsScreen(
                             EmptyStudioState(
                                 icon = Icons.Outlined.Code,
                                 title = "No Apps Saved Yet",
-                                subtitle = "Ask AIO in Chat to build a game or micro-app, or create an HTML5 / Pointscape 3D file in Ark Studio."
+                                subtitle = "Ask AIO in Chat to build a game or micro-app, or create an HTML5 / Pointscape 3D file in Create."
                             )
                         } else {
                             orderedFiles.forEach { file ->

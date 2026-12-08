@@ -154,6 +154,7 @@ import com.example.ui.components.MarkdownMessageContent
 import com.example.ui.components.ModelPickerBottomSheet
 import com.example.ui.components.PaidApprovalDialog
 import com.example.ui.components.ProviderEmblemIcon
+import com.example.ui.components.ReasoningStatusHeader
 import com.example.ui.components.StudioIconKind
 import com.example.ui.components.parseCitationsJson
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -723,7 +724,6 @@ fun ChatScreen(
                     items(messages, key = { it.id }) { msg ->
                         val isUser = msg.role == "user"
                         val citations = remember(msg.citationsJson) { parseCitationsJson(msg.citationsJson) }
-                        var showReasoning by remember { mutableStateOf(false) }
                         var showUserActions by remember { mutableStateOf(false) }
 
                         if (isUser) {
@@ -865,31 +865,18 @@ fun ChatScreen(
                                     )
 
                                     if (msg.reasoningTrace.isNotBlank()) {
-                                        AssistChip(
-                                            onClick = { showReasoning = !showReasoning },
-                                            label = { Text(if (showReasoning) "Hide thought process" else "Show thought process") },
-                                            leadingIcon = { Icon(Icons.Outlined.Psychology, null, Modifier.size(16.dp)) }
+                                        ReasoningStatusHeader(
+                                            reasoningTrace = msg.reasoningTrace,
+                                            isStreaming = false,
+                                            messageKey = msg.id
                                         )
-                                        AnimatedVisibility(visible = showReasoning) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                shape = RoundedCornerShape(16.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text(
-                                                    text = msg.reasoningTrace,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(12.dp)
-                                                )
-                                            }
-                                        }
                                     }
 
                                     MarkdownMessageContent(
                                         markdown = msg.content,
                                         isStreaming = false,
-                                        onOpenArkInStudio = onOpenArkInStudio
+                                        onOpenArkInStudio = onOpenArkInStudio,
+                                        onSendFollowUp = onSendMessage
                                     )
                                     CitationsChipRow(citations = citations)
 
@@ -943,42 +930,48 @@ fun ChatScreen(
 
                     if (isGenerating) {
                         item(key = "streaming_indicator") {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.Top
                             ) {
-                                // Ref-1 exact glowing circular mini-orb + "Thinking..." indicator
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(28.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    GlowingNebulaOrb(size = 30.dp, isActive = true)
-                                    Text(
-                                        text = if (streamingReasoning.isNotBlank() && streamingContent.isBlank()) "Reasoning..." else "Thinking...",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
-                                        color = if (tokens.isDark) Color.White.copy(alpha = 0.62f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.84f)
-                                    )
+                                    GlowingNebulaOrb(size = 28.dp, isActive = true)
                                 }
-                                if (streamingReasoning.isNotBlank()) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = streamingReasoning.takeLast(260),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(12.dp)
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = currentModel?.displayName ?: selectedModelId,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.sp,
+                                        color = if (tokens.isDark) Color.White.copy(alpha = 0.56f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                    )
+
+                                    ReasoningStatusHeader(
+                                        reasoningTrace = streamingReasoning,
+                                        streamingContent = streamingContent,
+                                        isStreaming = true,
+                                        messageKey = "active_stream_${messages.size}"
+                                    )
+
+                                    if (streamingContent.isNotBlank()) {
+                                        MarkdownMessageContent(
+                                            markdown = streamingContent,
+                                            isStreaming = true,
+                                            onOpenArkInStudio = onOpenArkInStudio,
+                                            onSendFollowUp = onSendMessage
                                         )
                                     }
-                                }
-                                if (streamingContent.isNotBlank()) {
-                                    MarkdownMessageContent(
-                                        markdown = streamingContent,
-                                        isStreaming = true,
-                                        onOpenArkInStudio = onOpenArkInStudio
-                                    )
                                 }
                             }
                         }
@@ -1659,14 +1652,29 @@ private fun ChatWelcomeStage(
     val starters = remember {
         listOf(
             StarterItem(
-                prompt = "Build a playable open-world 2.5D city driving & mission sandbox game inside an aio-ark block using @aio/game, @aio/world, @aio/physics, @aio/audio, and @aio/fx",
+                prompt = "Build a playable open-world 2.5D city driving & mission sandbox game as an AIO creation using @aio/game, @aio/world, @aio/physics, @aio/audio, and @aio/fx",
                 title = "GTA City Sandbox",
                 iconKind = StudioIconKind.ARK
             ),
             StarterItem(
-                prompt = "Build a playable HTML5 neon-cobalt arcade game inside an aio-ark block",
-                title = "Playable Ark Game",
+                prompt = "Build a playable HTML5 neon-cobalt arcade game as an AIO creation",
+                title = "Arcade Game",
                 iconKind = StudioIconKind.HUB
+            ),
+            StarterItem(
+                prompt = "Make me a pitch deck for a startup idea you invent, with real content and a strong close",
+                title = "Pitch Deck",
+                iconKind = StudioIconKind.ARK
+            ),
+            StarterItem(
+                prompt = "Build a landing page for a small local business you invent, with a working contact form",
+                title = "Landing Page",
+                iconKind = StudioIconKind.HUB
+            ),
+            StarterItem(
+                prompt = "Create a live dashboard with KPIs and charts for a coffee shop, with a range selector",
+                title = "Data Dashboard",
+                iconKind = StudioIconKind.ARK
             ),
             StarterItem(
                 prompt = "Help me brainstorm project architecture or plan a clear step-by-step workflow",

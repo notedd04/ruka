@@ -876,7 +876,7 @@ fun FloatingStudiosSheet(
             StudioSheetEntry("models", "Model Library", "Providers, API keys & live health", "Everyday Tools", StudioIconKind.MODELS),
             StudioSheetEntry("research", "Deep Research", "Grounded web synthesis & citations", "Everyday Tools", StudioIconKind.RESEARCH),
             StudioSheetEntry("workspaces", "Workspaces", "Organize threads & instructions", "Everyday Tools", StudioIconKind.WORKSPACES),
-            StudioSheetEntry("dev", "Ark Studio", "Build games, stories & micro-apps", "Builder & Labs", StudioIconKind.ARK),
+            StudioSheetEntry("dev", "Create", "Build games, apps, decks, sites & more", "Builder & Labs", StudioIconKind.ARK),
             StudioSheetEntry("knowledge", "Knowledge Map", "Interactive graph of saved concepts", "Builder & Labs", StudioIconKind.KNOWLEDGE),
             StudioSheetEntry("workflows", "Workflows", "Multi-step model automation runs", "Builder & Labs", StudioIconKind.WORKFLOW),
             StudioSheetEntry("extensions", "Extensions", "Custom endpoints & monitors", "Preferences", StudioIconKind.EXTENSIONS),

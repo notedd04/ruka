@@ -34,6 +34,9 @@ interface ConversationDao {
 
     @Query("DELETE FROM conversations WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM conversations WHERE workspaceId = :workspaceId")
+    suspend fun deleteByWorkspace(workspaceId: String)
 }
 
 @Dao
@@ -55,6 +58,9 @@ interface MessageDao {
 
     @Query("DELETE FROM messages WHERE conversationId = :conversationId")
     suspend fun deleteByConversation(conversationId: String)
+
+    @Query("DELETE FROM messages WHERE conversationId IN (SELECT id FROM conversations WHERE workspaceId = :workspaceId)")
+    suspend fun deleteByWorkspace(workspaceId: String)
 }
 
 @Dao
@@ -76,6 +82,12 @@ interface KnowledgeDao {
 
     @Query("DELETE FROM knowledge_edges WHERE fromNodeId = :nodeId OR toNodeId = :nodeId")
     suspend fun deleteEdgesForNode(nodeId: String)
+
+    @Query("DELETE FROM knowledge_edges WHERE workspaceId = :workspaceId")
+    suspend fun deleteEdgesByWorkspace(workspaceId: String)
+
+    @Query("DELETE FROM knowledge_nodes WHERE workspaceId = :workspaceId")
+    suspend fun deleteNodesByWorkspace(workspaceId: String)
 }
 
 @Dao
@@ -88,6 +100,9 @@ interface WorkflowDao {
 
     @Query("DELETE FROM workflows WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM workflows WHERE workspaceId = :workspaceId")
+    suspend fun deleteByWorkspace(workspaceId: String)
 }
 
 @Dao
@@ -121,6 +136,9 @@ interface DevFileDao {
 
     @Query("DELETE FROM dev_files WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM dev_files WHERE workspaceId = :workspaceId")
+    suspend fun deleteByWorkspace(workspaceId: String)
 }
 
 @Dao
@@ -133,6 +151,15 @@ interface CreativeAssetDao {
 
     @Query("DELETE FROM creative_assets WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("SELECT * FROM creative_assets WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): CreativeAssetEntity?
+
+    @Query("SELECT filePath FROM creative_assets WHERE workspaceId = :workspaceId")
+    suspend fun filePathsForWorkspace(workspaceId: String): List<String>
+
+    @Query("DELETE FROM creative_assets WHERE workspaceId = :workspaceId")
+    suspend fun deleteByWorkspace(workspaceId: String)
 }
 
 @Dao
@@ -154,4 +181,7 @@ interface ExtensionDao {
 
     @Query("DELETE FROM proactive_jobs WHERE id = :id")
     suspend fun deleteJob(id: String)
+
+    @Query("DELETE FROM proactive_jobs WHERE workspaceId = :workspaceId")
+    suspend fun deleteJobsByWorkspace(workspaceId: String)
 }

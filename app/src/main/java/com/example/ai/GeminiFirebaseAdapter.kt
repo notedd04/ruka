@@ -905,8 +905,24 @@ class GeminiFirebaseAdapter(
                 if (useSearch) {
                     put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                 }
-                request.temperature?.let { temp ->
-                    put("generationConfig", JSONObject().put("temperature", temp.toDouble()))
+                val wantsThoughts = request.enableHighThinking ||
+                    modelId.contains("2.5", ignoreCase = true) ||
+                    modelId.contains("gemini-3", ignoreCase = true) ||
+                    modelId.contains("gemini-4", ignoreCase = true) ||
+                    modelId.contains("thinking", ignoreCase = true)
+                val genConfig = JSONObject().apply {
+                    request.temperature?.let { temp -> put("temperature", temp.toDouble()) }
+                    if (wantsThoughts) {
+                        put("thinkingConfig", JSONObject().apply {
+                            put("includeThoughts", true)
+                            if (request.enableHighThinking) {
+                                put("thinkingBudget", 8192)
+                            }
+                        })
+                    }
+                }
+                if (genConfig.length() > 0) {
+                    put("generationConfig", genConfig)
                 }
             }
 
@@ -933,33 +949,54 @@ class GeminiFirebaseAdapter(
                 var sawNotFoundOnAll = true
                 for ((endpointUrl, useHeaderOnly) in endpoints) {
                     currentCoroutineContext().ensureActive()
-                    val reqBuilder = Request.Builder()
-                        .url(endpointUrl)
-                        .header("Content-Type", "application/json")
-                        .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                    if (useHeaderOnly) {
-                        reqBuilder.header("x-goog-api-key", apiKey)
+                    fun buildRequest(bodyJson: JSONObject): Request {
+                        val rb = Request.Builder()
+                            .url(endpointUrl)
+                            .header("Content-Type", "application/json")
+                            .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                        if (useHeaderOnly) rb.header("x-goog-api-key", apiKey)
+                        return rb.build()
                     }
-                    val req = reqBuilder.build()
+
+                    var activePayload = payload
+                    var strippedThinking = false
 
                     val fullText = StringBuilder()
                     val fullReasoning = StringBuilder()
                     val citations = mutableListOf<GroundingCitation>()
                     var retryNextEndpoint = false
 
-                    restClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            val errBody = resp.body?.string().orEmpty()
-                            val readable = extractGoogleApiError(errBody).ifBlank { resp.message }
-                            lastErrorMsg = "Gemini API HTTP ${resp.code} ($targetModel): $readable"
-                            if (resp.code != 404) sawNotFoundOnAll = false
-                            if (resp.code in listOf(400, 401, 403, 404)) {
-                                retryNextEndpoint = true
-                                return@use
+                    while (true) {
+                        var retrySameWithoutThinking = false
+                        restClient.newCall(buildRequest(activePayload)).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                val errBody = resp.body?.string().orEmpty()
+                                val readable = extractGoogleApiError(errBody).ifBlank { resp.message }
+                                if (resp.code == 400 && !strippedThinking &&
+                                    (errBody.contains("thinkingConfig", ignoreCase = true) ||
+                                        errBody.contains("includeThoughts", ignoreCase = true) ||
+                                        errBody.contains("thinkingBudget", ignoreCase = true) ||
+                                        errBody.contains("thinking", ignoreCase = true))
+                                ) {
+                                    strippedThinking = true
+                                    val cloned = JSONObject(activePayload.toString())
+                                    cloned.optJSONObject("generationConfig")?.remove("thinkingConfig")
+                                    if (cloned.optJSONObject("generationConfig")?.length() == 0) {
+                                        cloned.remove("generationConfig")
+                                    }
+                                    activePayload = cloned
+                                    retrySameWithoutThinking = true
+                                    return@use
+                                }
+                                lastErrorMsg = "Gemini API HTTP ${resp.code} ($targetModel): $readable"
+                                if (resp.code != 404) sawNotFoundOnAll = false
+                                if (resp.code in listOf(400, 401, 403, 404)) {
+                                    retryNextEndpoint = true
+                                    return@use
+                                }
+                                emitErr(NormalizedStreamEvent.Error(lastErrorMsg))
+                                return
                             }
-                            emitErr(NormalizedStreamEvent.Error(lastErrorMsg))
-                            return
-                        }
                         val body = resp.body ?: run {
                             lastErrorMsg = "Gemini REST returned empty body."
                             retryNextEndpoint = true
@@ -999,6 +1036,8 @@ class GeminiFirebaseAdapter(
                                 }
                             }
                         }
+                        }
+                        if (!retrySameWithoutThinking) break
                     }
 
                     val finalAnswer = fullText.toString().ifBlank { fullReasoning.toString().trim() }

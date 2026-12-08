@@ -154,7 +154,8 @@ fun MarkdownMessageContent(
     markdown: String,
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
-    onOpenArkInStudio: (ArkProject) -> Unit = {}
+    onOpenArkInStudio: (ArkProject) -> Unit = {},
+    onSendFollowUp: (String) -> Unit = {}
 ) {
     val blocks = remember(markdown, isStreaming) { parseMarkdownBlocks(markdown, isStreaming) }
     Column(
@@ -256,13 +257,14 @@ fun MarkdownMessageContent(
                     InteractiveFlashcardDeckCard(title = block.title, cards = block.cards)
                 }
                 is MarkdownBlock.ArkBlock -> {
-                    ArkInteractiveCard(project = block.project, onOpenInStudio = onOpenArkInStudio)
+                    ArkInteractiveCard(project = block.project, onOpenInStudio = onOpenArkInStudio, onFollowUp = onSendFollowUp)
                 }
                 is MarkdownBlock.StreamingDraftBlock -> {
                     DotMatrixDraftCard(
                         progressPercent = block.info.progressPercent,
                         draftTitle = block.info.title,
-                        kindLabel = block.info.kindLabel
+                        kindLabel = block.info.kindLabel,
+                        isFinalizing = block.info.isFinalizing
                     )
                 }
             }
@@ -278,13 +280,8 @@ private fun DeviceActionCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var outcomeMessage by remember(action) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(action) {
-        if (action is ParsedDeviceAction.GenericAction && action.autoRun) {
-            val outcome = com.example.engine.DeviceActionHelper.executeActionJson(context, action.rawJson)
-            outcomeMessage = outcome.summary
-        }
-    }
+    val isSafeAutoExecuted = action is ParsedDeviceAction.GenericAction &&
+        com.example.engine.DeviceActionHelper.isSafeForVoiceAutoRun(action.type)
 
     val (icon, title, subtitle, buttonLabel) = when (action) {
         is ParsedDeviceAction.GenericAction -> {
@@ -380,7 +377,7 @@ private fun DeviceActionCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = outcomeMessage ?: "Tap to open device tool",
+                    text = outcomeMessage ?: if (isSafeAutoExecuted) "Ready · Tap to run again" else "Tap to run device action",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (outcomeMessage != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -1036,25 +1033,80 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
         if (parsedAction != null) return parsedAction
     }
 
-    // Auto-detect HTML / JS / Canvas / Ark code blocks as playable game/app cards
-    val isHtml = trimmed.contains("<html", ignoreCase = true) ||
-        trimmed.contains("<!doctype", ignoreCase = true) ||
-        trimmed.contains("<canvas", ignoreCase = true) ||
-        cleanLang == "html" || cleanLang == "ark" || cleanLang == "aio-ark" ||
-        cleanLang == "javascript" || cleanLang == "js" || cleanLang == "ts" ||
-        trimmed.contains("requestAnimationFrame", ignoreCase = true) ||
-        trimmed.contains("canvas", ignoreCase = true)
+    // Restore interactive aio-widget (checklist / flashcards) parsing
+    if ((cleanLang == "aio-widget" || cleanLang == "widget" || cleanLang == "json") && trimmed.startsWith("{") && trimmed.endsWith("}")) {
+        val widgetBlock = runCatching {
+            val obj = JSONObject(trimmed)
+            when (obj.optString("type").lowercase().trim()) {
+                "checklist" -> {
+                    val arr = obj.optJSONArray("items") ?: JSONArray()
+                    val items = (0 until arr.length()).mapNotNull { i ->
+                        arr.optString(i, "").trim().takeIf { it.isNotBlank() }
+                    }
+                    if (items.isNotEmpty()) {
+                        MarkdownBlock.ChecklistBlock(
+                            title = obj.optString("title", "Checklist"),
+                            items = items
+                        )
+                    } else null
+                }
+                "flashcards" -> {
+                    val arr = obj.optJSONArray("cards") ?: JSONArray()
+                    val cards = (0 until arr.length()).mapNotNull { i ->
+                        val c = arr.optJSONObject(i) ?: return@mapNotNull null
+                        val f = c.optString("front", "").trim()
+                        val b = c.optString("back", "").trim()
+                        if (f.isNotBlank() && b.isNotBlank()) FlashcardPair(f, b) else null
+                    }
+                    if (cards.isNotEmpty()) {
+                        MarkdownBlock.FlashcardsBlock(
+                            title = obj.optString("title", "Study Flashcards"),
+                            cards = cards
+                        )
+                    } else null
+                }
+                else -> null
+            }
+        }.getOrNull()
+        if (widgetBlock != null) return widgetBlock
+    }
 
-    if (isHtml || cleanLang == "html" || cleanLang == "ark" || cleanLang == "aio-ark" || cleanLang == "javascript" || cleanLang == "js") {
+    // Explicit creation fences + full standalone HTML/SVG documents (avoid hijacking small JS/TS tutorial snippets!)
+    val isExplicitCreationFence = cleanLang == "aio-ark" || cleanLang == "aio" || cleanLang == "ark"
+    val isAioScript = com.example.engine.AioFormat.isAioSource(trimmed)
+    val isFullHtmlDoc = trimmed.contains("<!doctype html", ignoreCase = true) ||
+        (trimmed.contains("<html", ignoreCase = true) && trimmed.contains("</html>", ignoreCase = true))
+    val isSubstantialHtmlFence = (cleanLang == "html" || cleanLang == "htm") &&
+        trimmed.length >= 80 &&
+        (trimmed.contains("<html", ignoreCase = true) ||
+            trimmed.contains("<!doctype", ignoreCase = true) ||
+            trimmed.contains("<body", ignoreCase = true) ||
+            trimmed.contains("<canvas", ignoreCase = true) ||
+            trimmed.contains("<script", ignoreCase = true) ||
+            trimmed.contains("<style", ignoreCase = true) ||
+            trimmed.contains("<svg", ignoreCase = true))
+    val isStandaloneSvg = cleanLang == "svg" &&
+        trimmed.length >= 120 &&
+        trimmed.contains("<svg", ignoreCase = true) &&
+        trimmed.contains("</svg>", ignoreCase = true)
+    val isAioSdkTypeScript = (cleanLang == "ts" || cleanLang == "typescript") &&
+        trimmed.length >= 120 &&
+        com.example.engine.ArkAuditEngine.looksLikeTypeScriptOrSdk(trimmed)
+    val isJsonCreationEnvelope = (cleanLang == "json" || cleanLang.isBlank()) &&
+        trimmed.startsWith("{") &&
+        trimmed.contains("\"code\"") &&
+        (trimmed.contains("<!doctype", ignoreCase = true) || trimmed.contains("<html", ignoreCase = true) || trimmed.contains("<canvas", ignoreCase = true))
+
+    if (isExplicitCreationFence || isAioScript || isFullHtmlDoc || isSubstantialHtmlFence || isStandaloneSvg || isAioSdkTypeScript || isJsonCreationEnvelope) {
         val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
             .find(trimmed)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-            .ifBlank { if (isHtml) "HTML5 Interactive Stage" else "Ark Interactive App" }
+            .ifBlank { if (isFullHtmlDoc || isSubstantialHtmlFence) "Interactive App" else "AIO Creation" }
         val bundle = ArkEngineBuilder.buildHtmlBundle(
-            kindRaw = if (trimmed.contains("pointflow", true) || trimmed.contains("pointscape", true)) "open_world" else "game",
+            kindRaw = "auto",
             title = extractedTitle,
-            subtitle = if (isHtml) "HTML5 Canvas Stage" else "Ark Engine Build",
+            subtitle = "",
             rawCode = trimmed,
-            langHint = cleanLang.ifBlank { if (isHtml) "html" else "js" }
+            langHint = cleanLang.ifBlank { if (isFullHtmlDoc || isSubstantialHtmlFence) "html" else "" }
         )
         return MarkdownBlock.ArkBlock(bundle)
     }
@@ -1092,6 +1144,22 @@ private fun parseMarkdownBlocks(raw: String, isStreaming: Boolean = false): List
                         result.add(MarkdownBlock.StreamingDraftBlock(draft))
                     } else {
                         result.add(MarkdownBlock.CodeFence(lang, body))
+                    }
+                } else if (isStreaming) {
+                    val special = tryParseSpecialFence(lang, body)
+                    if (special is MarkdownBlock.ArkBlock) {
+                        result.add(
+                            MarkdownBlock.StreamingDraftBlock(
+                                StreamingDraftInfo(
+                                    title = special.project.title,
+                                    kindLabel = special.project.category.label.uppercase(),
+                                    progressPercent = 99,
+                                    isFinalizing = true
+                                )
+                            )
+                        )
+                    } else {
+                        result.add(special ?: MarkdownBlock.CodeFence(lang, body))
                     }
                 } else {
                     val special = tryParseSpecialFence(lang, body)

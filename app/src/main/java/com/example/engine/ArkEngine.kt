@@ -10,7 +10,14 @@ enum class ArkCategory(val label: String) {
     MUSIC_PLAYER("Music & Audio Player"),
     AI_PLAYGROUND("AI & Neural Playground"),
     UTILITY_DASHBOARD("Utility Dashboard"),
-    PRODUCTION_APP("Full Production App")
+    PRODUCTION_APP("Full Production App"),
+    DOCUMENT("Document"),
+    PRESENTATION("Presentation"),
+    WEBSITE("Website"),
+    DATA_VISUAL("Data Visual"),
+    DIAGRAM("Diagram"),
+    QUIZ_FORM("Quiz & Form"),
+    SIMULATION("Simulation")
 }
 
 data class ArkProject(
@@ -19,7 +26,14 @@ data class ArkProject(
     val description: String,
     val category: ArkCategory,
     val htmlContent: String,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val qualityNotes: List<String> = emptyList(),
+    /** Kotlin/Java blocks from an AIO Script file, keyed by file name; exported, never run on-device. */
+    val nativeFiles: Map<String, String> = emptyMap(),
+    /** Ready-to-send request asking the model to fix this creation; null when nothing is broken. */
+    val repairPrompt: String? = null,
+    /** How this creation grades against what a shipped product of its kind has; null if not graded. */
+    val studioBar: StudioBarReport? = null
 )
 
 object ArkEngineBuilder {
@@ -116,13 +130,11 @@ object ArkEngineBuilder {
         </style>
     """
 
-    fun parseCategory(raw: String): ArkCategory = when (raw.trim().lowercase()) {
-        "open_world", "openworld", "sandbox", "gta", "rpg", "3d" -> ArkCategory.OPEN_WORLD
-        "game", "arcade", "arcade_game" -> ArkCategory.GAME
-        "story", "novel", "visual_novel" -> ArkCategory.VISUAL_NOVEL
-        "app", "mini_app", "widget", "tool" -> ArkCategory.MINI_APP
-        "geometry", "math", "plot" -> ArkCategory.GEOMETRY
-        else -> ArkCategory.MOTION_GRAPHIC
+    /** Routes a kind string to a category. Blank or "auto" infers from [code]; unknown text becomes a micro-app. */
+    fun parseCategory(raw: String, code: String = ""): ArkCategory {
+        val key = raw.trim().lowercase()
+        AioCreationCatalog.resolve(key)?.let { return it }
+        return if (key.isBlank() || key == "auto") AioCreationCatalog.inferFromCode(code) else ArkCategory.MINI_APP
     }
 
     fun buildHtmlBundle(
@@ -132,13 +144,20 @@ object ArkEngineBuilder {
         rawCode: String,
         langHint: String = ""
     ): ArkProject {
-        val category = parseCategory(kindRaw)
-        val cleanTitle = title.trim().ifBlank { category.label }
-        val cleanSubtitle = subtitle.trim().ifBlank { "${category.label} · Ark Creation Engine" }
-        val trimmedCode = rawCode.trim()
-        val isTs = langHint.equals("ts", ignoreCase = true) ||
-            langHint.equals("typescript", ignoreCase = true) ||
-            ArkAuditEngine.looksLikeTypeScriptOrSdk(trimmedCode)
+        val aio = if (AioFormat.isAioSource(rawCode)) AioFormat.compile(rawCode) else null
+        val envelope = if (aio == null) AioCreationCatalog.parseEnvelope(rawCode) else null
+        val effectiveRaw = aio?.html ?: envelope?.code ?: rawCode
+        val effectiveKind = aio?.kind ?: envelope?.kind ?: kindRaw
+        val effectiveLang = if (aio != null) "html" else envelope?.lang ?: langHint
+        val category = parseCategory(effectiveKind, effectiveRaw)
+        val cleanTitle = (aio?.title ?: envelope?.title ?: title).trim().ifBlank { category.label }
+        val cleanSubtitle = (aio?.subtitle ?: envelope?.subtitle ?: subtitle).trim().ifBlank { "${category.label} · AIO Create" }
+        val trimmedCode = effectiveRaw.trim()
+        val isTs = aio == null && (
+            effectiveLang.equals("ts", ignoreCase = true) ||
+                effectiveLang.equals("typescript", ignoreCase = true) ||
+                ArkAuditEngine.looksLikeTypeScriptOrSdk(trimmedCode)
+            )
         if (isTs && trimmedCode.isNotBlank()) {
             return buildTypeScriptBundle(
                 kindRaw = kindRaw,
@@ -164,7 +183,11 @@ object ArkEngineBuilder {
             title = cleanTitle,
             description = cleanSubtitle,
             category = category,
-            htmlContent = html
+            htmlContent = html,
+            qualityNotes = ((aio?.diagnostics ?: emptyList()) + AioCreationCatalog.qualityNotes(trimmedCode, category)).take(4),
+            nativeFiles = aio?.natives?.associate { it.fileName to it.code } ?: emptyMap(),
+            studioBar = if (trimmedCode.contains("<")) AioStudioBar.evaluate(trimmedCode, category) else null,
+            repairPrompt = aio?.lint?.takeIf { l -> l.any { it.severity == LintSeverity.ERROR } }?.let { AioRepair.prompt(rawCode, it) }
         )
     }
 
@@ -208,13 +231,51 @@ object ArkEngineBuilder {
             lower.contains("<h1")
     }
 
+    /**
+     * Guarantees any HTML/fragment loaded in standalone GameWindowActivity has full viewport-fit=cover,
+     * safe localStorage fallback, ResizeObserver kick, and runtime instrumentation without double-wrapping.
+     */
+    fun ensurePlayableHtml(rawHtml: String): String {
+        val trimmed = rawHtml.trim()
+        if (trimmed.isBlank()) return ""
+        val unwrapped = AioCreationCatalog.parseEnvelope(trimmed)?.code ?: trimmed
+        val htmlCandidate = if (AioFormat.isAioSource(unwrapped)) {
+            AioFormat.compile(unwrapped).html
+        } else {
+            unwrapped
+        }
+        val category = AioCreationCatalog.inferFromCode(htmlCandidate)
+        return when {
+            htmlCandidate.contains("<html", ignoreCase = true) ||
+                htmlCandidate.contains("<!doctype", ignoreCase = true) -> {
+                ensureRuntimeInstrumented(htmlCandidate, category)
+            }
+            looksLikeHtmlMarkup(htmlCandidate) -> {
+                wrapSnippetInArkShell(
+                    title = "App",
+                    snippet = htmlCandidate,
+                    isPureJs = false,
+                    isGame = category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD
+                )
+            }
+            else -> {
+                wrapSnippetInArkShell(
+                    title = "App",
+                    snippet = htmlCandidate,
+                    isPureJs = true,
+                    isGame = true
+                )
+            }
+        }
+    }
+
     private fun ensureRuntimeInstrumented(fullHtml: String, category: ArkCategory): String {
         if (fullHtml.contains("__aioDispatchKey")) return fullHtml
         val touchMeta = if (category == ArkCategory.GAME || category == ArkCategory.OPEN_WORLD) ARK_TOUCH_RESET_STYLE else ""
         val viewportMeta = if (!fullHtml.contains("name=\"viewport\"", ignoreCase = true) &&
             !fullHtml.contains("name='viewport'", ignoreCase = true)
         ) {
-            """<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">"""
+            """<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">"""
         } else ""
         val injection = "$viewportMeta\n$touchMeta\n$ARK_RUNTIME_SHIM"
         val headCloseIdx = fullHtml.indexOf("</head>", ignoreCase = true)
@@ -301,6 +362,14 @@ object ArkEngineBuilder {
 
     fun generateDefaultProject(category: ArkCategory, title: String): ArkProject {
         val safeTitle = title.ifBlank { category.label }
+        CreationTemplates.htmlFor(category, safeTitle)?.let { templated ->
+            return ArkProject(
+                title = safeTitle,
+                description = AioCreationCatalog.kindFor(category)?.tagline ?: "${category.label} · AIO Create",
+                category = category,
+                htmlContent = templated
+            )
+        }
         val html = when (category) {
             ArkCategory.OPEN_WORLD -> ArkFlagshipTemplates.buildGrandMetroProject(safeTitle).htmlContent
             ArkCategory.GAME -> """
@@ -829,7 +898,7 @@ object ArkEngineBuilder {
 
         return ArkProject(
             title = safeTitle,
-            description = "${category.label} · Ark Creation Engine",
+            description = "${category.label} · AIO Create",
             category = category,
             htmlContent = html
         )

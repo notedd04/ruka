@@ -134,8 +134,8 @@ fun HomeScreen(
 
     val studioShortcuts = remember {
         listOf(
-            StudioShortcut("chat", "Conversation", "Chat, Voice Orb & Ark", StudioIconKind.CHAT),
-            StudioShortcut("dev", "Ark Studio", "HTML5 & Pointscape Games", StudioIconKind.ARK),
+            StudioShortcut("chat", "Conversation", "Chat, Voice & Create", StudioIconKind.CHAT),
+            StudioShortcut("dev", "Create", "Games, apps, decks, sites & more", StudioIconKind.ARK),
             StudioShortcut("models", "AI Models", "Catalog & Provider Setup", StudioIconKind.MODELS),
             StudioShortcut("creative", "Creative Studio", "Images & Neural Voice", StudioIconKind.CREATIVE),
             StudioShortcut("research", "Web Research", "Grounded Search & Sources", StudioIconKind.RESEARCH),
@@ -439,7 +439,7 @@ fun HomeScreen(
                     OutlinedTextField(
                         value = quickPrompt,
                         onValueChange = { quickPrompt = it },
-                        placeholder = { Text("Ask anything, build an Ark stage, or explore...") },
+                        placeholder = { Text("Ask anything, describe something to create...") },
                         maxLines = 3,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier

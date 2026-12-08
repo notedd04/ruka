@@ -1135,7 +1135,7 @@ Build publishable, responsive, 60 FPS TypeScript or HTML5/WebGL games.
   import { WORLD_SEED } from './config';
   ...
   ```
-- For single-file prototypes, use ```ts or ```html or ```aio-ark {"kind":"game|open_world|story|app|motion","lang":"ts|html","title":"...","code":"..."}.
+- For single-file prototypes, use ```ts or ```html or ```aio-ark {"kind":"<any AioCreationCatalog key>","lang":"ts|html","title":"...","code":"..."}.
 
 Bundled Offline @aio/* SDK Packages (do NOT invent external npm packages):
 - @aio/game: createStage(canvasId?, {fullscreen?:boolean, width?, height?, maxDpr?}); createInput(canvas) -> {left,right,up,down,action,sprint,interact,brake,map,pause,horn,stickX,stickY,pointerX,pointerY,active,consumePress(name)}; createCamera(x,y,zoom); loop((dt,elapsed,fps)=>void, {fixedStep?}); aabb(a,b); circleHit(a,b); drawHud(ctx,left,right); drawMinimap(ctx,{x,y,size,scale,centerX,centerY,playerAngle,rects,blips,circular}); createStateMachine(initial,states); saveSlot(gameId,slot,data); loadSlot(gameId,slot,fallback); listSlots(gameId)
