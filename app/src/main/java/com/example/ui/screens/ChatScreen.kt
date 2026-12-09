@@ -58,10 +58,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.SolidColor
+import android.widget.Toast
+import com.example.ai.ProgressiveContextReader
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -226,6 +230,8 @@ fun ChatScreen(
     onRunCompare: (String, List<CatalogModel>) -> Unit,
     onExportMarkdown: (ConversationEntity, List<MessageEntity>) -> String,
     onDismissError: () -> Unit,
+    starredCreationIds: Set<String> = emptySet(),
+    onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
     onOpenArkInStudio: (ArkProject) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -250,6 +256,7 @@ fun ChatScreen(
     var editDraft by remember { mutableStateOf("") }
     var renamingConv by remember { mutableStateOf<ConversationEntity?>(null) }
     var renameDraft by remember { mutableStateOf("") }
+    var previewingAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
 
     LaunchedEffect(transcribedDraft) {
         if (!transcribedDraft.isNullOrBlank()) {
@@ -311,7 +318,10 @@ fun ChatScreen(
             runCatching {
                 val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.decodeToString()
                 if (!raw.isNullOrBlank()) {
-                    onAddAttachment(ChatAttachment(name = "Document", mimeType = "text/plain", textSnippet = raw.take(16_000)))
+                    val fileName = ProgressiveContextReader.detectPasteFilename(raw, pendingAttachments.size + 1)
+                        .replace("pasted_code", "doc")
+                        .replace("pasted_text", "document")
+                    onAddAttachment(ChatAttachment(name = fileName, mimeType = "text/plain", textSnippet = raw.take(250_000)))
                     showToolsTray = false
                 }
             }
@@ -876,6 +886,8 @@ fun ChatScreen(
                                     MarkdownMessageContent(
                                         markdown = msg.content,
                                         isStreaming = false,
+                                        starredCreationIds = starredCreationIds,
+                                        onToggleStarCreation = onToggleStarCreation,
                                         onOpenArkInStudio = onOpenArkInStudio,
                                         onSendFollowUp = onSendMessage
                                     )
@@ -974,6 +986,8 @@ fun ChatScreen(
                                             markdown = streamingContent,
                                             isStreaming = true,
                                             isVerifying = isAutoVerifying,
+                                            starredCreationIds = starredCreationIds,
+                                            onToggleStarCreation = onToggleStarCreation,
                                             onOpenArkInStudio = onOpenArkInStudio,
                                             onSendFollowUp = onSendMessage
                                         )
@@ -1078,9 +1092,25 @@ fun ChatScreen(
                                 }
                             }
                         } else {
+                            val lineCount = att.textSnippet?.lines()?.size ?: 0
+                            val chipLabel = if (lineCount > 0) "${att.name} (${lineCount}L)" else att.name
                             AssistChip(
-                                onClick = { onRemoveAttachment(idx) },
-                                label = { Text("${att.name} ×") }
+                                onClick = { previewingAttachment = att },
+                                label = { Text(chipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                leadingIcon = { Icon(Icons.Outlined.AttachFile, null, Modifier.size(15.dp)) },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { onRemoveAttachment(idx) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Remove ${att.name}",
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("chat_attachment_chip_$idx")
                             )
                         }
                     }
@@ -1238,7 +1268,55 @@ fun ChatScreen(
                     val placeholderColor = if (tokens.isDark) Color.White.copy(alpha = 0.44f) else MaterialTheme.colorScheme.onSurfaceVariant
                     BasicTextField(
                         value = composerInput,
-                        onValueChange = { composerInput = it },
+                        onValueChange = { newText ->
+                            val deltaChars = newText.length - composerInput.length
+                            val deltaLines = newText.lines().size - composerInput.lines().size
+                            val isLargePaste = deltaChars >= ProgressiveContextReader.AUTO_ATTACH_PASTE_MIN_CHARS ||
+                                deltaLines >= ProgressiveContextReader.AUTO_ATTACH_PASTE_MIN_LINES
+                            if (isLargePaste) {
+                                val old = composerInput
+                                var prefixLen = 0
+                                val minLen = minOf(old.length, newText.length)
+                                while (prefixLen < minLen && old[prefixLen] == newText[prefixLen]) {
+                                    prefixLen++
+                                }
+                                var suffixLen = 0
+                                val maxSuffix = minOf(old.length - prefixLen, newText.length - prefixLen)
+                                while (
+                                    suffixLen < maxSuffix &&
+                                    old[old.length - 1 - suffixLen] == newText[newText.length - 1 - suffixLen]
+                                ) {
+                                    suffixLen++
+                                }
+                                val pasted = newText.substring(prefixLen, newText.length - suffixLen)
+                                if (pasted.length >= ProgressiveContextReader.AUTO_ATTACH_PASTE_MIN_CHARS ||
+                                    pasted.lines().size >= ProgressiveContextReader.AUTO_ATTACH_PASTE_MIN_LINES
+                                ) {
+                                    val fileName = ProgressiveContextReader.detectPasteFilename(
+                                        pasted,
+                                        pendingAttachments.size + 1
+                                    )
+                                    onAddAttachment(
+                                        ChatAttachment(
+                                            name = fileName,
+                                            mimeType = "text/plain",
+                                            textSnippet = pasted
+                                        )
+                                    )
+                                    composerInput = (newText.substring(0, prefixLen) +
+                                        newText.substring(newText.length - suffixLen)).trim()
+                                    Toast.makeText(
+                                        context,
+                                        "Attached large text (${pasted.lines().size} lines) as $fileName",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    composerInput = newText
+                                }
+                            } else {
+                                composerInput = newText
+                            }
+                        },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 15.sp,
                             lineHeight = 20.sp,
@@ -1538,6 +1616,51 @@ fun ChatScreen(
             },
             dismissButton = {
                 TextButton(onClick = { renamingConv = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    previewingAttachment?.let { att ->
+        val snippet = att.textSnippet.orEmpty()
+        val linesCount = if (snippet.isBlank()) 0 else snippet.lines().size
+        AlertDialog(
+            onDismissRequest = { previewingAttachment = null },
+            title = {
+                Text(
+                    text = att.name,
+                    fontFamily = SpaceGroteskFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "$linesCount lines · ${snippet.length} chars · Long inputs auto-read section-by-section on small-context models",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 280.dp)
+                    ) {
+                        Text(
+                            text = snippet.take(12_000),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { previewingAttachment = null }) { Text("Close") }
             }
         )
     }

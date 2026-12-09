@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         handleVoiceLaunchIntent(intent)
+        handlePinnedCreationIntent(intent)
 
         setContent {
             val preferences by mainViewModel.preferences.collectAsStateWithLifecycle()
@@ -68,6 +69,8 @@ class MainActivity : ComponentActivity() {
                 iconCostume = preferences.iconCostume,
                 moreVisualsEnabled = preferences.extendedVisuals,
                 dynamicColor = preferences.dynamicColor,
+                customWallpaperPrimaryArgb = preferences.customWallpaperPrimaryArgb,
+                customWallpaperSecondaryArgb = preferences.customWallpaperSecondaryArgb,
                 renderAmbientBackdrop = true,
                 onSetThemeProfile = { mainViewModel.setThemeProfile(it) },
                 onSetThemePreference = { mainViewModel.setTheme(it) },
@@ -102,11 +105,34 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleVoiceLaunchIntent(intent)
+        handlePinnedCreationIntent(intent)
     }
 
     private fun handleVoiceLaunchIntent(launchIntent: Intent?) {
         if (launchIntent?.getBooleanExtra(FloatingVoiceOverlayService.EXTRA_EXPAND_VOICE, false) == true) {
             appContainer.voiceSessionCoordinator.requestExpandFromSystem()
         }
+    }
+
+    private fun handlePinnedCreationIntent(launchIntent: Intent?) {
+        if (launchIntent?.action != com.example.engine.HomeShortcutInstaller.ACTION_LAUNCH_CREATION) return
+        val gamePath = launchIntent.getStringExtra("EXTRA_GAME_PATH").orEmpty()
+        if (gamePath.isBlank()) return
+        val gameTitle = launchIntent.getStringExtra("EXTRA_GAME_TITLE").orEmpty().ifBlank { "App" }
+        val thumbPath = launchIntent.getStringExtra("EXTRA_THUMB_PATH").orEmpty()
+        val appHash = launchIntent.getStringExtra("EXTRA_APP_HASH").orEmpty()
+        val gwIntent = Intent(this, GameWindowActivity::class.java).apply {
+            data = android.net.Uri.parse("aio://app/${appHash.ifBlank { "pinned" }}")
+            putExtra("EXTRA_GAME_PATH", gamePath)
+            putExtra("EXTRA_GAME_TITLE", gameTitle)
+            putExtra("EXTRA_THUMB_PATH", thumbPath)
+            putExtra("EXTRA_APP_HASH", appHash)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+            )
+        }
+        runCatching { startActivity(gwIntent) }
     }
 }

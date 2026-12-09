@@ -72,7 +72,7 @@ fun ProviderSetupSheet(
     val secretKey: SecretProviderKey? = remember(providerId) {
         when (providerId) {
             ProviderId.GEMINI -> SecretProviderKey.GEMINI
-            ProviderId.POLLINATIONS -> null // Zero-key public gateway — strictly isolated from other provider keys
+            ProviderId.POLLINATIONS -> SecretProviderKey.POLLINATIONS
             ProviderId.OPENROUTER -> SecretProviderKey.OPENROUTER
             ProviderId.GROQ -> SecretProviderKey.GROQ
             ProviderId.CEREBRAS -> SecretProviderKey.CEREBRAS
@@ -198,12 +198,12 @@ fun ProviderSetupSheet(
                     }
                     ProviderId.POLLINATIONS -> {
                         Text(
-                            text = "Zero-Key Public Gateway",
+                            text = "Keyless Public Gateway + Optional Token",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Pollinations routes free text chat and Flux image generation without an API key. Your credentials for other providers are never sent to Pollinations.",
+                            text = "Pollinations works out of the box with zero API key. Optionally save a personal Pollinations token in your AES-256-GCM vault for higher throughput tiers — AIO respects endpoint cooldowns and never shares credentials with other providers.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

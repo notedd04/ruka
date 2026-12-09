@@ -3,14 +3,23 @@ package com.example.ai
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.example.core.security.EncryptedKeyVault
+import com.example.core.security.SecretProviderKey
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.CookieJar
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,19 +29,162 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
 
+/**
+ * Shared request coordinator for Pollinations endpoints:
+ * - Bounds concurrent in-flight calls via [Semaphore] so rapid triggers don't flood public gateways.
+ * - Honors server `Retry-After` headers honestly per endpoint without rotating spoofed sessions.
+ * - Deduplicates identical concurrent image requests and applies bounded jittered backoff on transient 5xx.
+ */
+object PollinationsRequestCoordinator {
+    const val ENDPOINT_TEXT_PRIMARY = "pollinations:text:primary"
+    const val ENDPOINT_TEXT_FALLBACK = "pollinations:text:gen"
+    const val ENDPOINT_IMAGE_PRIMARY = "pollinations:image"
+
+    private const val MAX_COOLDOWN_MS = 120_000L
+    private const val DEFAULT_429_COOLDOWN_MS = 4_000L
+
+    private val semaphore = Semaphore(permits = 2)
+    private val cooldownMutex = Mutex()
+    private val cooldownUntilMs = HashMap<String, Long>()
+
+    private val imageDedupMutex = Mutex()
+    private val inFlightImages = HashMap<String, CompletableDeferred<Result<ByteArray>>>()
+
+    suspend fun <T> withPermit(block: suspend () -> T): T = semaphore.withPermit { block() }
+
+    /** Parses integer seconds or IMF-fixdate `Retry-After` values cleanly for API 24+. */
+    fun parseRetryAfterMillis(
+        headerValue: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val raw = headerValue?.trim().orEmpty()
+        if (raw.isEmpty()) return DEFAULT_429_COOLDOWN_MS
+        raw.toLongOrNull()?.let { seconds ->
+            return (seconds * 1_000L).coerceIn(1_000L, MAX_COOLDOWN_MS)
+        }
+        val parsedDateMs = runCatching {
+            val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("GMT")
+            }
+            fmt.parse(raw)?.time
+        }.getOrNull()
+        if (parsedDateMs != null) {
+            return (parsedDateMs - nowMs).coerceIn(1_000L, MAX_COOLDOWN_MS)
+        }
+        return DEFAULT_429_COOLDOWN_MS
+    }
+
+    suspend fun recordRateLimit(
+        endpointKey: String,
+        retryAfterHeader: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        val waitMs = parseRetryAfterMillis(retryAfterHeader, nowMs)
+        cooldownMutex.withLock {
+            val existing = cooldownUntilMs[endpointKey] ?: 0L
+            cooldownUntilMs[endpointKey] = maxOf(existing, nowMs + waitMs)
+        }
+        return waitMs
+    }
+
+    suspend fun remainingCooldownMs(
+        endpointKey: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long = cooldownMutex.withLock {
+        val until = cooldownUntilMs[endpointKey] ?: 0L
+        (until - nowMs).coerceAtLeast(0L)
+    }
+
+    suspend fun activeCooldownSummary(nowMs: Long = System.currentTimeMillis()): Long = cooldownMutex.withLock {
+        cooldownUntilMs.values.maxOfOrNull { (it - nowMs).coerceAtLeast(0L) } ?: 0L
+    }
+
+    suspend fun clearCooldown(endpointKey: String) {
+        cooldownMutex.withLock { cooldownUntilMs.remove(endpointKey) }
+    }
+
+    suspend fun resetForTests() {
+        cooldownMutex.withLock { cooldownUntilMs.clear() }
+        imageDedupMutex.withLock { inFlightImages.clear() }
+    }
+
+    /** Bounded exponential backoff + small jitter for transient 5xx/network hiccups only. */
+    fun transientBackoffMs(attemptIdx: Int): Long {
+        val base = (900L * (1L shl attemptIdx.coerceIn(0, 3))).coerceAtMost(5_000L)
+        val jitter = ThreadLocalRandom.current().nextLong(120L, 480L)
+        return base + jitter
+    }
+
+    /** Deduplicates identical simultaneous image generation calls to conserve public rate limit budget. */
+    suspend fun deduplicateImageBytes(
+        dedupKey: String,
+        fetcher: suspend () -> Result<ByteArray>
+    ): Result<ByteArray> {
+        var isOwner = false
+        val deferred = imageDedupMutex.withLock {
+            val existing = inFlightImages[dedupKey]
+            if (existing != null && !existing.isCompleted) {
+                existing
+            } else {
+                isOwner = true
+                CompletableDeferred<Result<ByteArray>>().also { inFlightImages[dedupKey] = it }
+            }
+        }
+        if (!isOwner) return deferred.await()
+        return try {
+            val res = fetcher()
+            deferred.complete(res)
+            res
+        } catch (t: Throwable) {
+            if (t is CancellationException) {
+                deferred.cancel(t)
+                throw t
+            }
+            val fail = Result.failure<ByteArray>(t)
+            deferred.complete(fail)
+            fail
+        } finally {
+            imageDedupMutex.withLock {
+                if (inFlightImages[dedupKey] === deferred) {
+                    inFlightImages.remove(dedupKey)
+                }
+            }
+        }
+    }
+}
+
 class PollinationsAdapter(
-    @Suppress("UNUSED_PARAMETER")
     private val keyVault: EncryptedKeyVault,
     baseClient: OkHttpClient? = null
 ) : ProviderAdapter {
 
+    @Volatile
+    private var cachedDiscoveredModels: List<CatalogModel>? = null
+
+    /**
+     * Stateless, zero-cookie HTTP client with bounded connection pool lifetime.
+     */
     private val client: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(45, TimeUnit.SECONDS)
+        .cookieJar(CookieJar.NO_COOKIES)
+        .connectionPool(ConnectionPool(4, 15, TimeUnit.SECONDS))
+        .connectTimeout(14, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(90, TimeUnit.SECONDS)
+        .build()
+
+    private val imageClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
+        .cookieJar(CookieJar.NO_COOKIES)
+        .connectTimeout(16, TimeUnit.SECONDS)
+        .readTimeout(75, TimeUnit.SECONDS)
+        .callTimeout(90, TimeUnit.SECONDS)
         .build()
 
     override val providerId: ProviderId = ProviderId.POLLINATIONS
@@ -41,48 +193,87 @@ class PollinationsAdapter(
         CatalogModel(
             id = "openai",
             providerId = ProviderId.POLLINATIONS,
-            displayName = "OpenAI GPT-4o",
-            description = "Keyless OpenAI GPT-4o gateway via Pollinations.ai.",
-            contextLength = 128_000,
+            displayName = "OpenAI GPT-4o (Pollinations)",
+            description = "Keyless OpenAI gateway via Pollinations.ai. Auto-chunks large pastes safely.",
+            contextLength = 16_000,
             promptPricePerMillion = 0.0,
             completionPricePerMillion = 0.0,
             isFree = true,
             capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.REASONING),
             providerBadge = "Pollinations",
-            notes = "Zero-key public tier via Pollinations."
+            notes = "Public anonymous tier via Pollinations (optional token supported in Settings)."
         ),
         CatalogModel(
             id = "deepseek",
             providerId = ProviderId.POLLINATIONS,
             displayName = "DeepSeek V3 / R1",
-            description = "Keyless DeepSeek reasoning & coding gateway via Pollinations.ai.",
-            contextLength = 64_000,
+            description = "DeepSeek reasoning & coding gateway via Pollinations.ai with section-by-section reading.",
+            contextLength = 12_000,
             promptPricePerMillion = 0.0,
             completionPricePerMillion = 0.0,
             isFree = true,
             capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.REASONING),
             providerBadge = "Pollinations",
-            notes = "Zero-key open-infrastructure routing."
+            notes = "Small context window — AIO automatically splits large code into progressive reading sections."
+        ),
+        CatalogModel(
+            id = "deepseek-reasoning",
+            providerId = ProviderId.POLLINATIONS,
+            displayName = "DeepSeek R1 Reasoning",
+            description = "Chain-of-thought DeepSeek R1 via Pollinations.ai with live thinking headings.",
+            contextLength = 12_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.REASONING),
+            providerBadge = "Pollinations",
+            notes = "Streams reasoning steps directly into the collapsed activity header."
+        ),
+        CatalogModel(
+            id = "mistral",
+            providerId = ProviderId.POLLINATIONS,
+            displayName = "Mistral Small 3",
+            description = "Fast keyless Mistral model via Pollinations.ai.",
+            contextLength = 16_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.FAST, ModelCapability.CODING),
+            providerBadge = "Pollinations",
+            notes = "Public fast gateway."
+        ),
+        CatalogModel(
+            id = "qwen-coder",
+            providerId = ProviderId.POLLINATIONS,
+            displayName = "Qwen 2.5 Coder 32B",
+            description = "Dedicated coding & web creation model via Pollinations.ai.",
+            contextLength = 16_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING),
+            providerBadge = "Pollinations",
+            notes = "Code specialist."
         ),
         CatalogModel(
             id = "flux",
             providerId = ProviderId.POLLINATIONS,
             displayName = "Flux.1 Image",
-            description = "Keyless Flux diffusion image generation with zero watermark via Pollinations.",
-            contextLength = 32_000,
+            description = "Flux diffusion image generation without watermarks via Pollinations.",
+            contextLength = 8_000,
             promptPricePerMillion = 0.0,
             completionPricePerMillion = 0.0,
             isFree = true,
             capabilities = setOf(ModelCapability.IMAGE_GEN),
             providerBadge = "Pollinations Image",
-            notes = "Zero-key 1K/2K image generation without watermarks."
+            notes = "Zero-key image generation without watermarks."
         ),
         CatalogModel(
             id = "kling",
             providerId = ProviderId.POLLINATIONS,
             displayName = "Kling Video",
             description = "Cinematic video generation via Pollinations.ai unified endpoint.",
-            contextLength = 32_000,
+            contextLength = 8_000,
             promptPricePerMillion = 0.0,
             completionPricePerMillion = 0.0,
             isFree = true,
@@ -92,17 +283,106 @@ class PollinationsAdapter(
         )
     )
 
+    private fun optionalPollinationsToken(): String =
+        keyVault.getKey(SecretProviderKey.POLLINATIONS).trim()
+
     override suspend fun checkHealth(): ProviderHealth {
+        val count = cachedDiscoveredModels?.size ?: seedModels.size
+        val hasToken = optionalPollinationsToken().isNotBlank()
+        val cooldownMs = PollinationsRequestCoordinator.activeCooldownSummary()
+        val status = buildString {
+            append(if (hasToken) "Pollinations authenticated tier active" else "Pollinations keyless tier active")
+            append(" ($count models)")
+            if (cooldownMs > 500L) {
+                append(" · Cooling down ${(cooldownMs / 1000L).coerceAtLeast(1)}s")
+            }
+        }
         return ProviderHealth(
             providerId = providerId,
             configured = true,
-            availableModelCount = seedModels.size,
-            statusMessage = "Pollinations public gateway active (zero-key)"
+            availableModelCount = count,
+            statusMessage = status
         )
     }
 
-    override suspend fun discoverModels(forceRefresh: Boolean): Result<List<CatalogModel>> =
-        Result.success(seedModels)
+    override suspend fun discoverModels(forceRefresh: Boolean): Result<List<CatalogModel>> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) {
+            cachedDiscoveredModels?.let { return@withContext Result.success(it) }
+        }
+        val fetched = runCatching {
+            val req = buildPollinationsRequest("https://text.pollinations.ai/models")
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val raw = resp.body?.string().orEmpty().trim()
+                if (!raw.startsWith("[")) return@runCatching null
+                val arr = JSONArray(raw)
+                val out = mutableListOf<CatalogModel>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("name", "").trim()
+                    if (id.isBlank()) continue
+                    if (obj.optBoolean("audio", false) && !id.contains("openai")) continue
+                    val desc = obj.optString("description", "").ifBlank { "$id via Pollinations.ai" }
+                    val isReasoning = obj.optBoolean("reasoning", false) ||
+                        id.contains("reason", ignoreCase = true) ||
+                        id.contains("deepseek", ignoreCase = true) ||
+                        id.contains("r1", ignoreCase = true)
+                    val isVision = obj.optBoolean("vision", false)
+                    val maxInputChars = obj.optInt("maxInputChars", 0)
+                    val reportedCtx = obj.optInt("context_length", obj.optInt("contextLength", 0))
+                    val safeCtxTokens = when {
+                        maxInputChars > 1000 -> (maxInputChars / 3.6).toInt().coerceIn(4_000, 64_000)
+                        reportedCtx > 1000 -> reportedCtx.coerceIn(4_000, 64_000)
+                        isReasoning -> 12_000
+                        else -> 16_000
+                    }
+                    val caps = mutableSetOf(ModelCapability.TEXT, ModelCapability.STREAMING)
+                    if (isReasoning) caps += ModelCapability.REASONING
+                    if (isVision) caps += ModelCapability.VISION
+                    if (id.contains("coder", true) || id.contains("deepseek", true) || id.contains("openai", true) || id.contains("claude", true)) {
+                        caps += ModelCapability.CODING
+                    }
+                    out += CatalogModel(
+                        id = id,
+                        providerId = ProviderId.POLLINATIONS,
+                        displayName = desc.take(40).ifBlank { id },
+                        description = desc,
+                        contextLength = safeCtxTokens,
+                        promptPricePerMillion = 0.0,
+                        completionPricePerMillion = 0.0,
+                        isFree = true,
+                        capabilities = caps,
+                        providerBadge = "Pollinations",
+                        notes = if (maxInputChars > 0) "Detected input cap ~${maxInputChars / 1000}K chars · auto section-reader enabled." else "Keyless public tier."
+                    )
+                }
+                if (out.isEmpty()) null else out
+            }
+        }.getOrNull()
+
+        val merged = if (fetched != null) {
+            val byId = LinkedHashMap<String, CatalogModel>()
+            fetched.forEach { byId[it.id] = it }
+            seedModels.forEach { seed ->
+                byId.putIfAbsent(seed.id, seed)
+            }
+            byId.values.toList()
+        } else {
+            seedModels
+        }
+        cachedDiscoveredModels = merged
+        Result.success(merged)
+    }
+
+    private data class GatewayRoute(
+        val endpointKey: String,
+        val url: String,
+        val useStream: Boolean,
+        val label: String
+    )
 
     override fun streamChat(request: NormalizedChatRequest): Flow<NormalizedStreamEvent> = flow {
         val messagesJson = JSONArray()
@@ -117,167 +397,429 @@ class PollinationsAdapter(
             systemPrompt = request.systemPrompt,
             model = request.model
         )
-        compacted.turns.forEach { turn ->
+        val textAttachments = request.attachments.filter { !it.textSnippet.isNullOrBlank() }
+        val lastUserIdx = compacted.turns.indexOfLast { it.role == "user" }
+        compacted.turns.forEachIndexed { idx, turn ->
+            val contentText = if (idx == lastUserIdx && textAttachments.isNotEmpty()) {
+                buildString {
+                    append(turn.content)
+                    textAttachments.forEach { att ->
+                        append("\n\n[Attached: ${att.name}]\n")
+                        append(att.textSnippet)
+                    }
+                }
+            } else {
+                turn.content
+            }
             messagesJson.put(JSONObject().apply {
                 put("role", turn.role)
-                put("content", turn.content)
+                put("content", contentText)
             })
         }
 
-        // Security note: Never forward OpenAI/OpenRouter keys to Pollinations public endpoints.
-        val randomSession = java.util.UUID.randomUUID().toString()
-        val randomSeed = (Math.random() * 1_000_000).toInt()
-        val endpoints = listOf(
-            "https://text.pollinations.ai/openai?seed=$randomSeed" to true,
-            "https://gen.pollinations.ai/v1/chat/completions" to true,
-            "https://text.pollinations.ai/openai" to false
+        // Fixed deterministic order; respects requested model verbatim and endpoint cooldowns cleanly.
+        val routes = listOf(
+            GatewayRoute(
+                endpointKey = PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY,
+                url = "https://text.pollinations.ai/openai",
+                useStream = true,
+                label = "text-sse"
+            ),
+            GatewayRoute(
+                endpointKey = PollinationsRequestCoordinator.ENDPOINT_TEXT_FALLBACK,
+                url = "https://gen.pollinations.ai/v1/chat/completions",
+                useStream = true,
+                label = "gen-sse"
+            ),
+            GatewayRoute(
+                endpointKey = PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY,
+                url = "https://text.pollinations.ai/openai",
+                useStream = false,
+                label = "text-json"
+            )
         )
 
         var lastError = "Pollinations did not return a response."
-        for ((url, useStream) in endpoints) {
-            currentCoroutineContext().ensureActive()
-            val payload = JSONObject().apply {
-                put("model", request.model.id)
-                put("messages", messagesJson)
-                put("stream", useStream)
-                put("private", true)
-                put("seed", randomSeed)
-                request.temperature?.let { put("temperature", it.toDouble()) }
-            }
+        var sawRateLimit = false
+        var sawContextLimit = false
+        var maxWaitMs = 0L
+        var terminalEmitted = false
 
-            val httpReq = Request.Builder()
-                .url(url)
-                .header("Content-Type", "application/json")
-                .header("Accept", if (useStream) "text/event-stream, application/json" else "application/json")
-                .header("X-Session-ID", randomSession)
-                .header("X-Request-Source", "AIO-Mobile-Android")
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
+        PollinationsRequestCoordinator.withPermit {
+            for ((attemptIdx, route) in routes.withIndex()) {
+                currentCoroutineContext().ensureActive()
 
-            val textAcc = StringBuilder()
-            try {
-                client.newCall(httpReq).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        val err = resp.body?.string().orEmpty().trim()
-                        lastError = "Pollinations HTTP ${resp.code}: ${err.take(160).ifBlank { resp.message }}"
-                        return@use
-                    }
-                    val respBody = resp.body ?: run {
-                        lastError = "Pollinations returned an empty response body."
-                        return@use
-                    }
-                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                    if (!useStream || contentType.contains("application/json")) {
-                        val raw = respBody.string().trim()
-                        val extracted = extractNonStreamingText(raw)
-                        if (extracted.isNotBlank()) {
-                            textAcc.append(extracted)
-                            emit(NormalizedStreamEvent.Delta(extracted))
-                        } else {
-                            lastError = "Pollinations returned an empty JSON reply."
-                        }
+                val cooldownLeft = PollinationsRequestCoordinator.remainingCooldownMs(route.endpointKey)
+                if (cooldownLeft > 0L) {
+                    if (cooldownLeft <= 3_500L) {
+                        delay(cooldownLeft)
                     } else {
-                        val nonSseBuffer = StringBuilder()
-                        BufferedReader(InputStreamReader(respBody.byteStream())).use { reader ->
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val line = reader.readLine() ?: break
-                                if (line.startsWith("data:")) {
-                                    val data = line.removePrefix("data:").trim()
-                                    if (data == "[DONE]" || data.isBlank()) continue
-                                    runCatching {
-                                        val json = JSONObject(data)
-                                        val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return@runCatching
-                                        val deltaText = choice.optJSONObject("delta")?.optString("content", "").orEmpty()
-                                        val msgText = choice.optJSONObject("message")?.optString("content", "").orEmpty()
-                                        val chunk = when {
-                                            deltaText.isNotEmpty() && deltaText != "null" -> deltaText
-                                            msgText.isNotEmpty() && msgText != "null" -> msgText
-                                            else -> ""
+                        sawRateLimit = true
+                        maxWaitMs = maxOf(maxWaitMs, cooldownLeft)
+                        lastError = "Pollinations cooldown active (${(cooldownLeft / 1000L).coerceAtLeast(1)}s remaining on ${route.label})."
+                        continue
+                    }
+                }
+
+                // Honor the user's exact model selection — never silently substitute a smaller model.
+                val requestedModelId = request.model.id
+                val payload = JSONObject().apply {
+                    put("model", requestedModelId)
+                    put("messages", messagesJson)
+                    put("private", true)
+                    put("nofeed", true)
+                    put("stream", route.useStream)
+                    request.temperature?.let { put("temperature", it.toDouble()) }
+                }
+
+                val httpReq = buildPollinationsRequest(route.url)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", if (route.useStream) "text/event-stream, application/json" else "application/json, text/plain")
+                    .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                val textAcc = StringBuilder()
+                val reasoningAcc = StringBuilder()
+                val thinkState = ThinkTagStreamSplitter()
+                var transientFailure = false
+
+                try {
+                    client.newCall(httpReq).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            val err = resp.body?.string().orEmpty().trim()
+                            val errLower = err.lowercase()
+                            when {
+                                resp.code == 429 -> {
+                                    sawRateLimit = true
+                                    val waitMs = PollinationsRequestCoordinator.recordRateLimit(
+                                        endpointKey = route.endpointKey,
+                                        retryAfterHeader = resp.header("Retry-After")
+                                    )
+                                    maxWaitMs = maxOf(maxWaitMs, waitMs)
+                                    val waitSec = (waitMs / 1000L).coerceAtLeast(1L)
+                                    lastError = "Pollinations rate limit (HTTP 429) on ${route.label} — retry in ${waitSec}s."
+                                }
+                                resp.code in listOf(400, 413, 422) && ProgressiveContextReader.looksLikeContextOverflow(errLower) -> {
+                                    sawContextLimit = true
+                                    lastError = "Context length exceeded: ${err.take(180)}"
+                                }
+                                resp.code >= 500 -> {
+                                    transientFailure = true
+                                    lastError = "Pollinations service error (HTTP ${resp.code}): ${err.take(160).ifBlank { resp.message }}"
+                                }
+                                else -> {
+                                    lastError = "Pollinations HTTP ${resp.code}: ${err.take(160).ifBlank { resp.message }}"
+                                }
+                            }
+                            return@use
+                        }
+                        PollinationsRequestCoordinator.clearCooldown(route.endpointKey)
+                        val respBody = resp.body ?: run {
+                            transientFailure = true
+                            lastError = "Pollinations returned an empty response body."
+                            return@use
+                        }
+                        val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                        if (!route.useStream || contentType.contains("application/json") || contentType.contains("text/plain")) {
+                            val raw = respBody.string().trim()
+                            val (extractedText, extractedReason) = extractNonStreamingParts(raw)
+                            if (extractedReason.isNotBlank()) {
+                                reasoningAcc.append(extractedReason)
+                                emit(NormalizedStreamEvent.Delta(reasoningDelta = extractedReason))
+                            }
+                            if (extractedText.isNotBlank()) {
+                                val (vis, thk) = thinkState.push(extractedText)
+                                val (visF, thkF) = thinkState.flush()
+                                val allThk = thk + thkF
+                                val allVis = vis + visF
+                                if (allThk.isNotEmpty()) {
+                                    reasoningAcc.append(allThk)
+                                    emit(NormalizedStreamEvent.Delta(reasoningDelta = allThk))
+                                }
+                                if (allVis.isNotEmpty()) {
+                                    textAcc.append(allVis)
+                                    emit(NormalizedStreamEvent.Delta(textDelta = allVis))
+                                }
+                            } else {
+                                transientFailure = true
+                                lastError = "Pollinations returned an empty reply."
+                            }
+                        } else {
+                            val nonSseBuffer = StringBuilder()
+                            BufferedReader(InputStreamReader(respBody.byteStream())).use { reader ->
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val line = reader.readLine() ?: break
+                                    if (line.startsWith("data:")) {
+                                        val data = line.removePrefix("data:").trim()
+                                        if (data == "[DONE]" || data.isBlank()) continue
+                                        runCatching {
+                                            val json = JSONObject(data)
+                                            val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return@runCatching
+                                            val delta = choice.optJSONObject("delta")
+                                            val msg = choice.optJSONObject("message")
+                                            val reasonChunk = listOf(
+                                                delta?.optString("reasoning_content", "").orEmpty(),
+                                                delta?.optString("reasoning", "").orEmpty(),
+                                                msg?.optString("reasoning_content", "").orEmpty()
+                                            ).firstOrNull { it.isNotEmpty() && it != "null" }.orEmpty()
+                                            if (reasonChunk.isNotEmpty()) {
+                                                reasoningAcc.append(reasonChunk)
+                                                emit(NormalizedStreamEvent.Delta(reasoningDelta = reasonChunk))
+                                            }
+                                            val deltaText = delta?.optString("content", "").orEmpty()
+                                            val msgText = msg?.optString("content", "").orEmpty()
+                                            val chunk = when {
+                                                deltaText.isNotEmpty() && deltaText != "null" -> deltaText
+                                                msgText.isNotEmpty() && msgText != "null" -> msgText
+                                                else -> ""
+                                            }
+                                            if (chunk.isNotEmpty()) {
+                                                val (vis, thk) = thinkState.push(chunk)
+                                                if (thk.isNotEmpty()) {
+                                                    reasoningAcc.append(thk)
+                                                    emit(NormalizedStreamEvent.Delta(reasoningDelta = thk))
+                                                }
+                                                if (vis.isNotEmpty()) {
+                                                    textAcc.append(vis)
+                                                    emit(NormalizedStreamEvent.Delta(textDelta = vis))
+                                                }
+                                            }
                                         }
-                                        if (chunk.isNotEmpty()) {
-                                            textAcc.append(chunk)
-                                            emit(NormalizedStreamEvent.Delta(chunk))
-                                        }
+                                    } else if (line.isNotBlank() && !line.startsWith(":") && !line.startsWith("event:")) {
+                                        nonSseBuffer.append(line)
                                     }
-                                } else if (line.isNotBlank() && !line.startsWith(":") && !line.startsWith("event:")) {
-                                    nonSseBuffer.append(line)
+                                }
+                            }
+                            val (visFlush, thkFlush) = thinkState.flush()
+                            if (thkFlush.isNotEmpty()) {
+                                reasoningAcc.append(thkFlush)
+                                emit(NormalizedStreamEvent.Delta(reasoningDelta = thkFlush))
+                            }
+                            if (visFlush.isNotEmpty()) {
+                                textAcc.append(visFlush)
+                                emit(NormalizedStreamEvent.Delta(textDelta = visFlush))
+                            }
+                            if (textAcc.isEmpty() && nonSseBuffer.isNotBlank()) {
+                                val (fallbackText, fallbackReason) = extractNonStreamingParts(nonSseBuffer.toString().trim())
+                                if (fallbackReason.isNotBlank()) {
+                                    reasoningAcc.append(fallbackReason)
+                                    emit(NormalizedStreamEvent.Delta(reasoningDelta = fallbackReason))
+                                }
+                                if (fallbackText.isNotBlank()) {
+                                    textAcc.append(fallbackText)
+                                    emit(NormalizedStreamEvent.Delta(textDelta = fallbackText))
                                 }
                             }
                         }
-                        if (textAcc.isEmpty() && nonSseBuffer.isNotBlank()) {
-                            val fallbackText = extractNonStreamingText(nonSseBuffer.toString().trim())
-                            if (fallbackText.isNotBlank()) {
-                                textAcc.append(fallbackText)
-                                emit(NormalizedStreamEvent.Delta(fallbackText))
-                            }
-                        }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    transientFailure = true
+                    lastError = "Pollinations unreachable: ${e.localizedMessage ?: e.javaClass.simpleName}"
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = "Pollinations unreachable: ${e.localizedMessage ?: e.javaClass.simpleName}"
-            }
 
-            if (textAcc.isNotBlank()) {
-                val full = textAcc.toString()
-                emit(
-                    NormalizedStreamEvent.Completed(
-                        fullText = full,
-                        estimatedTokens = (full.length / 4).coerceAtLeast(1)
+                if (textAcc.isNotBlank()) {
+                    val full = textAcc.toString()
+                    emit(
+                        NormalizedStreamEvent.Completed(
+                            fullText = full,
+                            reasoningTrace = reasoningAcc.toString().trim(),
+                            estimatedTokens = (full.length / 4).coerceAtLeast(1)
+                        )
                     )
-                )
-                return@flow
+                    terminalEmitted = true
+                    break
+                }
+
+                // Immediately hand off to ProgressiveContextReader on context overflow
+                if (sawContextLimit) {
+                    emit(NormalizedStreamEvent.Error(lastError, isRateLimit = false))
+                    terminalEmitted = true
+                    break
+                }
+
+                if (transientFailure && attemptIdx < routes.lastIndex) {
+                    delay(PollinationsRequestCoordinator.transientBackoffMs(attemptIdx))
+                }
             }
         }
 
-        emit(NormalizedStreamEvent.Error("$lastError Try switching models or adding a Gemini/OpenRouter key in Settings."))
+        if (!terminalEmitted) {
+            val hint = if (sawRateLimit) {
+                val waitHint = if (maxWaitMs > 1_000L) " Wait ~${(maxWaitMs / 1000L).coerceAtLeast(1)}s" else " Wait a moment"
+                "$waitHint, add an optional Pollinations token in Settings, or switch to Gemini / OpenRouter :free."
+            } else {
+                " Add an optional Pollinations token in Settings or switch models."
+            }
+            emit(NormalizedStreamEvent.Error("$lastError$hint", isRateLimit = sawRateLimit))
+        }
     }.flowOn(Dispatchers.IO)
 
-    private fun extractNonStreamingText(raw: String): String {
-        if (raw.isBlank()) return ""
+    private fun buildPollinationsRequest(url: String): Request.Builder {
+        val reqId = UUID.randomUUID().toString()
+        val token = optionalPollinationsToken()
+        return Request.Builder()
+            .url(url)
+            .header("User-Agent", "AIO-Mobile/2.0 (Android)")
+            .header("X-Request-Id", reqId)
+            .header("Cache-Control", "no-cache")
+            .apply {
+                if (token.isNotBlank()) {
+                    header("Authorization", "Bearer $token")
+                }
+            }
+    }
+
+    private fun extractNonStreamingParts(raw: String): Pair<String, String> {
+        if (raw.isBlank()) return "" to ""
         return runCatching {
             val json = JSONObject(raw)
             val choice = json.optJSONArray("choices")?.optJSONObject(0)
-            val msg = choice?.optJSONObject("message")?.optString("content", "").orEmpty()
+            val msgObj = choice?.optJSONObject("message")
+            val msg = msgObj?.optString("content", "").orEmpty()
+            val reason = listOf(
+                msgObj?.optString("reasoning_content", "").orEmpty(),
+                msgObj?.optString("reasoning", "").orEmpty()
+            ).firstOrNull { it.isNotBlank() && it != "null" }.orEmpty()
             val text = choice?.optString("text", "").orEmpty()
-            when {
+            val resolvedText = when {
                 msg.isNotBlank() && msg != "null" -> msg
                 text.isNotBlank() && text != "null" -> text
                 else -> ""
             }
+            resolvedText to reason
         }.getOrElse {
-            if (!raw.startsWith("<") && raw.length <= 16_000) raw else ""
+            val plain = if (!raw.startsWith("<") && raw.length <= 64_000) raw else ""
+            plain to ""
         }
     }
 
     suspend fun generateImage(prompt: String, model: String = "flux"): Result<Bitmap> = withContext(Dispatchers.IO) {
-        val encodedPrompt = URLEncoder.encode(prompt, "UTF-8")
-        val urls = listOf(
-            "https://image.pollinations.ai/prompt/$encodedPrompt?model=$model&nologo=true&private=true",
-            "https://gen.pollinations.ai/image/$encodedPrompt?model=$model&nologo=true&private=true"
-        )
-        var lastErr: Throwable = IllegalStateException("Pollinations image generation failed.")
-        for (url in urls) {
-            try {
-                val req = Request.Builder().url(url).build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        lastErr = IllegalStateException("Pollinations image generation failed (HTTP ${resp.code})")
-                        return@use
-                    }
-                    val bytes = resp.body?.bytes() ?: return@use
-                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    if (bmp != null) return@withContext Result.success(bmp)
-                    lastErr = IllegalStateException("Failed to decode Pollinations image response.")
+        val trimmedPrompt = prompt.trim()
+        val cleanModel = model.trim().ifBlank { "flux" }
+        val dedupKey = "$cleanModel::$trimmedPrompt"
+        val encodedPrompt = URLEncoder.encode(trimmedPrompt, "UTF-8")
+
+        val bytesResult = PollinationsRequestCoordinator.deduplicateImageBytes(dedupKey) {
+            PollinationsRequestCoordinator.withPermit {
+                val cooldownLeft = PollinationsRequestCoordinator.remainingCooldownMs(
+                    PollinationsRequestCoordinator.ENDPOINT_IMAGE_PRIMARY
+                )
+                if (cooldownLeft > 3_500L) {
+                    val waitSec = (cooldownLeft / 1000L).coerceAtLeast(1L)
+                    return@withPermit Result.failure(
+                        IllegalStateException("Pollinations image endpoint is cooling down (${waitSec}s remaining).")
+                    )
+                } else if (cooldownLeft > 0L) {
+                    delay(cooldownLeft)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastErr = e
+
+                val urls = listOf(
+                    "https://image.pollinations.ai/prompt/$encodedPrompt?model=$cleanModel&width=1024&height=1024&nologo=true&private=true&enhance=true",
+                    "https://gen.pollinations.ai/image/$encodedPrompt?model=$cleanModel&width=1024&height=1024&nologo=true&private=true"
+                )
+                var lastErr: Throwable = IllegalStateException("Pollinations image generation failed.")
+                for ((idx, url) in urls.withIndex()) {
+                    try {
+                        val req = buildPollinationsRequest(url)
+                            .header("Accept", "image/webp,image/png,image/jpeg")
+                            .get()
+                            .build()
+                        imageClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                if (resp.code == 429) {
+                                    val waitMs = PollinationsRequestCoordinator.recordRateLimit(
+                                        PollinationsRequestCoordinator.ENDPOINT_IMAGE_PRIMARY,
+                                        resp.header("Retry-After")
+                                    )
+                                    val waitSec = (waitMs / 1000L).coerceAtLeast(1L)
+                                    return@withPermit Result.failure(
+                                        IllegalStateException("Pollinations image rate limit (HTTP 429) — retry in ${waitSec}s.")
+                                    )
+                                }
+                                lastErr = IllegalStateException("Pollinations image generation failed (HTTP ${resp.code})")
+                                return@use
+                            }
+                            val ctype = resp.header("Content-Type").orEmpty().lowercase()
+                            if (!ctype.startsWith("image/")) {
+                                lastErr = IllegalStateException("Pollinations returned non-image response ($ctype).")
+                                return@use
+                            }
+                            val bytes = resp.body?.bytes() ?: return@use
+                            if (bytes.size < 512) {
+                                lastErr = IllegalStateException("Pollinations returned an empty image payload.")
+                                return@use
+                            }
+                            PollinationsRequestCoordinator.clearCooldown(PollinationsRequestCoordinator.ENDPOINT_IMAGE_PRIMARY)
+                            return@withPermit Result.success(bytes)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastErr = e
+                    }
+                    if (idx < urls.lastIndex) {
+                        delay(PollinationsRequestCoordinator.transientBackoffMs(idx))
+                    }
+                }
+                Result.failure(lastErr)
             }
         }
-        Result.failure(lastErr)
+
+        bytesResult.mapCatching { bytes ->
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: throw IllegalStateException("Failed to decode Pollinations image bytes.")
+            if (bmp.width < 32 || bmp.height < 32) {
+                bmp.recycle()
+                throw IllegalStateException("Decoded image was smaller than minimum 32x32 resolution.")
+            }
+            bmp
+        }
+    }
+}
+
+/**
+ * Splits inline `<think>...</think>` blocks emitted by DeepSeek R1 into separate
+ * (visibleText, reasoningText) chunks cleanly across arbitrary streaming boundaries.
+ */
+internal class ThinkTagStreamSplitter {
+    private var inThink = false
+    private val pending = StringBuilder()
+
+    fun push(chunk: String): Pair<String, String> {
+        if (chunk.isEmpty()) return "" to ""
+        pending.append(chunk)
+        val visible = StringBuilder()
+        val thinking = StringBuilder()
+
+        while (pending.isNotEmpty()) {
+            val tag = if (inThink) "</think>" else "<think>"
+            val idx = pending.indexOf(tag, ignoreCase = true)
+            if (idx >= 0) {
+                val before = pending.substring(0, idx)
+                if (inThink) thinking.append(before) else visible.append(before)
+                pending.delete(0, idx + tag.length)
+                inThink = !inThink
+            } else {
+                val keep = (tag.length - 1).coerceAtMost(pending.length)
+                val safeEnd = pending.length - keep
+                if (safeEnd > 0) {
+                    val safe = pending.substring(0, safeEnd)
+                    if (inThink) thinking.append(safe) else visible.append(safe)
+                    pending.delete(0, safeEnd)
+                }
+                break
+            }
+        }
+        return visible.toString() to thinking.toString()
+    }
+
+    fun flush(): Pair<String, String> {
+        if (pending.isEmpty()) return "" to ""
+        val rest = pending.toString()
+        pending.clear()
+        return if (inThink) "" to rest else rest to ""
     }
 }

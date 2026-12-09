@@ -106,7 +106,24 @@ data class DevFileEntity(
     val path: String,
     val language: String,
     val content: String,
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val isStarred: Boolean = false
+)
+
+@Entity(
+    tableName = "creation_checkpoints",
+    indices = [androidx.room.Index(value = ["creationId", "versionNumber"])]
+)
+data class CreationCheckpointEntity(
+    @PrimaryKey val id: String,
+    val creationId: String,
+    val versionNumber: Int,
+    val title: String,
+    val language: String,
+    val rawSource: String,
+    val note: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "creative_assets")
@@ -119,7 +136,9 @@ data class CreativeAssetEntity(
     val modelId: String,
     val filePath: String,
     val metadataJson: String = "",
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val isStarred: Boolean = false
 )
 
 @Entity(tableName = "extensions")

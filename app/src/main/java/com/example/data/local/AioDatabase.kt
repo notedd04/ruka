@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
         ModelCollectionEntity::class,
         RecentModelEntity::class,
         DevFileEntity::class,
+        CreationCheckpointEntity::class,
         CreativeAssetEntity::class,
         ExtensionEntity::class,
         ProactiveJobEntity::class
@@ -37,13 +38,44 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun workflowDao(): WorkflowDao
     abstract fun modelCatalogDao(): ModelCatalogDao
     abstract fun devFileDao(): DevFileDao
+    abstract fun creationCheckpointDao(): CreationCheckpointDao
     abstract fun creativeAssetDao(): CreativeAssetDao
     abstract fun extensionDao(): ExtensionDao
 
     companion object {
-        const val CURRENT_VERSION = 2
+        const val CURRENT_VERSION = 4
         const val DB_NAME = "aio_mobile_studio.db"
         private const val MAX_BACKUPS = 3
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE dev_files ADD COLUMN isStarred INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE creative_assets ADD COLUMN isStarred INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `creation_checkpoints` (
+                        `id` TEXT NOT NULL,
+                        `creationId` TEXT NOT NULL,
+                        `versionNumber` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `language` TEXT NOT NULL,
+                        `rawSource` TEXT NOT NULL,
+                        `note` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_creation_checkpoints_creationId_versionNumber` ON `creation_checkpoints` (`creationId`, `versionNumber`)"
+                )
+            }
+        }
 
         /**
          * Every schema change from here on must add a [Migration] to this list and a matching
@@ -51,7 +83,7 @@ abstract class AioDatabase : RoomDatabase() {
          * for any version except the unreleased-schema v1, whose layout was never exported and
          * cannot be migrated safely; it is backed up first (see [backupBeforeUpgrade]).
          */
-        val MIGRATIONS: Array<Migration> = emptyArray()
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4)
 
         @Volatile
         private var INSTANCE: AioDatabase? = null

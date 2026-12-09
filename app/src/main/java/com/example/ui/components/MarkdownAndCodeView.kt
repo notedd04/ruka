@@ -125,7 +125,7 @@ private sealed interface MarkdownBlock {
     data class DeviceActionBlock(val action: ParsedDeviceAction) : MarkdownBlock
     data class ChecklistBlock(val title: String, val items: List<String>) : MarkdownBlock
     data class FlashcardsBlock(val title: String, val cards: List<FlashcardPair>) : MarkdownBlock
-    data class ArkBlock(val project: ArkProject) : MarkdownBlock
+    data class ArkBlock(val project: ArkProject, val rawSource: String) : MarkdownBlock
     data class StreamingDraftBlock(val info: StreamingDraftInfo) : MarkdownBlock
     data class StreamingActionBlock(val label: String) : MarkdownBlock
 }
@@ -167,6 +167,8 @@ fun MarkdownMessageContent(
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
     isVerifying: Boolean = false,
+    starredCreationIds: Set<String> = emptySet(),
+    onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
     onOpenArkInStudio: (ArkProject) -> Unit = {},
     onSendFollowUp: (String) -> Unit = {}
 ) {
@@ -272,7 +274,17 @@ fun MarkdownMessageContent(
                     InteractiveFlashcardDeckCard(title = block.title, cards = block.cards)
                 }
                 is MarkdownBlock.ArkBlock -> {
-                    ArkInteractiveCard(project = block.project, onOpenInStudio = onOpenArkInStudio, onFollowUp = onSendFollowUp)
+                    val contentHash = remember(block.project.htmlContent) {
+                        CreationThumbnailStore.contentHash(block.project.htmlContent)
+                    }
+                    ArkInteractiveCard(
+                        project = block.project,
+                        onOpenInStudio = onOpenArkInStudio,
+                        onFollowUp = onSendFollowUp,
+                        isStarred = ("creation_$contentHash" in starredCreationIds),
+                        rawSource = block.rawSource,
+                        onToggleStar = onToggleStarCreation
+                    )
                 }
                 is MarkdownBlock.StreamingDraftBlock -> {
                     DotMatrixDraftCard(
@@ -280,7 +292,9 @@ fun MarkdownMessageContent(
                         draftTitle = block.info.title,
                         kindLabel = block.info.kindLabel,
                         isFinalizing = block.info.isFinalizing,
-                        isVerifying = block.info.isVerifying
+                        isVerifying = block.info.isVerifying,
+                        categoryHint = block.info.category,
+                        lifecycleHint = block.info.lifecycleState
                     )
                 }
                 is MarkdownBlock.StreamingActionBlock -> {
@@ -1197,7 +1211,7 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
             rawCode = trimmed,
             langHint = cleanLang.ifBlank { if (isFullHtmlDoc || isSubstantialHtmlFence) "html" else "" }
         )
-        return MarkdownBlock.ArkBlock(bundle)
+        return MarkdownBlock.ArkBlock(bundle, trimmed)
     }
 
     return null

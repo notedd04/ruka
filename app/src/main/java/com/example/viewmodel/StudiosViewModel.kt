@@ -11,6 +11,7 @@ import com.example.ai.GroundingCitation
 import com.example.ai.NormalizedChatRequest
 import com.example.ai.NormalizedStreamEvent
 import com.example.core.AioContainer
+import com.example.data.local.CreationCheckpointEntity
 import com.example.data.local.DevFileEntity
 import com.example.data.local.deleteKnowledgeNodeCascade
 import com.example.data.local.KnowledgeEdgeEntity
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,6 +63,20 @@ class StudiosViewModel(
     val creationCandidateMessages: StateFlow<List<MessageEntity>> = container.database.messageDao()
         .observeCreationCandidateMessages()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val starredCreationIds: StateFlow<Set<String>> = container.database.devFileDao()
+        .observeStarredIds()
+        .map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val creationCheckpoints: StateFlow<Map<String, List<CreationCheckpointEntity>>> =
+        container.database.creationCheckpointDao()
+            .observeRecent()
+            .map { list -> list.groupBy { it.creationId } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private val _lastCleanupNotice = MutableStateFlow<String?>(null)
+    val lastCleanupNotice: StateFlow<String?> = _lastCleanupNotice.asStateFlow()
 
     private val _requestedFileId = MutableStateFlow<String?>(null)
     val requestedFileId: StateFlow<String?> = _requestedFileId.asStateFlow()
@@ -116,7 +132,17 @@ class StudiosViewModel(
     // --- Development & Ark Operations ---
     fun saveDevFile(file: DevFileEntity) {
         viewModelScope.launch {
-            container.database.devFileDao().upsert(file.copy(updatedAtMillis = System.currentTimeMillis()))
+            val now = System.currentTimeMillis()
+            container.database.devFileDao().upsert(file.copy(updatedAtMillis = now))
+            if (file.path.startsWith("creations/") || file.id.startsWith("creation_")) {
+                recordCheckpointInternal(
+                    creationId = file.id,
+                    title = file.path.substringAfterLast('/').substringBeforeLast('.'),
+                    language = file.language,
+                    rawSource = file.content,
+                    note = "Saved in Code Editor"
+                )
+            }
         }
     }
 
@@ -154,6 +180,15 @@ class StudiosViewModel(
                     updatedAtMillis = System.currentTimeMillis()
                 )
             )
+            if (normalizedPath.startsWith("creations/")) {
+                recordCheckpointInternal(
+                    creationId = targetId,
+                    title = normalizedPath.substringAfterLast('/').substringBeforeLast('.'),
+                    language = language,
+                    rawSource = content,
+                    note = if (existing == null) "Created" else "Updated"
+                )
+            }
         }
     }
 
@@ -184,7 +219,124 @@ class StudiosViewModel(
     fun deleteDevFile(id: String) {
         viewModelScope.launch {
             container.database.devFileDao().deleteById(id)
+            container.database.creationCheckpointDao().deleteByCreationId(id)
         }
+    }
+
+    fun restoreCreationCheckpoint(checkpoint: CreationCheckpointEntity) {
+        viewModelScope.launch {
+            val dao = container.database.devFileDao()
+            val existing = dao.getById(checkpoint.creationId) ?: return@launch
+            if (existing.content != checkpoint.rawSource) {
+                recordCheckpointInternal(
+                    creationId = existing.id,
+                    title = checkpoint.title,
+                    language = existing.language,
+                    rawSource = existing.content,
+                    note = "Before rollback to v${checkpoint.versionNumber}"
+                )
+            }
+            dao.upsert(
+                existing.copy(
+                    language = checkpoint.language.ifBlank { existing.language },
+                    content = checkpoint.rawSource,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+            _lastCleanupNotice.value = "Restored \"${checkpoint.title}\" to v${checkpoint.versionNumber}."
+        }
+    }
+
+    private suspend fun recordCheckpointInternal(
+        creationId: String,
+        title: String,
+        language: String,
+        rawSource: String,
+        note: String
+    ) {
+        if (rawSource.isBlank()) return
+        val cpDao = container.database.creationCheckpointDao()
+        val existingVersions = cpDao.listForCreation(creationId)
+        val latest = existingVersions.firstOrNull()
+        if (latest != null && latest.rawSource == rawSource) return
+        val nextVer = (latest?.versionNumber ?: cpDao.latestVersion(creationId)) + 1
+        cpDao.insert(
+            CreationCheckpointEntity(
+                id = "cp_${UUID.randomUUID().toString().take(10)}",
+                creationId = creationId,
+                versionNumber = nextVer,
+                title = title.ifBlank { "Creation" },
+                language = language.ifBlank { "html" },
+                rawSource = rawSource,
+                note = note.take(120),
+                createdAtMillis = System.currentTimeMillis()
+            )
+        )
+        cpDao.pruneOldVersions(creationId, keepCount = 12)
+    }
+
+    fun toggleStarDevFile(id: String) {
+        viewModelScope.launch {
+            val current = container.database.devFileDao().getById(id) ?: return@launch
+            container.database.devFileDao().setStarred(id, !current.isStarred)
+        }
+    }
+
+    /**
+     * Toggles permanent favourite state for a creation card (from Chat or Creations gallery).
+     * If not yet saved in dev_files, saves it first so the full source is permanently preserved.
+     */
+    fun toggleStarCreation(
+        workspaceId: String,
+        contentHash: String,
+        title: String,
+        rawSource: String,
+        language: String = "html"
+    ) {
+        viewModelScope.launch {
+            val dao = container.database.devFileDao()
+            val storageId = "creation_$contentHash"
+            val existing = dao.getById(storageId)
+            if (existing != null) {
+                dao.setStarred(storageId, !existing.isStarred)
+            } else {
+                val slug = title.lowercase()
+                    .replace(Regex("[^a-z0-9]+"), "_")
+                    .trim('_')
+                    .take(36)
+                    .ifBlank { "creation" }
+                val ext = if (language.equals("aio", ignoreCase = true) || com.example.engine.AioFormat.isAioSource(rawSource)) "aio" else "html"
+                dao.upsert(
+                    DevFileEntity(
+                        id = storageId,
+                        workspaceId = workspaceId.ifBlank { "ws_aio_dev" },
+                        path = "creations/${slug}_${contentHash.take(6)}.$ext",
+                        language = ext,
+                        content = rawSource,
+                        updatedAtMillis = System.currentTimeMillis(),
+                        isStarred = true
+                    )
+                )
+            }
+        }
+    }
+
+    fun cleanAllUnstarredNow() {
+        viewModelScope.launch {
+            val summary = com.example.engine.CreationRetentionManager.sweepAllUnstarred(
+                context = container.appContext,
+                db = container.database
+            )
+            _lastCleanupNotice.value = if (summary.totalRemovedItems == 0 && summary.removedCacheFiles == 0) {
+                "Nothing to wipe — all unstarred slots are already clean."
+            } else {
+                "Removed ${summary.totalRemovedItems} unstarred item${if (summary.totalRemovedItems == 1) "" else "s"} · freed ${com.example.engine.CreationRetentionManager.formatBytes(summary.freedBytes)}. Starred favourites untouched."
+            }
+        }
+    }
+
+    fun dismissCleanupNotice() {
+        _lastCleanupNotice.value = null
     }
 
     fun stopCodeAssist() {

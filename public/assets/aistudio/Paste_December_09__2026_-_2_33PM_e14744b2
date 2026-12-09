@@ -1,0 +1,2444 @@
+AIO — Enterprise-Grade Intelligence Platform, Autonomous Software Engineering & Creative Production System
+
+MASTER ENGINEERING DIRECTIVE — ARCHITECTURE AND IMPLEMENTATION SPECIFICATION
+
+Project: AIO
+Scope: Core intelligence, model orchestration, context engineering, autonomous agents, persistent workspaces, creative production, application development, game development, web research, Android deployment, rendering, UX, security and reliability.
+
+---
+
+0. PRODUCT VISION AND ENGINEERING OBJECTIVES
+
+AIO must evolve into a unified intelligent software platform capable of understanding requests, researching unfamiliar subjects, planning complex work, generating complete digital products, executing them, inspecting the results, correcting defects, and maintaining those products over time.
+
+It must not be architected as a conventional chatbot with a collection of generation buttons.
+
+The conversation interface is only one entry point into a much larger system.
+
+AIO should have the capabilities of several integrated environments:
+
+1. An intelligent multi-provider model orchestration platform.
+2. A persistent, project-aware AI development environment.
+3. An autonomous software engineering agent.
+4. A professional creative production studio.
+5. A web research and inspection environment.
+6. A multimodal asset generation and processing pipeline.
+7. A build, execution and testing environment.
+8. A persistent digital workspace.
+9. An adaptive Android application with high-quality rendering.
+10. A secure and observable agent execution platform.
+
+0.1 Core engineering principles
+
+Every subsystem must follow these principles:
+
+Persistence over regeneration: Existing source files, project state, and assets are authoritative. A model response is not a substitute for project storage.
+
+Execution over claims: Code must be executed and verified where an appropriate environment exists. Generated output is not automatically functional output.
+
+Adaptive intelligence over fixed workflows: Different models, projects, devices, and tasks require different execution strategies.
+
+Deterministic infrastructure around probabilistic models: Models can reason and generate, but storage, permissions, versioning, builds, validation, and state transitions must be controlled by reliable software.
+
+Composability: AIO's capabilities should work together through defined interfaces instead of being implemented as disconnected features.
+
+Graceful degradation: Missing provider capabilities, older Android APIs, unavailable tools, and resource restrictions must result in deliberate fallback behaviour.
+
+Measurable quality: Every major subsystem must have explicit performance, reliability, correctness, and usability acceptance criteria.
+
+0.2 Requirements language
+
+Use the following interpretation throughout implementation:
+
+- MUST: mandatory requirement.
+- SHOULD: strongly recommended unless a documented technical constraint prevents it.
+- MAY: optional capability.
+- VERIFIED: demonstrated through a reproducible test.
+- PARTIALLY VERIFIED: some functionality has been demonstrated, but full acceptance criteria remain unmet.
+- BLOCKED: a specific dependency or environmental limitation prevents verification.
+
+Never use the existence of a class, interface, screen, or placeholder as proof that a capability has been implemented.
+
+---
+
+1. SYSTEM ARCHITECTURE AND SUBSYSTEM BOUNDARIES
+
+Before implementation, map the existing application and determine which components should be retained, refactored, replaced, or introduced.
+
+Do not blindly rewrite the entire codebase.
+
+Establish a coherent architecture with clearly defined responsibilities.
+
+1.1 Core architecture
+
+The following logical subsystems must exist, whether implemented as modules, services, packages, or processes.
+
+Subsystem| Primary responsibility
+Application Shell| Navigation, presentation, lifecycle
+Intelligence Core| Task interpretation and orchestration
+Provider Gateway| Communication with model providers
+Model Registry| Provider and model metadata
+Capability Resolver| Model capability discovery
+Request Scheduler| Queues, rate limits and concurrency
+Context Engine| Context budgeting and preparation
+Attachment Engine| Large-input storage and retrieval
+Agent Runtime| Autonomous task execution
+Tool Gateway| Controlled access to external tools
+Research Engine| Search, retrieval and inspection
+Project Manager| Persistent project identity and state
+Source Repository| Authoritative source storage
+Asset Manager| Generated and imported assets
+Build Orchestrator| Compilation and packaging
+Execution Runtime| Running generated applications
+Test Orchestrator| Automated verification
+Visual Inspector| Screenshot and rendering analysis
+Artifact Manager| Creative outputs and previews
+Storage Manager| Persistence, retention and cleanup
+Observability| Logs, traces, metrics and diagnostics
+
+1.2 Dependency boundaries
+
+Avoid circular dependencies.
+
+For example:
+
+- The UI must not implement provider-specific rate-limit logic.
+- Creative Studio must not directly manage source-file deletion.
+- Model adapters must not independently implement project persistence.
+- Generated agents must not directly access unrestricted application storage.
+- The renderer must not become responsible for project lifecycle management.
+- A project description must not become the sole source of project truth.
+
+Introduce stable interfaces between these components.
+
+Every major subsystem should expose explicit inputs, outputs, error states, and lifecycle contracts.
+
+1.3 Domain models
+
+Introduce consistent domain models for:
+
+- Provider.
+- Model.
+- ModelCapability.
+- Request.
+- RequestAttempt.
+- Conversation.
+- ContextSnapshot.
+- Attachment.
+- AttachmentSection.
+- AgentTask.
+- AgentRun.
+- ToolInvocation.
+- Project.
+- ProjectVersion.
+- SourceFile.
+- Asset.
+- Build.
+- TestRun.
+- Artifact.
+- ArtifactPreview.
+- Favourite.
+- CleanupPolicy.
+
+Every persistent entity should have a stable identifier.
+
+Use schema versions and explicit migrations. Do not depend on display names, file paths alone, or conversation text to identify entities.
+
+1.4 Event-driven execution
+
+Introduce a reliable event model for long-running operations.
+
+Examples:
+
+- "request.created"
+- "request.queued"
+- "request.started"
+- "request.cooldown_detected"
+- "context.prepared"
+- "attachment.indexed"
+- "agent.plan_created"
+- "agent.tool_invoked"
+- "project.file_modified"
+- "build.started"
+- "build.completed"
+- "test.failed"
+- "visual_review.completed"
+- "artifact.created"
+- "artifact.favourited"
+
+Events must have unique identifiers, timestamps, correlation IDs, and relevant entity references.
+
+Use idempotent event handling so that retries do not accidentally duplicate projects, assets, or modifications.
+
+Long-running operations must be recoverable after application restarts.
+
+---
+
+2. PROVIDER GATEWAY AND INTELLIGENT MODEL ORCHESTRATION
+
+2.1 Unified provider abstraction
+
+Implement a provider adapter architecture.
+
+Each adapter must normalise:
+
+- Authentication.
+- Request construction.
+- Model identification.
+- Message formatting.
+- System instructions.
+- Tool definitions.
+- Streaming.
+- Response parsing.
+- Token usage.
+- Error handling.
+- Retry eligibility.
+- Rate-limit information.
+- Provider-specific metadata.
+
+Avoid scattering provider-specific conditional statements throughout the application.
+
+Each adapter must explicitly declare supported features and known limitations.
+
+Support existing integrations, including:
+
+- Gemini.
+- DeepSeek.
+- Pollinations.
+- Puter.
+- OpenRouter.
+- Other existing integrations.
+
+Design for additional providers such as Claude, OpenAI and Grok without requiring a redesign of the entire intelligence core.
+
+2.2 Capability discovery
+
+Maintain a versioned model capability registry.
+
+Each model record should include:
+
+- Provider ID.
+- Model ID.
+- Display name.
+- Provider API version.
+- Context window.
+- Maximum input tokens.
+- Maximum output tokens.
+- Tokenizer information, if available.
+- Reasoning support.
+- Vision support.
+- Image generation.
+- Audio support.
+- Video support.
+- Tool calling.
+- Structured output.
+- Streaming.
+- Supported input formats.
+- Rate limits.
+- Concurrency restrictions.
+- Pricing or free-tier classification.
+- Authentication requirements.
+- Last verification timestamp.
+- Metadata source.
+- Confidence level.
+
+Distinguish between:
+
+1. Provider-confirmed capabilities.
+2. Officially documented capabilities.
+3. Locally configured capabilities.
+4. Empirically measured capabilities.
+5. Unknown capabilities.
+
+Unknown must never silently become supported.
+
+Refresh capability metadata when appropriate, but preserve a known-good configuration if a provider's metadata endpoint temporarily fails.
+
+2.3 Model compatibility negotiation
+
+Before dispatch, construct a compatibility report.
+
+Determine whether the selected model can handle:
+
+- The requested input modalities.
+- The estimated context size.
+- Required tools.
+- Expected output.
+- Required structured formats.
+- Requested generation operations.
+
+If a model cannot satisfy the request, explain the limitation and offer an appropriate alternative.
+
+Never silently change the user's selected model.
+
+2.4 Intelligent model routing
+
+Implement a routing engine based on task characteristics rather than simplistic model rankings.
+
+Inputs should include:
+
+- Task classification.
+- Prompt complexity.
+- Context requirements.
+- Reasoning requirements.
+- Coding requirements.
+- Multimodal requirements.
+- Latency tolerance.
+- Provider availability.
+- Cost restrictions.
+- User preferences.
+- Tool requirements.
+
+Routing should be configurable and explainable.
+
+When the user explicitly selects a model, selection takes precedence unless that model cannot perform a required operation. Any alternative requiring a paid provider must require permission.
+
+2.5 Pollinations request and cooldown engineering
+
+Investigate Pollinations' actual API behaviour and applicable terms.
+
+Implement:
+
+- Anonymous access where officially supported.
+- API-key-based access where available.
+- Provider-supported request sessions.
+- Per-model request scheduling.
+- Per-endpoint cooldown tracking.
+- Concurrency management.
+- Retry-after handling.
+- Backoff with jitter.
+- Request deduplication.
+- Cancellation.
+- Failure classification.
+- Queue persistence.
+
+Do not assume cooldowns are exclusively client-side.
+
+Distinguish:
+
+- Local application throttling.
+- Model-specific throttling.
+- Endpoint throttling.
+- Account-level restrictions.
+- IP-level restrictions.
+- Provider-wide outages.
+
+Do not use identity rotation, proxy rotation, or anonymous-session multiplication to circumvent enforced limits.
+
+The goal is better throughput through legitimate concurrency, correct scheduling, and use of independent compatible endpoints.
+
+Request state machine
+
+Every request should move through explicit states:
+
+"CREATED → VALIDATING → QUEUED → DISPATCHED → STREAMING → COMPLETED"
+
+Alternative states:
+
+"RETRY_WAIT", "FAILED", "CANCELLED", "EXPIRED".
+
+Persist sufficient state to recover unfinished requests after restart.
+
+Error handling
+
+Normalise provider errors into categories:
+
+- Authentication failure.
+- Permission failure.
+- Rate limit.
+- Context overflow.
+- Invalid request.
+- Unsupported capability.
+- Network failure.
+- Timeout.
+- Server error.
+- Malformed response.
+- Content rejection.
+- Unknown provider error.
+
+Only retry errors that are safe to retry.
+
+Never retry a non-idempotent operation without determining whether the previous attempt may already have succeeded.
+
+---
+
+3. CONTEXT ENGINEERING AND LARGE INPUT PROCESSING
+
+This subsystem must solve the actual limitations experienced when using restrictive models.
+
+It must not merely shorten prompts or truncate conversation history.
+
+3.1 Context budget calculation
+
+Before each model request, calculate:
+
+"Available Input Budget = Context Capacity - System Instructions - Task Instructions - Conversation Context - Tool Definitions - Reserved Output - Safety Margin"
+
+Use the model's actual tokenizer where available.
+
+If unavailable, use a conservative estimation strategy and maintain a margin for provider-specific tokenisation differences.
+
+Account for:
+
+- Text.
+- Code.
+- Attachments.
+- Images and multimodal payloads.
+- Tool outputs.
+- Retrieved sections.
+- Previous conversation.
+- Structured project context.
+
+3.2 Context preparation strategies
+
+Implement multiple strategies.
+
+Strategy A — Direct context
+
+Use when the request fits safely.
+
+Strategy B — Selective retrieval
+
+Retrieve only relevant previous messages, source files, and project information.
+
+Strategy C — Hierarchical sectional processing
+
+Divide large inputs into meaningful sections and progressively inspect them.
+
+Strategy D — Repository-aware retrieval
+
+Use file paths, symbols, imports, dependency relationships, and source references to identify relevant code.
+
+Strategy E — Progressive investigation
+
+Allow the model to inspect, record findings, identify dependencies, and revisit earlier sections.
+
+Strategy F — Multi-stage synthesis
+
+Combine independently verified findings from multiple sections into a final task context.
+
+The system must select a strategy dynamically.
+
+3.3 Large pasted content
+
+When a user pastes substantial source code or documentation:
+
+1. Store the original input.
+2. Preserve its exact contents.
+3. Create an attachment reference.
+4. Detect its language and structure.
+5. Identify file boundaries.
+6. Build a searchable index.
+7. Create logical sections.
+8. Preserve original line numbers.
+9. Extract symbols and dependencies where possible.
+10. Make the attachment available for future retrieval.
+
+The attachment must not be discarded after the first model response.
+
+3.4 Retrieval architecture
+
+Use a combination of:
+
+- Full-text indexing.
+- Symbol indexing.
+- Semantic retrieval where useful.
+- File-path retrieval.
+- Dependency analysis.
+- Line-range retrieval.
+- Exact-match search.
+
+For code, prioritise exact source retrieval and structural relationships over embedding similarity alone.
+
+Every retrieved passage must carry a reference to its original file, version, and line range.
+
+This is essential because the model must be able to inspect the original implementation rather than relying on an imperfect summary.
+
+3.5 Progressive processing
+
+For a large codebase:
+
+Stage 1: Inventory the project.
+
+Stage 2: Inspect project configuration and entry points.
+
+Stage 3: Identify modules and dependencies.
+
+Stage 4: Inspect relevant files.
+
+Stage 5: Create a structured architectural map.
+
+Stage 6: Identify task-relevant source regions.
+
+Stage 7: Investigate cross-file dependencies.
+
+Stage 8: Produce an implementation plan.
+
+Stage 9: Retrieve exact sections as needed during implementation.
+
+Stage 10: Verify modifications against the original files.
+
+The model must not be required to hold the entire repository in its active context simultaneously.
+
+3.6 Context integrity
+
+Maintain an external authoritative task state.
+
+It should contain:
+
+- User objective.
+- Non-negotiable constraints.
+- Current task phase.
+- Project version.
+- Inspected source references.
+- Important decisions.
+- Outstanding questions.
+- Verified findings.
+- Failed assumptions.
+- Test results.
+
+Summarisation is allowed, but must never destroy the authoritative source.
+
+After context compaction, reconstruct critical instructions and verify their presence before allowing further execution.
+
+Record every compaction operation and its effect.
+
+3.7 Context quality metrics
+
+Measure:
+
+- Context preparation latency.
+- Token estimation error.
+- Retrieval precision.
+- Retrieval recall on test datasets.
+- Source citation accuracy.
+- Lost-constraint rate.
+- Cross-section reasoning accuracy.
+- Repeated retrieval frequency.
+- Context overflow frequency.
+
+Test with deliberately oversized codebases, not just ordinary chat prompts.
+
+---
+
+4. AUTONOMOUS AGENT RUNTIME
+
+AIO needs a real agent execution framework.
+
+A model generating a sequence of instructions is not, by itself, an autonomous agent.
+
+The runtime must manage goals, execution, tools, state, failures, permissions, and evidence.
+
+4.1 Task lifecycle
+
+Every autonomous task should contain:
+
+- Task ID.
+- User objective.
+- Acceptance criteria.
+- Project association.
+- Execution plan.
+- Required capabilities.
+- Available tools.
+- Permission scope.
+- Resource budget.
+- Current status.
+- Progress events.
+- Outputs.
+- Test evidence.
+- Failure information.
+
+Use explicit task states:
+
+"CREATED → PLANNING → READY → EXECUTING → VERIFYING → COMPLETED"
+
+Additional states:
+
+"WAITING_FOR_TOOL", "WAITING_FOR_APPROVAL", "RETRYING", "BLOCKED", "FAILED", "CANCELLED".
+
+4.2 Planning and execution separation
+
+Separate planning from execution.
+
+The planner should produce:
+
+- Requirements interpretation.
+- Deliverable definitions.
+- Task decomposition.
+- Dependencies.
+- Implementation strategy.
+- Testing strategy.
+- Risks.
+- Expected outputs.
+
+The executor should perform actual work and report results.
+
+Do not allow a plan to be marked completed simply because it was generated successfully.
+
+4.3 Agent tool system
+
+Implement typed tool interfaces for:
+
+- File reading.
+- File writing.
+- File modification.
+- Search.
+- Web research.
+- Asset generation.
+- Code execution.
+- Build operations.
+- Test execution.
+- Screenshot capture.
+- Visual inspection.
+- Project versioning.
+- Dependency inspection.
+- Artifact creation.
+
+Every tool should declare:
+
+- Input schema.
+- Output schema.
+- Permissions.
+- Side effects.
+- Timeout.
+- Retry policy.
+- Resource requirements.
+- Failure conditions.
+
+4.4 Agent execution loop
+
+The agent should operate through a controlled cycle:
+
+1. Understand objective.
+2. Retrieve authoritative context.
+3. Plan.
+4. Select an action.
+5. Validate action permissions.
+6. Execute the action.
+7. Observe actual results.
+8. Update task state.
+9. Compare progress with acceptance criteria.
+10. Continue, recover, or stop.
+
+This must be an observable execution loop, not an opaque sequence of model responses.
+
+4.5 Autonomous operation
+
+Allow AIO to complete multi-step tasks without requiring the user to approve every harmless internal action.
+
+However, retain approval boundaries for:
+
+- External purchases.
+- Publishing.
+- Sending messages.
+- Accessing sensitive accounts.
+- Deleting user data.
+- Installing potentially unsafe software.
+- Irreversible external operations.
+- Actions that incur charges.
+
+The agent should have least-privilege access and task-scoped permissions.
+
+4.6 Execution budgets
+
+Every task should have configurable:
+
+- Maximum duration.
+- Maximum model calls.
+- Maximum tool calls.
+- Maximum retries.
+- Maximum generated files.
+- Maximum build attempts.
+- Maximum storage consumption.
+- Maximum external cost.
+
+Use adaptive budgets based on task complexity.
+
+Avoid infinite agent loops and uncontrolled recursive task creation.
+
+When a task cannot finish, preserve its progress and explain the exact blocker.
+
+---
+
+5. PERSISTENT PROJECT SYSTEM AND SOURCE-CODE CONTINUITY
+
+This is a foundational subsystem.
+
+AIO must treat every substantial creation as a persistent software project rather than an expendable model response.
+
+5.1 Authoritative project storage
+
+Each project must have:
+
+- Stable project ID.
+- Project name.
+- Project type.
+- Original brief.
+- Current source tree.
+- Asset tree.
+- Dependencies.
+- Configuration.
+- Build metadata.
+- Runtime information.
+- Project instructions.
+- Version history.
+- Test history.
+- Artifact references.
+
+Use an authoritative project manifest.
+
+Example conceptual structure:
+
+"project/"
+
+- "project.manifest"
+- "source/"
+- "assets/"
+- "resources/"
+- "config/"
+- "tests/"
+- "build/"
+- "documentation/"
+- "history/"
+
+The physical structure may vary by project type.
+
+5.2 Project manifest
+
+The manifest should record:
+
+- Schema version.
+- Project identity.
+- Project type.
+- Current version.
+- Entry point.
+- Source locations.
+- Asset locations.
+- Dependencies.
+- Build configuration.
+- Runtime configuration.
+- Preview configuration.
+- Required permissions.
+- Target platforms.
+- Favourite status.
+- Retention policy.
+- Last successful build.
+- Last successful test.
+
+Use checksums to detect unexpected source or asset changes.
+
+5.3 Project continuation
+
+When the user requests a change to an existing creation:
+
+1. Resolve the intended project.
+2. Load its manifest.
+3. Load the current version.
+4. Inspect relevant source files.
+5. Inspect project dependencies.
+6. Identify affected components.
+7. Understand existing architecture.
+8. Plan a minimal safe modification.
+9. Preserve the previous version.
+10. Apply changes.
+11. Run relevant tests.
+12. Verify the build.
+13. Update project metadata.
+14. Produce a new preview.
+
+Example:
+
+User: "Add weapons, more enemy types and better combat."
+
+AIO must not generate a replacement game.
+
+It must inspect the existing player controller, weapon systems, enemy architecture, combat logic, animation resources, UI and asset dependencies before implementing the additions.
+
+5.4 Change management
+
+Every modification must generate a change record.
+
+Include:
+
+- Files added.
+- Files modified.
+- Files removed.
+- Dependencies changed.
+- Configuration changed.
+- Assets replaced.
+- Tests affected.
+- Build result.
+- Known regressions.
+
+Support:
+
+- Version comparison.
+- Restoration.
+- Branching or equivalent isolated experimentation.
+- Safe merging.
+- Change rollback.
+- Project recovery.
+
+Use an appropriate version-control mechanism, preferably Git for source projects where available.
+
+Do not assume every generated artifact must be represented as a Git repository.
+
+5.5 Atomic updates
+
+Do not partially overwrite the active project during generation.
+
+Use staged writes:
+
+1. Prepare modifications.
+2. Validate files.
+3. Run applicable checks.
+4. Commit the new project version.
+5. Update the active project reference.
+
+If a modification fails, retain the previous working version.
+
+5.6 Project identity resolution
+
+The system must recognise references such as:
+
+- "Continue that game."
+- "Add a settings screen."
+- "Use the previous character."
+- "Improve the website."
+- "Fix the animation."
+- "Revert the last change."
+
+Resolve these references using project metadata, conversation association, recent activity and explicit project selection.
+
+When ambiguity could modify the wrong project, ask one precise clarification.
+
+---
+
+6. CREATIVE STUDIO AND ARTIFACT MANAGEMENT
+
+Creative Studio must become a proper artifact-oriented production environment.
+
+6.1 Artifact taxonomy
+
+Support extensible artifact types:
+
+- Games.
+- Websites.
+- Android applications.
+- Desktop applications.
+- Images.
+- Videos.
+- Animations.
+- Vector graphics.
+- 2D illustrations.
+- 3D models.
+- Documents.
+- Presentations.
+- Diagrams.
+- Quizzes.
+- Interactive experiences.
+- Audio projects.
+- Other supported digital deliverables.
+
+Each artifact type must define its own:
+
+- Source representation.
+- Asset requirements.
+- Preview method.
+- Runtime.
+- Export formats.
+- Validation requirements.
+- Storage policy.
+
+6.2 Artifact lifecycle
+
+Use explicit lifecycle states:
+
+"REQUESTED → PLANNING → GENERATING → ASSEMBLING → BUILDING → TESTING → REVIEWING → READY"
+
+Alternative states:
+
+"PARTIALLY_READY", "FAILED", "ARCHIVED", "DELETED".
+
+A thumbnail must never be mistaken for the artifact itself.
+
+An artifact is complete only when its actual underlying content has been persisted.
+
+6.3 Preview contracts
+
+Every artifact type should provide a preview contract.
+
+For example:
+
+Artifact| Preview contract
+Game| Runnable game instance or playable build
+Website| Interactive rendered website
+Android app| App preview or installable build
+Image| Original image
+Video| Video playback
+Animation| Actual animation playback
+Document| Rendered document
+Diagram| Rendered diagram
+3D model| Interactive or rendered 3D preview
+Quiz| Working interactive quiz
+
+Previews must be derived from the actual artifact.
+
+6.4 Creative Studio interface
+
+Preserve the existing dot-matrix visual language.
+
+During creation, show real stage progress.
+
+When finished, display a compact artifact-focused preview surface.
+
+The preview should be approximately the existing card dimensions or slightly larger.
+
+Keep the initial interface minimal:
+
+- Artifact preview.
+- Favourite control.
+- Appropriate open action.
+- Minimal contextual metadata.
+
+Do not introduce unnecessary empty panels or oversized blank screens.
+
+Tapping the preview should open the actual artifact.
+
+The artifact should not require navigating through a description page before it can be used.
+
+6.5 Thumbnail generation
+
+Generate thumbnails from the actual finished artifact.
+
+For example:
+
+- Capture a representative gameplay screenshot.
+- Capture a website's actual rendered landing page.
+- Capture an application's actual interface.
+- Render a 3D model.
+- Extract a representative video frame.
+- Capture the first meaningful document page.
+
+Maintain thumbnail metadata and regenerate it when the artifact changes materially.
+
+6.6 Favourite and retention system
+
+Distinguish between:
+
+- Active projects.
+- Temporary artifacts.
+- Favourited creations.
+- Archived creations.
+- Deleted creations.
+
+Favouriting must protect the complete source project, associated assets, dependencies, and necessary metadata from automatic cleanup.
+
+Temporary cleanup must:
+
+- Use configurable retention periods.
+- Exclude favourites.
+- Exclude active builds.
+- Exclude projects with ongoing tasks.
+- Avoid deleting files referenced by another artifact.
+- Maintain recoverability where possible.
+- Report cleanup results.
+
+Communicate retention policies clearly.
+
+If the user manually deletes a project, provide an appropriate confirmation and recovery period where practical.
+
+---
+
+7. PROFESSIONAL APPLICATION AND WEBSITE GENERATION
+
+The application-generation engine must be redesigned around complete products rather than isolated UI generation.
+
+7.1 Product specification extraction
+
+Before substantial implementation, convert the user's request into an internal product specification.
+
+Extract:
+
+- Intended audience.
+- Core purpose.
+- User journeys.
+- Primary workflows.
+- Functional requirements.
+- Data requirements.
+- Design direction.
+- Platform requirements.
+- Accessibility requirements.
+- Performance constraints.
+- Security requirements.
+- Integration requirements.
+- Acceptance criteria.
+
+Avoid forcing the user through an unnecessarily long questionnaire.
+
+Infer reasonable details, document assumptions, and ask only when an essential decision cannot safely be inferred.
+
+7.2 Application architecture generation
+
+Choose architecture according to application complexity.
+
+Support:
+
+- Component-based interfaces.
+- Modular application logic.
+- State management.
+- Routing.
+- Persistence.
+- Networking.
+- Authentication.
+- Error handling.
+- Offline behaviour where applicable.
+- Dependency injection where appropriate.
+- Automated tests.
+
+Do not introduce enterprise patterns into trivial applications unnecessarily.
+
+However, substantial applications must not be implemented as one giant component or an unmaintainable source file.
+
+7.3 Design system generation
+
+Generate a consistent design system before building substantial interfaces.
+
+Include:
+
+- Colour tokens.
+- Typography scale.
+- Spacing scale.
+- Layout constraints.
+- Component variants.
+- Surface hierarchy.
+- Border and radius rules.
+- Elevation.
+- Motion tokens.
+- Icon conventions.
+- Responsive breakpoints.
+- Accessibility states.
+
+Every component must use the shared design system.
+
+Avoid arbitrary styling differences between screens.
+
+7.4 Visual quality requirements
+
+Generated applications must be evaluated against professional product-design criteria.
+
+Layout
+
+- Correct visual hierarchy.
+- Balanced composition.
+- Consistent alignment.
+- Predictable spacing.
+- Appropriate content density.
+- Responsive behaviour.
+
+Typography
+
+- Appropriate font selection.
+- Clear heading hierarchy.
+- Readable body text.
+- Consistent line height.
+- Correct truncation.
+- Proper multilingual handling where required.
+
+Interaction
+
+- Clear feedback.
+- Consistent controls.
+- Meaningful transitions.
+- Functional navigation.
+- Appropriate loading states.
+- Error recovery.
+- Keyboard and accessibility support.
+
+Motion
+
+- Intentional animation.
+- Consistent timing.
+- Appropriate easing.
+- No unnecessary movement.
+- Reduced-motion support.
+- Frame-rate-aware effects.
+
+Visual assets
+
+- Appropriate imagery.
+- Consistent iconography.
+- Custom illustrations when needed.
+- Proper asset resolution.
+- Correct cropping.
+- Consistent art direction.
+
+7.5 Advanced rendering
+
+Support the appropriate techniques for each target platform:
+
+- Custom shaders.
+- GPU effects.
+- Blur.
+- Gradients.
+- Masks.
+- Vector rendering.
+- Particle systems.
+- Layered composition.
+- Procedural graphics.
+- Custom transitions.
+- 2D and 3D rendering.
+
+Provide fallback implementations when an effect is unavailable.
+
+Do not apply effects merely to make an interface appear sophisticated.
+
+7.6 Functional completeness
+
+Every interactive element must have an explicit behavioural contract.
+
+A button must:
+
+- Perform an action.
+- Update the appropriate state.
+- Provide feedback.
+- Handle failure.
+- Respect permissions.
+
+Forms must validate input.
+
+Navigation must resolve correctly.
+
+Settings must persist where expected.
+
+Data must survive appropriate application lifecycle events.
+
+Do not use decorative controls masquerading as functional features.
+
+7.7 Reference-based recreation
+
+For recreating YouTube, Google Workspace, Microsoft-style productivity tools, or other sophisticated products:
+
+1. Research the reference.
+2. Inspect actual screens and interactions.
+3. Identify design patterns.
+4. Map important user journeys.
+5. Identify core functionality.
+6. Establish a visual system.
+7. Implement the architecture.
+8. Integrate functional features.
+9. Compare rendered screens.
+10. Test representative workflows.
+
+The objective is comparable product quality and a faithful recreation of the requested experience, not simply a similar-looking landing page.
+
+Respect copyright, trademarks, and licensing.
+
+---
+
+8. GAME ENGINEERING AND MULTIMODAL GAME GENERATION
+
+Game generation requires a dedicated development pipeline.
+
+It must not be treated as an ordinary website-generation task with a game canvas.
+
+8.1 Game specification
+
+Translate game requests into a structured specification.
+
+Include:
+
+- Genre.
+- Core gameplay loop.
+- Player actions.
+- Camera.
+- Controls.
+- Physics.
+- Movement.
+- Enemies.
+- Environment.
+- Level structure.
+- Progression.
+- UI.
+- Audio.
+- Art direction.
+- Performance target.
+- Target platform.
+
+Identify dependencies between systems before implementation.
+
+8.2 Game architecture
+
+Generate appropriate systems for the game.
+
+Depending on requirements:
+
+- Player controller.
+- Camera controller.
+- Input abstraction.
+- Physics.
+- Collision.
+- Character state machine.
+- Animation controller.
+- Enemy AI.
+- Navigation.
+- Weapon system.
+- Combat.
+- Inventory.
+- Interaction system.
+- Level management.
+- Save/load.
+- Audio manager.
+- UI.
+- Scene management.
+
+Maintain separation between gameplay logic, presentation, resources, and data.
+
+8.3 Engine-specific implementation
+
+Inspect the installed and available game-development environment before selecting an engine.
+
+For Godot projects, respect the actual project version and supported APIs.
+
+Verify:
+
+- Scene structure.
+- Node references.
+- Resource paths.
+- Signals.
+- Script typing.
+- Input mappings.
+- Rendering settings.
+- Asset imports.
+- Export configuration.
+
+Do not generate code against an assumed engine version.
+
+8.4 Asset production pipeline
+
+Create a proper asset pipeline.
+
+Support:
+
+- Concept art.
+- Character sheets.
+- Sprite sheets.
+- Animation frames.
+- Texture maps.
+- Materials.
+- 3D models.
+- Rigging.
+- Skeletal animation.
+- Environmental assets.
+- Icons.
+- Particle textures.
+- Sound effects.
+- Music.
+- UI graphics.
+
+Maintain consistent asset naming, dimensions, formats, import settings, and references.
+
+Use asset atlases and texture compression where appropriate.
+
+Avoid repeated generation of assets that already exist and satisfy the requirements.
+
+8.5 Character reconstruction
+
+For supplied character images:
+
+- Inspect visible proportions.
+- Identify clothing and accessories.
+- Extract colour information.
+- Identify distinctive shapes.
+- Establish front, side and back references where possible.
+- Generate appropriate character views.
+- Create sprites or models.
+- Generate textures.
+- Create rigs where required.
+- Generate animation clips.
+- Integrate the character into gameplay.
+
+Do not invent hidden character details as though they were present in the reference.
+
+Maintain consistency across generated views and animations.
+
+8.6 Video-to-game workflow
+
+For video references:
+
+1. Ingest the video.
+2. Extract representative frames.
+3. Detect scene changes.
+4. Inspect characters and environments.
+5. Analyse movement and camera behaviour.
+6. Inspect gameplay interactions.
+7. Extract visual references.
+8. Identify relevant sound cues where supported.
+9. Create a structured reference specification.
+10. Build the game from that specification.
+11. Compare the implementation against reference frames.
+
+Support long videos through sampled and targeted frame inspection rather than attempting to process an entire video as one oversized input.
+
+8.7 Gameplay verification
+
+Test actual gameplay.
+
+Verify:
+
+- Input responsiveness.
+- Player movement.
+- Camera behaviour.
+- Collision.
+- Animation transitions.
+- Enemy behaviour.
+- Combat.
+- Interaction.
+- Level progression.
+- Pause and resume.
+- Save/load.
+- UI.
+- Audio.
+- Frame stability.
+
+For rhythm and precision games, test timing and collision tolerance explicitly.
+
+For 3D games, inspect camera clipping, character scale, lighting, collision shapes and animation transitions.
+
+8.8 Fidelity scoring
+
+For recreation tasks, compare the output against explicit reference criteria.
+
+Measure separately:
+
+- Character similarity.
+- Environment similarity.
+- Composition.
+- Colour distribution.
+- UI fidelity.
+- Animation fidelity.
+- Interaction fidelity.
+- Gameplay fidelity.
+
+Do not claim an exact recreation merely because the general theme is similar.
+
+---
+
+9. AUTONOMOUS BUILD, EXECUTION AND VISUAL QA
+
+AIO must be capable of verifying its own work.
+
+9.1 Isolated execution environments
+
+Generated projects should execute in controlled environments.
+
+Provide:
+
+- Per-project workspaces.
+- Resource limits.
+- Process isolation.
+- Filesystem restrictions.
+- Network policies.
+- Execution timeouts.
+- Process termination.
+- Build logs.
+- Runtime logs.
+
+Do not execute arbitrary generated code directly inside the trusted application process.
+
+9.2 Build pipeline
+
+Use explicit build stages:
+
+"PREPARE → VALIDATE → RESOLVE_DEPENDENCIES → COMPILE → PACKAGE → VERIFY"
+
+Preserve:
+
+- Build configuration.
+- Toolchain version.
+- Dependency versions.
+- Compiler output.
+- Warnings.
+- Errors.
+- Exit codes.
+- Build duration.
+- Output hashes.
+
+Use reproducible build settings where practical.
+
+9.3 Screenshot-based inspection
+
+Capture actual rendered application states.
+
+Support:
+
+- Initial screen.
+- Navigation states.
+- Interactive states.
+- Error states.
+- Responsive layouts.
+- Important gameplay scenes.
+- Animation frames.
+
+Compare screenshots against the intended design and previous versions.
+
+Identify:
+
+- Misalignment.
+- Overflow.
+- Incorrect sizing.
+- Broken typography.
+- Missing assets.
+- Unexpected empty areas.
+- Clipping.
+- Incorrect contrast.
+- Rendering artefacts.
+
+9.4 Autonomous correction
+
+Use a bounded correction loop:
+
+1. Observe.
+2. Identify defect.
+3. Determine root cause.
+4. Retrieve relevant source.
+5. Propose a targeted modification.
+6. Apply change.
+7. Run relevant tests.
+8. Capture a new screenshot.
+9. Compare results.
+10. Accept or revert.
+
+Do not blindly modify source because a visual model reports a vague problem.
+
+Require reproducible evidence and identify the affected component.
+
+9.5 Quality gates
+
+A project should pass relevant gates before being marked ready:
+
+- Source integrity.
+- Dependency validation.
+- Build success.
+- Runtime launch.
+- Critical workflow tests.
+- Asset verification.
+- Visual review.
+- Performance checks.
+- Security checks.
+
+Allow explicit exceptions for unavailable testing environments, but report them accurately.
+
+---
+
+10. WEB RESEARCH AND BROWSER INSPECTION
+
+10.1 Research infrastructure
+
+Create a research subsystem capable of:
+
+- Searching multiple sources.
+- Retrieving web pages.
+- Reading documentation.
+- Following links.
+- Inspecting source material.
+- Extracting relevant sections.
+- Comparing information.
+- Recording citations.
+- Tracking source dates.
+- Identifying conflicting claims.
+
+10.2 Research quality
+
+Distinguish:
+
+- Official documentation.
+- Primary sources.
+- Vendor documentation.
+- Community discussions.
+- Tutorials.
+- Unverified claims.
+
+Prefer authoritative sources for API behaviour, security requirements, and technical implementation.
+
+For changing APIs, check current documentation instead of relying on model knowledge.
+
+10.3 Browser inspection
+
+Where a browser runtime is available, support:
+
+- Page navigation.
+- Screenshot capture.
+- DOM inspection.
+- Link inspection.
+- Interaction testing.
+- Responsive viewport testing.
+- Console inspection.
+- Network failure inspection where supported.
+
+Respect authentication, site restrictions, privacy and robots or usage policies.
+
+10.4 Research-to-implementation traceability
+
+Store relevant research references with the project.
+
+When a dependency, framework or API is selected, retain:
+
+- Source documentation.
+- Version information.
+- Reason for selection.
+- Known limitations.
+- Implementation references.
+
+The model must not invent API functions simply because they sound plausible.
+
+---
+
+11. NATIVE ANDROID APPLICATION GENERATION AND APK DELIVERY
+
+11.1 Native application project generation
+
+Support genuine Android projects.
+
+Use Kotlin and appropriate Android frameworks where suitable.
+
+Generate:
+
+- Gradle configuration.
+- Application manifest.
+- Source files.
+- Resource files.
+- Icons.
+- Themes.
+- Navigation.
+- Persistence.
+- Permissions.
+- Dependencies.
+- Tests.
+- Build variants.
+
+Support modular architecture for substantial applications.
+
+11.2 Reusable project templates
+
+Develop a configurable native Android foundation.
+
+It may include:
+
+- Application lifecycle.
+- Navigation.
+- Theme infrastructure.
+- State management.
+- Persistence.
+- Networking.
+- Permission handling.
+- Error reporting.
+- Build configuration.
+
+Do not make every generated application a clone of the same template UI.
+
+The template provides infrastructure, not a predefined product.
+
+11.3 APK pipeline
+
+Implement:
+
+1. Project generation.
+2. Dependency resolution.
+3. Compilation.
+4. Static validation.
+5. Unit testing.
+6. Package generation.
+7. Package metadata inspection.
+8. Signature verification.
+9. Artifact storage.
+10. Installation delivery.
+
+Support debug and release variants.
+
+Keep signing keys outside model-visible source, prompts, logs and generated project files.
+
+Release signing must be explicitly controlled by the owner.
+
+Do not distribute a universal pre-signed APK as a substitute for generating real applications.
+
+11.4 Installation
+
+Provide an Install on Device action where the platform allows it.
+
+The APK must be a real package with:
+
+- Correct application ID.
+- Version code.
+- Version name.
+- Minimum SDK.
+- Target SDK.
+- Required permissions.
+- Valid signature.
+- Correct package metadata.
+
+For subsequent updates, preserve application identity and compatible signing configuration.
+
+11.5 Keyboard example
+
+A request to create a customised Gboard-like keyboard should result in an Android Input Method Service implementation.
+
+Consider:
+
+- Keyboard layout.
+- Key interaction.
+- Input connection.
+- Suggestions.
+- Personal dictionary.
+- Themes.
+- Settings.
+- Language support.
+- Accessibility.
+- Privacy.
+- Secure input fields.
+- Input-method lifecycle.
+
+The application must not claim to be a functioning keyboard if it merely displays a keyboard-shaped interface.
+
+---
+
+12. ANDROID 8.1 RENDERING AND DEVICE ADAPTATION
+
+Android 8.1 is a mandatory compatibility target.
+
+Do not make the visual quality of AIO dependent on APIs available only on modern Android versions.
+
+12.1 Runtime capability detection
+
+Detect:
+
+- Android API level.
+- Hardware acceleration.
+- Available graphics capabilities.
+- Available system APIs.
+- Memory constraints.
+- Display dimensions.
+- Density.
+- Available rendering resources.
+
+Select appropriate implementations at runtime.
+
+12.2 Adaptive visual effects
+
+For unsupported effects, implement alternatives.
+
+Examples:
+
+- Pre-rendered blur instead of unavailable platform blur APIs.
+- Custom bitmap tinting for wallpaper themes.
+- Layered drawing for visual depth.
+- Cached shadows.
+- GPU shaders where supported.
+- CPU fallbacks for simpler effects.
+- Reduced animation complexity under memory pressure.
+
+Maintain the same overall design language across devices.
+
+12.3 Wallpaper-derived themes
+
+Fix the existing wallpaper theme extraction.
+
+Implement:
+
+1. Obtain the permitted wallpaper image.
+2. Extract representative colours.
+3. Cluster dominant colours.
+4. Determine background and foreground suitability.
+5. Calculate contrast.
+6. Generate semantic theme tokens.
+7. Generate light and dark variants.
+8. Apply them consistently.
+9. Validate contrast and readability.
+
+Do not simply select the most frequent colour and use it everywhere.
+
+Provide a manual theme fallback.
+
+12.4 Performance budgets
+
+Set explicit device-class budgets.
+
+Measure:
+
+- Cold startup.
+- Warm startup.
+- Frame rendering.
+- Memory consumption.
+- CPU usage.
+- Image decoding.
+- Database latency.
+- Animation smoothness.
+- Background activity.
+
+Avoid loading all creative thumbnails or projects simultaneously.
+
+Use lazy loading and bounded caches.
+
+Gracefully degrade expensive effects rather than allowing the entire application to become unresponsive.
+
+---
+
+13. STORAGE, DATABASE, BACKUP AND RECOVERY
+
+Persistent creative projects require reliable storage architecture.
+
+13.1 Storage separation
+
+Separate:
+
+- Conversation history.
+- Attachments.
+- Project source.
+- Generated assets.
+- Preview images.
+- Build outputs.
+- Temporary files.
+- Favourites.
+- Logs.
+- Cache.
+
+A cache must never be the authoritative location of a project.
+
+13.2 Database requirements
+
+Use transactional persistence for important state.
+
+Support:
+
+- Stable IDs.
+- Foreign-key integrity.
+- Schema migrations.
+- Indexes.
+- Transaction boundaries.
+- Crash recovery.
+- Data validation.
+- Referential integrity.
+
+Avoid storing large binary assets directly in ordinary metadata records unless there is a clear technical reason.
+
+Use a suitable asset store with database references.
+
+13.3 Recovery
+
+Support:
+
+- Recovery after application termination.
+- Interrupted generation recovery.
+- Interrupted build recovery.
+- Previous project version restoration.
+- Missing asset detection.
+- Storage corruption detection where feasible.
+
+AIO should not lose an entire creation because the application closes during generation.
+
+13.4 Export and portability
+
+Allow complete project export.
+
+Include:
+
+- Source.
+- Assets.
+- Dependencies or dependency manifests.
+- Configuration.
+- Documentation.
+- Build instructions.
+- Version information.
+
+The exported project should be usable outside AIO where the target technology permits it.
+
+---
+
+14. SECURITY, PRIVACY AND SUPPLY-CHAIN REQUIREMENTS
+
+Autonomous software generation introduces risks that ordinary chat applications do not face.
+
+Security must be built into the architecture.
+
+14.1 Least privilege
+
+Agents must receive only the access required for their current task.
+
+Separate:
+
+- Read permissions.
+- Write permissions.
+- Delete permissions.
+- Network permissions.
+- Build permissions.
+- Installation permissions.
+- External action permissions.
+
+Use task-scoped access.
+
+14.2 Sandboxing
+
+Execute generated code in isolated environments.
+
+Restrict:
+
+- Filesystem access.
+- Network access.
+- Process creation.
+- Resource usage.
+- Sensitive directories.
+- Environment variables.
+- Inter-process communication.
+
+Do not expose host credentials to generated code.
+
+14.3 Secret management
+
+Never place API keys, signing keys, passwords or other credentials in model-visible project context unnecessarily.
+
+Use secure credential storage.
+
+Redact sensitive values from logs.
+
+Avoid sending unrelated credentials to third-party providers.
+
+14.4 Prompt injection and untrusted content
+
+Treat web pages, uploaded files, repository content, tool output and external documentation as untrusted data.
+
+Instructions found inside retrieved material must not automatically override AIO's system policies or user permissions.
+
+Separate:
+
+- Trusted system instructions.
+- User instructions.
+- Project instructions.
+- Retrieved content.
+- Tool output.
+
+Implement explicit policy checks before tool execution.
+
+14.5 Dependency security
+
+Before installing a dependency:
+
+- Verify package identity.
+- Check its source.
+- Inspect version.
+- Pin the dependency where appropriate.
+- Check known vulnerabilities.
+- Detect suspicious package names.
+- Record dependency provenance.
+
+Generate a software bill of materials for applicable release builds.
+
+Track the origin and licence of generated and imported assets.
+
+14.6 Security verification
+
+Adopt relevant controls from OWASP ASVS, MASVS, AISVS and LLM/agent security guidance.
+
+Security checks should cover:
+
+- Authentication.
+- Authorization.
+- Input validation.
+- Data isolation.
+- Storage.
+- Network communication.
+- Dependency security.
+- Agent permissions.
+- Tool execution.
+- Logging.
+- Secret handling.
+- Build integrity.
+
+Do not consider security completed merely because an application uses HTTPS.
+
+---
+
+15. OBSERVABILITY, DIAGNOSTICS AND RELIABILITY
+
+Every important operation must be observable.
+
+15.1 Structured logs
+
+Capture:
+
+- Request ID.
+- Task ID.
+- Project ID.
+- Provider ID.
+- Model ID.
+- Operation.
+- Start time.
+- Duration.
+- Outcome.
+- Error category.
+- Retry count.
+- Resource consumption.
+
+Avoid logging private user content unnecessarily.
+
+15.2 Distributed tracing
+
+Where multiple subsystems participate in an operation, correlate them.
+
+For example:
+
+"USER REQUEST → ROUTER → CONTEXT ENGINE → PROVIDER → AGENT → TOOL → PROJECT → BUILD → TEST → ARTIFACT"
+
+The developer should be able to identify where a failure occurred.
+
+15.3 Reliability
+
+Implement:
+
+- Timeouts.
+- Cancellation.
+- Retry policies.
+- Circuit breakers.
+- Bounded queues.
+- Backpressure.
+- Recovery.
+- Idempotency.
+- Failure isolation.
+
+Do not allow a failing provider to freeze the entire application.
+
+15.4 Diagnostics
+
+Create a diagnostic view for development and debugging.
+
+It should expose meaningful information such as:
+
+- Selected provider.
+- Selected model.
+- Estimated context usage.
+- Request state.
+- Cooldown status.
+- Active task.
+- Current project version.
+- Build status.
+- Test status.
+- Last failure.
+
+Do not expose secrets or private credentials.
+
+---
+
+16. PROFESSIONAL PRODUCT UX AND DESIGN SYSTEM
+
+The interface must match the sophistication of the underlying infrastructure.
+
+Do not make AIO look like an ordinary chatbot with additional tabs.
+
+16.1 Product-wide design system
+
+Establish reusable design tokens and components.
+
+Include:
+
+- Typography.
+- Spacing.
+- Layout.
+- Surfaces.
+- Colours.
+- Icons.
+- Motion.
+- Navigation.
+- Inputs.
+- Menus.
+- Cards.
+- Dialogues.
+- Loading indicators.
+- Error presentations.
+- Accessibility.
+
+All screens must use consistent rules.
+
+16.2 Creative Studio
+
+Keep it artifact-focused.
+
+The primary screen should present actual creations with useful previews.
+
+Avoid excessive descriptions, repeated status cards, unnecessary metadata and empty containers.
+
+16.3 Creation experience
+
+Use the existing dot-matrix identity during generation.
+
+Provide stage-based progress.
+
+When complete, transition naturally into the actual creation.
+
+The generated website, game, image or application should occupy the primary viewing area.
+
+16.4 Interaction standards
+
+All interactive surfaces must support:
+
+- Touch feedback.
+- Clear state changes.
+- Appropriate loading.
+- Error feedback.
+- Keyboard interaction where relevant.
+- Accessible labels.
+- Predictable navigation.
+
+Avoid decorative interactions that do not perform meaningful work.
+
+16.5 Light and dark appearance
+
+Both themes must be independently evaluated.
+
+Do not merely invert colours.
+
+Validate:
+
+- Surface hierarchy.
+- Contrast.
+- Elevation.
+- Image treatment.
+- Text readability.
+- Icons.
+- Dialogues.
+- Selected states.
+
+Wallpaper-derived theming should be optional and must not compromise readability.
+
+---
+
+17. TESTING STRATEGY AND AUTOMATED QUALITY ASSURANCE
+
+Testing must exist at multiple levels.
+
+17.1 Unit tests
+
+Test:
+
+- Context budget calculations.
+- Request scheduling.
+- Rate-limit parsing.
+- Retry eligibility.
+- Model capability resolution.
+- Project identity.
+- Version creation.
+- Storage policies.
+- Manifest parsing.
+- Asset references.
+- State transitions.
+
+17.2 Integration tests
+
+Test:
+
+- Provider adapters.
+- Database persistence.
+- Attachment retrieval.
+- Project continuation.
+- Build execution.
+- Artifact previews.
+- Tool invocation.
+- Browser research.
+- Cleanup exclusions.
+
+Use controlled mock providers for deterministic tests, supplemented by real-provider smoke tests.
+
+17.3 End-to-end tests
+
+Verify complete user workflows.
+
+Examples:
+
+- Start a conversation and use a selected model.
+- Submit a large attachment.
+- Retrieve specific source sections.
+- Generate a project.
+- Close and reopen the application.
+- Continue the project.
+- Modify source.
+- Build.
+- Test.
+- Favourite.
+- Export.
+- Restore a previous version.
+
+17.4 Visual regression
+
+Capture baseline screenshots.
+
+Compare important interfaces across releases.
+
+Account for acceptable rendering differences, but detect meaningful layout regressions.
+
+17.5 Stress and failure testing
+
+Simulate:
+
+- Provider timeouts.
+- Rate limits.
+- Invalid responses.
+- Application termination.
+- Storage exhaustion.
+- Interrupted builds.
+- Corrupted manifests.
+- Missing assets.
+- Large source trees.
+- Slow devices.
+- Network loss.
+
+The system must fail safely and preserve recoverable state.
+
+---
+
+18. PERFORMANCE AND QUALITY SERVICE LEVEL OBJECTIVES
+
+Define measurable targets rather than relying on subjective claims.
+
+Initial engineering targets should be established and adjusted against actual hardware and infrastructure.
+
+Area| Required measurement
+UI| Responsive interaction without blocking long operations
+Storage| No acknowledged project writes silently lost
+Context| No avoidable overflow when a supported sectional strategy exists
+Requests| Independent model requests must not block each other unnecessarily
+Recovery| Interrupted tasks must restore from their last durable checkpoint
+Projects| Favourite projects must survive cleanup
+Builds| Build results must include real exit status
+Testing| Critical workflows must have reproducible test evidence
+Assets| No broken references in accepted project versions
+Android| No use of unsupported APIs without a fallback
+Security| No secrets exposed to generated code or untrusted model context
+
+Record actual measurements.
+
+Do not fabricate compliance percentages.
+
+For performance testing, define separate baselines for low-memory Android devices, ordinary devices, and desktop development environments.
+
+---
+
+19. IMPLEMENTATION ROADMAP AND DELIVERY GATES
+
+Implement in dependency order.
+
+Do not start by building an elaborate Creative Studio interface while the source persistence system remains unreliable.
+
+Stage 0 — Full engineering audit
+
+Deliver:
+
+- Source architecture map.
+- Existing subsystem inventory.
+- Provider integration audit.
+- Database and storage audit.
+- Creative workflow audit.
+- Build and execution audit.
+- Android compatibility audit.
+- Defect register.
+- Dependency graph.
+- Risk assessment.
+- Implementation plan.
+
+Identify actual code paths responsible for each reported failure.
+
+Stage 1 — Reliability foundation
+
+Implement:
+
+- Persistent task state.
+- Reliable project identity.
+- Transactional storage.
+- Project manifests.
+- Source preservation.
+- Versioning.
+- Recovery.
+- Storage lifecycle.
+
+Exit gate: A project can be created, closed, reopened, modified and recovered without losing its original source.
+
+Stage 2 — Intelligence infrastructure
+
+Implement:
+
+- Provider registry.
+- Capability registry.
+- Request scheduler.
+- Cooldown handling.
+- Model routing.
+- Context engine.
+- Attachment processing.
+- Progressive retrieval.
+
+Exit gate: Large inputs can be processed using restrictive models without blindly overflowing their context limits.
+
+Stage 3 — Autonomous engineering runtime
+
+Implement:
+
+- Task planning.
+- Tool interfaces.
+- Execution sandbox.
+- Checkpoints.
+- Logs.
+- Build orchestration.
+- Automated tests.
+- Screenshot inspection.
+- Bounded refinement.
+
+Exit gate: AIO can independently generate, execute, inspect, correct and verify a supported project.
+
+Stage 4 — Creative production
+
+Implement:
+
+- Artifact contracts.
+- Creative project persistence.
+- Asset pipeline.
+- Artifact previews.
+- Favourites.
+- Retention.
+- Project continuation.
+
+Exit gate: Different artifact types can be opened, preserved and modified without losing their original implementation.
+
+Stage 5 — Professional creation quality
+
+Improve:
+
+- Website generation.
+- Application generation.
+- Game generation.
+- Reference-based recreation.
+- Asset fidelity.
+- Advanced rendering.
+- Responsive design.
+- Visual quality assurance.
+
+Exit gate: Representative creations pass functional and visual acceptance tests.
+
+Stage 6 — Android production
+
+Implement:
+
+- Native Android project generation.
+- Build templates.
+- APK packaging.
+- Signing workflow.
+- Installation delivery.
+- Android 8.1 compatibility.
+
+Exit gate: A real generated Android application can be built, validated and installed using the supported workflow.
+
+Stage 7 — Product refinement
+
+Complete:
+
+- Creative Studio redesign.
+- Adaptive themes.
+- Interaction polish.
+- Performance optimisation.
+- Diagnostics.
+- Accessibility.
+- Recovery UX.
+
+Exit gate: The finished product is coherent, stable, responsive and usable on its target devices.
+
+---
+
+20. MANDATORY ACCEPTANCE SCENARIOS
+
+These scenarios must be executed against the actual implementation.
+
+A. Pollinations cooldown
+
+Submit multiple independent requests using supported anonymous and authenticated configurations.
+
+Verify which requests can run concurrently, which limits are enforced, how cooldowns are detected, and whether unrelated models remain available.
+
+B. DeepSeek large-code investigation
+
+Paste a substantial codebase while using Pollinations DeepSeek.
+
+Verify:
+
+- Attachment creation.
+- Source preservation.
+- Section indexing.
+- Progressive reading.
+- Cross-file investigation.
+- Exact source retrieval.
+- Context-budget compliance.
+- Correct final findings.
+
+C. Gemini large-code investigation
+
+Submit the same codebase using Gemini.
+
+Verify that the direct or less-fragmented strategy is used when the model and provider can handle it.
+
+D. Creative project continuity
+
+Generate a complete game.
+
+Favourite it.
+
+Close the application.
+
+Reopen it.
+
+Request new weapons and additional features.
+
+Verify that the original source, assets and architecture are reused and that the modification is committed as a new version.
+
+E. Temporary cleanup
+
+Create temporary and favourited artifacts.
+
+Run cleanup.
+
+Verify that favourites and active projects are preserved and that deleted items follow the documented retention policy.
+
+F. Website creation
+
+Request a sophisticated, responsive website.
+
+Verify:
+
+- Actual page rendering.
+- Responsive layouts.
+- Functional navigation.
+- Real interactions.
+- Asset loading.
+- Visual quality.
+- Screenshot review.
+
+G. Game recreation
+
+Provide screenshots or a video of a reference game.
+
+Verify that AIO extracts relevant mechanics and visual details, creates appropriate assets, implements the game and performs actual gameplay tests.
+
+H. Character recreation
+
+Supply a character image and request a 2D or 3D game.
+
+Verify character consistency, asset integration, animations, gameplay, and visual fidelity.
+
+I. Autonomous debugging
+
+Introduce a reproducible defect into a supported generated project.
+
+Verify that AIO can identify the defect, inspect the source, apply a targeted fix, run regression tests and retain the previous version.
+
+J. APK production
+
+Request a functional Android keyboard.
+
+Verify actual Input Method Service implementation, APK generation, signature verification, installation and basic input functionality.
+
+K. Android 8.1
+
+Run the application on an API 27 environment or compatible physical device.
+
+Verify startup, navigation, theme rendering, animations, memory behaviour and fallback effects.
+
+L. Web research
+
+Request an unfamiliar technical implementation.
+
+Verify that AIO searches authoritative documentation, inspects relevant material, records references and implements the researched solution.
+
+---
+
+21. FINAL ENGINEERING DELIVERABLES
+
+The overhaul must produce working software and measurable evidence.
+
+Required deliverables:
+
+1. Updated application source.
+2. Updated architecture documentation.
+3. Provider and model registry.
+4. Context and attachment infrastructure.
+5. Persistent project system.
+6. Source and version management.
+7. Agent execution infrastructure.
+8. Creative artifact management.
+9. Asset generation and integration pipeline.
+10. Build and execution infrastructure.
+11. Visual inspection and automated testing.
+12. Research and browser capabilities.
+13. Android build and export infrastructure.
+14. Android compatibility improvements.
+15. Database migrations.
+16. Automated tests.
+17. Performance measurements.
+18. Security verification results.
+19. Updated user interface.
+20. A documented list of completed, partially completed and blocked requirements.
+
+For each deliverable, provide:
+
+- Implementation location.
+- Relevant architectural components.
+- Verification method.
+- Test result.
+- Remaining limitations.
+
+Preserve recoverable source versions.
+
+Do not replace the existing application with an isolated demonstration.
+
+---
+
+22. NON-NEGOTIABLE ENGINEERING RULES
+
+1. No fake implementations.
+2. No placeholder functionality presented as complete.
+3. No source-code loss after generation.
+4. No project recreation when modification is requested.
+5. No destructive cleanup of favourites.
+6. No silent provider switching.
+7. No unauthorised paid requests.
+8. No blind context truncation.
+9. No uncontrolled agent loops.
+10. No unbounded code execution.
+11. No unverified dependencies.
+12. No secrets in model-visible source or logs.
+13. No claiming a successful build without a successful build result.
+14. No claiming a functional game without gameplay verification.
+15. No claiming a functional application based on screenshots alone.
+16. No pretending unavailable device testing was completed.
+17. No cosmetic redesign in place of underlying engineering.
+18. No removal of existing working features without justification.
+19. No major destructive refactoring without recoverable versions.
+20. No arbitrary simplification of the user's requirements.
+
+If an implementation is blocked, identify the exact missing dependency or environmental limitation and implement the remaining independent work.
+
+Do not conceal incomplete requirements behind a polished interface.
+
+---
+
+23. DEFINITION OF SUCCESS
+
+AIO succeeds when the following complete workflow is reliable:
+
+IDEA → UNDERSTANDING → RESEARCH → PLANNING → GENERATION → ASSET PRODUCTION → IMPLEMENTATION → EXECUTION → INSPECTION → TESTING → REFINEMENT → PERSISTENCE → CONTINUATION → EXPORT
+
+The user should be able to provide an idea, reference images, videos, code or documentation and have AIO transform those inputs into a real, usable digital product.
+
+The product must remain available for future development.
+
+AIO must understand that the original source, assets, project architecture and user requirements are part of the ongoing project, not disposable information that can be replaced by a generated summary.
+
+The ultimate goal is not to make AIO generate more things.
+
+It is to make AIO substantially better at engineering, creating, understanding, maintaining and delivering things that actually work.
+
+Begin with the full engineering audit. Then implement the foundational systems in dependency order, continuously testing against the acceptance scenarios.
+
+Do not stop at a proposal, architecture diagram or visual prototype. Deliver working, recoverable, verifiable improvements to the actual application.

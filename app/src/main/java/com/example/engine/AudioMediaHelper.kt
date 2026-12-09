@@ -9,10 +9,16 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -23,6 +29,13 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
+data class AudioPlaybackState(
+    val filePath: String? = null,
+    val isPlaying: Boolean = false,
+    val positionMs: Int = 0,
+    val durationMs: Int = 0
+)
+
 class AudioMediaHelper(context: Context) {
 
     private val appContext = context.applicationContext
@@ -30,9 +43,14 @@ class AudioMediaHelper(context: Context) {
     private var activeRecorder: AudioRecord? = null
     private val recordedPcm = ByteArrayOutputStream()
     private var mediaPlayer: MediaPlayer? = null
+    private val helperScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var progressJob: Job? = null
 
     private val _playingFilePath = MutableStateFlow<String?>(null)
     val playingFilePath: StateFlow<String?> = _playingFilePath.asStateFlow()
+
+    private val _playbackState = MutableStateFlow(AudioPlaybackState())
+    val playbackState: StateFlow<AudioPlaybackState> = _playbackState.asStateFlow()
 
     val assetDir: File by lazy {
         File(appContext.filesDir, "creative_assets").apply { mkdirs() }
@@ -112,9 +130,11 @@ class AudioMediaHelper(context: Context) {
             }
             player.prepare()
             player.start()
+            startProgressTicker(file.absolutePath, player)
             Result.success(Unit)
         } catch (e: Exception) {
             _playingFilePath.value = null
+            _playbackState.value = AudioPlaybackState()
             Result.failure(e)
         }
     }
@@ -216,11 +236,52 @@ class AudioMediaHelper(context: Context) {
         }
     }
 
+    fun seekTo(positionMs: Int) {
+        val mp = mediaPlayer ?: return
+        runCatching {
+            val dur = mp.duration.coerceAtLeast(0)
+            val clamped = positionMs.coerceIn(0, dur)
+            mp.seekTo(clamped)
+            _playbackState.value = _playbackState.value.copy(
+                positionMs = clamped,
+                durationMs = dur
+            )
+        }
+    }
+
+    private fun startProgressTicker(path: String, player: MediaPlayer) {
+        progressJob?.cancel()
+        val dur = runCatching { player.duration.coerceAtLeast(0) }.getOrDefault(0)
+        _playbackState.value = AudioPlaybackState(
+            filePath = path,
+            isPlaying = true,
+            positionMs = 0,
+            durationMs = dur
+        )
+        progressJob = helperScope.launch {
+            while (isActive && mediaPlayer === player) {
+                val playing = runCatching { player.isPlaying }.getOrDefault(false)
+                val pos = runCatching { player.currentPosition.coerceAtLeast(0) }.getOrDefault(0)
+                val total = runCatching { player.duration.coerceAtLeast(0) }.getOrDefault(dur)
+                _playbackState.value = AudioPlaybackState(
+                    filePath = path,
+                    isPlaying = playing,
+                    positionMs = pos,
+                    durationMs = total
+                )
+                if (!playing) break
+                delay(180L)
+            }
+        }
+    }
+
     fun stopPlayback() {
         runCatching { stopPlaybackInternal() }
     }
 
     private fun stopPlaybackInternal() {
+        progressJob?.cancel()
+        progressJob = null
         mediaPlayer?.let { mp ->
             runCatching {
                 if (mp.isPlaying) mp.stop()
@@ -229,6 +290,7 @@ class AudioMediaHelper(context: Context) {
         }
         mediaPlayer = null
         _playingFilePath.value = null
+        _playbackState.value = AudioPlaybackState()
     }
 
     private fun writePlayableFile(bytes: ByteArray, fileNameHint: String): File {

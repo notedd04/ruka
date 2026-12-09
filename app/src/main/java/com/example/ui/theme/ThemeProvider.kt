@@ -82,6 +82,8 @@ fun ThemeProvider(
     iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     moreVisualsEnabled: Boolean = true,
     dynamicColor: Boolean = false,
+    customWallpaperPrimaryArgb: Long = 0L,
+    customWallpaperSecondaryArgb: Long = 0L,
     renderAmbientBackdrop: Boolean = true,
     onSetThemeProfile: (ThemeProfile) -> Unit = {},
     onSetThemePreference: (ThemePreference) -> Unit = {},
@@ -89,24 +91,31 @@ fun ThemeProvider(
     onSetIconCostume: (IconCostume) -> Unit = {},
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
     val darkTheme = when (themePreference) {
         ThemePreference.SYSTEM -> isSystemInDarkTheme()
         ThemePreference.LIGHT -> false
         ThemePreference.DARK -> true
     }
 
-    val rawScheme = if (
-        dynamicColor &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-        themeProfile == ThemeProfile.COBALT_OBSIDIAN
-    ) {
-        val context = LocalContext.current
-        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val wallpaperSeeds = if (dynamicColor && customWallpaperPrimaryArgb == 0L) {
+        WallpaperThemeExtractor.rememberWallpaperSeeds(context)
     } else {
-        resolveColorScheme(themeProfile, darkTheme)
+        null to null
     }
 
-    val rawTokens = resolveAioVisualTokens(themeProfile, darkTheme)
+    val (rawScheme, rawTokens) = if (dynamicColor) {
+        WallpaperThemeExtractor.resolveAdaptiveTheme(
+            context = context,
+            isDark = darkTheme,
+            fallbackProfile = themeProfile,
+            systemSeeds = wallpaperSeeds,
+            customPrimaryArgb = customWallpaperPrimaryArgb,
+            customSecondaryArgb = customWallpaperSecondaryArgb
+        )
+    } else {
+        resolveColorScheme(themeProfile, darkTheme) to resolveAioVisualTokens(themeProfile, darkTheme)
+    }
 
     val animatedScheme = animateColorSchemeSmoothly(rawScheme)
     val animatedTokens = animateVisualTokensSmoothly(rawTokens)

@@ -23,6 +23,7 @@ import com.example.voice.VoiceCallSessionCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class AioContainer(context: Context) {
@@ -137,6 +138,10 @@ class AioContainer(context: Context) {
         initScope.launch {
             runCatching { SeedDataInitializer.ensureSeeded(database) }
             runCatching { keyVault.refreshStatuses() }
+            runCatching {
+                val retentionDays = preferencesStore.preferences.first().unstarredRetentionDays
+                com.example.engine.CreationRetentionManager.sweepExpired(appContext, database, retentionDays)
+            }
         }
     }
 

@@ -97,7 +97,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `markdown streaming mode renders dot matrix draft card for unclosed aio-ark fence`() {
+    fun `markdown streaming mode renders category draft card for unclosed aio-ark fence`() {
         composeRule.activity.runOnUiThread {
             composeRule.activity.setContent {
                 com.example.ui.theme.ThemeProvider(

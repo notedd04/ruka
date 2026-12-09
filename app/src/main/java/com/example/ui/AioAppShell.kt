@@ -336,9 +336,13 @@ fun AioAppShell(
     val creativeAssets by creativeViewModel.assets.collectAsStateWithLifecycle()
     val isRecordingCreativeMic by creativeViewModel.isRecordingMic.collectAsStateWithLifecycle()
     val creativePlayingPath by creativeViewModel.playingFilePath.collectAsStateWithLifecycle()
+    val creativePlaybackState by creativeViewModel.audioPlaybackState.collectAsStateWithLifecycle()
 
     val devFiles by studiosViewModel.devFiles.collectAsStateWithLifecycle()
     val creationCandidateMessages by studiosViewModel.creationCandidateMessages.collectAsStateWithLifecycle()
+    val starredCreationIds by studiosViewModel.starredCreationIds.collectAsStateWithLifecycle()
+    val creationCheckpoints by studiosViewModel.creationCheckpoints.collectAsStateWithLifecycle()
+    val lastCleanupNotice by studiosViewModel.lastCleanupNotice.collectAsStateWithLifecycle()
     val requestedFileId by studiosViewModel.requestedFileId.collectAsStateWithLifecycle()
     val pendingFixPrompt by PendingCreationFixBus.pendingPrompt.collectAsStateWithLifecycle()
     val devAiResponse by studiosViewModel.devAiResponse.collectAsStateWithLifecycle()
@@ -582,6 +586,15 @@ fun AioAppShell(
                             },
                             onExportMarkdown = { c, msgs -> chatViewModel.exportConversationMarkdown(c, msgs) },
                             onDismissError = { chatViewModel.clearError() },
+                            starredCreationIds = starredCreationIds,
+                            onToggleStarCreation = { hash, title, rawSource ->
+                                studiosViewModel.toggleStarCreation(
+                                    workspaceId = preferences.activeWorkspaceId,
+                                    contentHash = hash,
+                                    title = title,
+                                    rawSource = rawSource
+                                )
+                            },
                             onOpenArkInStudio = { proj ->
                                 val slug = proj.title.lowercase()
                                     .replace(Regex("[^a-z0-9]+"), "_")
@@ -604,8 +617,27 @@ fun AioAppShell(
                             devFiles = devFiles,
                             creationMessages = creationCandidateMessages,
                             creativeAssets = creativeAssets,
+                            starredCreationIds = starredCreationIds,
+                            unstarredRetentionDays = preferences.unstarredRetentionDays,
+                            lastCleanupNotice = lastCleanupNotice,
                             playingAudioPath = creativePlayingPath,
                             onTogglePlayAudio = { creativeViewModel.togglePlayAudioPath(it) },
+                            audioPlaybackState = creativePlaybackState,
+                            onSeekAudio = { creativeViewModel.seekAudio(it) },
+                            checkpointsByCreationId = creationCheckpoints,
+                            onRestoreCheckpoint = { studiosViewModel.restoreCreationCheckpoint(it) },
+                            onToggleStarInteractive = { title, language, rawSource, hash ->
+                                studiosViewModel.toggleStarCreation(
+                                    workspaceId = preferences.activeWorkspaceId,
+                                    contentHash = hash,
+                                    title = title,
+                                    rawSource = rawSource,
+                                    language = language
+                                )
+                            },
+                            onToggleStarAsset = { creativeViewModel.toggleStarAsset(it) },
+                            onCleanAllUnstarredNow = { studiosViewModel.cleanAllUnstarredNow() },
+                            onDismissCleanupNotice = { studiosViewModel.dismissCleanupNotice() },
                             onNewCreationPrompt = { prompt ->
                                 chatViewModel.startNewConversation(preferences.activeWorkspaceId)
                                 if (prompt.isNotBlank()) {
@@ -619,10 +651,13 @@ fun AioAppShell(
                                 }
                                 navigateTo("chat")
                             },
-                            onOpenInChatToImprove = { _, prompt ->
+                            onOpenInChatToImprove = { title, language, rawSource, prompt ->
                                 navigateTo("chat")
-                                chatViewModel.sendMessage(
-                                    userText = prompt,
+                                chatViewModel.sendCreationImproveMessage(
+                                    visiblePrompt = prompt,
+                                    title = title,
+                                    rawSource = rawSource,
+                                    language = language,
                                     workspaceId = preferences.activeWorkspaceId,
                                     workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
                                     knowledgeContextSummary = workspaceKnowledgeSummary,
@@ -1054,6 +1089,11 @@ fun AioAppShell(
                                 onSetIconCostume = { mainViewModel.setIconCostume(it) },
                                 onSetLauncherIconCostume = { mainViewModel.setLauncherIconCostume(context, it) },
                                 onSetDynamicColor = { mainViewModel.setDynamicColor(it) },
+                                onSetCustomWallpaperColors = { p, s -> mainViewModel.setCustomWallpaperColors(p, s) },
+                                onSetUnstarredRetentionDays = { mainViewModel.setUnstarredRetentionDays(it) },
+                                onCleanUnstarredNow = { studiosViewModel.cleanAllUnstarredNow() },
+                                lastCleanupNotice = lastCleanupNotice,
+                                onDismissCleanupNotice = { studiosViewModel.dismissCleanupNotice() },
                                 onSetExtendedVisuals = { mainViewModel.setExtendedVisuals(it) },
                                 onOpenProviderSetup = { pid -> setupProviderTarget = pid },
                                 onSetPaidApproval = { mainViewModel.setRequirePaidApproval(it) },

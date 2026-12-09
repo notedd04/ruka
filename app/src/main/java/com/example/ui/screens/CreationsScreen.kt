@@ -3,11 +3,16 @@ package com.example.ui.screens
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.widget.MediaController
+import android.widget.Toast
+import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -31,10 +37,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -42,16 +49,21 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.VideogameAsset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
@@ -61,6 +73,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,36 +91,49 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.GameWindowActivity
+import com.example.data.local.CreationCheckpointEntity
 import com.example.data.local.CreativeAssetEntity
 import com.example.data.local.DevFileEntity
 import com.example.data.local.MessageEntity
 import com.example.engine.AioFormat
 import com.example.engine.ArkCategory
 import com.example.engine.ArkEngineBuilder
+import com.example.engine.AudioPlaybackState
 import com.example.engine.CreationLibraryHelper
+import com.example.engine.HomeShortcutInstaller
 import com.example.engine.StudioTier
+import com.example.ui.components.ArtifactCategory
+import com.example.ui.components.ArtifactClassifier
+import com.example.ui.components.ArtifactFallbackHandler
+import com.example.ui.components.ArtifactViewRoute
+import com.example.ui.components.ArtifactViewerResolver
 import com.example.ui.components.CreationThumbnailStore
 import com.example.ui.components.ProceduralCoverArt
+import com.example.ui.components.ThumbnailLifecycleState
+import com.example.ui.components.ThumbnailRenderer
 import com.example.ui.components.extractPaletteFromHtml
+import com.example.ui.components.subtleCardShine
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
@@ -115,11 +141,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.text.DateFormat
-import java.util.Date
 
 private enum class CreationFilter(val label: String) {
     ALL("All"),
+    STARRED("Starred"),
     GAMES("Games"),
     APPS("Apps"),
     SITES_DOCS("Sites & Docs"),
@@ -133,6 +158,7 @@ private sealed interface UnifiedCreationItem {
     val subtitle: String
     val timestampMillis: Long
     val filterBucket: CreationFilter
+    val starred: Boolean
 
     data class Interactive(
         override val stableKey: String,
@@ -140,6 +166,7 @@ private sealed interface UnifiedCreationItem {
         override val subtitle: String,
         override val timestampMillis: Long,
         override val filterBucket: CreationFilter,
+        override val starred: Boolean,
         val categoryLabel: String,
         val isPlayableGame: Boolean,
         val contentHash: String,
@@ -160,6 +187,7 @@ private sealed interface UnifiedCreationItem {
         val asset: CreativeAssetEntity
     ) : UnifiedCreationItem {
         override val filterBucket: CreationFilter = CreationFilter.MEDIA
+        override val starred: Boolean = asset.isStarred
     }
 
     data class CodeFile(
@@ -170,6 +198,7 @@ private sealed interface UnifiedCreationItem {
         val devFile: DevFileEntity
     ) : UnifiedCreationItem {
         override val filterBucket: CreationFilter = CreationFilter.CODE
+        override val starred: Boolean = devFile.isStarred
     }
 }
 
@@ -208,10 +237,21 @@ fun CreationsScreen(
     devFiles: List<DevFileEntity>,
     creationMessages: List<MessageEntity>,
     creativeAssets: List<CreativeAssetEntity>,
+    starredCreationIds: Set<String> = emptySet(),
+    unstarredRetentionDays: Int = 14,
+    lastCleanupNotice: String? = null,
     playingAudioPath: String?,
     onTogglePlayAudio: (String) -> Unit,
+    audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
+    onSeekAudio: (Int) -> Unit = {},
+    checkpointsByCreationId: Map<String, List<CreationCheckpointEntity>> = emptyMap(),
+    onRestoreCheckpoint: (CreationCheckpointEntity) -> Unit = {},
+    onToggleStarInteractive: (title: String, language: String, rawSource: String, contentHash: String) -> Unit = { _, _, _, _ -> },
+    onToggleStarAsset: (String) -> Unit = {},
+    onCleanAllUnstarredNow: () -> Unit = {},
+    onDismissCleanupNotice: () -> Unit = {},
     onNewCreationPrompt: (String) -> Unit,
-    onOpenInChatToImprove: (title: String, prompt: String) -> Unit,
+    onOpenInChatToImprove: (title: String, language: String, rawSource: String, prompt: String) -> Unit,
     onEditInCodeStudio: (DevFileEntity) -> Unit,
     onSaveAndEditChatCreation: (title: String, language: String, rawSource: String) -> Unit,
     onOpenMediaForge: () -> Unit,
@@ -225,14 +265,20 @@ fun CreationsScreen(
     val haptic = LocalHapticFeedback.current
     val tokens = LocalAioVisualTokens.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val thumbRevision by CreationThumbnailStore.thumbnailRevision.collectAsStateWithLifecycle()
 
     var selectedFilter by rememberSaveable { mutableStateOf(CreationFilter.ALL) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
     var lightboxAsset by remember { mutableStateOf<CreativeAssetEntity?>(null) }
+    var audioPlayerAsset by remember { mutableStateOf<CreativeAssetEntity?>(null) }
+    var videoPlayerAsset by remember { mutableStateOf<CreativeAssetEntity?>(null) }
+    var documentReaderAsset by remember { mutableStateOf<CreativeAssetEntity?>(null) }
+    var historyItem by remember { mutableStateOf<UnifiedCreationItem.Interactive?>(null) }
     var confirmDeleteDevFile by remember { mutableStateOf<DevFileEntity?>(null) }
     var confirmDeleteMedia by remember { mutableStateOf<CreativeAssetEntity?>(null) }
+    var confirmCleanupAll by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -247,9 +293,7 @@ fun CreationsScreen(
     // Index and compile creation metadata off the main thread so tab switches never stutter
     val allItems by produceState<List<UnifiedCreationItem>>(
         initialValue = emptyList(),
-        key1 = devFiles,
-        key2 = creationMessages,
-        key3 = creativeAssets
+        keys = arrayOf(devFiles, creationMessages, creativeAssets, starredCreationIds)
     ) {
         value = withContext(Dispatchers.Default) {
             val out = mutableListOf<UnifiedCreationItem>()
@@ -278,12 +322,14 @@ fun CreationsScreen(
                     val playable = project.category == ArkCategory.GAME ||
                         project.category == ArkCategory.OPEN_WORLD ||
                         project.category == ArkCategory.SIMULATION
+                    val starred = file.isStarred || ("creation_$hash" in starredCreationIds)
                     out += UnifiedCreationItem.Interactive(
                         stableKey = "dev_${file.id}",
                         title = project.title.ifBlank { baseName },
                         subtitle = project.category.label,
                         timestampMillis = file.updatedAtMillis,
                         filterBucket = bucketForCategory(project.category),
+                        starred = starred,
                         categoryLabel = project.category.label,
                         isPlayableGame = playable,
                         contentHash = hash,
@@ -320,12 +366,14 @@ fun CreationsScreen(
                     val playable = project.category == ArkCategory.GAME ||
                         project.category == ArkCategory.OPEN_WORLD ||
                         project.category == ArkCategory.SIMULATION
+                    val starred = "creation_${extracted.contentHash}" in starredCreationIds
                     out += UnifiedCreationItem.Interactive(
                         stableKey = "msg_${msg.id}_${idx}_${extracted.contentHash}",
                         title = project.title.ifBlank { "AIO Creation" },
                         subtitle = "${project.category.label} · From chat",
                         timestampMillis = msg.createdAtMillis,
                         filterBucket = bucketForCategory(project.category),
+                        starred = starred,
                         categoryLabel = project.category.label,
                         isPlayableGame = playable,
                         contentHash = extracted.contentHash,
@@ -351,14 +399,18 @@ fun CreationsScreen(
                 )
             }
 
-            out.sortedByDescending { it.timestampMillis }
+            out.sortedWith(compareByDescending<UnifiedCreationItem> { it.starred }.thenByDescending { it.timestampMillis })
         }
     }
 
     val filteredItems = remember(allItems, selectedFilter, searchQuery) {
         val q = searchQuery.trim()
         allItems.filter { item ->
-            val matchesBucket = selectedFilter == CreationFilter.ALL || item.filterBucket == selectedFilter
+            val matchesBucket = when (selectedFilter) {
+                CreationFilter.ALL -> true
+                CreationFilter.STARRED -> item.starred
+                else -> item.filterBucket == selectedFilter
+            }
             val matchesQuery = q.isEmpty() ||
                 item.title.contains(q, ignoreCase = true) ||
                 item.subtitle.contains(q, ignoreCase = true)
@@ -581,6 +633,81 @@ fun CreationsScreen(
                     }
                 }
 
+                // Storage & Favourites retention strip
+                item(key = "retention_warning_strip") {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Star,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFBBF24),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (unstarredRetentionDays > 0) {
+                                        "Tap ★ to save forever. Unstarred items wipe after ${unstarredRetentionDays}d and cannot be recovered."
+                                    } else {
+                                        "Tap ★ to protect favourites. Unstarred items wipe permanently when you run cleanup."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { confirmCleanupAll = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("creations_cleanup_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteSweep,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Clean up", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (!lastCleanupNotice.isNullOrBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = lastCleanupNotice,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = onDismissCleanupNotice,
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Dismiss notice",
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (filteredItems.isEmpty()) {
                     item(key = "empty_state") {
                         CreationsEmptyState(
@@ -601,35 +728,84 @@ fun CreationsScreen(
                 } else {
                     items(filteredItems, key = { it.stableKey }) { item ->
                         when (item) {
-                            is UnifiedCreationItem.Interactive -> InteractiveCreationCard(
-                                item = item,
-                                resumeTick = resumeTick,
-                                onLaunch = { launchInteractive(item) },
-                                onImproveInChat = {
-                                    onOpenInChatToImprove(
-                                        item.title,
-                                        "Improve \"${item.title}\" — polish visuals, responsiveness, sound, and fix any bugs while returning the complete working creation."
-                                    )
-                                },
-                                onEditCode = {
-                                    val existing = item.devFile
-                                    if (existing != null) {
-                                        onEditInCodeStudio(existing)
-                                    } else {
-                                        onSaveAndEditChatCreation(item.title, item.language, item.rawSource)
-                                    }
-                                },
-                                onShare = { shareText("${item.title}.html", item.htmlContent) },
-                                onDelete = item.devFile?.let { f -> { confirmDeleteDevFile = f } }
-                            )
-                            is UnifiedCreationItem.Media -> MediaCreationCard(
-                                item = item,
-                                isPlaying = playingAudioPath != null && playingAudioPath == item.asset.filePath,
-                                onTogglePlay = { onTogglePlayAudio(item.asset.filePath) },
-                                onOpenImage = { lightboxAsset = item.asset },
-                                onSharePrompt = { shareText(item.title, item.asset.prompt.ifBlank { item.title }) },
-                                onDelete = { confirmDeleteMedia = item.asset }
-                            )
+                            is UnifiedCreationItem.Interactive -> {
+                                val keyId = item.devFile?.id ?: "creation_${item.contentHash}"
+                                val itemCheckpoints = checkpointsByCreationId[keyId].orEmpty()
+                                InteractiveCreationCard(
+                                    item = item,
+                                    resumeTick = resumeTick,
+                                    thumbRevision = thumbRevision,
+                                    checkpointCount = itemCheckpoints.size,
+                                    onLaunch = { launchInteractive(item) },
+                                    onToggleStar = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleStarInteractive(item.title, item.language, item.rawSource, item.contentHash)
+                                    },
+                                    onImproveInChat = {
+                                        onOpenInChatToImprove(
+                                            item.title,
+                                            item.language,
+                                            item.rawSource,
+                                            "Improve \"${item.title}\" — polish visuals, responsiveness, sound, and fix any bugs while preserving everything that already works."
+                                        )
+                                    },
+                                    onEditCode = {
+                                        val existing = item.devFile
+                                        if (existing != null) {
+                                            onEditInCodeStudio(existing)
+                                        } else {
+                                            onSaveAndEditChatCreation(item.title, item.language, item.rawSource)
+                                        }
+                                    },
+                                    onShowHistory = { historyItem = item },
+                                    onShare = { shareText("${item.title}.html", item.htmlContent) },
+                                    onDelete = item.devFile?.let { f -> { confirmDeleteDevFile = f } }
+                                )
+                            }
+                            is UnifiedCreationItem.Media -> {
+                                val route = ArtifactViewerResolver.resolveRoute(
+                                    mimeType = "",
+                                    fileNameOrExt = item.asset.filePath,
+                                    mediaType = item.asset.mediaType
+                                )
+                                MediaCreationCard(
+                                    item = item,
+                                    isPlaying = playingAudioPath != null && playingAudioPath == item.asset.filePath,
+                                    onOpen = {
+                                        when (route) {
+                                            ArtifactViewRoute.ImageLightbox -> lightboxAsset = item.asset
+                                            ArtifactViewRoute.AudioPlayer -> {
+                                                audioPlayerAsset = item.asset
+                                                if (playingAudioPath != item.asset.filePath) {
+                                                    onTogglePlayAudio(item.asset.filePath)
+                                                }
+                                            }
+                                            ArtifactViewRoute.VideoPlayer -> videoPlayerAsset = item.asset
+                                            ArtifactViewRoute.DocumentReader -> documentReaderAsset = item.asset
+                                            ArtifactViewRoute.ExternalSystemChooser,
+                                            ArtifactViewRoute.InteractiveWebApp -> ArtifactFallbackHandler.openExternalOrShare(
+                                                context = context,
+                                                filePath = item.asset.filePath,
+                                                title = item.title
+                                            )
+                                        }
+                                    },
+                                    onTogglePlay = { onTogglePlayAudio(item.asset.filePath) },
+                                    onToggleStar = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleStarAsset(item.asset.id)
+                                    },
+                                    onShareFile = {
+                                        ArtifactFallbackHandler.openExternalOrShare(
+                                            context = context,
+                                            filePath = item.asset.filePath,
+                                            title = item.title
+                                        )
+                                    },
+                                    onSharePrompt = { shareText(item.title, item.asset.prompt.ifBlank { item.title }) },
+                                    onDelete = { confirmDeleteMedia = item.asset }
+                                )
+                            }
                             is UnifiedCreationItem.CodeFile -> CodeFileCreationRow(
                                 item = item,
                                 onOpen = { onEditInCodeStudio(item.devFile) },
@@ -684,7 +860,14 @@ fun CreationsScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = {
+                            ArtifactFallbackHandler.openExternalOrShare(context, asset.filePath, asset.title)
+                        }) {
+                            Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Share / Open")
+                        }
                         TextButton(onClick = { lightboxAsset = null }) { Text("Close") }
                     }
                 }
@@ -692,11 +875,294 @@ fun CreationsScreen(
         }
     }
 
+    // Interactive Audio Player dialog with seek bar, elapsed/duration readouts, and system share
+    audioPlayerAsset?.let { asset ->
+        val isThisPlaying = audioPlaybackState.filePath == asset.filePath && audioPlaybackState.isPlaying
+        val isThisActive = audioPlaybackState.filePath == asset.filePath
+        val durationMs = if (isThisActive && audioPlaybackState.durationMs > 0) audioPlaybackState.durationMs else 1
+        val posMs = if (isThisActive) audioPlaybackState.positionMs.coerceIn(0, durationMs) else 0
+        Dialog(onDismissRequest = { audioPlayerAsset = null }) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .subtleCardShine(seedKey = asset.id)
+                    ) {
+                        ThumbnailRenderer(
+                            category = ArtifactCategory.MUSIC_AUDIO,
+                            lifecycleState = ThumbnailLifecycleState.FINAL,
+                            seedKey = asset.title,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Text(
+                        text = asset.title.ifBlank { "Generated Audio" },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = SpaceGroteskFamily,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Slider(
+                        value = posMs.toFloat() / durationMs.toFloat(),
+                        onValueChange = { frac ->
+                            if (isThisActive) {
+                                onSeekAudio((frac * durationMs).toInt())
+                            }
+                        },
+                        enabled = isThisActive
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = formatDurationMs(posMs) + " / " + formatDurationMs(durationMs),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FilledTonalButton(onClick = { onTogglePlayAudio(asset.filePath) }) {
+                            Icon(
+                                imageVector = if (isThisPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                contentDescription = if (isThisPlaying) "Pause" else "Play",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isThisPlaying) "Pause" else "Play")
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = {
+                            ArtifactFallbackHandler.openExternalOrShare(context, asset.filePath, asset.title, "audio/*")
+                        }) {
+                            Text("Share Audio")
+                        }
+                        TextButton(onClick = { audioPlayerAsset = null }) { Text("Close") }
+                    }
+                }
+            }
+        }
+    }
+
+    // Native Video Player dialog with VideoView + MediaController + external fallback
+    videoPlayerAsset?.let { asset ->
+        Dialog(onDismissRequest = { videoPlayerAsset = null }) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val file = remember(asset.filePath) { File(asset.filePath) }
+                    if (file.exists()) {
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    setVideoPath(file.absolutePath)
+                                    val mc = MediaController(ctx)
+                                    mc.setAnchorView(this)
+                                    setMediaController(mc)
+                                    setOnPreparedListener { it.isLooping = true; start() }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ThumbnailRenderer(
+                                category = ArtifactCategory.VIDEO,
+                                lifecycleState = ThumbnailLifecycleState.FALLBACK,
+                                seedKey = asset.title,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    Text(
+                        text = asset.title.ifBlank { "Video" },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = SpaceGroteskFamily
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        TextButton(onClick = {
+                            ArtifactFallbackHandler.openExternalOrShare(context, asset.filePath, asset.title, "video/*")
+                        }) {
+                            Text("Open in Video App")
+                        }
+                        TextButton(onClick = { videoPlayerAsset = null }) { Text("Close") }
+                    }
+                }
+            }
+        }
+    }
+
+    // Document / Transcript Reader modal
+    documentReaderAsset?.let { asset ->
+        val docText by produceState(initialValue = asset.prompt, key1 = asset.filePath) {
+            value = withContext(Dispatchers.IO) {
+                val f = File(asset.filePath)
+                if (f.exists() && f.isFile) runCatching { f.readText() }.getOrDefault(asset.prompt)
+                else asset.prompt
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { documentReaderAsset = null },
+            title = {
+                Text(
+                    text = asset.title.ifBlank { "Document" },
+                    fontFamily = SpaceGroteskFamily,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = docText.ifBlank { "No readable text available." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { shareText(asset.title, docText) }) {
+                    Text("Share")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { documentReaderAsset = null }) { Text("Close") }
+            }
+        )
+    }
+
+    // Version History & Rollback dialog for saved creations
+    historyItem?.let { target ->
+        val keyId = target.devFile?.id ?: "creation_${target.contentHash}"
+        val versions = checkpointsByCreationId[keyId].orEmpty()
+        AlertDialog(
+            onDismissRequest = { historyItem = null },
+            title = {
+                Text(
+                    text = "History · ${target.title}",
+                    fontFamily = SpaceGroteskFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (versions.isEmpty()) {
+                        Text(
+                            text = "Future edits and repairs to this creation will appear here as rollback checkpoints.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        versions.forEach { cp ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "v${cp.versionNumber} · ${cp.note.ifBlank { cp.title }}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${cp.rawSource.length / 1024} KB · ${cp.language.uppercase()}",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            onRestoreCheckpoint(cp)
+                                            historyItem = null
+                                        }
+                                    ) {
+                                        Text("Restore")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { historyItem = null }) { Text("Done") }
+            }
+        )
+    }
+
+    if (confirmCleanupAll) {
+        AlertDialog(
+            onDismissRequest = { confirmCleanupAll = false },
+            title = { Text("Wipe unstarred creations?") },
+            text = {
+                Text("Unstarred creations and unstarred media files will be permanently deleted and cannot be recovered. Any item marked with ★ stays saved in your library.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmCleanupAll = false
+                        onCleanAllUnstarredNow()
+                    },
+                    modifier = Modifier.testTag("creations_confirm_cleanup_btn")
+                ) {
+                    Text("Wipe unstarred", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCleanupAll = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     confirmDeleteDevFile?.let { file ->
         AlertDialog(
             onDismissRequest = { confirmDeleteDevFile = null },
             title = { Text("Delete saved creation?") },
-            text = { Text("Removes \"${file.path.substringAfterLast('/')}\" from your saved files. Original chat messages are kept.") },
+            text = { Text("Removes \"${file.path.substringAfterLast('/')}\" permanently from your library.") },
             confirmButton = {
                 TextButton(onClick = {
                     onDeleteDevFile(file.id)
@@ -727,241 +1193,196 @@ fun CreationsScreen(
     }
 }
 
+/**
+ * Pure zero-UI creation card for Creations gallery: large edge-to-edge 16:10 thumbnail
+ * plus a single Star button in the top-right corner. Tap opens fullscreen; long-press reveals actions.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun InteractiveCreationCard(
     item: UnifiedCreationItem.Interactive,
     resumeTick: Int,
+    thumbRevision: Int,
+    checkpointCount: Int = 0,
     onLaunch: () -> Unit,
+    onToggleStar: () -> Unit,
     onImproveInChat: () -> Unit,
     onEditCode: () -> Unit,
+    onShowHistory: () -> Unit,
     onShare: () -> Unit,
     onDelete: (() -> Unit)?
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val tokens = LocalAioVisualTokens.current
     val palette = remember(item.contentHash, item.title, tokens.glowPrimary, tokens.glowSecondary) {
         extractPaletteFromHtml(item.htmlContent, item.title.hashCode(), tokens.glowPrimary, tokens.glowSecondary)
     }
     var thumb by remember(item.contentHash) { mutableStateOf<ImageBitmap?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
+    val thumbFile = remember(item.contentHash) { CreationThumbnailStore.thumbFile(context, item.contentHash) }
 
-    LaunchedEffect(item.contentHash, resumeTick) {
+    LaunchedEffect(item.contentHash, resumeTick, thumbRevision) {
         val loaded = withContext(Dispatchers.IO) {
-            val f = CreationThumbnailStore.thumbFile(context, item.contentHash)
-            if (f.exists() && f.length() > 512L) {
-                runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
+            if (thumbFile.exists() && thumbFile.length() > 512L) {
+                runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath)?.asImageBitmap() }.getOrNull()
             } else null
         }
         if (loaded != null) thumb = loaded
     }
 
-    val dateLabel = remember(item.timestampMillis) {
-        DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.timestampMillis))
-    }
-    val sizeKb = remember(item.htmlContent) {
-        (item.htmlContent.toByteArray(Charsets.UTF_8).size / 1024).coerceAtLeast(1)
-    }
-
+    val cardShape = RoundedCornerShape(22.dp)
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = if (tokens.isDark) Color(0xFF0C101A) else MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.55f else 0.85f)),
+        shape = cardShape,
+        color = palette.bgDeep,
+        border = BorderStroke(
+            1.dp,
+            if (tokens.isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+        ),
+        shadowElevation = if (tokens.isDark) 6.dp else 2.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("creations_card_${item.contentHash}")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                    .clickable(onClick = onLaunch)
-            ) {
-                val bmp = thumb
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = "${item.title} preview",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    ProceduralCoverArt(
-                        title = item.title,
-                        genre = item.categoryLabel,
-                        palette = palette,
-                        modifier = Modifier.fillMaxSize()
-                    )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .clip(cardShape)
+                .subtleCardShine(seedKey = item.contentHash, isOnScreen = true)
+                .semantics {
+                    contentDescription = "Open ${item.title}. Long press for more options."
                 }
-
-                // Subtle bottom readability gradient
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                0.55f to Color.Transparent,
-                                1.0f to Color(0xD9070A12)
-                            )
-                        )
+                .combinedClickable(
+                    onClick = onLaunch,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuExpanded = true
+                    }
                 )
+        ) {
+            val bmp = thumb
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = "${item.title} preview",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                ProceduralCoverArt(
+                    title = item.title,
+                    genre = item.categoryLabel,
+                    palette = palette,
+                    partialSource = item.htmlContent,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
-                // Quiet top-left category pill
-                Surface(
-                    color = Color(0xB3090D18),
-                    shape = RoundedCornerShape(999.dp),
+            // Single top-right Star button (48dp touch target)
+            IconButton(
+                onClick = onToggleStar,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(48.dp)
+                    .testTag("creations_star_${item.contentHash}")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp)
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (item.starred) Color(0xCC181205) else Color(0x7A070B14))
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        val dotColor = when (item.tier) {
-                            StudioTier.STUDIO -> Color(0xFF34D399)
-                            StudioTier.POLISHED -> palette.accentPrimary
-                            StudioTier.WORKING -> Color(0xFFFBBF24)
-                            StudioTier.PROTOTYPE -> Color(0xFFF87171)
-                            null -> if (bmp != null) Color(0xFF34D399) else palette.accentPrimary
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                        Text(
-                            text = item.categoryLabel,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            color = Color.White.copy(alpha = 0.90f),
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                if (bmp != null) {
-                    Surface(
-                        color = Color(0xA6090D18),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            text = "LIVE PREVIEW",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 9.sp,
-                            color = Color(0xFF6EE7B7),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                        contentDescription = if (item.starred) "Remove star from ${item.title}" else "Star ${item.title} to keep permanently",
+                        tint = if (item.starred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
 
-            Row(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(top = 52.dp, end = 12.dp)
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = item.title,
-                        fontFamily = SpaceGroteskFamily,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "$dateLabel · $sizeKb KB${if (item.fromChatHistory) " · Chat" else ""}",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                val ctaBg = MaterialTheme.colorScheme.primary
-                val ctaFg = if (ctaBg.luminance() > 0.56f) Color(0xFF060912) else MaterialTheme.colorScheme.onPrimary
-                Button(
-                    onClick = onLaunch,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ctaBg, contentColor = ctaFg),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .height(40.dp)
-                        .testTag("creations_play_${item.contentHash}")
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
                 ) {
-                    Icon(
-                        imageVector = if (item.isPlayableGame) Icons.Default.PlayArrow else Icons.Outlined.OpenInFull,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = if (item.isPlayableGame) "Play" else "Open",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MoreVert,
-                            contentDescription = "More options for ${item.title}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Improve in Chat") },
-                            leadingIcon = { Icon(Icons.Outlined.AutoFixHigh, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onImproveInChat()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Edit Code") },
-                            leadingIcon = { Icon(Icons.Outlined.Code, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onEditCode()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Share HTML") },
-                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
-                            onClick = {
-                                menuExpanded = false
-                                onShare()
-                            }
-                        )
-                        if (onDelete != null) {
-                            DropdownMenuItem(
-                                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onDelete()
-                                }
+                    DropdownMenuItem(
+                        text = { Text(if (item.starred) "Remove star" else "Star · Keep permanently") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                contentDescription = null,
+                                tint = if (item.starred) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleStar()
                         }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Pin to Home Screen") },
+                        leadingIcon = { Icon(Icons.Outlined.AddToHomeScreen, null) },
+                        onClick = {
+                            menuExpanded = false
+                            val res = HomeShortcutInstaller.pinCreation(
+                                context = context,
+                                title = item.title,
+                                contentHash = item.contentHash,
+                                compiledHtml = item.htmlContent,
+                                sourceThumbFile = thumbFile
+                            )
+                            Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Improve in Chat") },
+                        leadingIcon = { Icon(Icons.Outlined.AutoFixHigh, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onImproveInChat()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Edit Code") },
+                        leadingIcon = { Icon(Icons.Outlined.Code, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onEditCode()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(if (checkpointCount > 0) "Version history ($checkpointCount)" else "Version history") },
+                        leadingIcon = { Icon(Icons.Outlined.History, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShowHistory()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share HTML") },
+                        leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShare()
+                        }
+                    )
+                    if (onDelete != null) {
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                menuExpanded = false
+                                onDelete()
+                            }
+                        )
                     }
                 }
             }
@@ -969,19 +1390,41 @@ private fun InteractiveCreationCard(
     }
 }
 
+private fun formatDurationMs(ms: Int): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val mins = totalSec / 60
+    val secs = totalSec % 60
+    return String.format(java.util.Locale.US, "%d:%02d", mins, secs)
+}
+
+/**
+ * Zero-UI thumbnail card for generated Images, Videos, Audio, Documents, and external files:
+ * large edge-to-edge 16:10 visual + single top-right Star button; tap opens dedicated viewer or external fallback.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MediaCreationCard(
     item: UnifiedCreationItem.Media,
     isPlaying: Boolean,
+    onOpen: () -> Unit,
     onTogglePlay: () -> Unit,
-    onOpenImage: () -> Unit,
+    onToggleStar: () -> Unit,
+    onShareFile: () -> Unit,
     onSharePrompt: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     val tokens = LocalAioVisualTokens.current
     val isImage = item.asset.mediaType.equals("IMAGE", ignoreCase = true)
     val isAudio = item.asset.mediaType.equals("AUDIO", ignoreCase = true) ||
         item.asset.mediaType.equals("MUSIC", ignoreCase = true)
+    val classification = remember(item.asset.id, item.asset.mediaType, item.asset.filePath, item.title) {
+        ArtifactClassifier.classify(
+            title = item.title,
+            rawKind = item.asset.mediaType,
+            fileNameOrExt = item.asset.filePath
+        )
+    }
     var bmp by remember(item.asset.filePath) { mutableStateOf<ImageBitmap?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -994,105 +1437,140 @@ private fun MediaCreationCard(
         }
     }
 
-    val dateLabel = remember(item.timestampMillis) {
-        DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.timestampMillis))
+    val palette = remember(item.asset.id, item.title, tokens.glowPrimary, tokens.glowSecondary) {
+        extractPaletteFromHtml("", item.title.hashCode(), tokens.glowPrimary, tokens.glowSecondary)
     }
 
+    val cardShape = RoundedCornerShape(22.dp)
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (tokens.isDark) Color(0xFF0C101A) else MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = cardShape,
+        color = palette.bgDeep,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("creations_media_card_${item.asset.id}")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            if (isImage && bmp != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 10f)
+                .clip(cardShape)
+                .subtleCardShine(seedKey = item.asset.id, isOnScreen = true)
+                .semantics {
+                    contentDescription = if (isAudio) "Open audio player for ${item.title}" else "Open ${item.title}"
+                }
+                .combinedClickable(
+                    onClick = onOpen,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuExpanded = true
+                    }
+                )
+        ) {
+            val loadedBmp = bmp
+            if (isImage && loadedBmp != null) {
                 Image(
-                    bitmap = bmp!!,
+                    bitmap = loadedBmp,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                        .clickable(onClick = onOpenImage)
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                ThumbnailRenderer(
+                    category = classification.category,
+                    lifecycleState = if (classification.isExternalOrUnsupported) ThumbnailLifecycleState.FALLBACK else ThumbnailLifecycleState.FINAL,
+                    seedKey = item.title,
+                    formatTag = classification.subtitle,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
-            Row(
+
+            IconButton(
+                onClick = onToggleStar,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(48.dp)
+                    .testTag("creations_media_star_${item.asset.id}")
             ) {
-                if (!isImage || bmp == null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(if (item.starred) Color(0xCC181205) else Color(0x7A070B14))
+                ) {
+                    Icon(
+                        imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                        contentDescription = if (item.starred) "Remove star" else "Star to keep permanently",
+                        tint = if (item.starred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 52.dp, end = 12.dp)
+            ) {
+                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (item.starred) "Remove star" else "Star · Keep permanently") },
+                        leadingIcon = {
                             Icon(
-                                imageVector = if (isAudio) Icons.Outlined.Audiotrack else Icons.Outlined.Image,
+                                imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = if (item.starred) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleStar()
                         }
-                    }
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = "${item.asset.mediaType} · $dateLabel",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                    DropdownMenuItem(
+                        text = { Text(if (isAudio) "Open Player" else "Open Viewer") },
+                        leadingIcon = { Icon(if (isAudio) Icons.Outlined.Audiotrack else Icons.Outlined.OpenInNew, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpen()
+                        }
                     )
-                }
-                if (isAudio) {
-                    FilledTonalButton(
-                        onClick = onTogglePlay,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isPlaying) "Pause" else "Play", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                Box {
-                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Outlined.MoreVert, contentDescription = "Asset options")
-                    }
-                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    if (isAudio) {
                         DropdownMenuItem(
-                            text = { Text("Share Prompt") },
-                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                            text = { Text(if (isPlaying) "Stop Audio" else "Quick Play") },
+                            leadingIcon = { Icon(if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, null) },
                             onClick = {
                                 menuExpanded = false
-                                onSharePrompt()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error) },
-                            onClick = {
-                                menuExpanded = false
-                                onDelete()
+                                onTogglePlay()
                             }
                         )
                     }
+                    DropdownMenuItem(
+                        text = { Text("Open / Share File") },
+                        leadingIcon = { Icon(Icons.Outlined.Description, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onShareFile()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share Prompt") },
+                        leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                        onClick = {
+                            menuExpanded = false
+                            onSharePrompt()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = { Icon(Icons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                        onClick = {
+                            menuExpanded = false
+                            onDelete()
+                        }
+                    )
                 }
             }
         }

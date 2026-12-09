@@ -26,7 +26,8 @@ enum class SecretProviderKey(
     DEEPSEEK("key_deepseek", "DeepSeek API Key", "DEEPSEEK_API_KEY"),
     XAI("key_xai", "xAI / Grok API Key", "XAI_API_KEY"),
     ANTHROPIC("key_anthropic", "Anthropic Claude API Key", "ANTHROPIC_API_KEY"),
-    OPENAI("key_openai", "OpenAI API Key", "OPENAI_API_KEY")
+    OPENAI("key_openai", "OpenAI API Key", "OPENAI_API_KEY"),
+    POLLINATIONS("key_pollinations", "Pollinations Token (Optional)", "POLLINATIONS_API_KEY")
 }
 
 data class KeySourceStatus(

@@ -1,3 +1,24 @@
+## 2.0.0 — 2026-12-09 — Zero-UI cards, starred permanence, progressive reading, web tools & Android 8.1 parity
+
+### Pure zero-UI cards, starred persistence & retention cleanup
+- Replaced cluttered creation/media footers with edge-to-edge 16:10 thumbnail previews and a single top-right Star (★) toggle button (`ArkInteractiveCard.kt`, `CreationsScreen.kt`), moving secondary actions (Pin to Home Screen, Improve in Chat, Edit in Studio, View source, Quality report, Share, Delete) into the long-press menu.
+- Bumped `AioDatabase` to v3 (`MIGRATION_2_3`) adding `isStarred` on `dev_files` and `creative_assets`. Added `CreationRetentionManager` with configurable unstarred expiration (7/14/30 days or Manual only) and explicit wipe warnings.
+
+### Full-source continuity, large-paste attachments & progressive context reading
+- Added `CreationSourceTracker` so follow-up prompts (`"add weapons"`, `"Improve in Chat"`) inject the full stored creation source instead of rebuilding from a short summary.
+- Added `ProgressiveContextReader` to split huge inputs along structural boundaries and read them section by section on smaller-context models (e.g. Pollinations / DeepSeek), plus automatic attachment pill conversion for large chat pastes (`ChatScreen.kt`) with scrollable preview dialogs.
+- Updated `PollinationsAdapter` and `WebResearchClient` to use honest `AIO-Mobile/2.0` User-Agents, stateless zero-cookie requests, model auto-discovery, and jittered `Retry-After` backoff.
+
+### Web search/inspection, offscreen screenshot QA, Android 8.1 theming & home shortcuts
+- Added SSRF-hardened `WebResearchClient` (DuckDuckGo HTML + Wikipedia API + readable page extraction) and 1-turn `[[WEB_SEARCH: ...]]` / `[[READ_URL: ...]]` agent execution in `ChatViewModel`.
+- Added `OffscreenCreationInspector` for headless software WebView screenshot capture (`CreationThumbnailStore`), collapsed-canvas/overflow/blank-frame checks, and silent visual repair.
+- Fixed adaptive wallpaper color extraction (`WallpaperThemeExtractor` + `ThemeProvider`) across Android 8.1–15+ (`WallpaperManager.getWallpaperColors(FLAG_SYSTEM)` on API 27–30, Material You on 31+, derived `AioVisualTokens`, and zero-permission `PickVisualMedia` theme photo extraction).
+- Upgraded `AioCreationCatalog` flagship app/website UI standards, 60fps Canvas/Web Audio motion-graphics briefs, and `HomeShortcutInstaller` home-screen pinning (`ShortcutManagerCompat`).
+
+### Validation & boundaries
+- `compile_applet`, `:app:assembleDebug` (13 MB), and 27 JVM unit tests in `ReasoningAndCreationTest` passed.
+- `AioCreationCatalogTest` failed offline due to Robolectric Maven artifact download; physical Android 8.1 device testing remains unverified in the container environment.
+
 ## 1.5.0 — 2026-12-08 — Pollinations cooldown elimination, small-context chunking & safe build export
 
 ### Pollinations cooldown elimination & rotation

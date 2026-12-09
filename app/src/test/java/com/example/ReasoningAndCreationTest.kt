@@ -423,4 +423,335 @@ class ReasoningAndCreationTest {
         assertTrue(prompt.contains("@orientation landscape"))
         assertTrue(prompt.contains("minmax(0, 1fr)"))
     }
+
+    @Test
+    fun `ProgressiveContextReader distinguishes low-context Pollinations DeepSeek from 1M Gemini and splits sections cleanly`() {
+        val deepseek = CatalogModel(
+            id = "deepseek",
+            providerId = ProviderId.POLLINATIONS,
+            displayName = "DeepSeek",
+            description = "Reasoning",
+            contextLength = 12_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.REASONING, ModelCapability.CODING)
+        )
+        val gemini = deepseek.copy(
+            id = "gemini-3.8-flash",
+            providerId = ProviderId.GEMINI,
+            displayName = "Gemini 3.8 Flash",
+            contextLength = 1_000_000
+        )
+
+        assertTrue(com.example.ai.ProgressiveContextReader.isLowContextModel(deepseek))
+        assertFalse(com.example.ai.ProgressiveContextReader.isLowContextModel(gemini))
+        assertTrue(com.example.ai.ProgressiveContextReader.shouldUseProgressiveReading(deepseek, 18_000))
+        assertFalse(com.example.ai.ProgressiveContextReader.shouldUseProgressiveReading(gemini, 18_000))
+        assertTrue(com.example.ai.ProgressiveContextReader.looksLikeContextOverflow("HTTP 413 maximum context length exceeded"))
+
+        assertEquals(
+            "pasted_code_1.aio",
+            com.example.ai.ProgressiveContextReader.detectPasteFilename("@kind game\n@title X\n<ui></ui><logic></logic>", 1)
+        )
+        assertEquals(
+            "pasted_code_2.html",
+            com.example.ai.ProgressiveContextReader.detectPasteFilename("<!DOCTYPE html><html><body></body></html>", 2)
+        )
+        assertEquals(
+            "pasted_code_3.kt",
+            com.example.ai.ProgressiveContextReader.detectPasteFilename("package com.example\n@Composable fun App() {}", 3)
+        )
+
+        val largeCode = (1..160).joinToString("\n") { idx ->
+            "function step$idx(x) { const v = x + $idx; return v * 2; }"
+        }
+        val sections = com.example.ai.ProgressiveContextReader.splitIntoLogicalSections(largeCode, "app.js", 2_200)
+        assertTrue(sections.size >= 3)
+        assertEquals(largeCode.lines().size, sections.sumOf { it.endLine - it.startLine + 1 })
+    }
+
+    @Test
+    fun `CreationSourceTracker recovers full creation source for follow-ups in thread and saved library`() {
+        val fullGameSource = """
+            ```aio
+            @kind game
+            @title StarBlaster
+            <ui><canvas id="game"></canvas></ui>
+            <logic>const score = 0; function shoot() {}</logic>
+            ```
+        """.trimIndent()
+        val history = listOf(
+            com.example.ai.ChatTurn("user", "Build a space shooter game"),
+            com.example.ai.ChatTurn("assistant", "Done!\n$fullGameSource")
+        )
+
+        val followUp = com.example.engine.CreationSourceTracker.resolveForFollowUp(
+            latestUserPrompt = "add weapons and boss battles",
+            history = history
+        )
+        assertNotNull(followUp)
+        assertEquals("StarBlaster", followUp!!.title)
+        assertTrue(followUp.rawSource.contains("function shoot()"))
+
+        val brandNew = com.example.engine.CreationSourceTracker.resolveForFollowUp(
+            latestUserPrompt = "create a brand new Tetris puzzle game",
+            history = history
+        )
+        assertEquals(null, brandNew)
+
+        val saved = listOf(
+            com.example.data.local.DevFileEntity(
+                id = "creation_abc123",
+                workspaceId = "ws_default",
+                path = "creations/starblaster_abc123.aio",
+                language = "aio",
+                content = "@kind game\n@title StarBlaster\n<ui><canvas id='c'></canvas></ui>\n<logic>let hp = 10;</logic>",
+                updatedAtMillis = 1000L,
+                isStarred = true
+            )
+        )
+        val crossThread = com.example.engine.CreationSourceTracker.resolveForFollowUp(
+            latestUserPrompt = "Update starblaster to add shields",
+            history = emptyList(),
+            savedDevFiles = saved
+        )
+        assertNotNull(crossThread)
+        assertTrue(crossThread!!.rawSource.contains("let hp = 10"))
+    }
+
+    @Test
+    fun `WallpaperThemeExtractor tonal scheme enforces readable contrast across light and dark modes`() {
+        val darkScheme = com.example.ui.theme.WallpaperThemeExtractor.buildTonalColorScheme(
+            primarySeedArgb = 0xFFFDE047.toInt(), // very bright yellow seed
+            secondarySeedArgb = 0xFF38BDF8.toInt(),
+            isDark = true
+        )
+        val lightScheme = com.example.ui.theme.WallpaperThemeExtractor.buildTonalColorScheme(
+            primarySeedArgb = 0xFF0F172A.toInt(), // very dark slate seed
+            secondarySeedArgb = 0xFF6366F1.toInt(),
+            isDark = false
+        )
+
+        // Contrast ratio helper from WCAG 2.1
+        fun luminance(c: androidx.compose.ui.graphics.Color): Float {
+            fun ch(v: Float) = if (v <= 0.03928f) v / 12.92f else Math.pow(((v + 0.055) / 1.055), 2.4).toFloat()
+            return 0.2126f * ch(c.red) + 0.7152f * ch(c.green) + 0.0722f * ch(c.blue)
+        }
+        fun contrast(a: androidx.compose.ui.graphics.Color, b: androidx.compose.ui.graphics.Color): Float {
+            val l1 = luminance(a)
+            val l2 = luminance(b)
+            return (maxOf(l1, l2) + 0.05f) / (minOf(l1, l2) + 0.05f)
+        }
+
+        assertTrue(contrast(darkScheme.onSurface, darkScheme.surface) >= 7.0f)
+        assertTrue(contrast(darkScheme.onPrimary, darkScheme.primary) >= 4.5f)
+        assertTrue(contrast(lightScheme.onSurface, lightScheme.surface) >= 7.0f)
+        assertTrue(contrast(lightScheme.onPrimary, lightScheme.primary) >= 4.5f)
+    }
+
+    @Test
+    fun `CreationRetentionManager calculates retention cutoffs and supports manual mode`() {
+        val now = 2_000_000_000_000L
+        assertEquals(Long.MIN_VALUE, com.example.engine.CreationRetentionManager.cutoffMillisForDays(0, now))
+        val fourteenDaysMs = 14L * 24L * 60L * 60L * 1000L
+        assertEquals(now - fourteenDaysMs, com.example.engine.CreationRetentionManager.cutoffMillisForDays(14, now))
+    }
+
+    @Test
+    fun `WebResearchClient blocks private SSRF urls and extracts agentic tool directives`() {
+        assertFalse(com.example.engine.WebResearchClient.isSafePublicUrl("http://127.0.0.1:8080/admin"))
+        assertFalse(com.example.engine.WebResearchClient.isSafePublicUrl("http://localhost/secret"))
+        assertFalse(com.example.engine.WebResearchClient.isSafePublicUrl("http://192.168.1.1/router"))
+        assertFalse(com.example.engine.WebResearchClient.isSafePublicUrl("http://169.254.169.254/latest/meta-data/"))
+        assertFalse(com.example.engine.WebResearchClient.isSafePublicUrl("file:///etc/passwd"))
+
+        val replyWithTools = "Let me check that for you. [[WEB_SEARCH: Android 8.1 WebView dvh fallback]] [[READ_URL: https://example.com/docs]]"
+        val calls = com.example.engine.WebResearchClient.extractAgentToolCalls(replyWithTools)
+        assertEquals(2, calls.size)
+        assertTrue(calls[0] is com.example.engine.WebToolCall.Search)
+        assertTrue(calls[1] is com.example.engine.WebToolCall.ReadUrl)
+        assertEquals("Let me check that for you.", com.example.engine.WebResearchClient.stripAgentToolCalls(replyWithTools))
+    }
+
+    @Test
+    fun `ArtifactClassifier covers all 12 studio categories plus GENERAL_AIO and EXTERNAL_UNCLASSIFIED fallbacks`() {
+        assertEquals(14, com.example.ui.components.ArtifactCategory.entries.size)
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.GAME,
+            com.example.ui.components.ArtifactClassifier.classify(
+                title = "Super Plumber Quest",
+                rawKind = "game"
+            ).category
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.MUSIC_AUDIO,
+            com.example.ui.components.ArtifactClassifier.classify(
+                title = "Typewriter Beats",
+                rawKind = "music"
+            ).category
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.WEBSITE,
+            com.example.ui.components.ArtifactClassifier.classify(
+                title = "Launch Landing Page",
+                rawKind = "website"
+            ).category
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.STUDY_MATERIAL,
+            com.example.ui.components.ArtifactClassifier.classify(
+                title = "Organic Chemistry Deck",
+                partialSource = "<div class='flashcard'>Q1</div>"
+            ).category
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.THREE_D_MODEL,
+            com.example.ui.components.ArtifactClassifier.classify(
+                title = "Voxel Sandbox",
+                partialSource = "const gl = canvas.getContext('webgl'); // voxel terrain"
+            ).category
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.COMIC,
+            com.example.ui.components.ArtifactClassifier.classify(
+                title = "Cyber Manga Chapter 1",
+                arkCategory = com.example.engine.ArkCategory.GAME
+            ).category
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.GENERAL_AIO,
+            com.example.ui.components.ArtifactClassifier.classify(
+                title = "Quick Note"
+            ).category
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.EXTERNAL_UNCLASSIFIED,
+            com.example.ui.components.ArtifactClassifier.classify(
+                fileNameOrExt = "release.apk",
+                mimeType = "application/vnd.android.package-archive"
+            ).category
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.MUSIC_AUDIO,
+            com.example.ui.components.ArtifactClassifier.classify(
+                fileNameOrExt = "track.mp3",
+                mimeType = "audio/mpeg"
+            ).category
+        )
+    }
+
+    @Test
+    fun `ThumbnailRegistry provides distinct non-dot-matrix specs and subtle shine config`() {
+        val allSpecs = com.example.ui.components.ArtifactCategory.entries.map {
+            com.example.ui.components.ThumbnailRegistry.specFor(it)
+        }
+        assertEquals(14, allSpecs.size)
+        // Shine config stays subtle, brief, and slow-periodic
+        val shine = com.example.ui.components.ShineEffectConfig()
+        assertTrue(shine.peakAlpha <= 0.22f)
+        assertTrue(shine.angleDegrees in 95f..140f)
+        assertTrue(shine.durationMs <= 1_200)
+        assertTrue(shine.baseIntervalMs >= 3_500L)
+        // Viewer parity resolves dedicated routes rather than collapsing external files
+        assertEquals(
+            com.example.ui.components.ArtifactViewRoute.InteractiveWebApp,
+            com.example.ui.components.ArtifactViewerResolver.resolveRoute(mimeType = "text/html", fileNameOrExt = "index.html", isRunnableHtmlOrAio = true)
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactViewRoute.ImageLightbox,
+            com.example.ui.components.ArtifactViewerResolver.resolveRoute(mimeType = "image/png", fileNameOrExt = "cover.png")
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactViewRoute.AudioPlayer,
+            com.example.ui.components.ArtifactViewerResolver.resolveRoute(mimeType = "audio/mpeg", fileNameOrExt = "track.mp3")
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactViewRoute.VideoPlayer,
+            com.example.ui.components.ArtifactViewerResolver.resolveRoute(mimeType = "video/mp4", fileNameOrExt = "clip.mp4")
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactViewRoute.ExternalSystemChooser,
+            com.example.ui.components.ArtifactViewerResolver.resolveRoute(mimeType = "application/vnd.android.package-archive", fileNameOrExt = "app.apk")
+        )
+    }
+
+    @Test
+    fun `PollinationsRequestCoordinator parses Retry-After headers and tracks honest endpoint cooldowns`() {
+        kotlinx.coroutines.runBlocking {
+            com.example.ai.PollinationsRequestCoordinator.resetForTests()
+            val fixedNow = 1_700_000_000_000L
+            assertEquals(18_000L, com.example.ai.PollinationsRequestCoordinator.parseRetryAfterMillis("18", fixedNow))
+            val wait = com.example.ai.PollinationsRequestCoordinator.recordRateLimit(
+                com.example.ai.PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY,
+                "12",
+                fixedNow
+            )
+            assertEquals(12_000L, wait)
+            assertEquals(
+                9_000L,
+                com.example.ai.PollinationsRequestCoordinator.remainingCooldownMs(
+                    com.example.ai.PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY,
+                    fixedNow + 3_000L
+                )
+            )
+            com.example.ai.PollinationsRequestCoordinator.clearCooldown(
+                com.example.ai.PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY
+            )
+            assertEquals(
+                0L,
+                com.example.ai.PollinationsRequestCoordinator.remainingCooldownMs(
+                    com.example.ai.PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY,
+                    fixedNow + 3_000L
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `AioStudioBar flags empty black neon void anti-example and enforces rubric release gate`() {
+        val badNeonVoidHtml = """
+            <!DOCTYPE html>
+            <html><head><title>Neon Void</title></head>
+            <body style="background:#000;color:#0f0">
+              <div>SCORE: 47 SHIELD: 100%</div>
+              <button>PRESS START</button>
+              <canvas id="c"></canvas>
+              <script>
+                const ctx = document.getElementById('c').getContext('2d');
+                ctx.fillStyle = '#000'; ctx.fillRect(0,0,300,300);
+                ctx.strokeStyle = '#0ff'; ctx.beginPath(); ctx.arc(80,80,25,0,7); ctx.stroke();
+                ctx.beginPath(); ctx.arc(160,140,25,0,7); ctx.stroke();
+              </script>
+            </body></html>
+        """.trimIndent()
+        val report = com.example.engine.AioStudioBar.evaluate(badNeonVoidHtml, com.example.engine.ArkCategory.GAME)
+        assertFalse(report.rubric.meetsReleaseGate)
+        assertTrue(report.gaps.any { it.title == "Flat placeholder art" })
+        assertTrue(report.gaps.any { it.title == "Generic labels" })
+
+        val strongRubric = com.example.engine.QualityRubricScore(4.5f, 4.4f, 4.3f, 4.4f)
+        assertTrue(strongRubric.meetsReleaseGate)
+        val unevenRubric = com.example.engine.QualityRubricScore(4.8f, 4.8f, 4.8f, 3.1f)
+        assertFalse(unevenRubric.meetsReleaseGate)
+    }
+
+    @Test
+    fun `CreationCheckpointEntity retains version sequencing and source snapshot`() {
+        val v1 = com.example.data.local.CreationCheckpointEntity(
+            id = "cp_1",
+            creationId = "cr_game_1",
+            versionNumber = 1,
+            title = "Skybound Quest",
+            language = "html",
+            rawSource = "<html>v1</html>",
+            note = "Initial build",
+            createdAtMillis = 1000L
+        )
+        val v2 = v1.copy(id = "cp_2", versionNumber = 2, note = "Added enemy patrol", rawSource = "<html>v2</html>", createdAtMillis = 2000L)
+        val ordered = listOf(v1, v2).sortedByDescending { it.versionNumber }
+        assertEquals(2, ordered.first().versionNumber)
+        assertEquals("<html>v2</html>", ordered.first().rawSource)
+        assertEquals(1, ordered.last().versionNumber)
+    }
 }

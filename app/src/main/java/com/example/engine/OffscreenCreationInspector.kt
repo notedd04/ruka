@@ -1,0 +1,410 @@
+package com.example.engine
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Build
+import android.view.View
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.example.ui.components.CreationThumbnailStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.abs
+
+data class CreationInspectionReport(
+    val contentHash: String,
+    val thumbFile: File?,
+    val screenshotPngBytes: ByteArray?,
+    val runtimeErrors: List<String>,
+    val isBlankScreen: Boolean,
+    val hasHorizontalOverflow: Boolean,
+    val overflowDeltaPx: Int,
+    val hasCollapsedCanvas: Boolean,
+    val minCanvasHeightPx: Int,
+    val domTextLength: Int
+) {
+    val hasIssues: Boolean
+        get() = runtimeErrors.isNotEmpty() || isBlankScreen || hasCollapsedCanvas || (hasHorizontalOverflow && overflowDeltaPx >= 18)
+
+    fun diagnosticSummary(): String = buildString {
+        if (runtimeErrors.isNotEmpty()) {
+            append("JavaScript runtime/syntax errors:\n")
+            runtimeErrors.take(6).forEach { append("- ").append(it).append("\n") }
+        }
+        if (isBlankScreen) {
+            append("- Rendered first frame is essentially blank / single solid color (ensure visible UI/title/game canvas paints immediately on load, without waiting for user tap or unsupported CSS like standalone 100dvh).\n")
+        }
+        if (hasCollapsedCanvas) {
+            append("- A primary <canvas> collapsed to ${minCanvasHeightPx}px tall (<=155px). Give html, body, and every ancestor explicit `height: 100%; height: 100vh;` (never only `min-height: 100%`) and resize canvas backing pixels from `Math.max(rect.height, window.innerHeight)`.\n")
+        }
+        if (hasHorizontalOverflow && overflowDeltaPx >= 18) {
+            append("- Horizontal overflow detected at mobile width (+${overflowDeltaPx}px wider than viewport). Use `box-sizing: border-box`, `max-width: 100%`, `grid-template-columns: repeat(N, minmax(0, 1fr))`, and `flex-wrap: wrap` on toolbars.\n")
+        }
+    }.trim()
+}
+
+/**
+ * Renders newly generated HTML/AIO creations in an offscreen Android [WebView] using software
+ * layout + [Canvas] draw (compatible with Android 7.0 / 8.1+ API 24–36 with zero foreground
+ * overlay flicker). Captures a real screenshot thumbnail directly into [CreationThumbnailStore]
+ * and inspects runtime errors, blank frames, collapsed canvases, and horizontal overflow.
+ */
+object OffscreenCreationInspector {
+
+    // 16:10 wide mobile/card-friendly inspection viewport so live thumbnails fit cards crisply
+    private const val CAPTURE_WIDTH_PX = 800
+    private const val CAPTURE_HEIGHT_PX = 500
+    private const val NARROW_CHECK_WIDTH_PX = 360
+    private const val NARROW_CHECK_HEIGHT_PX = 640
+
+    private class ErrorCollectorBridge(
+        private val errors: CopyOnWriteArrayList<String>
+    ) {
+        @JavascriptInterface
+        fun report(msg: String?) {
+            val clean = msg?.trim().orEmpty().take(240)
+            if (clean.isNotEmpty() && errors.size < 12 && clean !in errors) {
+                errors.add(clean)
+            }
+        }
+    }
+
+    /**
+     * Runs an offscreen render, saves the captured thumbnail PNG to [CreationThumbnailStore],
+     * and returns layout/runtime diagnostics. Always returns safely on timeout or WebView failure.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    suspend fun inspectAndCapture(
+        context: Context,
+        compiledHtml: String,
+        contentHash: String,
+        timeoutMs: Long = 5_200L
+    ): CreationInspectionReport? {
+        if (compiledHtml.isBlank()) return null
+
+        val isLandscapeHint = Regex(
+            """<meta[^>]*aio-orientation[^>]*landscape""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(compiledHtml)
+
+        val renderW = if (isLandscapeHint) CAPTURE_WIDTH_PX else CAPTURE_WIDTH_PX
+        val renderH = if (isLandscapeHint) CAPTURE_HEIGHT_PX else CAPTURE_HEIGHT_PX
+
+        val instrumentedHtml = injectHeadProbe(
+            ArkEngineBuilder.ensurePlayableHtml(compiledHtml),
+            viewportW = renderW,
+            viewportH = renderH
+        )
+
+        return withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.Main) {
+                var webView: WebView? = null
+                try {
+                    val errors = CopyOnWriteArrayList<String>()
+                    val pageReady = CompletableDeferred<Unit>()
+
+                    webView = WebView(context.applicationContext).apply {
+                        setBackgroundColor(android.graphics.Color.parseColor("#060A14"))
+                        // Software layer guarantees Canvas.draw(canvas) captures real pixels offscreen even on API 24–27
+                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.loadWithOverviewMode = false
+                        settings.useWideViewPort = true
+                        settings.textZoom = 100
+                        settings.mediaPlaybackRequiresUserGesture = true
+                        settings.blockNetworkImage = true
+                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            settings.safeBrowsingEnabled = false
+                        }
+
+                        addJavascriptInterface(ErrorCollectorBridge(errors), "__aioInspect")
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                                if (cm != null && cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                    val msg = "${cm.message()} (L${cm.lineNumber()})".take(240)
+                                    if (errors.size < 12 && msg !in errors) errors.add(msg)
+                                }
+                                return true
+                            }
+                        }
+
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val url = request?.url?.toString().orEmpty()
+                                // Block external network fetches during offline sandbox inspection
+                                if (url.startsWith("http://") || url.startsWith("https://")) {
+                                    if (!url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL)) {
+                                        return WebResourceResponse(
+                                            "text/plain",
+                                            "UTF-8",
+                                            ByteArrayInputStream(ByteArray(0))
+                                        )
+                                    }
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (!pageReady.isCompleted) pageReady.complete(Unit)
+                            }
+                        }
+                    }
+
+                    val wSpec = View.MeasureSpec.makeMeasureSpec(renderW, View.MeasureSpec.EXACTLY)
+                    val hSpec = View.MeasureSpec.makeMeasureSpec(renderH, View.MeasureSpec.EXACTLY)
+                    webView.measure(wSpec, hSpec)
+                    webView.layout(0, 0, renderW, renderH)
+
+                    webView.loadDataWithBaseURL(
+                        ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                        instrumentedHtml,
+                        "text/html",
+                        "utf-8",
+                        null
+                    )
+
+                    withTimeoutOrNull(2_400L) { pageReady.await() }
+                    // Give requestAnimationFrame + first paint time to draw
+                    delay(480L)
+
+                    // Trigger one clean layout pass & capture the 16:10 thumbnail bitmap
+                    val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bitmap)
+                    webView.draw(canvas)
+
+                    var isBlank = isMostlyUniformBitmap(bitmap)
+                    if (isBlank) {
+                        delay(420L)
+                        bitmap.eraseColor(android.graphics.Color.parseColor("#060A14"))
+                        webView.draw(canvas)
+                        isBlank = isMostlyUniformBitmap(bitmap)
+                    }
+
+                    // Measure canvas height & overflow telemetry on current viewport
+                    val wideMetrics = evalDomMetrics(webView)
+
+                    // Also quick-measure narrow 360px portrait overflow when creation is not landscape-locked
+                    var narrowOverflow = 0
+                    if (!isLandscapeHint) {
+                        val nwSpec = View.MeasureSpec.makeMeasureSpec(NARROW_CHECK_WIDTH_PX, View.MeasureSpec.EXACTLY)
+                        val nhSpec = View.MeasureSpec.makeMeasureSpec(NARROW_CHECK_HEIGHT_PX, View.MeasureSpec.EXACTLY)
+                        webView.measure(nwSpec, nhSpec)
+                        webView.layout(0, 0, NARROW_CHECK_WIDTH_PX, NARROW_CHECK_HEIGHT_PX)
+                        delay(110L)
+                        narrowOverflow = evalDomMetrics(webView).overflowDeltaPx
+                    }
+
+                    val maxOverflow = maxOf(wideMetrics.overflowDeltaPx, narrowOverflow)
+
+                    // Compress & save thumbnail off Main thread (only overwrite if non-blank or no prior thumb exists)
+                    val thumbTarget = CreationThumbnailStore.thumbFile(context, contentHash)
+                    val pngBytes = withContext(Dispatchers.IO) {
+                        val bos = ByteArrayOutputStream()
+                        val scaled = Bitmap.createScaledBitmap(bitmap, 640, 400, true)
+                        scaled.compress(Bitmap.CompressFormat.PNG, 90, bos)
+                        val bytes = bos.toByteArray()
+                        if (!isBlank || !thumbTarget.exists() || thumbTarget.length() <= 512L) {
+                            runCatching {
+                                FileOutputStream(thumbTarget).use { it.write(bytes) }
+                            }
+                        }
+                        if (scaled !== bitmap) scaled.recycle()
+                        bitmap.recycle()
+                        bytes
+                    }
+
+                    if (thumbTarget.exists() && thumbTarget.length() > 512L && !isBlank) {
+                        CreationThumbnailStore.notifyThumbnailUpdated(contentHash)
+                    }
+
+                    CreationInspectionReport(
+                        contentHash = contentHash,
+                        thumbFile = thumbTarget.takeIf { it.exists() && it.length() > 512L },
+                        screenshotPngBytes = pngBytes,
+                        runtimeErrors = errors.toList(),
+                        isBlankScreen = isBlank && wideMetrics.domTextLength < 12,
+                        hasHorizontalOverflow = maxOverflow > 8,
+                        overflowDeltaPx = maxOverflow,
+                        hasCollapsedCanvas = wideMetrics.hasCollapsedCanvas,
+                        minCanvasHeightPx = wideMetrics.minCanvasHeightPx,
+                        domTextLength = wideMetrics.domTextLength
+                    )
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    runCatching {
+                        webView?.stopLoading()
+                        webView?.loadUrl("about:blank")
+                        webView?.destroy()
+                    }
+                }
+            }
+        }
+    }
+
+    private data class DomMetrics(
+        val overflowDeltaPx: Int = 0,
+        val hasCollapsedCanvas: Boolean = false,
+        val minCanvasHeightPx: Int = 0,
+        val domTextLength: Int = 0
+    )
+
+    private suspend fun evalDomMetrics(webView: WebView): DomMetrics {
+        val deferred = CompletableDeferred<String?>()
+        val script = """
+            (function(){
+              try {
+                var vw = Math.max(window.innerWidth || 0, document.documentElement ? document.documentElement.clientWidth : 0, 1);
+                var sw = Math.max(
+                  document.documentElement ? document.documentElement.scrollWidth : 0,
+                  document.body ? document.body.scrollWidth : 0
+                );
+                var overflow = Math.max(0, Math.round(sw - vw));
+                var canvases = document.querySelectorAll('canvas');
+                var collapsed = false;
+                var minH = 9999;
+                for (var i = 0; i < canvases.length; i++) {
+                  var r = canvases[i].getBoundingClientRect();
+                  if (r.width >= vw * 0.45) {
+                    var h = Math.round(r.height);
+                    if (h < minH) minH = h;
+                    if (h > 0 && h <= 155) collapsed = true;
+                  }
+                }
+                if (minH === 9999) minH = 0;
+                var txt = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
+                return JSON.stringify({ overflow: overflow, collapsed: collapsed, minH: minH, txt: txt });
+              } catch(e) {
+                return JSON.stringify({ overflow: 0, collapsed: false, minH: 0, txt: 0 });
+              }
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(script) { value ->
+            if (!deferred.isCompleted) deferred.complete(value)
+        }
+        val raw = withTimeoutOrNull(700L) { deferred.await() } ?: return DomMetrics()
+        val unquoted = raw.trim().let { s ->
+            if (s.startsWith("\"") && s.endsWith("\"") && s.length >= 2) {
+                s.substring(1, s.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+            } else s
+        }
+        return runCatching {
+            val obj = JSONObject(unquoted)
+            DomMetrics(
+                overflowDeltaPx = obj.optInt("overflow", 0),
+                hasCollapsedCanvas = obj.optBoolean("collapsed", false),
+                minCanvasHeightPx = obj.optInt("minH", 0),
+                domTextLength = obj.optInt("txt", 0)
+            )
+        }.getOrElse { DomMetrics() }
+    }
+
+    private fun injectHeadProbe(html: String, viewportW: Int, viewportH: Int): String {
+        val probe = """
+            <script>
+            (function(){
+              var r = document.documentElement;
+              if (r) {
+                r.style.setProperty('--aio-vw', '${viewportW}px');
+                r.style.setProperty('--aio-vh', '${viewportH}px');
+                r.style.setProperty('--aio-dpr', '1');
+                r.style.setProperty('--aio-safe-top', '0px');
+                r.style.setProperty('--aio-safe-bottom', '0px');
+              }
+              window.AIO = window.AIO || {
+                haptic: function(){},
+                setOrientation: function(){},
+                keepScreenOn: function(){},
+                saveData: function(){ return true; },
+                loadData: function(k, fb){ return fb !== undefined ? fb : ''; },
+                loadJson: function(k, fb){ return fb; },
+                removeData: function(){ return true; },
+                listKeys: function(){ return []; },
+                getViewport: function(){ return { width: $viewportW, height: $viewportH, dpr: 1, orientation: '${if (viewportW >= viewportH) "landscape" else "portrait"}', safeTop: 0, safeBottom: 0 }; },
+                toast: function(){},
+                share: function(){},
+                close: function(){}
+              };
+              window.addEventListener('error', function(e){
+                if (window.__aioInspect && e) {
+                  var msg = (e.message || 'Error') + (e.lineno ? ' (L' + e.lineno + ')' : '');
+                  window.__aioInspect.report(msg);
+                }
+              });
+              window.addEventListener('unhandledrejection', function(e){
+                if (window.__aioInspect && e) {
+                  var reason = e.reason ? (e.reason.message || String(e.reason)) : 'Unhandled promise rejection';
+                  window.__aioInspect.report('Promise: ' + reason);
+                }
+              });
+            })();
+            </script>
+        """.trimIndent()
+
+        val headIdx = html.indexOf("<head>", ignoreCase = true)
+        if (headIdx >= 0) {
+            return html.substring(0, headIdx + 6) + "\n" + probe + "\n" + html.substring(headIdx + 6)
+        }
+        val htmlIdx = html.indexOf("<html", ignoreCase = true)
+        if (htmlIdx >= 0) {
+            val closeBracket = html.indexOf('>', htmlIdx)
+            if (closeBracket > 0) {
+                return html.substring(0, closeBracket + 1) + "\n<head>$probe</head>\n" + html.substring(closeBracket + 1)
+            }
+        }
+        return probe + "\n" + html
+    }
+
+    /** Samples an 18x12 pixel grid to detect solid single-color / blank rendered frames. */
+    fun isMostlyUniformBitmap(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w < 16 || h < 16) return true
+        val ref = bitmap.getPixel(w / 2, h / 2)
+        val rr = (ref shr 16) and 0xFF
+        val rg = (ref shr 8) and 0xFF
+        val rb = ref and 0xFF
+        var distinctCount = 0
+        var total = 0
+        val cols = 18
+        val rows = 12
+        for (ry in 1 until rows) {
+            val y = (h * ry) / rows
+            for (cx in 1 until cols) {
+                val x = (w * cx) / cols
+                val p = bitmap.getPixel(x, y)
+                val dr = abs(((p shr 16) and 0xFF) - rr)
+                val dg = abs(((p shr 8) and 0xFF) - rg)
+                val db = abs((p and 0xFF) - rb)
+                if (dr + dg + db > 28) distinctCount++
+                total++
+            }
+        }
+        return total == 0 || (distinctCount.toFloat() / total.toFloat()) < 0.045f
+    }
+}

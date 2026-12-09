@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.IconCostume
@@ -64,7 +66,10 @@ data class AppPreferences(
     val systemOverlayEnabled: Boolean = true,
     val extendedVisuals: Boolean = true,
     val selectedModelId: String = "gemini-4-hydrogen",
-    val selectedProviderId: String = "gemini"
+    val selectedProviderId: String = "gemini",
+    val unstarredRetentionDays: Int = 14,
+    val customWallpaperPrimaryArgb: Long = 0L,
+    val customWallpaperSecondaryArgb: Long = 0L
 )
 
 class UserPreferencesStore(context: Context) {
@@ -118,7 +123,10 @@ class UserPreferencesStore(context: Context) {
             systemOverlayEnabled = prefs[KEY_SYSTEM_OVERLAY] ?: true,
             extendedVisuals = prefs[KEY_EXTENDED_VISUALS] ?: true,
             selectedModelId = com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(storedModelId),
-            selectedProviderId = storedProviderId
+            selectedProviderId = storedProviderId,
+            unstarredRetentionDays = (prefs[KEY_UNSTARRED_RETENTION_DAYS] ?: 14).coerceIn(0, 90),
+            customWallpaperPrimaryArgb = prefs[KEY_WALLPAPER_PRIMARY_ARGB] ?: 0L,
+            customWallpaperSecondaryArgb = prefs[KEY_WALLPAPER_SECONDARY_ARGB] ?: 0L
         )
     }
 
@@ -192,6 +200,20 @@ class UserPreferencesStore(context: Context) {
         }
     }
 
+    suspend fun setUnstarredRetentionDays(days: Int) {
+        store.edit { it[KEY_UNSTARRED_RETENTION_DAYS] = days.coerceIn(0, 90) }
+    }
+
+    suspend fun setCustomWallpaperColors(primaryArgb: Long, secondaryArgb: Long) {
+        store.edit {
+            it[KEY_WALLPAPER_PRIMARY_ARGB] = primaryArgb
+            it[KEY_WALLPAPER_SECONDARY_ARGB] = secondaryArgb
+            if (primaryArgb != 0L) {
+                it[KEY_DYNAMIC_COLOR] = true
+            }
+        }
+    }
+
     private companion object {
         val KEY_THEME = stringPreferencesKey("theme_preference")
         val KEY_THEME_PROFILE = stringPreferencesKey("theme_profile")
@@ -210,5 +232,8 @@ class UserPreferencesStore(context: Context) {
         val KEY_EXTENDED_VISUALS = booleanPreferencesKey("extended_visuals_enabled")
         val KEY_SELECTED_MODEL_ID = stringPreferencesKey("selected_model_id")
         val KEY_SELECTED_PROVIDER_ID = stringPreferencesKey("selected_provider_id")
+        val KEY_UNSTARRED_RETENTION_DAYS = intPreferencesKey("unstarred_retention_days")
+        val KEY_WALLPAPER_PRIMARY_ARGB = longPreferencesKey("custom_wallpaper_primary_argb")
+        val KEY_WALLPAPER_SECONDARY_ARGB = longPreferencesKey("custom_wallpaper_secondary_argb")
     }
 }

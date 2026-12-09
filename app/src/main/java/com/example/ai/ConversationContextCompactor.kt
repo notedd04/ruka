@@ -23,7 +23,8 @@ object ConversationContextCompactor {
         systemPrompt: String,
         model: CatalogModel,
         maxRecentTurns: Int = 8,
-        ultraCompact: Boolean = false
+        ultraCompact: Boolean = false,
+        preserveLatestCreationSource: Boolean = true
     ): CompactedHistory {
         if (messages.isEmpty()) {
             return CompactedHistory(
@@ -34,24 +35,41 @@ object ConversationContextCompactor {
         }
 
         // Conservative effective input budget so output tokens always have breathing room
-        val isSmallContext = model.id.contains("deepseek") || model.id.contains("r1") || model.providerId == ProviderId.POLLINATIONS
+        val isSmallContext = ProgressiveContextReader.isLowContextModel(model)
         val maxWindowTokens = when {
-            ultraCompact || isSmallContext -> 4_000
+            ultraCompact -> 3_600
+            model.providerId == ProviderId.POLLINATIONS -> 4_000
+            isSmallContext -> (model.contextLength * 0.45).toInt().coerceIn(3_600, 12_000)
             model.providerId == ProviderId.OPENROUTER && model.isFree ->
-                (model.contextLength * 0.45).toInt().coerceIn(3_200, 10_000)
+                (model.contextLength * 0.45).toInt().coerceIn(4_800, 18_000)
             else ->
-                (model.contextLength * 0.65).toInt().coerceIn(6_000, 48_000)
+                (model.contextLength * 0.65).toInt().coerceIn(12_000, 96_000)
         }
 
         val systemTokens = estimateTokens(systemPrompt)
-        val remainingTokenBudget = (maxWindowTokens - systemTokens - 600).coerceAtLeast(1_600)
+        val remainingTokenBudget = (maxWindowTokens - systemTokens - 600).coerceAtLeast(1_800)
         val keepWindow = if (ultraCompact) 4 else maxRecentTurns
 
-        // Clean oversized tool/code fences inside older turns while keeping the very latest 2 turns untouched
+        val keepCreationVerbatim = preserveLatestCreationSource && !ultraCompact && !isSmallContext
+        val latestCreationIdx = if (keepCreationVerbatim) {
+            messages.indexOfLast { turn ->
+                turn.role == "assistant" && CREATION_FENCE_REGEX.containsMatchIn(turn.content)
+            }
+        } else {
+            -1
+        }
+
+        // Clean oversized tool/code fences inside older turns while keeping the very latest 2 turns,
+        // any explicit [ACTIVE CREATION SOURCE] block, and the newest creation turn intact.
         val sanitizedMessages = messages.mapIndexed { idx, turn ->
             val isVeryRecent = idx >= messages.lastIndex - 1
-            if (isVeryRecent) turn
-            else turn.copy(content = condenseVerboseBlocks(turn.content, maxChars = if (ultraCompact) 650 else 1_400))
+            val isExplicitSource = turn.content.contains("[ACTIVE CREATION SOURCE", ignoreCase = true)
+            val isProtectedCreation = idx == latestCreationIdx && estimateTokens(turn.content) < (remainingTokenBudget * 0.55).toInt()
+            if (isVeryRecent || isExplicitSource || isProtectedCreation) {
+                turn
+            } else {
+                turn.copy(content = condenseVerboseBlocks(turn.content, maxChars = if (ultraCompact) 650 else 1_400))
+            }
         }
 
         // Always keep at least the latest user turn verbatim
@@ -64,7 +82,6 @@ object ConversationContextCompactor {
         while (recentTurns.size > 2 && estimateListTokens(recentTurns) > remainingTokenBudget) {
             val evicted = recentTurns.removeAt(0)
             droppedFromRecent++
-            // Fold evicted turn into olderTurns logically by rebuilding below
             if (olderTurns is MutableList) {
                 olderTurns.add(evicted)
             }
@@ -99,13 +116,17 @@ object ConversationContextCompactor {
 
         // Guarantee recentTurns fit strictly within remaining budget
         while (recentTurns.size > 1 && (estimateListTokens(finalTurns) + estimateListTokens(recentTurns)) > remainingTokenBudget) {
-            recentTurns.removeAt(0)
+            // Prefer evicting non-source turns before dropping an explicit [ACTIVE CREATION SOURCE] turn
+            val dropIdx = recentTurns.indexOfFirst {
+                !it.content.contains("[ACTIVE CREATION SOURCE", ignoreCase = true)
+            }.takeIf { it in 0 until recentTurns.lastIndex } ?: 0
+            recentTurns.removeAt(dropIdx)
         }
 
-        // Safety clamp on single giant final prompt if ultraCompact
+        // Safety clamp on single giant final prompt only when exceeding the model's real budget
         if (recentTurns.isNotEmpty()) {
             val last = recentTurns.last()
-            val maxSingleChars = remainingTokenBudget * 3
+            val maxSingleChars = (remainingTokenBudget * 3.2).toInt()
             if (last.content.length > maxSingleChars) {
                 recentTurns[recentTurns.lastIndex] = last.copy(
                     content = last.content.take(maxSingleChars) + "\n...[truncated for context limit]"
@@ -122,6 +143,11 @@ object ConversationContextCompactor {
             estimatedInputTokens = totalEstTokens
         )
     }
+
+    private val CREATION_FENCE_REGEX = Regex(
+        "```(?:aio|aio-ark|html|htm)\\b[\\s\\S]{120,}?```",
+        RegexOption.IGNORE_CASE
+    )
 
     fun recommendedMaxOutputTokens(model: CatalogModel, estimatedInputTokens: Int): Int {
         val rawCeiling = (model.contextLength - estimatedInputTokens - 256).coerceAtLeast(1_024)

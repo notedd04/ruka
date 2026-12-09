@@ -322,6 +322,14 @@ class MainWorkspaceViewModel(
         viewModelScope.launch { container.preferencesStore.setDynamicColor(enabled) }
     }
 
+    fun setUnstarredRetentionDays(days: Int) {
+        viewModelScope.launch { container.preferencesStore.setUnstarredRetentionDays(days) }
+    }
+
+    fun setCustomWallpaperColors(primaryArgb: Long, secondaryArgb: Long) {
+        viewModelScope.launch { container.preferencesStore.setCustomWallpaperColors(primaryArgb, secondaryArgb) }
+    }
+
     fun setRequirePaidApproval(enabled: Boolean) {
         viewModelScope.launch { container.preferencesStore.setRequirePaidApproval(enabled) }
     }

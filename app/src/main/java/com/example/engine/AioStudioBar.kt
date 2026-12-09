@@ -14,13 +14,31 @@ data class StudioGap(
     val fix: String
 )
 
+/** Dimensional 1.0–5.0 quality scorecard mapped to Universal Artifact Quality Standard §2. */
+data class QualityRubricScore(
+    val functionalCompleteness: Float,
+    val visualCraft: Float,
+    val interactiveResponsiveness: Float,
+    val structuralCoherence: Float
+) {
+    val averageScore: Float
+        get() = (functionalCompleteness + visualCraft + interactiveResponsiveness + structuralCoherence) / 4f
+
+    val minDimension: Float
+        get() = minOf(functionalCompleteness, visualCraft, interactiveResponsiveness, structuralCoherence)
+
+    val meetsReleaseGate: Boolean
+        get() = averageScore >= 4.2f && minDimension >= 3.5f
+}
+
 data class StudioBarReport(
     val profile: String,
     val score: Int,
     val tier: StudioTier,
     val domains: Map<String, Int?>,
     val gaps: List<StudioGap>,
-    val skipped: List<String>
+    val skipped: List<String>,
+    val rubric: QualityRubricScore = QualityRubricScore(4.2f, 4.2f, 4.2f, 4.2f)
 ) {
     /** One short line for the creation card: what is missing, most important first. */
     fun headline(): String {
@@ -55,7 +73,10 @@ object AioStudioBar {
         "unlock the power", "supercharge", "brave adventurer", "your quest", "click here", "are you ready", "get ready to",
         "prepare to", "feel the", "like never before"
     )
-    private val GENERIC_LABELS = listOf("start game", "play game", "click here", "press any key", "loading...", "submit", "score:", "game over!", "you win!", "high score:", "lives:")
+    private val GENERIC_LABELS = listOf(
+        "start game", "play game", "press start", "click here", "press any key",
+        "loading...", "submit", "score:", "game over!", "you win!", "high score:", "lives:", "shield:"
+    )
     private val TITLE_CLICHES = listOf("neon", "cyber", "quantum", "galaxy", "odyssey", "legends", "reborn", "nexus", "hyper", "ultra", "mega", "infinity", "shadow of")
 
     private fun rx(p: String) = Regex(p, RegexOption.IGNORE_CASE)
@@ -156,9 +177,17 @@ object AioStudioBar {
         val sizes = rx("""font-size\s*:\s*([^;}]+)""").findAll(lowCss).map { it.groupValues[1] }.toSet().size
         val flat = hasCanvas && count("""fillrect|\.arc\(""", lowJs) >= 3 &&
             count("""creat(e)?(linear|radial)gradient|shadowblur|globalalpha|drawimage|createpattern|globalcompositeoperation""", lowJs) == 0
+        val emptyNeonVoid = hasCanvas &&
+            has("""#000|#050|#060|#020|black""", lowJs + lowCss) &&
+            count("""\.arc\(|strokestyle""", lowJs) >= 2 &&
+            count("""creat(e)?(linear|radial)gradient|drawimage|createpattern|filltext""", lowJs) == 0
         val atmosphereSev = if (prof in setOf("game", "art", "story", "music")) S else N
-        chk("depth", 3, !flat, hasCanvas && isGame, M, "Flat placeholder art",
-            "The world is drawn with plain filled shapes: no gradients, shadows, lighting or layering, so it reads as a debug view.",
+        chk("depth", 3, !flat && !emptyNeonVoid, hasCanvas && isGame, M, "Flat placeholder art",
+            if (emptyNeonVoid) {
+                "The canvas renders bare outlines on an empty black void with no atmospheric backdrop, terrain, or shaded silhouettes."
+            } else {
+                "The world is drawn with plain filled shapes: no gradients, shadows, lighting or layering, so it reads as a debug view."
+            },
             "Give the world depth: lit surfaces with gradients, cast shadows, a vignette, atmospheric layers, ground detail, and consistent outlines or shading across every object.")
         chk("depth", 2, grads + shadows >= 3, prof != "data", S, "Surfaces are flat", "Little use of gradient, shadow or blur, so nothing feels like it has material.", "Use gradients, soft shadows and layering to give surfaces and cards material.")
         chk("depth", 2, layers >= 1, prof != "data", atmosphereSev, "No texture or atmosphere", "No grain, patterns, blend modes or overlays.", "Add subtle grain, vignette or pattern overlays that suit the art direction.")
@@ -218,7 +247,28 @@ object AioStudioBar {
             score >= 40 && must <= 1 -> StudioTier.WORKING
             else -> StudioTier.PROTOTYPE
         }
-        return StudioBarReport(prof, score, tier, domains, gaps, skipped)
+        val rubric = computeRubric(domains, must)
+        return StudioBarReport(prof, score, tier, domains, gaps, skipped, rubric)
+    }
+
+    private fun computeRubric(domains: Map<String, Int?>, mustCount: Int): QualityRubricScore {
+        fun pctToFive(vararg keys: String): Float {
+            val vals = keys.mapNotNull { domains[it] }
+            val avgPct = if (vals.isEmpty()) 85.0 else vals.average()
+            val raw = (1.0 + (avgPct / 100.0) * 4.0).toFloat()
+            return raw.coerceIn(1.0f, 5.0f)
+        }
+        val funcPenalty = (mustCount * 0.35f).coerceAtMost(1.2f)
+        val func = (pctToFive("structure", "persistence") - funcPenalty).coerceIn(1.0f, 5.0f)
+        val visual = pctToFive("depth", "voice")
+        val interact = pctToFive("interaction", "motion", "feel", "audio")
+        val struct = (pctToFive("structure", "craft") - (mustCount * 0.25f)).coerceIn(1.0f, 5.0f)
+        return QualityRubricScore(
+            functionalCompleteness = func,
+            visualCraft = visual,
+            interactiveResponsiveness = interact,
+            structuralCoherence = struct
+        )
     }
 
     private val FOCUS_GROUPS = listOf(

@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.AioContainer
 import com.example.data.local.CreativeAssetEntity
 import com.example.data.local.deleteCreativeAssetRow
+import com.example.engine.AudioPlaybackState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -53,6 +54,7 @@ class CreativeViewModel(
     val isRecordingMic: StateFlow<Boolean> = _isRecordingMic.asStateFlow()
 
     val playingFilePath: StateFlow<String?> = container.audioMediaHelper.playingFilePath
+    val audioPlaybackState: StateFlow<AudioPlaybackState> = container.audioMediaHelper.playbackState
 
     fun generateOrEditImage(
         workspaceId: String,
@@ -199,6 +201,10 @@ class CreativeViewModel(
         container.audioMediaHelper.stopPlayback()
     }
 
+    fun seekAudio(positionMs: Int) {
+        container.audioMediaHelper.seekTo(positionMs)
+    }
+
     fun startMicTranscription() {
         try {
             container.audioMediaHelper.startMicCapture()
@@ -240,6 +246,13 @@ class CreativeViewModel(
                     filePath = file.absolutePath
                 )
             )
+        }
+    }
+
+    fun toggleStarAsset(id: String) {
+        viewModelScope.launch {
+            val current = container.database.creativeAssetDao().getById(id) ?: return@launch
+            container.database.creativeAssetDao().setStarred(id, !current.isStarred)
         }
     }
 

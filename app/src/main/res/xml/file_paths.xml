@@ -6,4 +6,10 @@
     <cache-path
         name="ark_exports"
         path="exports/" />
+    <cache-path
+        name="game_windows"
+        path="game_windows/" />
+    <cache-path
+        name="game_thumbs"
+        path="game_thumbs/" />
 </paths>

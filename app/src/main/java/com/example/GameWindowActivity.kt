@@ -72,6 +72,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CameraAlt
@@ -114,7 +115,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnLayout
 import com.example.engine.ArkEngineBuilder
+import com.example.engine.HomeShortcutInstaller
 import com.example.engine.PendingCreationFixBus
+import com.example.ui.components.CreationThumbnailStore
 import com.example.ui.theme.AioMobileTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
@@ -1122,6 +1125,34 @@ class GameWindowActivity : ComponentActivity() {
                                             tint = if (runtimeErrors.isNotEmpty()) Color(0xFFF87171) else Color.White.copy(alpha = 0.88f),
                                             modifier = Modifier.size(18.dp)
                                         )
+                                    }
+
+                                    if (!isRemoteUrl && rawHtml.isNotBlank()) {
+                                        IconButton(
+                                            onClick = {
+                                                isExpandedControl = false
+                                                val safeHash = currentAppScope.takeIf { it.isNotBlank() && it != "default" }
+                                                    ?: CreationThumbnailStore.contentHash(rawHtml)
+                                                val res = HomeShortcutInstaller.pinCreation(
+                                                    context = this@GameWindowActivity,
+                                                    title = gameTitle,
+                                                    contentHash = safeHash,
+                                                    compiledHtml = preparedHtml,
+                                                    sourceThumbFile = thumbPath.takeIf { it.isNotBlank() }?.let { File(it) }
+                                                )
+                                                snapshotToast = res.message
+                                            },
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .testTag("app_window_pin_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.AddToHomeScreen,
+                                                contentDescription = "Pin to Home Screen",
+                                                tint = Color.White.copy(alpha = 0.92f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
 
                                     if (runtimeErrors.isNotEmpty() && !isRemoteUrl) {

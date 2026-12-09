@@ -131,11 +131,35 @@ interface ModelCatalogDao {
 
 @Dao
 interface DevFileDao {
-    @Query("SELECT * FROM dev_files ORDER BY path ASC")
+    @Query("SELECT * FROM dev_files ORDER BY isStarred DESC, updatedAtMillis DESC, path ASC")
     fun observeAll(): Flow<List<DevFileEntity>>
+
+    @Query("SELECT * FROM dev_files WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): DevFileEntity?
+
+    @Query("SELECT * FROM dev_files ORDER BY updatedAtMillis DESC")
+    suspend fun listAll(): List<DevFileEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: DevFileEntity)
+
+    @Query("UPDATE dev_files SET isStarred = :starred WHERE id = :id")
+    suspend fun setStarred(id: String, starred: Boolean)
+
+    @Query("SELECT id FROM dev_files WHERE isStarred = 1")
+    fun observeStarredIds(): Flow<List<String>>
+
+    @Query("SELECT * FROM dev_files WHERE isStarred = 0 AND path LIKE 'creations/%' AND updatedAtMillis < :cutoffMillis")
+    suspend fun listExpiredUnstarredCreations(cutoffMillis: Long): List<DevFileEntity>
+
+    @Query("DELETE FROM dev_files WHERE isStarred = 0 AND path LIKE 'creations/%' AND updatedAtMillis < :cutoffMillis")
+    suspend fun deleteExpiredUnstarredCreations(cutoffMillis: Long): Int
+
+    @Query("SELECT * FROM dev_files WHERE isStarred = 0 AND path LIKE 'creations/%'")
+    suspend fun listAllUnstarredCreations(): List<DevFileEntity>
+
+    @Query("DELETE FROM dev_files WHERE isStarred = 0 AND path LIKE 'creations/%'")
+    suspend fun deleteAllUnstarredCreations(): Int
 
     @Query("DELETE FROM dev_files WHERE id = :id")
     suspend fun deleteById(id: String)
@@ -145,12 +169,51 @@ interface DevFileDao {
 }
 
 @Dao
+interface CreationCheckpointDao {
+    @Query("SELECT * FROM creation_checkpoints ORDER BY createdAtMillis DESC LIMIT 200")
+    fun observeRecent(): Flow<List<CreationCheckpointEntity>>
+
+    @Query("SELECT * FROM creation_checkpoints WHERE creationId = :creationId ORDER BY versionNumber DESC")
+    fun observeForCreation(creationId: String): Flow<List<CreationCheckpointEntity>>
+
+    @Query("SELECT * FROM creation_checkpoints WHERE creationId = :creationId ORDER BY versionNumber DESC")
+    suspend fun listForCreation(creationId: String): List<CreationCheckpointEntity>
+
+    @Query("SELECT COALESCE(MAX(versionNumber), 0) FROM creation_checkpoints WHERE creationId = :creationId")
+    suspend fun latestVersion(creationId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: CreationCheckpointEntity)
+
+    @Query("DELETE FROM creation_checkpoints WHERE creationId = :creationId")
+    suspend fun deleteByCreationId(creationId: String)
+
+    @Query("DELETE FROM creation_checkpoints WHERE creationId = :creationId AND versionNumber NOT IN (SELECT versionNumber FROM creation_checkpoints WHERE creationId = :creationId ORDER BY versionNumber DESC LIMIT :keepCount)")
+    suspend fun pruneOldVersions(creationId: String, keepCount: Int = 12)
+}
+
+@Dao
 interface CreativeAssetDao {
-    @Query("SELECT * FROM creative_assets ORDER BY createdAtMillis DESC")
+    @Query("SELECT * FROM creative_assets ORDER BY isStarred DESC, createdAtMillis DESC")
     fun observeAll(): Flow<List<CreativeAssetEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: CreativeAssetEntity)
+
+    @Query("UPDATE creative_assets SET isStarred = :starred WHERE id = :id")
+    suspend fun setStarred(id: String, starred: Boolean)
+
+    @Query("SELECT * FROM creative_assets WHERE isStarred = 0 AND createdAtMillis < :cutoffMillis")
+    suspend fun listExpiredUnstarred(cutoffMillis: Long): List<CreativeAssetEntity>
+
+    @Query("DELETE FROM creative_assets WHERE isStarred = 0 AND createdAtMillis < :cutoffMillis")
+    suspend fun deleteExpiredUnstarred(cutoffMillis: Long): Int
+
+    @Query("SELECT * FROM creative_assets WHERE isStarred = 0")
+    suspend fun listAllUnstarred(): List<CreativeAssetEntity>
+
+    @Query("DELETE FROM creative_assets WHERE isStarred = 0")
+    suspend fun deleteAllUnstarred(): Int
 
     @Query("DELETE FROM creative_assets WHERE id = :id")
     suspend fun deleteById(id: String)

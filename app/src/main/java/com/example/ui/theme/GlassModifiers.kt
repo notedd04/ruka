@@ -70,12 +70,25 @@ fun Modifier.aioGlassSurface(
                 drawRoundRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.16f else 0.10f),
-                            tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.07f else 0.04f),
+                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.18f else 0.12f),
+                            tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.08f else 0.05f),
                             Color.Transparent
                         ),
                         center = Offset(size.width * 0.18f, size.height * 0.10f),
                         radius = size.maxDimension * 0.85f
+                    ),
+                    cornerRadius = CornerRadius(rPx, rPx)
+                )
+                // Diagonal frosted glass sheen band (works cleanly on Android 7.0–8.1+ Hardware/Software Canvas)
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            tokens.neuHighlightLight.copy(alpha = if (tokens.isDark) 0.055f else 0.16f),
+                            Color.Transparent
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width * 0.85f, size.height * 0.85f)
                     ),
                     cornerRadius = CornerRadius(rPx, rPx)
                 )
@@ -84,7 +97,7 @@ fun Modifier.aioGlassSurface(
                     brush = Brush.verticalGradient(
                         colors = listOf(
                             Color.Transparent,
-                            tokens.neuShadowDark.copy(alpha = if (tokens.isDark) 0.24f else 0.06f)
+                            tokens.neuShadowDark.copy(alpha = if (tokens.isDark) 0.26f else 0.07f)
                         )
                     ),
                     cornerRadius = CornerRadius(rPx, rPx)
@@ -94,13 +107,13 @@ fun Modifier.aioGlassSurface(
                     brush = Brush.horizontalGradient(
                         listOf(
                             Color.Transparent,
-                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.56f else 0.36f),
+                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.58f else 0.38f),
                             Color.Transparent
                         )
                     ),
                     start = Offset(16.dp.toPx(), 1.dp.toPx()),
                     end = Offset((size.width - 16.dp.toPx()).coerceAtLeast(18.dp.toPx()), 1.dp.toPx()),
-                    strokeWidth = 1.1.dp.toPx()
+                    strokeWidth = 1.15.dp.toPx()
                 )
             }
             .border(

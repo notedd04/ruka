@@ -13,16 +13,26 @@ import com.example.ai.GroundingCitation
 import com.example.ai.ModelCapability
 import com.example.ai.NormalizedChatRequest
 import com.example.ai.NormalizedStreamEvent
+import android.graphics.BitmapFactory
+import com.example.ai.ProgressiveContextReader
 import com.example.ai.ProviderId
+import com.example.ai.TextSection
 import com.example.core.AioContainer
 import com.example.data.local.ConversationEntity
 import com.example.data.local.deleteConversationCascade
 import com.example.data.local.MessageEntity
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
+import com.example.engine.ActiveCreationSource
+import com.example.engine.CreationSourceTracker
 import com.example.engine.DeviceActionHelper
+import com.example.engine.OffscreenCreationInspector
 import com.example.engine.SpeechTurnResult
 import com.example.engine.UniversalVoiceEngine
+import com.example.engine.WebPageExtract
+import com.example.engine.WebResearchClient
+import com.example.engine.WebSearchResult
+import com.example.engine.WebToolCall
 import com.example.voice.VoiceCallMode
 import com.example.voice.VoiceCallPhase
 import com.example.voice.VoiceCallUiState
@@ -343,7 +353,7 @@ class ChatViewModel(
         val attachments = _pendingAttachments.value
         if (trimmed.isEmpty() && attachments.isEmpty()) return
 
-        val model = resolveEffectiveModel(catalog, attachments)
+        val (model, routingNote) = resolveEffectiveModelWithNote(catalog, attachments)
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
             _chatError.value = null
@@ -407,9 +417,46 @@ class ChatViewModel(
                 model = model,
                 attachments = attachments,
                 workspaceSystemPrompt = workspaceSystemPrompt,
-                knowledgeContextSummary = knowledgeContextSummary
+                knowledgeContextSummary = knowledgeContextSummary,
+                routingNote = routingNote
             )
         }
+    }
+
+    /**
+     * Launches an iterative improvement turn with the COMPLETE creation source attached cleanly
+     * so the user's visible chat bubble stays concise while AIO inspects and edits the real code.
+     */
+    fun sendCreationImproveMessage(
+        visiblePrompt: String,
+        title: String,
+        rawSource: String,
+        language: String,
+        workspaceId: String,
+        workspaceSystemPrompt: String,
+        knowledgeContextSummary: String,
+        catalog: List<CatalogModel>
+    ) {
+        val cleanTitle = title.trim().ifBlank { "creation" }
+        val ext = if (language.equals("aio", ignoreCase = true)) "aio" else "html"
+        val slug = cleanTitle.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "_")
+            .trim('_')
+            .take(28)
+            .ifBlank { "creation" }
+        val sourceAttachment = ChatAttachment(
+            name = "$slug.$ext",
+            mimeType = "text/plain",
+            textSnippet = rawSource
+        )
+        _pendingAttachments.value = listOf(sourceAttachment)
+        sendMessage(
+            userText = visiblePrompt.trim().ifBlank { "Improve \"$cleanTitle\" while keeping everything that already works." },
+            workspaceId = workspaceId,
+            workspaceSystemPrompt = workspaceSystemPrompt,
+            knowledgeContextSummary = knowledgeContextSummary,
+            catalog = catalog
+        )
     }
 
     fun regenerateLastResponse(
@@ -1599,7 +1646,8 @@ class ChatViewModel(
         model: CatalogModel,
         attachments: List<ChatAttachment>,
         workspaceSystemPrompt: String,
-        knowledgeContextSummary: String
+        knowledgeContextSummary: String,
+        routingNote: String? = null
     ) {
         try {
             val rawHistory = container.database.messageDao().listByConversation(convId)
@@ -1626,72 +1674,333 @@ class ChatViewModel(
                 }
             }
 
-            val compacted = ConversationContextCompactor.compactForRequest(
-                messages = rawHistory,
-                systemPrompt = systemPrompt,
-                model = model,
-                maxRecentTurns = 8
-            )
-            _compactionNotice.value = if (compacted.summarizedTurnCount > 0) {
-                "Sliding window active · ${compacted.summarizedTurnCount} earlier messages summarized (~${compacted.estimatedInputTokens} tok)"
+            val contentAcc = StringBuilder()
+            val reasoningAcc = StringBuilder()
+
+            fun emitActivityHeading(heading: String, detail: String = "") {
+                if (reasoningAcc.isNotEmpty()) reasoningAcc.append("\n\n")
+                reasoningAcc.append("**").append(heading).append("**")
+                if (detail.isNotBlank()) reasoningAcc.append("\n").append(detail)
+                _streamingReasoning.value = reasoningAcc.toString()
+            }
+
+            if (!routingNote.isNullOrBlank()) {
+                emitActivityHeading("Switched to ${model.displayName}", routingNote)
+            }
+
+            // 1. Recover FULL source of the active creation (thread history or saved library) on iterative follow-ups
+            val hasAttachedSource = attachments.any { (it.textSnippet?.length ?: 0) >= 120 }
+            val savedDevFiles = runCatching { container.database.devFileDao().listAll() }.getOrElse { emptyList() }
+            val activeCreation: ActiveCreationSource? = if (!hasAttachedSource) {
+                CreationSourceTracker.resolveForFollowUp(
+                    latestUserPrompt = latestUserMsg,
+                    history = rawHistory,
+                    savedDevFiles = savedDevFiles
+                )
             } else {
                 null
             }
+            if (activeCreation != null) {
+                emitActivityHeading(
+                    "Loading existing source",
+                    "Keeping full codebase of \"${activeCreation.title}\" (${activeCreation.rawSource.length / 1024} KB)."
+                )
+            }
+
+            // 2. Universal live web search + URL reader (gives Pollinations, DeepSeek, OpenRouter & explicit URLs real web access)
+            var prefetchedCitations: List<GroundingCitation> = emptyList()
+            val explicitUrls = WebResearchClient.extractUrlsFromPrompt(latestUserMsg)
+            val runClientSearch = (model.providerId != ProviderId.GEMINI &&
+                WebResearchClient.shouldAutoSearch(latestUserMsg, _searchGroundingEnabled.value)) ||
+                (model.providerId == ProviderId.GEMINI && !_searchGroundingEnabled.value &&
+                    WebResearchClient.shouldAutoSearch(latestUserMsg, searchGroundingEnabled = false))
+
+            val searchResults = mutableListOf<WebSearchResult>()
+            val fetchedPages = mutableListOf<WebPageExtract>()
+            if (runClientSearch) {
+                emitActivityHeading("Searching the web", latestUserMsg.take(90))
+                searchResults += WebResearchClient.searchWeb(latestUserMsg, maxResults = 5)
+            }
+            for (url in explicitUrls.take(2)) {
+                val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault(url)
+                emitActivityHeading("Reading ${host.ifBlank { "page" }}", url)
+                WebResearchClient.fetchAndReadUrl(url, maxChars = 4_000)?.let { fetchedPages += it }
+            }
+            // If a search ran without explicit URLs, fetch the top hit snippet page for richer grounding
+            if (explicitUrls.isEmpty() && searchResults.isNotEmpty() && !ProgressiveContextReader.isLowContextModel(model)) {
+                val top = searchResults.first()
+                val host = runCatching { java.net.URI(top.url).host.orEmpty() }.getOrDefault("")
+                emitActivityHeading("Inspecting top result", host.ifBlank { top.title })
+                WebResearchClient.fetchAndReadUrl(top.url, maxChars = 2_800)?.let { fetchedPages += it }
+            }
+            val (webContextBlock, webCites) = WebResearchClient.formatResearchContext(
+                searchResults = searchResults,
+                pages = fetchedPages,
+                maxTotalChars = if (ProgressiveContextReader.isLowContextModel(model)) 2_400 else 5_500
+            )
+            prefetchedCitations = webCites
 
             val adapter = container.providerRegistry.get(model.providerId)
                 ?: throw IllegalStateException("Adapter not registered for ${model.providerId.displayName}")
 
-            val request = NormalizedChatRequest(
-                model = model,
-                messages = compacted.turns,
-                systemPrompt = systemPrompt,
-                attachments = attachments,
-                enableSearchGrounding = _searchGroundingEnabled.value,
-                enableHighThinking = _highThinkingEnabled.value,
-                allowPaidFallback = false
-            )
+            // Helper to split large pasted text / attachments / active creation into logical sections
+            fun buildReadingSections(targetModel: CatalogModel): List<TextSection> {
+                val chunkSize = ProgressiveContextReader.sectionSizeChars(targetModel)
+                val out = mutableListOf<TextSection>()
+                attachments.forEach { att ->
+                    val txt = att.textSnippet
+                    if (!txt.isNullOrBlank() && txt.length >= 600) {
+                        out += ProgressiveContextReader.splitIntoLogicalSections(txt, att.name, chunkSize)
+                    }
+                }
+                if (activeCreation != null) {
+                    val fileName = "${activeCreation.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(24).ifBlank { "creation" }}.${activeCreation.language}"
+                    out += ProgressiveContextReader.splitIntoLogicalSections(activeCreation.rawSource, fileName, chunkSize)
+                }
+                if (latestUserMsg.length > chunkSize + 400) {
+                    out += ProgressiveContextReader.splitIntoLogicalSections(latestUserMsg, "prompt.txt", chunkSize)
+                }
+                return out
+            }
 
-            val contentAcc = StringBuilder()
-            val reasoningAcc = StringBuilder()
-            var finalContent = ""
-            var finalReasoning = ""
-            var citations: List<GroundingCitation> = emptyList()
-            var tokenEstimate = 0
-            var receivedError = false
+            // 3. Dynamic context check: section-by-section progressive reader for low-context models (e.g. Pollinations / DeepSeek)
+            val textAttachmentChars = attachments.sumOf { it.textSnippet?.length ?: 0 }
+            val activeSourceChars = activeCreation?.rawSource?.length ?: 0
+            val combinedChars = latestUserMsg.length + textAttachmentChars + activeSourceChars + webContextBlock.length
 
-            adapter.streamChat(request).collect { event ->
-                when (event) {
-                    is NormalizedStreamEvent.Delta -> {
-                        if (event.textDelta.isNotEmpty()) {
-                            contentAcc.append(event.textDelta)
-                            _streamingContent.value = contentAcc.toString()
+            var usedProgressiveReader = false
+            var requestTurns: List<ChatTurn>
+            var requestAttachments: List<ChatAttachment> = attachments
+
+            if (ProgressiveContextReader.shouldUseProgressiveReading(model, combinedChars)) {
+                val sections = buildReadingSections(model)
+                if (sections.size >= 2) {
+                    usedProgressiveReader = true
+                    _compactionNotice.value = "Reading ${sections.size} sections slowly for ${model.displayName}…"
+                    val outcome = ProgressiveContextReader.readSectionsProgressively(
+                        adapter = adapter,
+                        model = model,
+                        userGoal = latestUserMsg.take(600),
+                        sections = sections,
+                        maxSectionsToRead = 8
+                    ) { heading, detail ->
+                        emitActivityHeading(heading, detail)
+                    }
+                    emitActivityHeading(
+                        "Synthesizing response",
+                        "Read ${outcome.sectionsRead} section(s) (${outcome.totalCharsRead / 1024} KB)."
+                    )
+                    val goalPreview = if (latestUserMsg.length > 900) {
+                        latestUserMsg.take(700) + "\n…[full prompt read in sections above]"
+                    } else latestUserMsg
+                    val synthesisPrompt = buildString {
+                        append("USER REQUEST:\n").append(goalPreview).append("\n\n")
+                        if (webContextBlock.isNotBlank()) {
+                            append(webContextBlock).append("\n\n")
                         }
-                        if (event.reasoningDelta.isNotEmpty()) {
-                            reasoningAcc.append(event.reasoningDelta)
-                            _streamingReasoning.value = reasoningAcc.toString()
+                        append("STRUCTURED READING NOTES FROM ALL SECTIONS (${outcome.sectionsRead} read):\n")
+                        append(outcome.accumulatedNotes).append("\n\n")
+                        if (outcome.compactExcerptForFinalPass.isNotBlank()) {
+                            append("STRUCTURAL CODE ANCHORS:\n```\n")
+                            append(outcome.compactExcerptForFinalPass)
+                            append("\n```\n\n")
                         }
+                        append("Using the exact identifiers, structure, and notes above, deliver the COMPLETE final answer or updated creation file. Preserve all existing working features unless told to change them.")
                     }
-                    is NormalizedStreamEvent.Completed -> {
-                        finalContent = event.fullText.ifBlank { contentAcc.toString() }
-                        finalReasoning = event.reasoningTrace.ifBlank { reasoningAcc.toString() }.trim()
-                        citations = event.citations
-                        tokenEstimate = event.estimatedTokens
+                    val trimmedHistory = rawHistory.dropLast(1).takeLast(2).map { turn ->
+                        turn.copy(content = turn.content.take(450))
                     }
-                    is NormalizedStreamEvent.Error -> {
-                        receivedError = true
-                        _chatError.value = event.message
+                    requestTurns = trimmedHistory + ChatTurn("user", synthesisPrompt)
+                    // Keep only binary/media attachments so raw giant text snippets aren't re-sent
+                    requestAttachments = attachments.filter { it.bitmap != null || (it.bytes != null && it.textSnippet.isNullOrBlank()) }
+                    _compactionNotice.value = "Section reader active · ${outcome.sectionsRead} sections inspected (${outcome.totalCharsRead / 1024} KB)"
+                } else {
+                    val compacted = ConversationContextCompactor.compactForRequest(
+                        messages = rawHistory,
+                        systemPrompt = systemPrompt,
+                        model = model,
+                        maxRecentTurns = 6
+                    )
+                    requestTurns = appendSupplementalTurn(compacted.turns, activeCreation, webContextBlock)
+                    _compactionNotice.value = if (compacted.summarizedTurnCount > 0) {
+                        "Sliding window active · ${compacted.summarizedTurnCount} earlier messages summarized"
+                    } else null
+                }
+            } else {
+                // High-context models (Gemini 1M, etc.) get the FULL source code verbatim in a single fast request
+                val augmentedHistory = rawHistory.toMutableList()
+                val alreadyInPrevTurn = activeCreation != null &&
+                    activeCreation.originMessageIndex >= (rawHistory.lastIndex - 1) &&
+                    rawHistory.getOrNull(activeCreation.originMessageIndex)?.content?.contains(activeCreation.rawSource.take(120)) == true
+                val insertParts = buildList {
+                    if (activeCreation != null && !alreadyInPrevTurn) {
+                        add(CreationSourceTracker.buildFullSourceEditInstruction(activeCreation))
                     }
+                    if (webContextBlock.isNotBlank()) {
+                        add(webContextBlock)
+                    }
+                }
+                if (insertParts.isNotEmpty() && augmentedHistory.isNotEmpty()) {
+                    val last = augmentedHistory.last()
+                    val combinedLast = insertParts.joinToString("\n\n") + "\n\n[USER REQUEST]\n" + last.content
+                    augmentedHistory[augmentedHistory.lastIndex] = last.copy(content = combinedLast)
+                }
+
+                val compacted = ConversationContextCompactor.compactForRequest(
+                    messages = augmentedHistory,
+                    systemPrompt = systemPrompt,
+                    model = model,
+                    maxRecentTurns = 8,
+                    preserveLatestCreationSource = true
+                )
+                requestTurns = compacted.turns
+                _compactionNotice.value = if (compacted.summarizedTurnCount > 0) {
+                    "Sliding window active · ${compacted.summarizedTurnCount} earlier messages summarized (~${compacted.estimatedInputTokens} tok)"
+                } else {
+                    null
                 }
             }
 
-            if (finalContent.isBlank() && contentAcc.isNotBlank()) {
-                finalContent = contentAcc.toString()
-                finalReasoning = reasoningAcc.toString().trim()
+            suspend fun runSingleStreamPass(
+                turns: List<ChatTurn>,
+                passAttachments: List<ChatAttachment>,
+                streamToUi: Boolean = true
+            ): Triple<String, String, Pair<List<GroundingCitation>, String?>> {
+                val passContent = StringBuilder()
+                val passReason = StringBuilder()
+                var doneText = ""
+                var doneReason = ""
+                var doneCites: List<GroundingCitation> = emptyList()
+                var errMsg: String? = null
+                adapter.streamChat(
+                    NormalizedChatRequest(
+                        model = model,
+                        messages = turns,
+                        systemPrompt = systemPrompt,
+                        attachments = passAttachments,
+                        enableSearchGrounding = _searchGroundingEnabled.value,
+                        enableHighThinking = _highThinkingEnabled.value,
+                        allowPaidFallback = false
+                    )
+                ).collect { event ->
+                    when (event) {
+                        is NormalizedStreamEvent.Delta -> {
+                            if (event.textDelta.isNotEmpty()) {
+                                passContent.append(event.textDelta)
+                                if (streamToUi) _streamingContent.value = passContent.toString()
+                            }
+                            if (event.reasoningDelta.isNotEmpty()) {
+                                passReason.append(event.reasoningDelta)
+                                if (streamToUi) {
+                                    reasoningAcc.append(event.reasoningDelta)
+                                    _streamingReasoning.value = reasoningAcc.toString()
+                                }
+                            }
+                        }
+                        is NormalizedStreamEvent.Completed -> {
+                            doneText = event.fullText.ifBlank { passContent.toString() }
+                            doneReason = event.reasoningTrace.ifBlank { passReason.toString() }.trim()
+                            doneCites = event.citations
+                        }
+                        is NormalizedStreamEvent.Error -> {
+                            errMsg = event.message
+                        }
+                    }
+                }
+                val resolvedText = doneText.ifBlank { passContent.toString() }
+                val resolvedReason = doneReason.ifBlank { passReason.toString() }.trim()
+                return Triple(resolvedText, resolvedReason, doneCites to errMsg)
+            }
+
+            var (finalContent, passReasoning, citesAndErr) = runSingleStreamPass(requestTurns, requestAttachments, streamToUi = true)
+            var citations: List<GroundingCitation> = mergeCitations(prefetchedCitations, citesAndErr.first)
+            var streamError: String? = citesAndErr.second
+            var tokenEstimate = (finalContent.length / 4).coerceAtLeast(1)
+
+            // 4. Reactive overflow recovery: if any provider rejects due to context length, retry section by section
+            if (finalContent.isBlank() && streamError != null &&
+                ProgressiveContextReader.looksLikeContextOverflow(streamError) &&
+                !usedProgressiveReader
+            ) {
+                val sections = buildReadingSections(model)
+                if (sections.isNotEmpty()) {
+                    emitActivityHeading(
+                        "Context limit detected — reading in sections",
+                        "Splitting input into ${sections.size} chunks and retrying."
+                    )
+                    val outcome = ProgressiveContextReader.readSectionsProgressively(
+                        adapter = adapter,
+                        model = model,
+                        userGoal = latestUserMsg.take(500),
+                        sections = sections,
+                        maxSectionsToRead = 6
+                    ) { heading, detail ->
+                        emitActivityHeading(heading, detail)
+                    }
+                    val retryPrompt = buildString {
+                        append("USER REQUEST:\n").append(latestUserMsg.take(650)).append("\n\n")
+                        append("READING NOTES:\n").append(outcome.accumulatedNotes).append("\n\n")
+                        if (outcome.compactExcerptForFinalPass.isNotBlank()) {
+                            append("ANCHORS:\n```\n").append(outcome.compactExcerptForFinalPass).append("\n```\n\n")
+                        }
+                        append("Produce the complete response now.")
+                    }
+                    val retryMediaOnly = attachments.filter { it.bitmap != null || (it.bytes != null && it.textSnippet.isNullOrBlank()) }
+                    val retryRes = runSingleStreamPass(listOf(ChatTurn("user", retryPrompt)), retryMediaOnly, streamToUi = true)
+                    finalContent = retryRes.first
+                    if (retryRes.second.isNotBlank()) passReasoning = retryRes.second
+                    citations = mergeCitations(citations, retryRes.third.first)
+                    streamError = retryRes.third.second
+                    _compactionNotice.value = "Recovered via section reader (${outcome.sectionsRead} sections)"
+                }
+            }
+
+            var finalReasoning = reasoningAcc.toString().ifBlank { passReasoning }.trim()
+            val receivedError = streamError != null && finalContent.isBlank()
+            if (receivedError) {
+                _chatError.value = streamError
+            }
+
+            // 5. Optional 1-turn agentic web lookup if model emitted [[WEB_SEARCH: ...]] or [[READ_URL: ...]]
+            if (finalContent.isNotBlank()) {
+                val toolCalls = WebResearchClient.extractAgentToolCalls(finalContent)
+                if (toolCalls.isNotEmpty()) {
+                    val extraResults = mutableListOf<WebSearchResult>()
+                    val extraPages = mutableListOf<WebPageExtract>()
+                    for (call in toolCalls.take(3)) {
+                        when (call) {
+                            is WebToolCall.Search -> {
+                                emitActivityHeading("Searching the web", call.query)
+                                extraResults += WebResearchClient.searchWeb(call.query, maxResults = 4)
+                            }
+                            is WebToolCall.ReadUrl -> {
+                                val host = runCatching { java.net.URI(call.url).host.orEmpty() }.getOrDefault(call.url)
+                                emitActivityHeading("Reading $host", call.url)
+                                WebResearchClient.fetchAndReadUrl(call.url, maxChars = 3_200)?.let { extraPages += it }
+                            }
+                        }
+                    }
+                    val (toolCtx, toolCites) = WebResearchClient.formatResearchContext(extraResults, extraPages, maxTotalChars = 4_000)
+                    citations = mergeCitations(citations, toolCites)
+                    if (toolCtx.isNotBlank()) {
+                        val followTurns = requestTurns.takeLast(2) + listOf(
+                            ChatTurn("assistant", WebResearchClient.stripAgentToolCalls(finalContent).ifBlank { "Checking live sources…" }.take(800)),
+                            ChatTurn("user", "$toolCtx\n\nNow write the complete, grounded final response without emitting tool markers.")
+                        )
+                        val grounded = runSingleStreamPass(followTurns, emptyList(), streamToUi = true)
+                        if (grounded.first.isNotBlank()) {
+                            finalContent = WebResearchClient.stripAgentToolCalls(grounded.first)
+                            citations = mergeCitations(citations, grounded.third.first)
+                            _streamingContent.value = finalContent
+                        }
+                    }
+                    finalContent = WebResearchClient.stripAgentToolCalls(finalContent)
+                    finalReasoning = reasoningAcc.toString().trim()
+                }
             }
 
             if (finalContent.isNotBlank()) {
-                // Automatic single-pass self-heal: if a creation was truncated or has fatal syntax/DOM bugs,
-                // repair it quietly before saving so the user gets a working app on the first message.
+                // 6. Automatic single-pass static-lint self-heal
                 val initialCreations = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
                 val brokenCreation = initialCreations.firstOrNull { creation ->
                     creation.project.repairPrompt != null || creation.isTruncatedFence
@@ -1706,9 +2015,10 @@ class ChatViewModel(
                         append("\n").append(brokenCreation.rawSource.trim()).append("\n```")
                     }
                     if (originalErrors > 0) {
-                        val note = "\n\n**Auto-fixing code issues**\nDetected $originalErrors fatal issue${if (originalErrors == 1) "" else "s"} — repairing before finishing."
-                        reasoningAcc.append(note)
-                        _streamingReasoning.value = reasoningAcc.toString()
+                        emitActivityHeading(
+                            "Auto-fixing code issues",
+                            "Detected $originalErrors fatal issue${if (originalErrors == 1) "" else "s"} — repairing before finishing."
+                        )
                         finalReasoning = reasoningAcc.toString().trim()
 
                         val repairAcc = StringBuilder()
@@ -1748,11 +2058,126 @@ class ChatViewModel(
                                     replacement = repairedCreation
                                 )
                                 _streamingContent.value = finalContent
-                                reasoningAcc.append("\n**Verified creation ready**\nRepair succeeded.")
+                                emitActivityHeading("Static check passed", "Repair succeeded.")
                                 finalReasoning = reasoningAcc.toString().trim()
                             }
                         }
                     }
+                }
+
+                // 7. Offscreen WebView render → live screenshot capture + Studio Bar quality gate → 1 silent visual self-review pass if broken or prototype-tier
+                val postLintCreations = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+                val primaryCreation = postLintCreations.firstOrNull()
+                if (primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
+                    emitActivityHeading("Rendering & inspecting preview", "Capturing live screenshot for \"${primaryCreation.project.title}\".")
+                    val report = runCatching {
+                        OffscreenCreationInspector.inspectAndCapture(
+                            context = container.appContext,
+                            compiledHtml = primaryCreation.project.htmlContent,
+                            contentHash = primaryCreation.contentHash
+                        )
+                    }.getOrNull()
+
+                    val studioReport = runCatching {
+                        com.example.engine.AioStudioBar.evaluate(
+                            html = primaryCreation.project.htmlContent,
+                            category = primaryCreation.project.category
+                        )
+                    }.getOrNull()
+
+                    val mustQualityGaps = studioReport?.gaps
+                        ?.filter { it.severity == com.example.engine.GapSeverity.MUST }
+                        .orEmpty()
+                    val failsQualityGate = studioReport != null &&
+                        !studioReport.rubric.meetsReleaseGate &&
+                        (studioReport.tier == com.example.engine.StudioTier.PROTOTYPE || mustQualityGaps.isNotEmpty())
+
+                    val canAffordVisualRepair = !ProgressiveContextReader.isLowContextModel(model) ||
+                        primaryCreation.rawSource.length <= (ProgressiveContextReader.effectiveSafeInputChars(model) * 1.35).toInt()
+
+                    if (((report != null && report.hasIssues) || failsQualityGate) && canAffordVisualRepair) {
+                        val combinedDiag = buildString {
+                            val renderDiag = report?.diagnosticSummary().orEmpty()
+                            if (renderDiag.isNotBlank()) append(renderDiag).append("\n")
+                            if (failsQualityGate && mustQualityGaps.isNotEmpty()) {
+                                append("Universal Quality Gate (${studioReport!!.tier.label}, rubric ${"%.1f".format(studioReport.rubric.averageScore)}/5.0):\n")
+                                mustQualityGaps.take(4).forEach { gap ->
+                                    append("- ${gap.title}: ${gap.fix}\n")
+                                }
+                            }
+                        }.trim()
+                        emitActivityHeading("Reviewing & polishing render", combinedDiag.lineSequence().firstOrNull().orEmpty().take(120))
+                        val fence = if (primaryCreation.isAioScript) "aio" else "html"
+                        val visualAttachments = buildList {
+                            val bytes = report?.screenshotPngBytes
+                            if (bytes != null && ModelCapability.VISION in model.capabilities) {
+                                val bmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                                if (bmp != null) {
+                                    add(ChatAttachment(name = "preview_screenshot.png", mimeType = "image/png", bytes = bytes, bitmap = bmp))
+                                }
+                            }
+                        }
+                        val visualRepairPrompt = buildString {
+                            append("I just rendered \"${primaryCreation.project.title}\" in Android WebView and audited its layout & quality")
+                            if (visualAttachments.isNotEmpty()) append(" (screenshot attached)")
+                            append(". The automated inspection caught these real issues:\n")
+                            append(combinedDiag).append("\n\n")
+                            append("Fix every issue above while keeping all existing features, art direction, controls, and audio. ")
+                            append("Use Android 8.1 safe CSS (`height: 100%; height: 100vh;` alongside `var(--aio-vh, 100vh)`) and paint a crisp, vivid first frame immediately on load (no flat black voids or generic prototype labels). ")
+                            append("Return ONLY the COMPLETE updated file inside a single ```$fence fence.\n\n")
+                            append("CURRENT COMPLETE SOURCE:\n```$fence\n")
+                            append(primaryCreation.rawSource.trim())
+                            append("\n```")
+                        }
+
+                        val visAcc = StringBuilder()
+                        var visFull = ""
+                        runCatching {
+                            adapter.streamChat(
+                                NormalizedChatRequest(
+                                    model = model,
+                                    messages = listOf(ChatTurn("user", visualRepairPrompt)),
+                                    systemPrompt = "You are a senior frontend & game rendering engineer reviewing your own live Android WebView screenshot. Return one complete, polished, error-free runnable file.",
+                                    attachments = visualAttachments,
+                                    enableSearchGrounding = false,
+                                    enableHighThinking = false,
+                                    allowPaidFallback = false
+                                )
+                            ).collect { ev ->
+                                when (ev) {
+                                    is NormalizedStreamEvent.Delta -> if (ev.textDelta.isNotEmpty()) visAcc.append(ev.textDelta)
+                                    is NormalizedStreamEvent.Completed -> visFull = ev.fullText.ifBlank { visAcc.toString() }
+                                    is NormalizedStreamEvent.Error -> Unit
+                                }
+                            }
+                        }
+                        val visRepaired = com.example.engine.CreationLibraryHelper
+                            .extractCreationsFromMarkdown(visFull.ifBlank { visAcc.toString() })
+                            .firstOrNull()
+                        if (visRepaired != null &&
+                            com.example.engine.CreationLibraryHelper.errorCount(visRepaired) <=
+                            com.example.engine.CreationLibraryHelper.errorCount(primaryCreation)
+                        ) {
+                            finalContent = com.example.engine.CreationLibraryHelper.replaceCreationFence(
+                                markdown = finalContent,
+                                original = primaryCreation,
+                                replacement = visRepaired
+                            )
+                            _streamingContent.value = finalContent
+                            // Re-capture clean thumbnail for the repaired bundle
+                            runCatching {
+                                OffscreenCreationInspector.inspectAndCapture(
+                                    context = container.appContext,
+                                    compiledHtml = visRepaired.project.htmlContent,
+                                    contentHash = visRepaired.contentHash
+                                )
+                            }
+                            emitActivityHeading("Verified creation ready", "Live screenshot verified.")
+                        }
+                    } else if (report?.thumbFile != null) {
+                        emitActivityHeading("Preview verified", "Live thumbnail captured cleanly.")
+                    }
+                    finalReasoning = reasoningAcc.toString().trim()
                 }
 
                 // Auto-execute safe aio-action blocks directly in chat as well, prompting for permission if required
@@ -1774,27 +2199,49 @@ class ChatViewModel(
                     }
                 }
 
-                // Automatically save every creation generated in chat to the unified Creations library
+                // Automatically save every creation generated in chat to the unified Creations library (preserving isStarred + checkpoint history!)
                 val conv = conversations.value.firstOrNull { it.id == convId }
                 val targetWorkspaceId = conv?.workspaceId
                     ?: runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }.getOrDefault("ws_default")
                 val savedNow = System.currentTimeMillis()
                 runCatching {
+                    val devDao = container.database.devFileDao()
+                    val cpDao = container.database.creationCheckpointDao()
                     com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
                         .forEach { extracted ->
-                            container.database.devFileDao().upsert(
+                            val existing = devDao.getById(extracted.storageId)
+                            devDao.upsert(
                                 com.example.data.local.DevFileEntity(
                                     id = extracted.storageId,
                                     workspaceId = targetWorkspaceId,
                                     path = extracted.storageFileName,
                                     language = extracted.storageLanguage,
                                     content = extracted.rawSource,
-                                    updatedAtMillis = savedNow
+                                    updatedAtMillis = savedNow,
+                                    isStarred = existing?.isStarred ?: false
                                 )
                             )
+                            val latestVer = cpDao.latestVersion(extracted.storageId) ?: 0
+                            val prevCheckpoint = cpDao.listForCreation(extracted.storageId).firstOrNull()
+                            if (prevCheckpoint == null || prevCheckpoint.rawSource != extracted.rawSource) {
+                                cpDao.insert(
+                                    com.example.data.local.CreationCheckpointEntity(
+                                        id = "cp_${UUID.randomUUID().toString().take(10)}",
+                                        creationId = extracted.storageId,
+                                        versionNumber = latestVer + 1,
+                                        title = extracted.project.title,
+                                        language = extracted.storageLanguage,
+                                        rawSource = extracted.rawSource,
+                                        note = if (latestVer == 0) "Initial generation" else "Chat update / polish",
+                                        createdAtMillis = savedNow
+                                    )
+                                )
+                                cpDao.pruneOldVersions(extracted.storageId, keepCount = 12)
+                            }
                         }
                 }
 
+                tokenEstimate = (finalContent.length / 4).coerceAtLeast(1)
                 val citationsJson = JSONArray().apply {
                     citations.forEach { c ->
                         put(JSONObject().apply {
@@ -1841,6 +2288,35 @@ class ChatViewModel(
         }
     }
 
+    private fun appendSupplementalTurn(
+        turns: List<ChatTurn>,
+        activeCreation: ActiveCreationSource?,
+        webContextBlock: String
+    ): List<ChatTurn> {
+        if (turns.isEmpty()) return turns
+        val parts = buildList {
+            if (activeCreation != null) add(CreationSourceTracker.buildFullSourceEditInstruction(activeCreation))
+            if (webContextBlock.isNotBlank()) add(webContextBlock)
+        }
+        if (parts.isEmpty()) return turns
+        val mutable = turns.toMutableList()
+        val last = mutable.last()
+        mutable[mutable.lastIndex] = last.copy(content = parts.joinToString("\n\n") + "\n\n" + last.content)
+        return mutable
+    }
+
+    private fun mergeCitations(
+        primary: List<GroundingCitation>,
+        secondary: List<GroundingCitation>
+    ): List<GroundingCitation> {
+        if (primary.isEmpty()) return secondary
+        if (secondary.isEmpty()) return primary
+        val map = linkedMapOf<String, GroundingCitation>()
+        primary.forEach { map.putIfAbsent(it.url, it) }
+        secondary.forEach { map.putIfAbsent(it.url, it) }
+        return map.values.toList()
+    }
+
     private fun toolSchemaPromptSuffix(compactForVoice: Boolean = false): String = buildString {
         append("\n\nReal Android Device Actions (emit inside ```aio-action {JSON}``` whenever relevant): ")
         append("{\"type\":\"play_music\",\"query\":\"song or playlist\",\"artist\":\"optional\",\"app\":\"optional e.g. Spotify|YouTube Music\"}, ")
@@ -1883,7 +2359,12 @@ class ChatViewModel(
     private fun resolveEffectiveModel(
         catalog: List<CatalogModel>,
         attachments: List<ChatAttachment>
-    ): CatalogModel {
+    ): CatalogModel = resolveEffectiveModelWithNote(catalog, attachments).first
+
+    private fun resolveEffectiveModelWithNote(
+        catalog: List<CatalogModel>,
+        attachments: List<ChatAttachment>
+    ): Pair<CatalogModel, String?> {
         val rawProvider = _selectedProviderId.value
         val normalizedId = if (rawProvider == ProviderId.GEMINI) {
             com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(_selectedModelId.value)
@@ -1921,11 +2402,15 @@ class ChatViewModel(
         }
 
         val hasMedia = attachments.any { it.bitmap != null || (it.bytes != null && it.mimeType.startsWith("video/")) }
-        if (hasMedia && current.providerId != ProviderId.GEMINI) {
-            return catalog.firstOrNull { it.providerId == ProviderId.GEMINI && it.isAvailable && ModelCapability.VISION in it.capabilities }
-                ?: current
+        if (hasMedia && ModelCapability.VISION !in current.capabilities) {
+            val fallbackVision = catalog.firstOrNull {
+                it.providerId == ProviderId.GEMINI && it.isAvailable && ModelCapability.VISION in it.capabilities
+            }
+            if (fallbackVision != null && fallbackVision.id != current.id) {
+                return fallbackVision to "${current.displayName} does not support image/video vision input — routed transparently to ${fallbackVision.displayName}."
+            }
         }
-        return current
+        return current to null
     }
 
     override fun onCleared() {

@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.graphics.BitmapFactory
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -30,7 +35,9 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.FolderCopy
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PlayCircle
@@ -101,6 +108,7 @@ import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.ThemePreference
 import com.example.ui.theme.ThemeProfile
+import com.example.ui.theme.WallpaperThemeExtractor
 import com.example.viewmodel.SyncStatusUi
 import com.google.firebase.auth.FirebaseUser
 import java.text.DateFormat
@@ -121,6 +129,11 @@ fun SettingsScreen(
     onSetIconCostume: (IconCostume) -> Unit = {},
     onSetLauncherIconCostume: (LauncherIconCostume) -> Unit = {},
     onSetDynamicColor: (Boolean) -> Unit,
+    onSetCustomWallpaperColors: (Long, Long) -> Unit = { _, _ -> },
+    onSetUnstarredRetentionDays: (Int) -> Unit = {},
+    onCleanUnstarredNow: () -> Unit = {},
+    lastCleanupNotice: String? = null,
+    onDismissCleanupNotice: () -> Unit = {},
     onSetExtendedVisuals: (Boolean) -> Unit = {},
     onOpenProviderSetup: (ProviderId) -> Unit = {},
     onSetPaidApproval: (Boolean) -> Unit,
@@ -158,6 +171,34 @@ fun SettingsScreen(
     var editingKey by remember { mutableStateOf<SecretProviderKey?>(null) }
     var keyDraft by remember { mutableStateOf("") }
     var remoteUrlDraft by remember(preferences.remoteCompanionUrl) { mutableStateOf(preferences.remoteCompanionUrl) }
+    var confirmWipeUnstarred by remember { mutableStateOf(false) }
+
+    val wallpaperPhotoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, boundsOpts)
+                }
+                val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+                var sample = 1
+                while (maxDim / sample > 512) sample *= 2
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)
+                }
+                if (bmp != null) {
+                    val seed = WallpaperThemeExtractor.extractSeedColorsFromBitmap(bmp)
+                    bmp.recycle()
+                    onSetCustomWallpaperColors(seed.first, seed.second)
+                    onSetDynamicColor(true)
+                    Toast.makeText(context, "Applied adaptive palette from photo", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     val configuredKeyCount = remember(keyStatuses) { keyStatuses.count { it.isConfigured } }
     val activeWorkspace = remember(workspaces, preferences.activeWorkspaceId) {
@@ -587,7 +628,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Adaptive Wallpaper Colors", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                text = "Match system palette on Android 12+ (Cobalt default)",
+                                text = "Extract colors from system wallpaper (Android 8.1+) or a chosen photo",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -598,6 +639,42 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_dynamic_color_switch")
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                wallpaperPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("settings_pick_wallpaper_photo_btn")
+                        ) {
+                            Icon(Icons.Outlined.Image, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Pick theme photo")
+                        }
+                        if (preferences.customWallpaperPrimaryArgb != 0L) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(preferences.customWallpaperPrimaryArgb.toInt()))
+                            )
+                            TextButton(
+                                onClick = {
+                                    onSetCustomWallpaperColors(0L, 0L)
+                                    Toast.makeText(context, "Restored live wallpaper palette", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.testTag("settings_reset_wallpaper_photo_btn")
+                            ) {
+                                Text("Use wallpaper")
+                            }
+                        }
+                    }
                     OutlinedButton(
                         onClick = onReplayIntro,
                         shape = RoundedCornerShape(999.dp),
@@ -606,6 +683,72 @@ fun SettingsScreen(
                         Icon(Icons.Outlined.PlayCircle, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Replay Welcome Animation")
+                    }
+                }
+            }
+        }
+
+        // Unstarred Creation Retention & Storage Cleanup
+        item {
+            StudioCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Creations Storage & Auto-Cleanup",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = SpaceGroteskFamily
+                    )
+                    Text(
+                        text = "Star (★) creations and generated media to keep them permanently. Unstarred items wipe permanently after expiry to keep storage lean and cannot be recovered.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            7 to "7 days",
+                            14 to "14 days",
+                            30 to "30 days",
+                            0 to "Manual only"
+                        ).forEach { (days, label) ->
+                            FilterChip(
+                                selected = preferences.unstarredRetentionDays == days,
+                                onClick = { onSetUnstarredRetentionDays(days) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("retention_days_$days")
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { confirmWipeUnstarred = true },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("settings_clean_unstarred_btn")
+                        ) {
+                            Icon(Icons.Outlined.DeleteSweep, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Clean up unstarred")
+                        }
+                        if (!lastCleanupNotice.isNullOrBlank()) {
+                            TextButton(onClick = onDismissCleanupNotice) {
+                                Text(
+                                    text = "Done",
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                    if (!lastCleanupNotice.isNullOrBlank()) {
+                        Text(
+                            text = lastCleanupNotice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
@@ -1238,6 +1381,30 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { editingKey = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (confirmWipeUnstarred) {
+        AlertDialog(
+            onDismissRequest = { confirmWipeUnstarred = false },
+            title = { Text("Wipe unstarred creations?") },
+            text = {
+                Text("All unstarred creations, cache bundles, and unstarred media files will be permanently deleted and cannot be recovered. Items marked ★ remain protected.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmWipeUnstarred = false
+                        onCleanUnstarredNow()
+                    },
+                    modifier = Modifier.testTag("settings_confirm_wipe_unstarred_btn")
+                ) {
+                    Text("Wipe unstarred", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmWipeUnstarred = false }) { Text("Cancel") }
             }
         )
     }
