@@ -343,6 +343,7 @@ fun AioAppShell(
     val starredCreationIds by studiosViewModel.starredCreationIds.collectAsStateWithLifecycle()
     val creationCheckpoints by studiosViewModel.creationCheckpoints.collectAsStateWithLifecycle()
     val lastCleanupNotice by studiosViewModel.lastCleanupNotice.collectAsStateWithLifecycle()
+    val pendingRetentionCleanup by studiosViewModel.pendingRetentionCleanup.collectAsStateWithLifecycle()
     val requestedFileId by studiosViewModel.requestedFileId.collectAsStateWithLifecycle()
     val pendingFixPrompt by PendingCreationFixBus.pendingPrompt.collectAsStateWithLifecycle()
     val devAiResponse by studiosViewModel.devAiResponse.collectAsStateWithLifecycle()
@@ -620,6 +621,7 @@ fun AioAppShell(
                             starredCreationIds = starredCreationIds,
                             unstarredRetentionDays = preferences.unstarredRetentionDays,
                             lastCleanupNotice = lastCleanupNotice,
+                            pendingRetentionCleanup = pendingRetentionCleanup,
                             playingAudioPath = creativePlayingPath,
                             onTogglePlayAudio = { creativeViewModel.togglePlayAudioPath(it) },
                             audioPlaybackState = creativePlaybackState,
@@ -635,7 +637,14 @@ fun AioAppShell(
                                     language = language
                                 )
                             },
-                            onToggleStarAsset = { creativeViewModel.toggleStarAsset(it) },
+                            onToggleStarAsset = {
+                                creativeViewModel.toggleStarAsset(it)
+                                studiosViewModel.refreshPendingRetentionCleanup()
+                            },
+                            onToggleStarDevFile = { studiosViewModel.toggleStarDevFile(it) },
+                            onConfirmPendingCleanup = { studiosViewModel.confirmPendingRetentionCleanup() },
+                            onKeepAllPendingCleanup = { studiosViewModel.keepAllPendingCleanup() },
+                            onDismissPendingCleanup = { studiosViewModel.dismissPendingRetentionCleanup() },
                             onCleanAllUnstarredNow = { studiosViewModel.cleanAllUnstarredNow() },
                             onDismissCleanupNotice = { studiosViewModel.dismissCleanupNotice() },
                             onNewCreationPrompt = { prompt ->

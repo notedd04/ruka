@@ -121,7 +121,9 @@ import com.example.engine.ArkCategory
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.AudioPlaybackState
 import com.example.engine.CreationLibraryHelper
+import com.example.engine.CreationRetentionManager
 import com.example.engine.HomeShortcutInstaller
+import com.example.engine.PendingRetentionCleanup
 import com.example.engine.StudioTier
 import com.example.ui.components.ArtifactCategory
 import com.example.ui.components.ArtifactClassifier
@@ -168,6 +170,7 @@ private sealed interface UnifiedCreationItem {
         override val filterBucket: CreationFilter,
         override val starred: Boolean,
         val categoryLabel: String,
+        val artifactCategory: ArtifactCategory = ArtifactCategory.GENERAL_AIO,
         val isPlayableGame: Boolean,
         val contentHash: String,
         val htmlContent: String,
@@ -240,6 +243,7 @@ fun CreationsScreen(
     starredCreationIds: Set<String> = emptySet(),
     unstarredRetentionDays: Int = 14,
     lastCleanupNotice: String? = null,
+    pendingRetentionCleanup: PendingRetentionCleanup? = null,
     playingAudioPath: String?,
     onTogglePlayAudio: (String) -> Unit,
     audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
@@ -248,6 +252,10 @@ fun CreationsScreen(
     onRestoreCheckpoint: (CreationCheckpointEntity) -> Unit = {},
     onToggleStarInteractive: (title: String, language: String, rawSource: String, contentHash: String) -> Unit = { _, _, _, _ -> },
     onToggleStarAsset: (String) -> Unit = {},
+    onToggleStarDevFile: (String) -> Unit = {},
+    onConfirmPendingCleanup: () -> Unit = {},
+    onKeepAllPendingCleanup: () -> Unit = {},
+    onDismissPendingCleanup: () -> Unit = {},
     onCleanAllUnstarredNow: () -> Unit = {},
     onDismissCleanupNotice: () -> Unit = {},
     onNewCreationPrompt: (String) -> Unit,
@@ -279,6 +287,7 @@ fun CreationsScreen(
     var confirmDeleteDevFile by remember { mutableStateOf<DevFileEntity?>(null) }
     var confirmDeleteMedia by remember { mutableStateOf<CreativeAssetEntity?>(null) }
     var confirmCleanupAll by remember { mutableStateOf(false) }
+    var showReviewExpiredDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -323,6 +332,12 @@ fun CreationsScreen(
                         project.category == ArkCategory.OPEN_WORLD ||
                         project.category == ArkCategory.SIMULATION
                     val starred = file.isStarred || ("creation_$hash" in starredCreationIds)
+                    val classifiedCat = ArtifactClassifier.classify(
+                        title = project.title.ifBlank { baseName },
+                        arkCategory = project.category,
+                        fileNameOrExt = file.path,
+                        partialSource = project.htmlContent
+                    ).category
                     out += UnifiedCreationItem.Interactive(
                         stableKey = "dev_${file.id}",
                         title = project.title.ifBlank { baseName },
@@ -331,6 +346,7 @@ fun CreationsScreen(
                         filterBucket = bucketForCategory(project.category),
                         starred = starred,
                         categoryLabel = project.category.label,
+                        artifactCategory = classifiedCat,
                         isPlayableGame = playable,
                         contentHash = hash,
                         htmlContent = project.htmlContent,
@@ -367,6 +383,11 @@ fun CreationsScreen(
                         project.category == ArkCategory.OPEN_WORLD ||
                         project.category == ArkCategory.SIMULATION
                     val starred = "creation_${extracted.contentHash}" in starredCreationIds
+                    val classifiedCat = ArtifactClassifier.classify(
+                        title = project.title,
+                        arkCategory = project.category,
+                        partialSource = project.htmlContent
+                    ).category
                     out += UnifiedCreationItem.Interactive(
                         stableKey = "msg_${msg.id}_${idx}_${extracted.contentHash}",
                         title = project.title.ifBlank { "AIO Creation" },
@@ -375,6 +396,7 @@ fun CreationsScreen(
                         filterBucket = bucketForCategory(project.category),
                         starred = starred,
                         categoryLabel = project.category.label,
+                        artifactCategory = classifiedCat,
                         isPlayableGame = playable,
                         contentHash = extracted.contentHash,
                         htmlContent = project.htmlContent,
@@ -430,6 +452,7 @@ fun CreationsScreen(
                 putExtra("EXTRA_GAME_TITLE", item.title)
                 putExtra("EXTRA_THUMB_PATH", thumbFile.absolutePath)
                 putExtra("EXTRA_APP_HASH", item.contentHash)
+                putExtra("EXTRA_ARTIFACT_CATEGORY", item.artifactCategory.name)
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
@@ -678,6 +701,36 @@ fun CreationsScreen(
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Text("Clean up", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (pendingRetentionCleanup != null && !pendingRetentionCleanup.isEmpty) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.40f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "${pendingRetentionCleanup.totalItems} unstarred item${if (pendingRetentionCleanup.totalItems == 1) "" else "s"} older than ${pendingRetentionCleanup.retentionDays}d (${CreationRetentionManager.formatBytes(pendingRetentionCleanup.estimatedBytes)}) ready for cleanup. Star ★ to keep forever or Export before deleting.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = { showReviewExpiredDialog = true },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("creations_review_expired_btn")
+                                        ) {
+                                            Text("Review", style = MaterialTheme.typography.labelLarge)
+                                        }
+                                    }
                                 }
                             }
                             if (!lastCleanupNotice.isNullOrBlank()) {
@@ -1130,6 +1183,134 @@ fun CreationsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { historyItem = null }) { Text("Done") }
+            }
+        )
+    }
+
+    if (showReviewExpiredDialog && pendingRetentionCleanup != null && !pendingRetentionCleanup.isEmpty) {
+        val pending = pendingRetentionCleanup
+        AlertDialog(
+            onDismissRequest = { showReviewExpiredDialog = false },
+            title = {
+                Text(
+                    text = "Review ${pending.totalItems} Unstarred Item${if (pending.totalItems == 1) "" else "s"}",
+                    fontFamily = SpaceGroteskFamily
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "These unstarred creations are older than ${pending.retentionDays} days (${CreationRetentionManager.formatBytes(pending.estimatedBytes)}). Deleting is permanent and unrecoverable — ★ Star any item to keep it forever, or Export it before deleting.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    pending.expiredCreations.forEach { file ->
+                        val title = file.path.substringAfterLast('/').substringBeforeLast('.').replace('_', ' ').ifBlank { "Creation" }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${file.language.uppercase()} · ${CreationRetentionManager.formatBytes(file.content.length.toLong())}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { shareText(file.path.substringAfterLast('/'), file.content) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Share, contentDescription = "Export $title", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { onToggleStarDevFile(file.id) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Outlined.StarBorder, contentDescription = "Star $title to keep", tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
+                    pending.expiredMedia.forEach { asset ->
+                        val title = asset.title.ifBlank { asset.mediaType }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(asset.mediaType, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton(
+                                    onClick = { ArtifactFallbackHandler.openExternalOrShare(context, asset.filePath, title) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Share, contentDescription = "Export $title", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { onToggleStarAsset(asset.id) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Outlined.StarBorder, contentDescription = "Star $title to keep", tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            onKeepAllPendingCleanup()
+                            showReviewExpiredDialog = false
+                        },
+                        modifier = Modifier.testTag("creations_keep_all_expired_btn")
+                    ) {
+                        Text("Star All")
+                    }
+                    TextButton(
+                        onClick = {
+                            onConfirmPendingCleanup()
+                            showReviewExpiredDialog = false
+                        },
+                        modifier = Modifier.testTag("creations_delete_expired_btn")
+                    ) {
+                        Text("Delete Unstarred", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showReviewExpiredDialog = false
+                    onDismissPendingCleanup()
+                }) { Text("Later") }
             }
         )
     }

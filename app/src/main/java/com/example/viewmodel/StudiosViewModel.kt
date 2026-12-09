@@ -22,6 +22,8 @@ import com.example.engine.ArkAuditEngine
 import com.example.engine.ArkAuditReport
 import com.example.engine.BundledFileSpec
 import com.example.engine.ArkSdkCatalog
+import com.example.engine.CreationRetentionManager
+import com.example.engine.PendingRetentionCleanup
 import com.example.engine.WorkflowCodec
 import com.example.engine.WorkflowEdge
 import com.example.engine.WorkflowNode
@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -78,8 +81,27 @@ class StudiosViewModel(
     private val _lastCleanupNotice = MutableStateFlow<String?>(null)
     val lastCleanupNotice: StateFlow<String?> = _lastCleanupNotice.asStateFlow()
 
+    private val _pendingRetentionCleanup = MutableStateFlow<PendingRetentionCleanup?>(null)
+    val pendingRetentionCleanup: StateFlow<PendingRetentionCleanup?> = _pendingRetentionCleanup.asStateFlow()
+
     private val _requestedFileId = MutableStateFlow<String?>(null)
     val requestedFileId: StateFlow<String?> = _requestedFileId.asStateFlow()
+
+    init {
+        refreshPendingRetentionCleanup()
+    }
+
+    fun refreshPendingRetentionCleanup() {
+        viewModelScope.launch {
+            runCatching {
+                val days = container.preferencesStore.preferences.first().unstarredRetentionDays
+                _pendingRetentionCleanup.value = CreationRetentionManager.findExpiredPendingCleanup(
+                    db = container.database,
+                    retentionDays = days
+                )
+            }
+        }
+    }
 
     private val _devAiResponse = MutableStateFlow("")
     val devAiResponse: StateFlow<String> = _devAiResponse.asStateFlow()
@@ -279,6 +301,7 @@ class StudiosViewModel(
         viewModelScope.launch {
             val current = container.database.devFileDao().getById(id) ?: return@launch
             container.database.devFileDao().setStarred(id, !current.isStarred)
+            refreshPendingRetentionCleanup()
         }
     }
 
@@ -318,19 +341,52 @@ class StudiosViewModel(
                     )
                 )
             }
+            refreshPendingRetentionCleanup()
         }
+    }
+
+    fun confirmPendingRetentionCleanup() {
+        val pending = _pendingRetentionCleanup.value ?: return
+        viewModelScope.launch {
+            val summary = CreationRetentionManager.sweepExpired(
+                context = container.appContext,
+                db = container.database,
+                retentionDays = pending.retentionDays
+            )
+            _pendingRetentionCleanup.value = null
+            _lastCleanupNotice.value =
+                "Removed ${summary.totalRemovedItems} expired unstarred item${if (summary.totalRemovedItems == 1) "" else "s"} · freed ${CreationRetentionManager.formatBytes(summary.freedBytes)}. Starred favourites untouched."
+        }
+    }
+
+    fun keepAllPendingCleanup() {
+        val pending = _pendingRetentionCleanup.value ?: return
+        viewModelScope.launch {
+            val devDao = container.database.devFileDao()
+            val assetDao = container.database.creativeAssetDao()
+            pending.expiredCreations.forEach { devDao.setStarred(it.id, true) }
+            pending.expiredMedia.forEach { assetDao.setStarred(it.id, true) }
+            _pendingRetentionCleanup.value = null
+            _lastCleanupNotice.value =
+                "Starred ${pending.totalItems} item${if (pending.totalItems == 1) "" else "s"} — saved permanently in your library."
+        }
+    }
+
+    fun dismissPendingRetentionCleanup() {
+        _pendingRetentionCleanup.value = null
     }
 
     fun cleanAllUnstarredNow() {
         viewModelScope.launch {
-            val summary = com.example.engine.CreationRetentionManager.sweepAllUnstarred(
+            val summary = CreationRetentionManager.sweepAllUnstarred(
                 context = container.appContext,
                 db = container.database
             )
+            _pendingRetentionCleanup.value = null
             _lastCleanupNotice.value = if (summary.totalRemovedItems == 0 && summary.removedCacheFiles == 0) {
                 "Nothing to wipe — all unstarred slots are already clean."
             } else {
-                "Removed ${summary.totalRemovedItems} unstarred item${if (summary.totalRemovedItems == 1) "" else "s"} · freed ${com.example.engine.CreationRetentionManager.formatBytes(summary.freedBytes)}. Starred favourites untouched."
+                "Removed ${summary.totalRemovedItems} unstarred item${if (summary.totalRemovedItems == 1) "" else "s"} · freed ${CreationRetentionManager.formatBytes(summary.freedBytes)}. Starred favourites untouched."
             }
         }
     }

@@ -138,10 +138,6 @@ class AioContainer(context: Context) {
         initScope.launch {
             runCatching { SeedDataInitializer.ensureSeeded(database) }
             runCatching { keyVault.refreshStatuses() }
-            runCatching {
-                val retentionDays = preferencesStore.preferences.first().unstarredRetentionDays
-                com.example.engine.CreationRetentionManager.sweepExpired(appContext, database, retentionDays)
-            }
         }
     }
 

@@ -38,10 +38,17 @@ data class CreationInspectionReport(
     val overflowDeltaPx: Int,
     val hasCollapsedCanvas: Boolean,
     val minCanvasHeightPx: Int,
-    val domTextLength: Int
+    val domTextLength: Int,
+    val interactionTested: Boolean = false,
+    val interactionResponsive: Boolean = true,
+    val testedControlLabel: String = ""
 ) {
     val hasIssues: Boolean
-        get() = runtimeErrors.isNotEmpty() || isBlankScreen || hasCollapsedCanvas || (hasHorizontalOverflow && overflowDeltaPx >= 18)
+        get() = runtimeErrors.isNotEmpty() ||
+            isBlankScreen ||
+            hasCollapsedCanvas ||
+            (hasHorizontalOverflow && overflowDeltaPx >= 18) ||
+            (interactionTested && !interactionResponsive)
 
     fun diagnosticSummary(): String = buildString {
         if (runtimeErrors.isNotEmpty()) {
@@ -56,6 +63,10 @@ data class CreationInspectionReport(
         }
         if (hasHorizontalOverflow && overflowDeltaPx >= 18) {
             append("- Horizontal overflow detected at mobile width (+${overflowDeltaPx}px wider than viewport). Use `box-sizing: border-box`, `max-width: 100%`, `grid-template-columns: repeat(N, minmax(0, 1fr))`, and `flex-wrap: wrap` on toolbars.\n")
+        }
+        if (interactionTested && !interactionResponsive) {
+            val targetName = testedControlLabel.ifBlank { "primary interactive control" }
+            append("- Interactive probe clicked `$targetName` and observed zero DOM, state, or visual change (likely dead/unwired handler). Wire real event listeners and state transitions for all buttons/controls.\n")
         }
     }.trim()
 }
@@ -208,6 +219,13 @@ object OffscreenCreationInspector {
                     // Measure canvas height & overflow telemetry on current viewport
                     val wideMetrics = evalDomMetrics(webView)
 
+                    // Exercise the primary interactive control / canvas input to verify real responsiveness
+                    val probeResult = if (!isBlank) {
+                        exercisePrimaryInteraction(webView, bitmap, renderW, renderH)
+                    } else {
+                        InteractionProbeResult()
+                    }
+
                     // Also quick-measure narrow 360px portrait overflow when creation is not landscape-locked
                     var narrowOverflow = 0
                     if (!isLandscapeHint) {
@@ -252,7 +270,10 @@ object OffscreenCreationInspector {
                         overflowDeltaPx = maxOverflow,
                         hasCollapsedCanvas = wideMetrics.hasCollapsedCanvas,
                         minCanvasHeightPx = wideMetrics.minCanvasHeightPx,
-                        domTextLength = wideMetrics.domTextLength
+                        domTextLength = wideMetrics.domTextLength,
+                        interactionTested = probeResult.tested,
+                        interactionResponsive = probeResult.responsive,
+                        testedControlLabel = probeResult.controlLabel
                     )
                 } catch (_: Throwable) {
                     null
@@ -273,6 +294,143 @@ object OffscreenCreationInspector {
         val minCanvasHeightPx: Int = 0,
         val domTextLength: Int = 0
     )
+
+    private data class InteractionProbeResult(
+        val tested: Boolean = false,
+        val responsive: Boolean = true,
+        val controlLabel: String = ""
+    )
+
+    private suspend fun evalJsString(webView: WebView, script: String, timeoutMs: Long = 700L): String? {
+        val deferred = CompletableDeferred<String?>()
+        webView.evaluateJavascript(script) { value ->
+            if (!deferred.isCompleted) deferred.complete(value)
+        }
+        val raw = withTimeoutOrNull(timeoutMs) { deferred.await() } ?: return null
+        return raw.trim().let { s ->
+            if (s.startsWith("\"") && s.endsWith("\"") && s.length >= 2) {
+                s.substring(1, s.length - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+            } else s
+        }
+    }
+
+    private suspend fun exercisePrimaryInteraction(
+        webView: WebView,
+        beforeBitmap: Bitmap,
+        renderW: Int,
+        renderH: Int
+    ): InteractionProbeResult {
+        val triggerScript = """
+            (function(){
+              try {
+                function domSig() {
+                  var html = document.body ? document.body.innerHTML : '';
+                  var txt = document.body ? document.body.innerText : '';
+                  var inputs = document.querySelectorAll('input,select,textarea');
+                  var vals = [];
+                  for (var i = 0; i < inputs.length && i < 8; i++) vals.push(inputs[i].value || '');
+                  var act = document.activeElement ? document.activeElement.tagName : '';
+                  return txt.length + '|' + html.length + '|' + html.slice(0, 600) + '|' + vals.join(',') + '|' + act;
+                }
+                var selectors = ['[data-aio-start]', '#startBtn', '#playBtn', 'button.primary', 'button', '[role="button"]', 'input[type="button"]', 'input[type="submit"]', 'canvas'];
+                var target = null;
+                var label = '';
+                for (var s = 0; s < selectors.length; s++) {
+                  var el = document.querySelector(selectors[s]);
+                  if (el) {
+                    var r = el.getBoundingClientRect();
+                    if (r.width >= 12 && r.height >= 12) {
+                      target = el;
+                      label = (el.innerText || el.getAttribute('aria-label') || el.id || el.tagName || '').trim().slice(0, 40);
+                      break;
+                    }
+                  }
+                }
+                if (!target) {
+                  return JSON.stringify({ tested: false, sigBefore: '', label: '' });
+                }
+                var sigBefore = domSig();
+                try { target.focus && target.focus(); } catch(_) {}
+                try { target.click && target.click(); } catch(_) {}
+                try {
+                  var rect = target.getBoundingClientRect();
+                  var cx = Math.round(rect.left + rect.width / 2);
+                  var cy = Math.round(rect.top + rect.height / 2);
+                  target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+                  target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: cx, clientY: cy }));
+                  window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true }));
+                  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true }));
+                } catch(_) {}
+                window.__aioBeforeSig = sigBefore;
+                return JSON.stringify({ tested: true, sigBefore: sigBefore, label: label });
+              } catch(e) {
+                return JSON.stringify({ tested: false, sigBefore: '', label: '' });
+              }
+            })();
+        """.trimIndent()
+
+        val initRaw = evalJsString(webView, triggerScript) ?: return InteractionProbeResult()
+        val initObj = runCatching { JSONObject(initRaw) }.getOrNull() ?: return InteractionProbeResult()
+        val tested = initObj.optBoolean("tested", false)
+        if (!tested) return InteractionProbeResult(tested = false, responsive = true)
+        val sigBefore = initObj.optString("sigBefore", "")
+        val label = initObj.optString("label", "")
+
+        delay(240L)
+
+        val checkScript = """
+            (function(){
+              try {
+                var html = document.body ? document.body.innerHTML : '';
+                var txt = document.body ? document.body.innerText : '';
+                var inputs = document.querySelectorAll('input,select,textarea');
+                var vals = [];
+                for (var i = 0; i < inputs.length && i < 8; i++) vals.push(inputs[i].value || '');
+                var act = document.activeElement ? document.activeElement.tagName : '';
+                return txt.length + '|' + html.length + '|' + html.slice(0, 600) + '|' + vals.join(',') + '|' + act;
+              } catch(e) { return ''; }
+            })();
+        """.trimIndent()
+        val sigAfter = evalJsString(webView, checkScript).orEmpty()
+        val domChanged = sigBefore.isNotBlank() && sigAfter.isNotBlank() && sigBefore != sigAfter
+
+        val visualChanged = if (!domChanged) {
+            runCatching {
+                val postBmp = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
+                val c = Canvas(postBmp)
+                webView.draw(c)
+                val changed = hasMeaningfulPixelDiff(beforeBitmap, postBmp)
+                postBmp.recycle()
+                changed
+            }.getOrDefault(true)
+        } else true
+
+        return InteractionProbeResult(
+            tested = true,
+            responsive = domChanged || visualChanged,
+            controlLabel = label
+        )
+    }
+
+    private fun hasMeaningfulPixelDiff(a: Bitmap, b: Bitmap): Boolean {
+        if (a.width != b.width || a.height != b.height || a.width < 16 || a.height < 16) return false
+        var changed = 0
+        val cols = 16
+        val rows = 10
+        for (ry in 1 until rows) {
+            val y = (a.height * ry) / rows
+            for (cx in 1 until cols) {
+                val x = (a.width * cx) / cols
+                val pa = a.getPixel(x, y)
+                val pb = b.getPixel(x, y)
+                val diff = abs(((pa shr 16) and 0xFF) - ((pb shr 16) and 0xFF)) +
+                    abs(((pa shr 8) and 0xFF) - ((pb shr 8) and 0xFF)) +
+                    abs((pa and 0xFF) - (pb and 0xFF))
+                if (diff > 18) changed++
+            }
+        }
+        return changed >= 2
+    }
 
     private suspend fun evalDomMetrics(webView: WebView): DomMetrics {
         val deferred = CompletableDeferred<String?>()

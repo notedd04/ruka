@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>AIO — one line</title>
+<style>
+:root{--bg:#07070d;--fg:#f4ecd8;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:Georgia,serif;overflow:hidden;touch-action:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#cap{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 7vh);text-align:center;font-style:italic;font-size:clamp(20px,4.2vw,38px);padding:0 20px;opacity:0;pointer-events:none;text-shadow:0 0 12px rgba(0,0,0,.35)}
+#cap b{display:block;font:900 clamp(60px,17vw,150px)/1 Impact,'Arial Black',sans-serif;font-style:normal;letter-spacing:8px;background:linear-gradient(90deg,#22d3ee,#e879f9,#fbbf24);-webkit-background-clip:text;background-clip:text;color:transparent}
+#cap small{font-size:.6em;opacity:.8}
+@keyframes in{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:#0a0a10;transition:opacity .8s;text-align:center;padding:20px}
+#ui.hide{opacity:0;pointer-events:none}
+#ui h1{font:900 clamp(70px,22vw,160px) Impact,'Arial Black',sans-serif;margin:0;letter-spacing:8px;background:linear-gradient(90deg,#22d3ee,#e879f9,#fbbf24);-webkit-background-clip:text;background-clip:text;color:transparent}
+#ui p{margin:0;opacity:.7;font-style:italic}
+button{font:700 16px Georgia,serif;padding:13px 32px;border-radius:40px;border:2px solid var(--fg);background:transparent;color:var(--fg);cursor:pointer}
+.sm{position:fixed;top:calc(env(safe-area-inset-top,0px) + 10px);padding:7px 13px;font-size:13px;opacity:.65;border-width:1px}
+#mute{right:12px}#rep{left:12px;display:none}
+</style></head><body>
+<canvas id="c"></canvas><div id="cap"></div>
+<button class="sm" id="rep">↻ Replay</button><button class="sm" id="mute">🔊 Sound</button>
+<div id="ui"><h1>AIO</h1><p>one line. it draws itself. you hear every stroke.</p><button id="go">▶ Wake it up</button></div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d'),$=id=>document.getElementById(id);
+let W,H,DPR;function rs(){DPR=Math.min(2,devicePixelRatio||1);W=innerWidth;H=innerHeight;cv.width=W*DPR;cv.height=H*DPR;ctx.setTransform(DPR,0,0,DPR,0,0)}rs();addEventListener('resize',rs);
+const cl=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)),seg=(t,a,b)=>cl((t-a)/(b-a)),ease=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2,lerp=(a,b,k)=>a+(b-a)*k;
+const hx=c=>[1,3,5].map(i=>parseInt(c.substr(i,2),16)),mix=(a,b,k)=>{const x=hx(a),y=hx(b);return'rgb('+x.map((v,i)=>Math.round(lerp(v,y[i],k))).join()+')'};
+// ---------- shapes: every one is ONE continuous line, resampled to N points so they can morph
+const N=600;
+function res(p){const L=[0];for(let i=1;i<p.length;i++)L[i]=L[i-1]+Math.hypot(p[i][0]-p[i-1][0],p[i][1]-p[i-1][1]);const T=L[L.length-1],o=[];let j=0;
+for(let k=0;k<N;k++){const d=k/(N-1)*T;while(j<p.length-2&&L[j+1]<d)j++;const f=(d-L[j])/((L[j+1]-L[j])||1);o.push([lerp(p[j][0],p[j+1][0],f),lerp(p[j][1],p[j+1][1],f)])}return o}
+function cr(p,n=14){const o=[];for(let i=0;i<p.length-1;i++){const a=p[Math.max(0,i-1)],b=p[i],c=p[i+1],d=p[Math.min(p.length-1,i+2)];for(let s=0;s<n;s++){const t=s/n,t2=t*t,t3=t2*t;o.push([0,1].map(q=>.5*((2*b[q])+(-a[q]+c[q])*t+(2*a[q]-5*b[q]+4*c[q]-d[q])*t2+(-a[q]+3*b[q]-3*c[q]+d[q])*t3)))}}return o}
+const circ=(cx,cy,rx,ry,a0=-Math.PI/2,n=90)=>Array.from({length:n+1},(_,i)=>{const a=a0+i/n*6.2832;return[cx+Math.cos(a)*rx,cy+Math.sin(a)*ry]});
+const arr=(n,f)=>Array.from({length:n},(_,i)=>f(i/(n-1)));
+const SH=[
+res(circ(0,0,.62,.62)),
+res(arr(260,t=>{const a=t*6.2832*3.3-1.57,r=.04+.95*t;return[Math.cos(a)*r,Math.sin(a)*r]})),
+res(cr([[0,.95],[.02,.5],[0,.1],[.3,-.1],[.65,-.4],[.55,-.75],[.2,-.55],[0,-.1],[-.2,-.55],[-.55,-.75],[-.65,-.4],[-.3,-.1],[0,.1]])),
+res(arr(300,t=>{const x=-1+2*t;return[x,Math.sin(x*17)*.7*Math.exp(-x*x*2.6)]})),
+res([...arr(60,t=>{const x=-1+2*t;return[x,-.52*(1-x*x)]}),...arr(60,t=>{const x=1-2*t;return[x,.52*(1-x*x)]}),...circ(0,0,.3,.3,3.14,50),...circ(0,0,.11,.11,3.14,24)]),
+res([[-.98,.5],[-.7,-.5],[-.42,.5],[-.52,.18],[-.88,.18],[-.15,.5],[-.15,-.5],...circ(.55,0,.36,.5)])
+];
+const COL=['#3a3a3a','#1d3557','#2d6a4f','#c1121f','#6a4c93','#e63946'],PER=6.2,HOLD=4.4,MOR=1.8;
+const CAPS=[[.3,'i was a dot.'],[6.2,'then a spiral of wanting.'],[12.4,'then something green reached.'],[18.6,'then everything became signal.'],[24.8,'then it looked back.'],[31.4,'<b>AIO</b><small>it draws back. try drawing on me.</small>']];
+// ---------- audio: the line is the instrument
+let AC,M,pen,pg,muted=false,fired=[];
+const SC=[0,2,4,7,9];
+function initA(){if(AC)return;AC=new (window.AudioContext||window.webkitAudioContext)();M=AC.createGain();M.gain.value=.8;M.connect(AC.destination);
+const l=AC.sampleRate*2,b=AC.createBuffer(1,l,AC.sampleRate),d=b.getChannelData(0);for(let i=0;i<l;i++)d[i]=Math.random()*2-1;AC.nb=b;
+pen=AC.createOscillator();pen.type='triangle';const f=AC.createBiquadFilter();f.type='lowpass';f.frequency.value=2200;pg=AC.createGain();pg.gain.value=0;pen.connect(f);f.connect(pg);pg.connect(M);pen.start();
+[98,147,196,247].forEach(fr=>[-5,5].forEach(dt=>{const o=AC.createOscillator(),g=AC.createGain(),lp=AC.createBiquadFilter();o.type='sawtooth';o.frequency.value=fr;o.detune.value=dt;lp.type='lowpass';lp.frequency.value=500;g.gain.value=.012;o.connect(lp);lp.connect(g);g.connect(M);o.start()}))}
+const T=()=>AC.currentTime;
+function tone(f,t,d,v,ty='sine',f2){const o=AC.createOscillator(),g=AC.createGain();o.type=ty;o.frequency.setValueAtTime(f,t);if(f2)o.frequency.exponentialRampToValueAtTime(f2,t+d);g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(v,t+.01);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(M);o.start(t);o.stop(t+d+.1)}
+function nz(t,d,f,v,f2){const s=AC.createBufferSource();s.buffer=AC.nb;const fl=AC.createBiquadFilter();fl.type='bandpass';fl.Q.value=2;fl.frequency.setValueAtTime(f,t);fl.frequency.exponentialRampToValueAtTime(f2,t+d);const g=AC.createGain();g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(v,t+d*.4);g.gain.exponentialRampToValueAtTime(.001,t+d);s.connect(fl);fl.connect(g);g.connect(M);s.start(t);s.stop(t+d+.1)}
+const arp=(base)=>{const t=T();SC.concat([12,14]).forEach((s,i)=>{const f=base*Math.pow(2,s/12);tone(f,t+i*.09,1.4,.1,'triangle');tone(f*2,t+i*.09,.8,.025)})};
+const say=(x)=>{try{if(muted)return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(x);u.pitch=.8;u.rate=.85;speechSynthesis.speak(u)}catch(e){}};
+const EV=[[HOLD,()=>{nz(T(),1.6,300,.2,3000);arp(262)}],[PER+HOLD,()=>{nz(T(),1.6,300,.2,3500);arp(294)}],[2*PER+HOLD,()=>{nz(T(),1.6,300,.2,4000);arp(330)}],[3*PER+HOLD,()=>{nz(T(),1.6,300,.2,5000);arp(392)}],[4*PER+HOLD,()=>{nz(T(),1.8,300,.25,7000)}],
+[4*PER+HOLD+MOR,()=>{const t=T();tone(80,t,1.6,.9,'sine',28);arp(523);[262,330,392,523].forEach(f=>tone(f,t,4,.07,'triangle'))}],[32.4,()=>say('Hi. I am A I O.')]];
+function penSound(x,y,sp,on){if(!AC)return;const yn=cl(1-y/H),st=Math.floor(yn*10),f=196*Math.pow(2,(SC[st%5]+12*Math.floor(st/5))/12);pen.frequency.setTargetAtTime(f,T(),.04);pg.gain.setTargetAtTime(muted?0:on?Math.min(.07,.012+sp*.003):.0,T(),.05)}
+// ---------- run
+let t0=0,run=false,capI=-1,parts=[],user=[],ptr={d:false,x:0,y:0},lx=0,ly=0;
+function start(){initA();if(AC.state==='suspended')AC.resume();fired=EV.map(()=>false);t0=performance.now();run=true;capI=-1;user=[];$('ui').classList.add('hide');$('rep').style.display='none'}
+const PAL=['#22d3ee','#e879f9','#fbbf24','#fff'];
+function path(cur,n,U,cx,cy,ox,oy){ctx.beginPath();for(let i=0;i<n;i++){const x=cx+cur[i][0]*U+ox(i),y=cy+cur[i][1]*U+oy(i);i?ctx.lineTo(x,y):ctx.moveTo(x,y)}}
+function frame(){requestAnimationFrame(frame);if(!run){ctx.fillStyle='#0a0a10';ctx.fillRect(0,0,W,H);return}
+const now=performance.now(),t=(now-t0)/1000;
+EV.forEach((e,i)=>{if(!fired[i]&&t>=e[0]){fired[i]=1;try{e[1]()}catch(x){}}});
+const s=Math.min(5,Math.floor(t/PER)),tau=t-s*PER,k=s<5?ease(seg(tau,HOLD,HOLD+MOR)):0,A=SH[s],B=SH[Math.min(5,s+1)];
+const cur=A.map((p,i)=>[lerp(p[0],B[i][0],k),lerp(p[1],B[i][1],k)]);
+const U=Math.min(W*.42,H*.3),cx=W/2,cy=H*.42,bgk=seg(t,19,25),nk=seg(t,24,27.5);
+ctx.globalAlpha=1;ctx.shadowBlur=0;ctx.fillStyle=mix('#efe3c2','#07070d',bgk);ctx.fillRect(0,0,W,H);
+const vg=ctx.createRadialGradient(W/2,H/2,Math.min(W,H)*.2,W/2,H/2,Math.max(W,H)*.75);vg.addColorStop(0,'rgba(0,0,0,0)');vg.addColorStop(1,'rgba(0,0,0,.3)');ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+const prog=t<3.6?ease(seg(t,.2,3.6)):1,n=Math.max(2,Math.floor(prog*(N-1)));
+const col=mix(mix(COL[s],COL[Math.min(5,s+1)],k),'#f4ecd8',bgk),jit=(1-seg(t,3,26))*7+.4,br=1+.012*Math.sin(t*2)*(t>6?1:0);
+ctx.lineCap=ctx.lineJoin='round';
+for(let g=0;g<3;g++){ctx.strokeStyle=col;ctx.globalAlpha=.3*(1-nk*.7);ctx.lineWidth=1.6;const ph=g*2.1+Math.floor(t*6)*1.7;path(cur,n,U*br,cx,cy,i=>Math.sin(i*.37+ph)*jit,i=>Math.cos(i*.29+ph*1.3)*jit);ctx.stroke()}
+ctx.globalAlpha=1;ctx.strokeStyle=col;ctx.lineWidth=5.5;path(cur,n,U*br,cx,cy,()=>0,()=>0);ctx.stroke();
+if(nk>0){const gr=ctx.createLinearGradient(cx-U,cy-U,cx+U,cy+U);gr.addColorStop(0,'#22d3ee');gr.addColorStop(.5,'#e879f9');gr.addColorStop(1,'#fbbf24');ctx.strokeStyle=gr;ctx.globalAlpha=nk;ctx.lineWidth=9;ctx.shadowColor='#e879f9';ctx.shadowBlur=28*nk;path(cur,n,U*br,cx,cy,()=>0,()=>0);ctx.stroke();ctx.shadowBlur=0;ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.globalAlpha=nk*.9;ctx.stroke()}
+// pen tip
+const ti=t<3.8?n-1:Math.floor(((t*.16)%1)*(N-1)),tx=cx+cur[ti][0]*U*br,ty=cy+cur[ti][1]*U*br,sp=Math.hypot(tx-lx,ty-ly);lx=tx;ly=ty;
+for(let q=0;q<2;q++)parts.push({x:tx,y:ty,vx:(Math.random()-.5)*1.6,vy:(Math.random()-.8)*1.6,l:1,c:PAL[Math.random()*4|0]});
+parts=parts.filter(p=>p.l>0);parts.forEach(p=>{p.x+=p.vx;p.y+=p.vy;p.vy+=.03;p.l-=.02;ctx.globalAlpha=Math.max(0,p.l);ctx.fillStyle=nk>0?p.c:col;ctx.beginPath();ctx.arc(p.x,p.y,2.2*p.l+.5,0,6.3);ctx.fill()});
+ctx.globalAlpha=1;ctx.fillStyle=bgk>.5?'#fff':'#111';ctx.shadowColor=bgk>.5?'#22d3ee':'#e63946';ctx.shadowBlur=18;ctx.beginPath();ctx.arc(tx,ty,7,0,6.3);ctx.fill();ctx.shadowBlur=0;
+// user ink
+let tipX=tx,tipY=ty,tipOn=!ptr.d;
+for(let i=1;i<user.length;i++){const a=user[i-1],b=user[i];if(b.br)continue;const age=(now-b.t)/4000;if(age>1)continue;ctx.strokeStyle=PAL[(i>>3)%3];ctx.globalAlpha=1-age;ctx.lineWidth=7*(1-age)+1;ctx.shadowColor=ctx.strokeStyle;ctx.shadowBlur=14;ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke()}
+ctx.shadowBlur=0;ctx.globalAlpha=1;if(user.length>400)user=user.slice(-300);
+if(ptr.d){tipX=ptr.x;tipY=ptr.y;tipOn=true}
+penSound(tipX,tipY,ptr.d?Math.hypot(ptr.x-ptr.px,ptr.y-ptr.py):sp,tipOn&&(t<31||ptr.d));if(ptr.d){ptr.px=ptr.x;ptr.py=ptr.y}
+// captions
+let ci=-1;CAPS.forEach((c,i)=>{if(t>=c[0])ci=i});if(ci!==capI){capI=ci;const e=$('cap');e.innerHTML=CAPS[ci][1];e.style.color=ci>=3?'#f4ecd8':'#222';e.style.animation='none';e.offsetWidth;e.style.animation='in 1.2s forwards'}
+if(t>34)$('rep').style.display='block'}
+requestAnimationFrame(frame);
+function pt(e){const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}}
+cv.addEventListener('pointerdown',e=>{if(!run)return;const p=pt(e);ptr={d:true,x:p.x,y:p.y,px:p.x,py:p.y};user.push({x:p.x,y:p.y,t:performance.now(),br:1});cv.setPointerCapture(e.pointerId)});
+cv.addEventListener('pointermove',e=>{if(!ptr.d)return;const p=pt(e);ptr.x=p.x;ptr.y=p.y;user.push({x:p.x,y:p.y,t:performance.now()})});
+['pointerup','pointercancel'].forEach(n=>cv.addEventListener(n,()=>{ptr.d=false}));
+$('go').onclick=start;$('rep').onclick=start;
+$('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'🔇 Muted':'🔊 Sound';if(M)M.gain.value=muted?0:.8;if(muted){try{speechSynthesis.cancel()}catch(e){}}};
+</script></body></html>

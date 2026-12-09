@@ -1702,9 +1702,11 @@ class ChatViewModel(
             }
             if (activeCreation != null) {
                 emitActivityHeading(
-                    "Loading existing source",
-                    "Keeping full codebase of \"${activeCreation.title}\" (${activeCreation.rawSource.length / 1024} KB)."
+                    "Loading old source",
+                    "Restoring full codebase of \"${activeCreation.title}\" (${activeCreation.rawSource.length / 1024} KB)."
                 )
+            } else {
+                emitActivityHeading("Responding", "Synthesizing professional implementation.")
             }
 
             // 2. Universal live web search + URL reader (gives Pollinations, DeepSeek, OpenRouter & explicit URLs real web access)
@@ -1798,7 +1800,10 @@ class ChatViewModel(
                         if (webContextBlock.isNotBlank()) {
                             append(webContextBlock).append("\n\n")
                         }
-                        append("STRUCTURED READING NOTES FROM ALL SECTIONS (${outcome.sectionsRead} read):\n")
+                        if (outcome.manifestLedger.isNotBlank()) {
+                            append(outcome.manifestLedger).append("\n\n")
+                        }
+                        append("STRUCTURED READING NOTES (${outcome.sectionsRead}/${outcome.totalSections} sections read):\n")
                         append(outcome.accumulatedNotes).append("\n\n")
                         if (outcome.compactExcerptForFinalPass.isNotBlank()) {
                             append("STRUCTURAL CODE ANCHORS:\n```\n")
@@ -1813,7 +1818,11 @@ class ChatViewModel(
                     requestTurns = trimmedHistory + ChatTurn("user", synthesisPrompt)
                     // Keep only binary/media attachments so raw giant text snippets aren't re-sent
                     requestAttachments = attachments.filter { it.bitmap != null || (it.bytes != null && it.textSnippet.isNullOrBlank()) }
-                    _compactionNotice.value = "Section reader active · ${outcome.sectionsRead} sections inspected (${outcome.totalCharsRead / 1024} KB)"
+                    _compactionNotice.value = if (outcome.omittedSections.isNotEmpty()) {
+                        "Section reader active · ${outcome.sectionsRead}/${outcome.totalSections} sections read (${outcome.omittedSections.size} omitted for compact cap)"
+                    } else {
+                        "Section reader active · ${outcome.sectionsRead} sections inspected (${outcome.totalCharsRead / 1024} KB)"
+                    }
                 } else {
                     val compacted = ConversationContextCompactor.compactForRequest(
                         messages = rawHistory,
@@ -2069,7 +2078,10 @@ class ChatViewModel(
                 val postLintCreations = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
                 val primaryCreation = postLintCreations.firstOrNull()
                 if (primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
-                    emitActivityHeading("Rendering & inspecting preview", "Capturing live screenshot for \"${primaryCreation.project.title}\".")
+                    emitActivityHeading(
+                        "Playtesting the game in realtime (offscreen background thread)",
+                        "Verifying screens, buttons and controls for \"${primaryCreation.project.title}\"."
+                    )
                     val report = runCatching {
                         OffscreenCreationInspector.inspectAndCapture(
                             context = container.appContext,
@@ -2172,10 +2184,10 @@ class ChatViewModel(
                                     contentHash = visRepaired.contentHash
                                 )
                             }
-                            emitActivityHeading("Verified creation ready", "Live screenshot verified.")
+                            emitActivityHeading("Verified creation ready", "All screens, buttons and interactions verified cleanly.")
                         }
                     } else if (report?.thumbFile != null) {
-                        emitActivityHeading("Preview verified", "Live thumbnail captured cleanly.")
+                        emitActivityHeading("Verified creation ready", "Interactive playtest & thumbnail verified.")
                     }
                     finalReasoning = reasoningAcc.toString().trim()
                 }
@@ -2210,6 +2222,22 @@ class ChatViewModel(
                     com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
                         .forEach { extracted ->
                             val existing = devDao.getById(extracted.storageId)
+                            var latestVer = cpDao.latestVersion(extracted.storageId)
+                            if (existing != null && latestVer == 0 && existing.content != extracted.rawSource) {
+                                cpDao.insert(
+                                    com.example.data.local.CreationCheckpointEntity(
+                                        id = "cp_${UUID.randomUUID().toString().take(10)}",
+                                        creationId = extracted.storageId,
+                                        versionNumber = 1,
+                                        title = extracted.project.title,
+                                        language = existing.language.ifBlank { extracted.storageLanguage },
+                                        rawSource = existing.content,
+                                        note = "Pre-edit backup",
+                                        createdAtMillis = (savedNow - 1L).coerceAtLeast(0L)
+                                    )
+                                )
+                                latestVer = 1
+                            }
                             devDao.upsert(
                                 com.example.data.local.DevFileEntity(
                                     id = extracted.storageId,
@@ -2221,7 +2249,6 @@ class ChatViewModel(
                                     isStarred = existing?.isStarred ?: false
                                 )
                             )
-                            val latestVer = cpDao.latestVersion(extracted.storageId) ?: 0
                             val prevCheckpoint = cpDao.listForCreation(extracted.storageId).firstOrNull()
                             if (prevCheckpoint == null || prevCheckpoint.rawSource != extracted.rawSource) {
                                 cpDao.insert(

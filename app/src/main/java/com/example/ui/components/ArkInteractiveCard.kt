@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AddToHomeScreen
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -306,12 +307,18 @@ fun ArkInteractiveCard(
             val htmlFile = CreationThumbnailStore.htmlFile(context, contentHash)
             FileOutputStream(htmlFile).use { it.write(htmlPayload.toByteArray(Charsets.UTF_8)) }
 
+            val classifiedCategory = ArtifactClassifier.classify(
+                title = cleanTitle,
+                rawKind = genre,
+                partialSource = htmlPayload
+            ).category
             val intent = Intent(context, GameWindowActivity::class.java).apply {
                 data = android.net.Uri.parse("aio://app/$contentHash")
                 putExtra("EXTRA_GAME_PATH", htmlFile.absolutePath)
                 putExtra("EXTRA_GAME_TITLE", cleanTitle)
                 putExtra("EXTRA_THUMB_PATH", thumbFile.absolutePath)
                 putExtra("EXTRA_APP_HASH", contentHash)
+                putExtra("EXTRA_ARTIFACT_CATEGORY", classifiedCategory.name)
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
@@ -336,16 +343,16 @@ fun ArkInteractiveCard(
         shape = cardShape,
         color = palette.bgDeep,
         border = BorderStroke(1.dp, borderColor),
-        shadowElevation = if (tokens.isDark) 8.dp else 3.dp,
+        shadowElevation = if (tokens.isDark) 12.dp else 4.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 10.dp)
             .testTag("creation_app_card")
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(16f / 9.2f)
                 .clip(cardShape)
                 .subtleCardShine(seedKey = contentHash, isOnScreen = true)
                 .semantics {
@@ -376,6 +383,36 @@ fun ArkInteractiveCard(
                     partialSource = htmlPayload,
                     modifier = Modifier.fillMaxSize()
                 )
+            }
+
+            // Top-left sparkling AIO badge
+            Surface(
+                color = Color(0xB30B101D),
+                border = BorderStroke(1.dp, palette.accentPrimary.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = palette.accentPrimary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = genre.ifBlank { "AIO Shipped" },
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
             }
 
             // Single top-right Star button (48dp touch target, sleek translucent dark circle inside)

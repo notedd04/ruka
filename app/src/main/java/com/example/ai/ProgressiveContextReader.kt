@@ -23,7 +23,10 @@ data class ProgressiveReadOutcome(
     val accumulatedNotes: String,
     val sectionsRead: Int,
     val totalCharsRead: Int,
-    val compactExcerptForFinalPass: String
+    val compactExcerptForFinalPass: String,
+    val totalSections: Int = sectionsRead,
+    val omittedSections: List<TextSection> = emptyList(),
+    val manifestLedger: String = ""
 )
 
 /**
@@ -219,6 +222,52 @@ object ProgressiveContextReader {
         }
     }
 
+    data class SectionSelectionPlan(
+        val selected: List<TextSection>,
+        val omitted: List<TextSection>,
+        val manifestLedger: String
+    )
+
+    fun selectSectionsAndBuildLedger(
+        sections: List<TextSection>,
+        maxSectionsToRead: Int = 8
+    ): SectionSelectionPlan {
+        if (sections.isEmpty()) {
+            return SectionSelectionPlan(emptyList(), emptyList(), "")
+        }
+        val capped = if (sections.size > maxSectionsToRead) {
+            val picked = linkedSetOf<Int>()
+            picked += 0
+            if (sections.size > 1) picked += 1
+            val step = (sections.size - 1).toDouble() / (maxSectionsToRead - 1).coerceAtLeast(1)
+            for (k in 0 until maxSectionsToRead) {
+                picked += kotlin.math.round(k * step).toInt().coerceIn(0, sections.lastIndex)
+            }
+            picked += sections.lastIndex
+            picked.take(maxSectionsToRead).sorted().map { sections[it] }
+        } else {
+            sections
+        }
+        val selectedKeys = capped.map { it.sourceName to it.index }.toSet()
+        val omitted = sections.filter { (it.sourceName to it.index) !in selectedKeys }
+        val ledger = buildString {
+            append("CONTEXT MANIFEST (${capped.size}/${sections.size} sections supplied):\n")
+            capped.forEach { s ->
+                append("- READ [${s.sourceName} #${s.index}/${s.total} · ${s.headingHint} · ${s.content.length} chars]\n")
+            }
+            if (omitted.isNotEmpty()) {
+                append("OMITTED SECTIONS (${omitted.size} skipped to stay within compact model section cap of $maxSectionsToRead; do not invent unobserved details from these ranges):\n")
+                omitted.take(12).forEach { s ->
+                    append("- OMITTED [${s.sourceName} #${s.index}/${s.total} · L${s.startLine}–${s.endLine} · ${s.headingHint}]\n")
+                }
+                if (omitted.size > 12) {
+                    append("- ...plus ${omitted.size - 12} more omitted section(s)\n")
+                }
+            }
+        }.trim()
+        return SectionSelectionPlan(selected = capped, omitted = omitted, manifestLedger = ledger)
+    }
+
     /**
      * Feeds [sections] one by one to [adapter] so a limited-context / reasoning model can
      * inspect large code or documents progressively, maintaining a bounded structured notebook
@@ -232,20 +281,8 @@ object ProgressiveContextReader {
         maxSectionsToRead: Int = 8,
         onStatusHeading: (heading: String, detail: String) -> Unit
     ): ProgressiveReadOutcome {
-        val capped = if (sections.size > maxSectionsToRead) {
-            // Evenly cover beginning, middle, and end so huge pastes stay bounded & fast
-            val picked = linkedSetOf<Int>()
-            picked += 0
-            picked += 1
-            val step = (sections.size - 1).toDouble() / (maxSectionsToRead - 1).coerceAtLeast(1)
-            for (k in 0 until maxSectionsToRead) {
-                picked += kotlin.math.round(k * step).toInt().coerceIn(0, sections.lastIndex)
-            }
-            picked += sections.lastIndex
-            picked.take(maxSectionsToRead).sorted().map { sections[it] }
-        } else {
-            sections
-        }
+        val plan = selectSectionsAndBuildLedger(sections, maxSectionsToRead)
+        val capped = plan.selected
 
         val notebook = StringBuilder()
         var totalChars = 0
@@ -321,7 +358,10 @@ object ProgressiveContextReader {
             accumulatedNotes = notebook.toString().take(4_800).trim(),
             sectionsRead = capped.size,
             totalCharsRead = totalChars,
-            compactExcerptForFinalPass = excerpt
+            compactExcerptForFinalPass = excerpt,
+            totalSections = sections.size,
+            omittedSections = plan.omitted,
+            manifestLedger = plan.manifestLedger
         )
     }
 

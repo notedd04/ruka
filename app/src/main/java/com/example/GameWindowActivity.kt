@@ -117,6 +117,8 @@ import androidx.core.view.doOnLayout
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.HomeShortcutInstaller
 import com.example.engine.PendingCreationFixBus
+import com.example.ui.components.ArtifactCategory
+import com.example.ui.components.ArtifactClassifier
 import com.example.ui.components.CreationThumbnailStore
 import com.example.ui.theme.AioMobileTheme
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -473,6 +475,7 @@ class GameWindowActivity : ComponentActivity() {
                 val gameTitle = activeIntent.getStringExtra("EXTRA_GAME_TITLE")?.ifBlank { "App" } ?: "App"
                 val thumbPath = activeIntent.getStringExtra("EXTRA_THUMB_PATH").orEmpty()
                 val appHash = activeIntent.getStringExtra("EXTRA_APP_HASH").orEmpty()
+                val rawCategoryExtra = activeIntent.getStringExtra("EXTRA_ARTIFACT_CATEGORY").orEmpty()
                 val loadKey = "$gamePath|$appHash|$gameTitle"
 
                 val isRemoteUrl = remember(gamePath) {
@@ -490,6 +493,16 @@ class GameWindowActivity : ComponentActivity() {
                         injectWindowRuntimeBridge(ArkEngineBuilder.ensurePlayableHtml(rawHtml))
                     } else ""
                 }
+                val artifactCategory = remember(loadKey, rawCategoryExtra, rawHtml) {
+                    runCatching {
+                        if (rawCategoryExtra.isNotBlank()) ArtifactCategory.valueOf(rawCategoryExtra) else null
+                    }.getOrNull() ?: ArtifactClassifier.classify(
+                        title = gameTitle,
+                        partialSource = rawHtml
+                    ).category
+                }
+                val isContextualBarMedium = artifactCategory == ArtifactCategory.WEBSITE ||
+                    artifactCategory == ArtifactCategory.DOCUMENT
 
                 LaunchedEffect(loadKey, preparedHtml, thumbPath, appHash) {
                     currentTitle = gameTitle
@@ -503,7 +516,15 @@ class GameWindowActivity : ComponentActivity() {
                 }
 
                 var isExpandedControl by remember { mutableStateOf(false) }
-                var isImmersive by remember { mutableStateOf(true) }
+                var showContextualBar by remember(loadKey) { mutableStateOf(isContextualBarMedium) }
+                var desktopWidePreview by remember(loadKey) { mutableStateOf(false) }
+                var isImmersive by remember(loadKey) { mutableStateOf(!isContextualBarMedium) }
+                LaunchedEffect(isContextualBarMedium, showContextualBar) {
+                    val hideBars = !isContextualBarMedium || !showContextualBar
+                    isImmersive = hideBars
+                    immersiveEnabled = hideBars
+                    configureFullscreenWindow(hideSystemBars = hideBars)
+                }
                 var isLandscapeLocked by remember(loadKey) {
                     mutableStateOf(
                         resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
@@ -580,13 +601,134 @@ class GameWindowActivity : ComponentActivity() {
                     }
                 }
 
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color(0xFF05070E))
                         .testTag("standalone_app_window")
                 ) {
-                    if (isRemoteUrl || preparedHtml.isNotBlank()) {
+                    if (isContextualBarMedium && showContextualBar) {
+                        Surface(
+                            color = Color(0xFF0B101D),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .testTag("contextual_medium_bar")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                IconButton(
+                                    onClick = { finish() },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Close viewer",
+                                        tint = Color.White.copy(alpha = 0.88f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = if (artifactCategory == ArtifactCategory.WEBSITE) Color(0xFF1E3A8A) else Color(0xFF1F2937),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = artifactCategory.badge,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (artifactCategory == ArtifactCategory.WEBSITE) {
+                                        if (isRemoteUrl) gamePath.removePrefix("https://").removePrefix("http://") else "aio://${gameTitle.lowercase().replace(' ', '-')}.site"
+                                    } else {
+                                        gameTitle
+                                    },
+                                    fontFamily = if (artifactCategory == ArtifactCategory.WEBSITE) JetBrainsMonoFamily else SpaceGroteskFamily,
+                                    fontSize = 12.sp,
+                                    color = Color.White.copy(alpha = 0.90f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (artifactCategory == ArtifactCategory.WEBSITE) {
+                                    TextButton(
+                                        onClick = {
+                                            val nextWide = !desktopWidePreview
+                                            desktopWidePreview = nextWide
+                                            activeWebView?.evaluateJavascript(
+                                                if (nextWide) {
+                                                    "document.querySelector('meta[name=viewport]')?.setAttribute('content','width=1024');document.documentElement.style.zoom='0.52';window.dispatchEvent(new Event('resize'));"
+                                                } else {
+                                                    "document.querySelector('meta[name=viewport]')?.setAttribute('content','width=device-width,initial-scale=1,viewport-fit=cover');document.documentElement.style.zoom='1';window.dispatchEvent(new Event('resize'));"
+                                                },
+                                                null
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("website_width_toggle_btn")
+                                    ) {
+                                        Text(
+                                            text = if (desktopWidePreview) "Wide" else "Mobile",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF38BDF8)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            runtimeErrors.clear()
+                                            isLoading = true
+                                            if (isRemoteUrl) activeWebView?.reload() else activeWebView?.loadDataWithBaseURL(
+                                                ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                                                preparedHtml,
+                                                "text/html",
+                                                "utf-8",
+                                                null
+                                            )
+                                        },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = {
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_SUBJECT, "$gameTitle.html")
+                                                putExtra(Intent.EXTRA_TEXT, if (rawHtml.isNotBlank()) rawHtml else gamePath)
+                                            }
+                                            runCatching { startActivity(Intent.createChooser(sendIntent, "Share $gameTitle")) }
+                                        },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = "Share document", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { showContextualBar = false },
+                                        modifier = Modifier.size(38.dp).testTag("doc_focus_fullscreen_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Fullscreen, contentDescription = "Hide bar", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        if (isRemoteUrl || preparedHtml.isNotBlank()) {
                         AndroidView(
                             factory = { ctx ->
                                 WebView(ctx).apply {
@@ -811,7 +953,7 @@ class GameWindowActivity : ComponentActivity() {
                     }
 
                     // Smooth minimal loading scrim
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = isLoading,
                         enter = fadeIn(),
                         exit = fadeOut()
@@ -950,7 +1092,7 @@ class GameWindowActivity : ComponentActivity() {
                     }
 
                     // Snapshot confirmation toast
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = snapshotToast != null,
                         enter = fadeIn(),
                         exit = fadeOut(),
@@ -1096,17 +1238,21 @@ class GameWindowActivity : ComponentActivity() {
 
                                     IconButton(
                                         onClick = {
-                                            isImmersive = !isImmersive
-                                            immersiveEnabled = isImmersive
-                                            configureFullscreenWindow(hideSystemBars = isImmersive)
-                                            activeWebView?.postDelayed({ pushNativeViewportToWebView(activeWebView) }, 140L)
+                                            if (isContextualBarMedium) {
+                                                showContextualBar = !showContextualBar
+                                            } else {
+                                                isImmersive = !isImmersive
+                                                immersiveEnabled = isImmersive
+                                                configureFullscreenWindow(hideSystemBars = isImmersive)
+                                                activeWebView?.postDelayed({ pushNativeViewportToWebView(activeWebView) }, 140L)
+                                            }
                                             isExpandedControl = false
                                         },
                                         modifier = Modifier.size(42.dp)
                                     ) {
                                         Icon(
                                             if (isImmersive) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
-                                            contentDescription = if (isImmersive) "Show system bars" else "Immersive fullscreen",
+                                            contentDescription = if (isImmersive) "Show chrome & bars" else "Immersive fullscreen",
                                             tint = Color.White.copy(alpha = 0.92f),
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -1383,6 +1529,7 @@ class GameWindowActivity : ComponentActivity() {
                                 }) { Text("Cancel") }
                             }
                         )
+                    }
                     }
                 }
             }

@@ -754,4 +754,69 @@ class ReasoningAndCreationTest {
         assertEquals("<html>v2</html>", ordered.first().rawSource)
         assertEquals(1, ordered.last().versionNumber)
     }
+
+    @Test
+    fun `ProgressiveContextReader manifest ledger discloses omitted sections without silent truncation`() {
+        val sections = (1..12).map { i ->
+            com.example.ai.TextSection(
+                index = i,
+                total = 12,
+                sourceName = "big_game.html",
+                startLine = (i - 1) * 40 + 1,
+                endLine = i * 40,
+                headingHint = "Section $i",
+                content = "function f$i() { return $i; }"
+            )
+        }
+        val plan = com.example.ai.ProgressiveContextReader.selectSectionsAndBuildLedger(sections, maxSectionsToRead = 5)
+        assertEquals(5, plan.selected.size)
+        assertEquals(7, plan.omitted.size)
+        assertTrue(plan.manifestLedger.contains("CONTEXT MANIFEST (5/12 sections supplied)"))
+        assertTrue(plan.manifestLedger.contains("OMITTED SECTIONS (7 skipped"))
+    }
+
+    @Test
+    fun `CreationInspectionReport flags unresponsive primary interactive controls and exposes diagnostic`() {
+        val deadControl = com.example.engine.CreationInspectionReport(
+            contentHash = "dead1234567890ab",
+            thumbFile = null,
+            screenshotPngBytes = null,
+            runtimeErrors = emptyList(),
+            isBlankScreen = false,
+            hasHorizontalOverflow = false,
+            overflowDeltaPx = 0,
+            hasCollapsedCanvas = false,
+            minCanvasHeightPx = 400,
+            domTextLength = 80,
+            interactionTested = true,
+            interactionResponsive = false,
+            testedControlLabel = "Play Now"
+        )
+        assertTrue(deadControl.hasIssues)
+        assertTrue(deadControl.diagnosticSummary().contains("Play Now"))
+
+        val healthyControl = deadControl.copy(interactionResponsive = true)
+        assertFalse(healthyControl.hasIssues)
+    }
+
+    @Test
+    fun `PendingRetentionCleanup tracks counts and emptiness accurately`() {
+        val sampleFile = com.example.data.local.DevFileEntity(
+            id = "creation_deadbeef12345678",
+            workspaceId = "ws_default",
+            path = "creations/test.html",
+            language = "html",
+            content = "<html><body>Hello</body></html>",
+            updatedAtMillis = 1000L,
+            isStarred = false
+        )
+        val pending = com.example.engine.PendingRetentionCleanup(
+            expiredCreations = listOf(sampleFile),
+            expiredMedia = emptyList(),
+            retentionDays = 14,
+            estimatedBytes = 31L
+        )
+        assertFalse(pending.isEmpty)
+        assertEquals(1, pending.totalItems)
+    }
 }

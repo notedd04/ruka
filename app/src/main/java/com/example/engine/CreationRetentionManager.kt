@@ -17,6 +17,16 @@ data class CleanupSummary(
     val totalRemovedItems: Int get() = removedCreations + removedMediaAssets
 }
 
+data class PendingRetentionCleanup(
+    val expiredCreations: List<com.example.data.local.DevFileEntity>,
+    val expiredMedia: List<com.example.data.local.CreativeAssetEntity>,
+    val retentionDays: Int,
+    val estimatedBytes: Long
+) {
+    val totalItems: Int get() = expiredCreations.size + expiredMedia.size
+    val isEmpty: Boolean get() = totalItems == 0
+}
+
 /**
  * Enforces retention cleanup for unstarred creations and media assets so on-device storage
  * stays lean while starred (favourited) creations remain permanently protected.
@@ -28,6 +38,27 @@ object CreationRetentionManager {
     fun cutoffMillisForDays(retentionDays: Int, nowMillis: Long = System.currentTimeMillis()): Long {
         if (retentionDays <= 0) return Long.MIN_VALUE
         return nowMillis - TimeUnit.DAYS.toMillis(retentionDays.toLong())
+    }
+
+    /** Scans expired unstarred creations and media without deleting them so users can star or export first. */
+    suspend fun findExpiredPendingCleanup(
+        db: AioDatabase,
+        retentionDays: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ): PendingRetentionCleanup? = withContext(Dispatchers.IO) {
+        if (retentionDays <= 0) return@withContext null
+        val cutoff = cutoffMillisForDays(retentionDays, nowMillis)
+        val creations = db.devFileDao().listExpiredUnstarredCreations(cutoff)
+        val media = db.creativeAssetDao().listExpiredUnstarred(cutoff)
+        if (creations.isEmpty() && media.isEmpty()) return@withContext null
+        val bytes = creations.sumOf { it.content.toByteArray(Charsets.UTF_8).size.toLong() } +
+            media.sumOf { File(it.filePath).let { f -> if (f.isFile) f.length() else 0L } }
+        PendingRetentionCleanup(
+            expiredCreations = creations,
+            expiredMedia = media,
+            retentionDays = retentionDays,
+            estimatedBytes = bytes
+        )
     }
 
     /**
