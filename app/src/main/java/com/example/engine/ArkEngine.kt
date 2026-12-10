@@ -87,10 +87,13 @@ object ArkEngineBuilder {
             } catch (_) {}
           };
           window.addEventListener('error', function(e) {
-            console.error('[AIO Runtime] ' + (e.message || 'Script error') + ' (L' + (e.lineno || 0) + ')');
+            var msg = (e && e.message) ? String(e.message) : 'Script error';
+            if (msg.indexOf('ResizeObserver loop') >= 0) return;
+            console.error('[AIO Runtime] ' + msg + ' (L' + (e.lineno || 0) + ')');
           });
           window.addEventListener('unhandledrejection', function(e) {
             var reason = e.reason ? (e.reason.message || String(e.reason)) : 'Promise rejected';
+            if (String(reason).indexOf('ResizeObserver loop') >= 0) return;
             console.error('[AIO Async] ' + reason);
           });
           var lastBootW = window.innerWidth || 0;
@@ -243,7 +246,14 @@ object ArkEngineBuilder {
           }
           if (typeof ResizeObserver !== 'undefined') {
             try {
-              var ro = new ResizeObserver(notifyViewportIfChanged);
+              var roRaf = 0;
+              var ro = new ResizeObserver(function() {
+                if (roRaf) return;
+                roRaf = requestAnimationFrame(function() {
+                  roRaf = 0;
+                  notifyViewportIfChanged();
+                });
+              });
               if (document.documentElement) ro.observe(document.documentElement);
             } catch (_) {}
           }
@@ -360,10 +370,10 @@ object ArkEngineBuilder {
         rawCode: String,
         langHint: String = ""
     ): ArkProject {
-        val cleanedInput = CreationLibraryHelper.stripNestedFence(rawCode)
+        val cleanedInput = CreationLibraryHelper.sanitizeCreationPayload(rawCode)
         val directAio = AioFormat.isAioSource(cleanedInput)
         val envelope = if (!directAio) AioCreationCatalog.parseEnvelope(cleanedInput) else null
-        val unwrappedCode = CreationLibraryHelper.stripNestedFence(envelope?.code ?: cleanedInput)
+        val unwrappedCode = CreationLibraryHelper.sanitizeCreationPayload(envelope?.code ?: cleanedInput)
         val aio = if (AioFormat.isAioSource(unwrappedCode)) AioFormat.compile(unwrappedCode) else null
         val effectiveRaw = aio?.html ?: unwrappedCode
         val effectiveKind = aio?.kind ?: envelope?.kind ?: kindRaw
@@ -472,9 +482,9 @@ object ArkEngineBuilder {
      * safe localStorage fallback, ResizeObserver kick, and runtime instrumentation without double-wrapping.
      */
     fun ensurePlayableHtml(rawHtml: String): String {
-        val trimmed = CreationLibraryHelper.stripNestedFence(rawHtml)
+        val trimmed = CreationLibraryHelper.sanitizeCreationPayload(rawHtml)
         if (trimmed.isBlank()) return ""
-        val unwrapped = CreationLibraryHelper.stripNestedFence(AioCreationCatalog.parseEnvelope(trimmed)?.code ?: trimmed)
+        val unwrapped = CreationLibraryHelper.sanitizeCreationPayload(AioCreationCatalog.parseEnvelope(trimmed)?.code ?: trimmed)
         val htmlCandidate = if (AioFormat.isAioSource(unwrapped)) {
             AioFormat.compile(unwrapped).html
         } else {

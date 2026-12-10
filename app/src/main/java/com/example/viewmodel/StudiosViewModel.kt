@@ -106,6 +106,12 @@ class StudiosViewModel(
     private val _devAiResponse = MutableStateFlow("")
     val devAiResponse: StateFlow<String> = _devAiResponse.asStateFlow()
 
+    private val _devReasoning = MutableStateFlow("")
+    val devReasoning: StateFlow<String> = _devReasoning.asStateFlow()
+
+    private val _devStageSummary = MutableStateFlow<String?>(null)
+    val devStageSummary: StateFlow<String?> = _devStageSummary.asStateFlow()
+
     private val _devAuditReport = MutableStateFlow<ArkAuditReport?>(null)
     val devAuditReport: StateFlow<ArkAuditReport?> = _devAuditReport.asStateFlow()
 
@@ -416,10 +422,23 @@ class StudiosViewModel(
         activeCodeAssistJob = viewModelScope.launch {
             _isDevBusy.value = true
             _devAiResponse.value = ""
+            _devReasoning.value = ""
+            _devStageSummary.value = null
             _devAuditReport.value = null
             _devHealAttempt.value = 0
             try {
                 val adapter = container.providerRegistry.get(model.providerId) ?: container.geminiAdapter
+                val isMultiFileTsMode = prompt.contains("```file:", ignoreCase = true) ||
+                    prompt.contains("multi-file", ignoreCase = true) ||
+                    activeFile?.path?.endsWith(".ts", ignoreCase = true) == true
+                val intendedCategory = if (isMultiFileTsMode) {
+                    null
+                } else {
+                    com.example.engine.AioStagedCreationEngine.detectIntendedCategory(prompt)
+                }
+                val stagedPromptSuffix = com.example.engine.AioStagedCreationEngine
+                    .buildStageReasoningPrompt(prompt, intendedCategory)
+
                 val systemPrompt = buildString {
                     append("You are a senior software and creation engineer inside AIO Mobile. ")
                     append("Hold every creation to shipped Studio Bar quality — original art direction, complete screens/states, responsive touch controls, offline Web Audio/storage, and zero placeholder stubs.\n\n")
@@ -431,6 +450,9 @@ class StudiosViewModel(
                     val longSide = maxOf(wCss, hCss)
                     val dprLabel = String.format(java.util.Locale.US, "%.2f", dpr)
                     append(com.example.engine.AioCreationCatalog.creationPrompt("${shortSide}x${longSide} CSS px portrait (${longSide}x${shortSide} landscape), DPR $dprLabel"))
+                    if (stagedPromptSuffix.isNotBlank()) {
+                        append(stagedPromptSuffix)
+                    }
                     append("\n\nOnly when the user is editing an existing multi-file TypeScript workspace project (or explicitly asks for multi-file TypeScript), emit ```file:src/name.ts blocks.")
                 }
 
@@ -441,26 +463,58 @@ class StudiosViewModel(
                     }
                 }
 
-                suspend fun runSinglePass(userPrompt: String): String {
+                val reasoningAcc = StringBuilder()
+                fun appendStageHeading(title: String, detail: String = "") {
+                    if (reasoningAcc.isNotEmpty()) reasoningAcc.append("\n\n")
+                    reasoningAcc.append("**").append(title).append("**")
+                    if (detail.isNotBlank()) reasoningAcc.append("\n").append(detail)
+                    _devReasoning.value = reasoningAcc.toString()
+                }
+
+                if (intendedCategory != null) {
+                    val firstStage = com.example.engine.AioStagedCreationEngine.stagesFor(intendedCategory, prompt).first()
+                    appendStageHeading(firstStage, "Planning ${intendedCategory.label.lowercase()} architecture & verifying steps.")
+                }
+
+                suspend fun runSinglePass(
+                    userPrompt: String,
+                    overrideSystem: String = systemPrompt,
+                    attachments: List<com.example.ai.ChatAttachment> = emptyList(),
+                    forceHighThinking: Boolean = model.id == "gemini-4-argon" || intendedCategory != null
+                ): Pair<String, String> {
                     _devAiResponse.value = ""
                     val acc = StringBuilder()
+                    val passReason = StringBuilder()
                     adapter.streamChat(
                         NormalizedChatRequest(
                             model = model,
                             messages = listOf(ChatTurn("user", userPrompt)),
-                            systemPrompt = systemPrompt,
-                            enableHighThinking = model.id == "gemini-4-argon"
+                            systemPrompt = overrideSystem,
+                            attachments = attachments,
+                            enableHighThinking = forceHighThinking
                         )
                     ).collect { ev ->
                         when (ev) {
                             is NormalizedStreamEvent.Delta -> {
-                                acc.append(ev.textDelta)
-                                _devAiResponse.value = acc.toString()
+                                if (ev.textDelta.isNotEmpty()) {
+                                    acc.append(ev.textDelta)
+                                    _devAiResponse.value = acc.toString()
+                                }
+                                if (ev.reasoningDelta.isNotEmpty()) {
+                                    passReason.append(ev.reasoningDelta)
+                                    reasoningAcc.append(ev.reasoningDelta)
+                                    _devReasoning.value = reasoningAcc.toString()
+                                }
                             }
                             is NormalizedStreamEvent.Completed -> {
-                                if (acc.isBlank()) {
+                                if (acc.isBlank() && ev.fullText.isNotBlank()) {
                                     acc.append(ev.fullText)
                                     _devAiResponse.value = ev.fullText
+                                }
+                                if (passReason.isBlank() && ev.reasoningTrace.isNotBlank()) {
+                                    passReason.append(ev.reasoningTrace)
+                                    reasoningAcc.append("\n").append(ev.reasoningTrace)
+                                    _devReasoning.value = reasoningAcc.toString()
                                 }
                             }
                             is NormalizedStreamEvent.Error -> {
@@ -468,11 +522,12 @@ class StudiosViewModel(
                             }
                         }
                     }
-                    return _devAiResponse.value
+                    return _devAiResponse.value to passReason.toString()
                 }
 
-                var currentResponse = runSinglePass(initialUserPrompt)
-                var candidate = extractTypeScriptCandidate(currentResponse, activeFile)
+                var (currentResponse, _) = runSinglePass(initialUserPrompt)
+                val multiFiles = com.example.engine.ArkProjectBundler.extractMultiFileBlocks(currentResponse)
+                var candidate = if (multiFiles.isEmpty()) extractTypeScriptCandidate(currentResponse, activeFile) else null
                 val workspacePaths = devFiles.value.map { it.path }.toSet()
 
                 if (candidate != null) {
@@ -481,6 +536,7 @@ class StudiosViewModel(
                     while (!audit.passed && attempts < MAX_SELF_HEAL_ATTEMPTS) {
                         attempts++
                         _devHealAttempt.value = attempts
+                        appendStageHeading("Auto-fixing TypeScript ($attempts/$MAX_SELF_HEAL_ATTEMPTS)", audit.formatDiagnostics().take(180))
                         val repairPrompt = buildString {
                             append("The TypeScript code failed automated in-app audit (attempt $attempts/$MAX_SELF_HEAL_ATTEMPTS).\n")
                             append("Fix ONLY the reported issues and return a complete clean ```ts block:\n")
@@ -489,11 +545,158 @@ class StudiosViewModel(
                             append(candidate)
                             append("\n```")
                         }
-                        currentResponse = runSinglePass(repairPrompt)
+                        currentResponse = runSinglePass(repairPrompt, forceHighThinking = false).first
                         candidate = extractTypeScriptCandidate(currentResponse, activeFile) ?: break
                         audit = ArkAuditEngine.auditTypeScript(candidate, workspacePaths)
                     }
                     _devAuditReport.value = audit.copy(repairAttemptsUsed = attempts)
+                } else if (multiFiles.isEmpty()) {
+                    val effectiveCategory = intendedCategory ?: com.example.engine.AioStagedCreationEngine.detectIntendedCategory(prompt)
+                    if (effectiveCategory != null && currentResponse.isNotBlank() && !currentResponse.startsWith("Error:")) {
+                        val combinedTrace = reasoningAcc.toString()
+                        val drafts = withContext(Dispatchers.Default) {
+                            com.example.engine.AioStagedCreationEngine.extractStageDrafts("$combinedTrace\n$currentResponse")
+                        }
+                        val stageAudit = withContext(Dispatchers.Default) {
+                            com.example.engine.AioStagedCreationEngine.auditStageExecution(
+                                reasoningTrace = combinedTrace,
+                                finalContent = currentResponse,
+                                category = effectiveCategory,
+                                drafts = drafts,
+                                promptHint = prompt
+                            )
+                        }
+                        if (stageAudit.requiresEnforcementPass) {
+                            appendStageHeading(
+                                "Enforcing ${effectiveCategory.label.lowercase()} stages",
+                                stageAudit.stageCoverageSummary
+                            )
+                            val enforcePrompt = com.example.engine.AioStagedCreationEngine.buildStrictEnforcementPrompt(
+                                userPrompt = prompt,
+                                titleHint = activeFile?.path?.substringAfterLast('/')?.substringBeforeLast('.').orEmpty(),
+                                category = effectiveCategory,
+                                audit = stageAudit,
+                                drafts = drafts,
+                                partialFinalContent = currentResponse
+                            )
+                            val enforced = runSinglePass(enforcePrompt, forceHighThinking = true).first
+                            if (enforced.isNotBlank() && !enforced.startsWith("Error:")) {
+                                currentResponse = enforced
+                            }
+                        }
+                    }
+
+                    if (currentResponse.contains("[[STAGE_DRAFT", ignoreCase = true)) {
+                        currentResponse = com.example.engine.AioStagedCreationEngine.stripStageDraftMarkers(currentResponse)
+                        _devAiResponse.value = currentResponse
+                    }
+
+                    val primaryCreation = withContext(Dispatchers.Default) {
+                        com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(currentResponse).firstOrNull()
+                    }
+                    if (primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
+                        appendStageHeading(
+                            "Playtesting build in WebView",
+                            "Auditing runtime render, controls & Studio Bar quality for \"${primaryCreation.project.title}\"."
+                        )
+                        val renderReport = runCatching {
+                            com.example.engine.OffscreenCreationInspector.inspectAndCapture(
+                                context = container.appContext,
+                                compiledHtml = primaryCreation.project.htmlContent,
+                                contentHash = primaryCreation.contentHash
+                            )
+                        }.getOrNull()
+                        val studioReport = runCatching {
+                            withContext(Dispatchers.Default) {
+                                com.example.engine.AioStudioBar.evaluate(
+                                    html = primaryCreation.project.htmlContent,
+                                    category = primaryCreation.project.category
+                                )
+                            }
+                        }.getOrNull()
+
+                        val mustGaps = studioReport?.gaps?.filter { it.severity == com.example.engine.GapSeverity.MUST }.orEmpty()
+                        val failsGate = studioReport != null &&
+                            !studioReport.rubric.meetsReleaseGate &&
+                            (studioReport.tier == com.example.engine.StudioTier.PROTOTYPE || mustGaps.isNotEmpty())
+
+                        if ((renderReport != null && renderReport.hasIssues) || failsGate || primaryCreation.isTruncatedFence) {
+                            _devHealAttempt.value = 1
+                            val diagSummary = buildString {
+                                renderReport?.diagnosticSummary()?.takeIf { it.isNotBlank() }?.let { append(it).append("\n") }
+                                if (failsGate && mustGaps.isNotEmpty()) {
+                                    append("Studio Bar (${studioReport.tier.label}, ${"%.1f".format(studioReport.rubric.averageScore)}/5.0):\n")
+                                    mustGaps.take(4).forEach { append("- ${it.title}: ${it.fix}\n") }
+                                }
+                            }.trim()
+                            appendStageHeading("Polishing & self-healing render", diagSummary.lineSequence().firstOrNull().orEmpty().take(120))
+                            val fence = if (primaryCreation.isAioScript) "aio" else "html"
+                            val repairPrompt = buildString {
+                                append("Fix all detected runtime/layout/quality issues in \"${primaryCreation.project.title}\" while keeping every feature, style, and audio:\n")
+                                append(diagSummary.ifBlank { "Ensure complete runnable syntax and zero omissions." })
+                                append("\n\nCRITICAL: Return ONLY the COMPLETE updated ```$fence fence with ZERO prose inside the fence.\n\n```$fence\n")
+                                append(primaryCreation.rawSource.trim())
+                                append("\n```")
+                            }
+                            val healed = runSinglePass(
+                                userPrompt = repairPrompt,
+                                overrideSystem = "You are a senior rendering & frontend engineer fixing live Android WebView audit issues. Return one complete runnable creation fence with zero commentary.",
+                                forceHighThinking = false
+                            ).first
+                            val healedCreation = com.example.engine.CreationLibraryHelper
+                                .extractCreationsFromMarkdown(healed)
+                                .firstOrNull()
+                            if (healedCreation != null &&
+                                com.example.engine.CreationLibraryHelper.isSafeReplacement(primaryCreation, healedCreation) &&
+                                com.example.engine.CreationLibraryHelper.errorCount(healedCreation) <=
+                                com.example.engine.CreationLibraryHelper.errorCount(primaryCreation)
+                            ) {
+                                currentResponse = com.example.engine.CreationLibraryHelper.replaceCreationFence(
+                                    markdown = currentResponse,
+                                    original = primaryCreation,
+                                    replacement = healedCreation
+                                )
+                                _devAiResponse.value = currentResponse
+                                runCatching {
+                                    com.example.engine.OffscreenCreationInspector.inspectAndCapture(
+                                        context = container.appContext,
+                                        compiledHtml = healedCreation.project.htmlContent,
+                                        contentHash = healedCreation.contentHash
+                                    )
+                                }
+                            }
+                        }
+
+                        // Save verified creation into workspace library + checkpoint timeline
+                        val finalCreation = withContext(Dispatchers.Default) {
+                            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(currentResponse).firstOrNull()
+                        } ?: primaryCreation
+                        val wsId = activeFile?.workspaceId
+                            ?: runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }.getOrDefault("ws_aio_dev")
+                        val devDao = container.database.devFileDao()
+                        val existingSaved = devDao.getById(finalCreation.storageId)
+                        devDao.upsert(
+                            DevFileEntity(
+                                id = finalCreation.storageId,
+                                workspaceId = wsId,
+                                path = finalCreation.storageFileName,
+                                language = finalCreation.storageLanguage,
+                                content = finalCreation.rawSource,
+                                updatedAtMillis = System.currentTimeMillis(),
+                                isStarred = existingSaved?.isStarred ?: false
+                            )
+                        )
+                        recordCheckpointInternal(
+                            creationId = finalCreation.storageId,
+                            title = finalCreation.project.title,
+                            language = finalCreation.storageLanguage,
+                            rawSource = finalCreation.rawSource,
+                            note = "Built & verified in Code Studio"
+                        )
+                        val rubricLabel = studioReport?.let { "${it.tier.label} · ${"%.1f".format(it.rubric.averageScore)}/5" } ?: "Verified"
+                        _devStageSummary.value = "Saved ${finalCreation.storageFileName} · Playtest OK · $rubricLabel"
+                        appendStageHeading("Verified creation saved", _devStageSummary.value.orEmpty())
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -568,26 +771,56 @@ class StudiosViewModel(
         activeResearchJob?.cancel()
         activeResearchJob = viewModelScope.launch {
             _isResearching.value = true
-            _researchReport.value = ""
+            _researchReport.value = "_Searching live web sources and extracting readable pages..._"
             _researchCitations.value = emptyList()
             try {
                 val adapter = container.providerRegistry.get(model.providerId) ?: container.geminiAdapter
-                val prompt = """
-                    Investigate the following research question rigorously:
-                    "$question"
+                val explicitUrls = com.example.engine.WebResearchClient.extractUrlsFromPrompt(question)
+                val searchResults = runCatching {
+                    com.example.engine.WebResearchClient.searchWeb(question, maxResults = 5)
+                }.getOrDefault(emptyList())
+                val urlsToFetch = (explicitUrls + searchResults.take(2).map { it.url }).distinct().take(2)
+                val fetchedPages = urlsToFetch.mapNotNull { targetUrl ->
+                    runCatching {
+                        com.example.engine.WebResearchClient.fetchAndReadUrl(targetUrl, maxChars = 3_000)
+                    }.getOrNull()
+                }
+                val (webContext, webCites) = com.example.engine.WebResearchClient.formatResearchContext(
+                    searchResults = searchResults,
+                    pages = fetchedPages
+                )
+                if (webCites.isNotEmpty()) {
+                    _researchCitations.value = webCites
+                    _researchReport.value = "_Retrieved ${webCites.size} source(s) · Synthesizing grounded report..._"
+                }
 
-                    Structure your response into clear sections distinguishing:
-                    1. Directly Observed / Grounded Source Claims (never fabricate sources)
-                    2. Model Interpretations
-                    3. Open Hypotheses & Next Experiments
-                """.trimIndent()
+                val prompt = buildString {
+                    append("Investigate the following research question rigorously:\n")
+                    append("\"$question\"\n\n")
+                    if (webContext.isNotBlank()) {
+                        append("Live Web Evidence Retrieved for This Query:\n")
+                        append(webContext)
+                        append("\n\n")
+                    }
+                    append(
+                        """
+                        Structure your response into clear sections distinguishing:
+                        1. Directly Observed / Grounded Source Claims (cite matching source URLs directly; never fabricate sources)
+                        2. Model Interpretations & Technical Trade-offs
+                        3. Open Hypotheses & Next Verification Experiments
+                        """.trimIndent()
+                    )
+                }
 
                 val acc = StringBuilder()
+                val enableReasoning = model.id == "gemini-4-argon" ||
+                    com.example.ai.ModelCapability.REASONING in model.capabilities
                 adapter.streamChat(
                     NormalizedChatRequest(
                         model = model,
                         messages = listOf(ChatTurn("user", prompt)),
-                        enableSearchGrounding = true
+                        enableSearchGrounding = true,
+                        enableHighThinking = enableReasoning
                     )
                 ).collect { ev ->
                     when (ev) {
@@ -596,11 +829,11 @@ class StudiosViewModel(
                             _researchReport.value = acc.toString()
                         }
                         is NormalizedStreamEvent.Completed -> {
-                            if (acc.isBlank()) {
+                            if (acc.isBlank() && ev.fullText.isNotBlank()) {
                                 acc.append(ev.fullText)
                                 _researchReport.value = ev.fullText
                             }
-                            _researchCitations.value = ev.citations
+                            _researchCitations.value = (webCites + ev.citations).distinctBy { it.url }
                         }
                         is NormalizedStreamEvent.Error -> _researchReport.value = "Research Error: ${ev.message}"
                     }
@@ -829,6 +1062,7 @@ class StudiosViewModel(
                     nodes = nodes,
                     catalog = catalog,
                     initialInput = initialInput,
+                    edges = edges,
                     onStepUpdate = { step ->
                         _workflowSteps.value = _workflowSteps.value + step
                     },

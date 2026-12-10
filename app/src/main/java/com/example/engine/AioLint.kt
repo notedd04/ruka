@@ -201,15 +201,17 @@ object AioLint {
 /** Builds the follow-up request that asks the model to fix its own file. */
 object AioRepair {
     fun prompt(source: String, findings: List<AioLintFinding>): String = buildString {
-        append("Your AIO Script has problems that stop it from working. Fix every one and send the COMPLETE corrected file in a single ```aio fence, with only one line of commentary saying what you fixed. ")
-        append("Keep the design direction, content and every feature; do not shorten or simplify anything.\n\nProblems found:\n")
+        append("Your AIO Script has problems that stop it from working. Fix every one and return ONLY the COMPLETE corrected file inside a single ```aio fence. ")
+        append("CRITICAL: Include ZERO prose, commentary, or explanation anywhere inside the fence — start immediately with `@kind ...` on line 1 and put each `@directive` on its own line. ")
+        append("Preserve the complete CSS, art direction, controls, audio, and every feature; do not shorten or simplify anything.\n\nProblems found:\n")
         findings.filter { it.severity == LintSeverity.ERROR }.forEach { append("- ").append(it.message).append('\n') }
         append("\nCurrent file:\n```aio\n").append(source.trim()).append("\n```")
     }
 
     fun promptHtml(source: String, findings: List<AioLintFinding>): String = buildString {
-        append("This HTML creation has problems that stop it from working. Fix every one and return the COMPLETE corrected creation in a single ```aio or ```html fence, with only one line of commentary saying what you fixed. ")
-        append("Keep the design direction, content and every feature; do not shorten or simplify anything.\n\nProblems found:\n")
+        append("This HTML creation has problems that stop it from working. Fix every one and return ONLY the COMPLETE corrected creation inside a single ```aio or ```html fence. ")
+        append("CRITICAL: Include ZERO prose or commentary inside the fence. ")
+        append("Preserve the complete CSS, art direction, controls, audio, and every feature; do not shorten or simplify anything.\n\nProblems found:\n")
         findings.filter { it.severity == LintSeverity.ERROR }.forEach { append("- ").append(it.message).append('\n') }
         append("\nCurrent file:\n```html\n").append(source.trim()).append("\n```")
     }

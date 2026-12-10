@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +22,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -46,6 +49,7 @@ import com.example.ui.components.StudioIconKind
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExtensionsScreen(
     extensions: List<ExtensionEntity>,
@@ -65,7 +69,9 @@ fun ExtensionsScreen(
 
     var showAddJobDialog by remember { mutableStateOf(false) }
     var jobName by remember { mutableStateOf("") }
+    var jobType by remember { mutableStateOf("WEB_TOPIC") }
     var jobTarget by remember { mutableStateOf("") }
+    var jobIntervalMinutes by remember { mutableStateOf(60) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -202,11 +208,14 @@ fun ExtensionsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    onRegisterCustomProvider(extName, extUrl, extModel, extKey)
-                    extName = ""; extUrl = ""; extModel = ""; extKey = ""
-                    showAddProviderDialog = false
-                }) { Text("Authorize & Register") }
+                Button(
+                    enabled = extUrl.isNotBlank(),
+                    onClick = {
+                        onRegisterCustomProvider(extName, extUrl, extModel, extKey)
+                        extName = ""; extUrl = ""; extModel = ""; extKey = ""
+                        showAddProviderDialog = false
+                    }
+                ) { Text("Authorize & Register") }
             },
             dismissButton = {
                 TextButton(onClick = { showAddProviderDialog = false }) { Text("Cancel") }
@@ -219,17 +228,57 @@ fun ExtensionsScreen(
             onDismissRequest = { showAddJobDialog = false },
             title = { Text("Create Proactive Monitor") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(value = jobName, onValueChange = { jobName = it }, label = { Text("Monitor Name") }, singleLine = true)
-                    OutlinedTextField(value = jobTarget, onValueChange = { jobTarget = it }, label = { Text("Target (Model catalog / Repo / Topic)") }, singleLine = true)
+                    Text("Monitor Type", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "WEB_TOPIC" to "Web Topic",
+                            "REPO_WATCH" to "Repo / URL",
+                            "RESEARCH_FEED" to "Model Feed"
+                        ).forEach { (typeKey, typeLabel) ->
+                            FilterChip(
+                                selected = jobType == typeKey,
+                                onClick = { jobType = typeKey },
+                                label = { Text(typeLabel, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = jobTarget,
+                        onValueChange = { jobTarget = it },
+                        label = {
+                            Text(
+                                when (jobType) {
+                                    "REPO_WATCH" -> "GitHub owner/repo or URL"
+                                    "RESEARCH_FEED" -> "Catalog feed URL (optional)"
+                                    else -> "Topic query or URL"
+                                }
+                            )
+                        },
+                        singleLine = true
+                    )
+                    Text("Check Interval", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(15 to "15m", 60 to "1h", 360 to "6h", 1440 to "24h").forEach { (mins, label) ->
+                            FilterChip(
+                                selected = jobIntervalMinutes == mins,
+                                onClick = { jobIntervalMinutes = mins },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    onCreateJob(jobName, "RESEARCH_FEED", jobTarget, 60)
-                    jobName = ""; jobTarget = ""
-                    showAddJobDialog = false
-                }) { Text("Schedule") }
+                Button(
+                    enabled = jobName.isNotBlank() || jobTarget.isNotBlank(),
+                    onClick = {
+                        onCreateJob(jobName, jobType, jobTarget, jobIntervalMinutes)
+                        jobName = ""; jobTarget = ""
+                        showAddJobDialog = false
+                    }
+                ) { Text("Schedule") }
             },
             dismissButton = {
                 TextButton(onClick = { showAddJobDialog = false }) { Text("Cancel") }

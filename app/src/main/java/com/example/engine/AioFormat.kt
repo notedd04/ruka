@@ -40,15 +40,31 @@ data class AioCompiled(
  */
 object AioFormat {
 
-    private val HEADER = Regex("^@(\\w+)[ \\t]+(.+)$")
-    private val START = Regex("^@(kind|title|subtitle|base|use|theme|palette|font|orientation)\\b", RegexOption.IGNORE_CASE)
+    private const val DIRECTIVE_NAMES = "kind|title|subtitle|base|use|theme|palette|font|orientation"
+    private val START = Regex("(?:^|\\n)[ \\t]*@(?:$DIRECTIVE_NAMES)\\b", RegexOption.IGNORE_CASE)
+    private val EARLY_DIRECTIVE = Regex("@(?:$DIRECTIVE_NAMES)\\b", RegexOption.IGNORE_CASE)
+    private val INLINE_KIND_WITH_TAGS = Regex("@kind[ \\t]+[^\\n@<>]+(?=.*<(?:ui|style|logic|data|native)\\b)", RegexOption.IGNORE_CASE)
+    private val DIRECTIVE_TOKEN = Regex("@($DIRECTIVE_NAMES)\\b[ \\t]*", RegexOption.IGNORE_CASE)
     private val OPEN = Regex("<(ui|style|logic|data|native)\\b([^>]*)>", RegexOption.IGNORE_CASE)
     private val ATTR = Regex("""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
     private val IDENT = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
+    private val DARK_DEFAULT_CATEGORIES = setOf(
+        ArkCategory.GAME,
+        ArkCategory.OPEN_WORLD,
+        ArkCategory.MOTION_GRAPHIC,
+        ArkCategory.MUSIC_PLAYER,
+        ArkCategory.AI_PLAYGROUND,
+        ArkCategory.SIMULATION,
+        ArkCategory.VISUAL_NOVEL
+    )
+
     fun isAioSource(text: String): Boolean {
         val t = text.trimStart()
         if (START.containsMatchIn(t)) return true
+        val head = t.take(1000)
+        if (EARLY_DIRECTIVE.containsMatchIn(head) && OPEN.containsMatchIn(t)) return true
+        if (INLINE_KIND_WITH_TAGS.containsMatchIn(head)) return true
         return t.startsWith("<ui", ignoreCase = true) && t.contains("</ui>", ignoreCase = true)
     }
 
@@ -57,16 +73,27 @@ object AioFormat {
         val diagnostics = mutableListOf<String>()
         val meta = mutableMapOf<String, String>()
 
-        var cursor = 0
-        while (cursor < text.length) {
-            val eol = text.indexOf('\n', cursor).let { if (it < 0) text.length else it }
-            val line = text.substring(cursor, eol).trim()
-            if (line.isEmpty()) { cursor = eol + 1; continue }
-            val m = HEADER.matchEntire(line) ?: break
-            meta[m.groupValues[1].lowercase()] = m.groupValues[2].trim()
-            cursor = eol + 1
+        // Parse header directives before the first real block tag (<ui>/<style>/etc.),
+        // finding EARLY_DIRECTIVE first so tag names mentioned in leaked prose before `@kind` don't truncate headers.
+        val firstDirective = EARLY_DIRECTIVE.find(text.take(1500))
+        val tagSearchStart = firstDirective?.range?.first ?: 0
+        val firstTag = OPEN.find(text, tagSearchStart)
+        val headerLimit = firstTag?.range?.first ?: text.length
+        val cursor = if (firstDirective != null && firstDirective.range.first < headerLimit) {
+            val directiveSlice = text.substring(firstDirective.range.first, headerLimit)
+            val tokens = DIRECTIVE_TOKEN.findAll(directiveSlice).toList()
+            tokens.forEachIndexed { idx, match ->
+                val key = match.groupValues[1].lowercase()
+                val valStart = match.range.last + 1
+                val valEnd = if (idx + 1 < tokens.size) tokens[idx + 1].range.first else directiveSlice.length
+                val rawVal = directiveSlice.substring(valStart, valEnd).trim()
+                val cleanVal = rawVal.lineSequence().firstOrNull()?.trim().orEmpty()
+                if (cleanVal.isNotEmpty()) meta[key] = cleanVal
+            }
+            headerLimit
+        } else {
+            firstTag?.range?.first ?: 0
         }
-        cursor = cursor.coerceAtMost(text.length)
 
         val ui = StringBuilder()
         val css = StringBuilder()
@@ -83,15 +110,21 @@ object AioFormat {
                 match.groupValues[1].lowercase() to value
             }
             val bodyStart = open.range.last + 1
-            val closeIdx = text.indexOf("</" + tag + ">", bodyStart, ignoreCase = true)
+            val closeIdx = text.indexOf("</$tag>", bodyStart, ignoreCase = true)
+            val nextOpen = OPEN.find(text, bodyStart)
             val body: String
-            if (closeIdx < 0) {
-                diagnostics += "A <" + tag + "> block is not closed."
-                body = text.substring(bodyStart)
-                i = text.length
-            } else {
+            if (closeIdx >= 0 && (nextOpen == null || closeIdx < nextOpen.range.first)) {
                 body = text.substring(bodyStart, closeIdx)
                 i = closeIdx + tag.length + 3
+            } else if (nextOpen != null) {
+                // Bound unclosed block before the next top-level tag so <ui>/<logic> blocks are never swallowed
+                diagnostics += "A <$tag> block is not closed."
+                body = text.substring(bodyStart, nextOpen.range.first)
+                i = nextOpen.range.first
+            } else {
+                diagnostics += "A <$tag> block is not closed."
+                body = text.substring(bodyStart)
+                i = text.length
             }
             when (tag) {
                 "ui" -> ui.append(body.trim()).append('\n')
@@ -155,6 +188,10 @@ object AioFormat {
             !uiHtml.contains("<article", ignoreCase = true) &&
             !uiHtml.contains("<form", ignoreCase = true) &&
             Regex("<section\\b", RegexOption.IGNORE_CASE).findAll(uiHtml).count() < 2
+        val explicitLight = meta["theme"].equals("paper", ignoreCase = true) ||
+            (meta["palette"]?.lowercase()?.contains("light") == true)
+        val allowAutoLightMode = explicitLight || (category != null && category !in DARK_DEFAULT_CATEGORIES)
+
         val html = buildString {
             append("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
             append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover\">\n")
@@ -164,6 +201,9 @@ object AioFormat {
             append("<title>").append(escapeHtml(title ?: "AIO Creation")).append("</title>\n")
             if (!meta["base"].equals("off", ignoreCase = true)) {
                 append("<style>\n").append(BASE_CSS)
+                if (allowAutoLightMode) {
+                    append(ADAPTIVE_LIGHT_CSS)
+                }
                 if (isFullscreenInteractive) {
                     append("html,body{height:100%;height:var(--aio-vh,100dvh);max-height:var(--aio-vh,100dvh);overflow:hidden;padding:0}\n")
                 }
@@ -182,11 +222,11 @@ object AioFormat {
     }
 
     private val THEMES: Map<String, String> = mapOf(
-        "paper" to "color-scheme:light;--bg:#F7F5EF;--surface:#FFFFFF;--surface2:#EFEBE1;--line:#DDD6C6;--text:#1B1A17;--muted:#6B6558;--cobalt:#C2410C;--ice:#B45309",
-        "neon" to "color-scheme:dark;--bg:#05020F;--surface:#0E0620;--surface2:#170A33;--line:#2B1259;--text:#F5EEFF;--muted:#A78BCB;--cobalt:#D6157B;--ice:#00F0FF",
-        "sunset" to "color-scheme:dark;--bg:#1A0B14;--surface:#261120;--surface2:#34172B;--line:#4A2339;--text:#FFF1EA;--muted:#D3A89E;--cobalt:#D9480F;--ice:#FFC857",
-        "forest" to "color-scheme:dark;--bg:#07130E;--surface:#0D1F17;--surface2:#143023;--line:#1F4533;--text:#EAF7EE;--muted:#8DB8A0;--cobalt:#15803D;--ice:#BEF264",
-        "mono" to "color-scheme:dark;--bg:#0A0A0A;--surface:#141414;--surface2:#1E1E1E;--line:#2C2C2C;--text:#F5F5F5;--muted:#9A9A9A;--cobalt:#6B7280;--ice:#D4D4D4"
+        "paper" to "color-scheme:light;--bg:#F7F5EF;--surface:#FFFFFF;--surface2:#EFEBE1;--line:#DDD6C6;--text:#1B1A17;--muted:#6B6558;--cobalt:#C2410C;--accent:#C2410C;--ice:#B45309;--on-accent:#FFFFFF",
+        "neon" to "color-scheme:dark;--bg:#05020F;--surface:#0E0620;--surface2:#170A33;--line:#2B1259;--text:#F5EEFF;--muted:#A78BCB;--cobalt:#D6157B;--accent:#D6157B;--ice:#00F0FF;--on-accent:#FFFFFF",
+        "sunset" to "color-scheme:dark;--bg:#1A0B14;--surface:#261120;--surface2:#34172B;--line:#4A2339;--text:#FFF1EA;--muted:#D3A89E;--cobalt:#D9480F;--accent:#D9480F;--ice:#FFC857;--on-accent:#FFFFFF",
+        "forest" to "color-scheme:dark;--bg:#07130E;--surface:#0D1F17;--surface2:#143023;--line:#1F4533;--text:#EAF7EE;--muted:#8DB8A0;--cobalt:#15803D;--accent:#15803D;--ice:#BEF264;--on-accent:#FFFFFF",
+        "mono" to "color-scheme:dark;--bg:#0A0A0A;--surface:#141414;--surface2:#1E1E1E;--line:#2C2C2C;--text:#F5F5F5;--muted:#9A9A9A;--cobalt:#6B7280;--accent:#6B7280;--ice:#D4D4D4;--on-accent:#FFFFFF"
     )
 
     private val FONTS: Map<String, String> = mapOf(
@@ -204,18 +244,20 @@ object AioFormat {
     private fun escapeHtml(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
-    /** AIO design tokens: palette, light/dark, safe areas, 44px controls, reduced motion. */
-    val BASE_CSS: String = """:root{color-scheme:dark light;--bg:#070A12;--surface:#0E1424;--surface2:#141C33;--line:#1F2A48;--text:#F4F7FF;--muted:#93A3C7;--cobalt:#3D6BFF;--ice:#9FE8FF;--ok:#4ADE80;--warn:#FBBF24;--bad:#F87171;--font:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--disp:"Space Grotesk",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-@media (prefers-color-scheme:light){:root{--bg:#F5F7FD;--surface:#FFFFFF;--surface2:#EEF2FC;--line:#D9E0F2;--text:#0B1020;--muted:#55648A;--cobalt:#2F5BFF;--ice:#0A7FA8}}
+    private const val ADAPTIVE_LIGHT_CSS: String =
+        "@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#F5F7FD;--surface:#FFFFFF;--surface2:#EEF2FC;--line:#D9E0F2;--text:#0B1020;--muted:#55648A;--cobalt:#2F5BFF;--accent:#2F5BFF;--ice:#0A7FA8;--on-accent:#FFFFFF}}\n"
+
+    /** AIO design tokens: dark-safe palette, safe areas, 44px controls, reduced motion. */
+    val BASE_CSS: String = """:root{color-scheme:dark;--bg:#070A12;--surface:#0E1424;--surface2:#141C33;--line:#1F2A48;--text:#F4F7FF;--muted:#93A3C7;--cobalt:#3D6BFF;--accent:#3D6BFF;--ice:#9FE8FF;--on-accent:#FFFFFF;--ok:#4ADE80;--warn:#FBBF24;--bad:#F87171;--font:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--disp:"Space Grotesk",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 *,*::before,*::after{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html{margin:0;width:100%;height:100%;overflow-x:hidden}
 body{margin:0;width:100%;max-width:100vw;min-height:100%;min-height:var(--aio-vh,100dvh);overflow-x:hidden;background:var(--bg);color:var(--text);font-family:var(--font);line-height:1.5;-webkit-text-size-adjust:100%;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 img,svg,video,canvas{max-width:100%}
 canvas#gameCanvas{display:block;width:100%;height:100%}
 h1,h2,h3{font-family:var(--disp);line-height:1.15;margin:0;letter-spacing:-.02em}
-button{font:inherit;color:inherit;min-height:44px;min-width:44px;border:1px solid var(--line);background:var(--surface2);border-radius:12px;padding:0 16px;cursor:pointer;transition:transform .12s ease,background .2s ease,border-color .2s ease}
+button{font:inherit;color:var(--text);min-height:44px;min-width:44px;border:1px solid var(--line);background:var(--surface2);border-radius:12px;padding:0 16px;white-space:nowrap;cursor:pointer;transition:transform .12s ease,background .2s ease,border-color .2s ease,box-shadow .2s ease}
 button:active{transform:scale(.96)}
-button.primary{background:var(--cobalt);border-color:transparent;color:var(--on-accent,#fff);font-weight:600}
+button.primary,button.active,button[aria-pressed="true"]{background:var(--cobalt);border-color:rgba(159,232,255,.42);color:var(--on-accent,#fff);font-weight:600;box-shadow:0 0 18px rgba(61,107,255,.28)}
 :focus-visible{outline:2px solid var(--ice);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.001s!important;transition-duration:.001s!important;scroll-behavior:auto!important}}
 """

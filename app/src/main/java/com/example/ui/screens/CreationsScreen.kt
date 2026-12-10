@@ -1431,7 +1431,8 @@ private fun InteractiveCreationCard(
                 cornerRadius = 22.dp,
                 accentOverride = palette.accentPrimary,
                 secondaryOverride = palette.accentSecondary,
-                enabled = extendedVisuals
+                enabled = extendedVisuals,
+                highlightLowerEdge = true
             )
             .testTag("creations_card_${item.contentHash}")
     ) {
@@ -1651,7 +1652,8 @@ private fun MediaCreationCard(
                 cornerRadius = 22.dp,
                 accentOverride = palette.accentPrimary,
                 secondaryOverride = palette.accentSecondary,
-                enabled = extendedVisuals
+                enabled = extendedVisuals,
+                highlightLowerEdge = true
             )
             .testTag("creations_media_card_${item.asset.id}")
     ) {

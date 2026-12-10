@@ -779,7 +779,12 @@ class GameWindowActivity : ComponentActivity() {
                                     addJavascriptInterface(
                                         AioNativeRuntimeBridge { msg ->
                                             runOnUiThread {
-                                                if (runtimeErrors.size < 30 && msg !in runtimeErrors) {
+                                                val lower = msg.lowercase()
+                                                val benign = lower.contains("resizeobserver loop") ||
+                                                    lower.contains("favicon") ||
+                                                    lower.contains("audiocontext was not allowed to start") ||
+                                                    lower.contains("play() request was interrupted")
+                                                if (!benign && runtimeErrors.size < 30 && msg !in runtimeErrors) {
                                                     runtimeErrors.add(msg)
                                                 }
                                                 if (runtimeLogs.size < 80) runtimeLogs.add("ERR: $msg")
@@ -791,13 +796,21 @@ class GameWindowActivity : ComponentActivity() {
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                                             val cm = consoleMessage ?: return super.onConsoleMessage(consoleMessage)
-                                            val entry = "[${cm.messageLevel()}] ${cm.message()} (L${cm.lineNumber()})"
+                                            val rawText = cm.message().orEmpty()
+                                            val entry = "[${cm.messageLevel()}] $rawText (L${cm.lineNumber()})"
                                             runOnUiThread {
                                                 if (runtimeLogs.size < 80) runtimeLogs.add(entry)
                                                 if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                                    val shortMsg = "${cm.message()} (L${cm.lineNumber()})"
-                                                    if (runtimeErrors.size < 30 && shortMsg !in runtimeErrors) {
-                                                        runtimeErrors.add(shortMsg)
+                                                    val lower = rawText.lowercase()
+                                                    val benign = lower.contains("resizeobserver loop") ||
+                                                        lower.contains("favicon") ||
+                                                        lower.contains("audiocontext was not allowed to start") ||
+                                                        lower.contains("play() request was interrupted")
+                                                    if (!benign) {
+                                                        val shortMsg = "$rawText (L${cm.lineNumber()})"
+                                                        if (runtimeErrors.size < 30 && shortMsg !in runtimeErrors) {
+                                                            runtimeErrors.add(shortMsg)
+                                                        }
                                                     }
                                                 }
                                             }

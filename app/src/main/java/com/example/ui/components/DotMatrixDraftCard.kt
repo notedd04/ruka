@@ -54,6 +54,12 @@ data class StreamingDraftInfo(
 private val TITLE_JSON_REGEX = Regex(""""title"\s*:\s*"([^"]+)"""")
 private val KIND_JSON_REGEX = Regex(""""kind"\s*:\s*"([^"]+)"""")
 
+private val INLINE_AIO_TITLE_REGEX = Regex(
+    """(?:^|\s)@title[ \t]+(.+?)(?=\s+@(?:kind|subtitle|base|use|theme|palette|font|orientation)\b|\s*<|\r|\n|$)""",
+    RegexOption.IGNORE_CASE
+)
+private val INLINE_AIO_KIND_REGEX = Regex("""(?:^|\s)@kind[ \t]+(\S+)""", RegexOption.IGNORE_CASE)
+
 fun estimateDraftProgressPercent(bodyLength: Int): Int {
     if (bodyLength <= 0) return 12
     val scaled = 12 + (sqrt(bodyLength.toFloat()) * 2.15f).roundToInt()
@@ -65,29 +71,31 @@ fun detectStreamingDraftInfo(lang: String, partialBody: String): StreamingDraftI
     val linesCount = partialBody.lines().size
     val isActionFence = cleanLang in setOf("aio-action", "action", "tool", "device-action", "aio-widget", "widget")
     if (isActionFence) return null
-    val trimmedHead = partialBody.trimStart().take(320)
+    val trimmedHead = partialBody.trimStart().take(360)
     val looksLikeWebOrAio = trimmedHead.contains("<!doctype", ignoreCase = true) ||
         trimmedHead.contains("<html", ignoreCase = true) ||
-        trimmedHead.startsWith("@title") ||
-        trimmedHead.startsWith("@kind") ||
+        trimmedHead.contains("@title", ignoreCase = true) ||
+        trimmedHead.contains("@kind", ignoreCase = true) ||
         trimmedHead.contains("<svg", ignoreCase = true)
     val isArkOrWeb = cleanLang in setOf("aio-ark", "aio", "ark", "html", "svg", "htm") || looksLikeWebOrAio
     val isSubstantialCode = linesCount >= 3 && cleanLang != "json"
     if (!isArkOrWeb && !isSubstantialCode) return null
 
     val title = TITLE_JSON_REGEX.find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        .ifBlank { Regex("(?m)^(?:@title|title:)[ \\t]*(.+)$").find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty() }
+        .ifBlank { INLINE_AIO_TITLE_REGEX.find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty() }
+        .ifBlank { Regex("(?m)^title:[ \\t]*(.+)$", RegexOption.IGNORE_CASE).find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty() }
         .ifBlank { Regex("<title>([^<\\n]{1,42})</title>", RegexOption.IGNORE_CASE).find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty() }
         .ifBlank {
             when (cleanLang) {
-                "aio-ark", "aio" -> "Making your creation"
+                "aio-ark", "aio" -> ""
                 "html", "htm" -> "Interactive Draft"
                 "svg" -> "Vector Graphic"
                 else -> "${cleanLang.uppercase().ifBlank { "Code" }} Draft"
             }
         }
     val rawKind = KIND_JSON_REGEX.find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        .ifBlank { Regex("(?m)^(?:@kind|kind:)[ \\t]*(\\S+)").find(partialBody)?.groupValues?.getOrNull(1).orEmpty() }
+        .ifBlank { INLINE_AIO_KIND_REGEX.find(partialBody)?.groupValues?.getOrNull(1)?.trim().orEmpty() }
+        .ifBlank { Regex("(?m)^kind:[ \\t]*(\\S+)", RegexOption.IGNORE_CASE).find(partialBody)?.groupValues?.getOrNull(1).orEmpty() }
 
     val resolvedArk = com.example.engine.AioCreationCatalog.resolve(rawKind)
     val classified = ArtifactClassifier.classify(
@@ -179,8 +187,11 @@ fun DotMatrixDraftCard(
 
     val pctDisplay = if (isFinalizing) 100 else progressPercent.coerceIn(1, 99)
     val statusReadout = "$pctDisplay%"
-    val headline = draftTitle.takeIf { it.isNotBlank() && it != "Making your creation" }
-        ?: "New ${resolvedCategory.label.lowercase()}"
+    val headline = draftTitle.trim().takeIf {
+        it.isNotBlank() &&
+            !it.equals("Making your creation", ignoreCase = true) &&
+            !it.startsWith("Drafting ", ignoreCase = true)
+    }
 
     Surface(
         color = if (tokens.isDark) Color(0xFF0D1018) else MaterialTheme.colorScheme.surfaceContainerLow,
@@ -195,7 +206,8 @@ fun DotMatrixDraftCard(
                 accentOverride = spec.accent,
                 secondaryOverride = spec.secondary,
                 activePulse = true,
-                enabled = extendedVisuals
+                enabled = extendedVisuals,
+                highlightLowerEdge = true
             )
             .testTag("creation_draft_card")
     ) {
@@ -326,15 +338,17 @@ fun DotMatrixDraftCard(
                         modifier = Modifier.testTag("creation_draft_progress_pill")
                     )
                 }
-                Text(
-                    text = headline,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontFamily = SpaceGroteskFamily,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (headline != null) {
+                    Text(
+                        text = headline,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

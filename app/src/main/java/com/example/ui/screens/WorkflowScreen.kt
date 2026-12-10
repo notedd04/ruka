@@ -601,7 +601,25 @@ fun WorkflowScreen(
                             }
                         }
                     }
-                    OutlinedTextField(value = nodeConfig, onValueChange = { nodeConfig = it }, label = { Text("Model ID / Prompt / Condition") })
+                    OutlinedTextField(
+                        value = nodeConfig,
+                        onValueChange = { nodeConfig = it },
+                        label = {
+                            Text(
+                                when (nodeType) {
+                                    WorkflowNodeType.CONDITIONAL -> "Condition Keyword (!negate, term1,term2)"
+                                    WorkflowNodeType.MODEL_CALL -> "Model ID"
+                                    WorkflowNodeType.SEARCH_RESEARCH -> "Search Query Override (optional)"
+                                    WorkflowNodeType.APPROVAL_GATE -> "Approval Prompt"
+                                    WorkflowNodeType.KNOWLEDGE_SAVE -> "Node Kind (FACT / CLAIM / DECISION / DOCUMENT)"
+                                    else -> "Step Config"
+                                }
+                            )
+                        },
+                        supportingText = if (nodeType == WorkflowNodeType.CONDITIONAL) {
+                            { Text("Linear flows skip downstream approval gates when unmatched; multi-edge graphs take 1st edge on match and 2nd on mismatch.") }
+                        } else null
+                    )
                 }
             },
             confirmButton = {

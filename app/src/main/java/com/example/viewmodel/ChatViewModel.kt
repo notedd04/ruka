@@ -1709,10 +1709,23 @@ class ChatViewModel(
             } else {
                 null
             }
+            val effectiveHighThinking = _highThinkingEnabled.value || detectedCategory != null
             if (activeCreation != null) {
+                val byteLen = activeCreation.rawSource.length
+                val sizeLabel = when {
+                    byteLen < 1024 -> "$byteLen B"
+                    byteLen < 10 * 1024 -> String.format(java.util.Locale.US, "%.1f KB", byteLen / 1024.0)
+                    else -> "${byteLen / 1024} KB"
+                }
                 emitActivityHeading(
                     "Loading old source",
-                    "Restoring full codebase of \"${activeCreation.title}\" (${activeCreation.rawSource.length / 1024} KB)."
+                    "Restoring full codebase of \"${activeCreation.title}\" ($sizeLabel)."
+                )
+            } else if (detectedCategory != null) {
+                val initialStage = AioStagedCreationEngine.stagesFor(detectedCategory, latestUserMsg).first()
+                emitActivityHeading(
+                    initialStage,
+                    "Planning ${detectedCategory.label.lowercase()} architecture & verifying step plan."
                 )
             } else {
                 emitActivityHeading("Responding", "Synthesizing professional implementation.")
@@ -1899,7 +1912,7 @@ class ChatViewModel(
                         systemPrompt = systemPrompt,
                         attachments = passAttachments,
                         enableSearchGrounding = _searchGroundingEnabled.value,
-                        enableHighThinking = _highThinkingEnabled.value,
+                        enableHighThinking = effectiveHighThinking,
                         allowPaidFallback = false
                     )
                 ).collect { event ->
@@ -2019,42 +2032,49 @@ class ChatViewModel(
                 }
             }
 
-            // 5b. Staged reasoning draft harvesting & heavy-reasoner synthesis guard
+            // 5b. Staged reasoning enforcement, draft harvesting & heavy-reasoner synthesis guard
             val combinedReasoningForDrafts = reasoningAcc.toString().ifBlank { finalReasoning }
-            if (detectedCategory != null && combinedReasoningForDrafts.isNotBlank()) {
+            if (detectedCategory != null && finalContent.isNotBlank()) {
                 val harvestedDrafts = withContext(Dispatchers.Default) {
                     AioStagedCreationEngine.extractStageDrafts(combinedReasoningForDrafts + "\n" + finalContent)
                 }
-                val needsAssembly = withContext(Dispatchers.Default) {
-                    AioStagedCreationEngine.needsDraftConsolidation(
+                val stageAudit = withContext(Dispatchers.Default) {
+                    AioStagedCreationEngine.auditStageExecution(
                         reasoningTrace = combinedReasoningForDrafts,
                         finalContent = finalContent,
-                        drafts = harvestedDrafts
+                        category = detectedCategory,
+                        drafts = harvestedDrafts,
+                        promptHint = latestUserMsg
                     )
                 }
-                if (needsAssembly) {
+                val canAffordEnforcement = !ProgressiveContextReader.isLowContextModel(model) ||
+                    (harvestedDrafts.sumOf { it.content.length } + finalContent.length) <=
+                    ProgressiveContextReader.effectiveSafeInputChars(model)
+                if (stageAudit.requiresEnforcementPass && canAffordEnforcement) {
+                    val primaryReason = stageAudit.failureReasons.firstOrNull() ?: "Completing verified stage assembly"
                     emitActivityHeading(
-                        "Assembling from verified drafts",
-                        "Merging ${harvestedDrafts.size} staged draft(s) directly so reasoning craftsmanship reaches the final creation."
+                        "Enforcing ${detectedCategory.label.lowercase()} stages",
+                        "${stageAudit.stageCoverageSummary} · $primaryReason"
                     )
                     val titleHint = activeCreation?.title
                         ?: Regex("""(?m)^(?:@title|title:)\s*(.+)$""").find(combinedReasoningForDrafts)?.groupValues?.getOrNull(1)?.trim()
                         ?: ""
-                    val consolidationPrompt = AioStagedCreationEngine.buildConsolidationPrompt(
+                    val enforcementPrompt = AioStagedCreationEngine.buildStrictEnforcementPrompt(
                         userPrompt = latestUserMsg,
                         titleHint = titleHint,
                         category = detectedCategory,
+                        audit = stageAudit,
                         drafts = harvestedDrafts,
                         partialFinalContent = finalContent
                     )
-                    val consolidated = runSingleStreamPass(
-                        turns = listOf(ChatTurn("user", consolidationPrompt)),
+                    val enforced = runSingleStreamPass(
+                        turns = listOf(ChatTurn("user", enforcementPrompt)),
                         passAttachments = emptyList(),
                         streamToUi = true
                     )
-                    if (consolidated.first.isNotBlank()) {
-                        finalContent = consolidated.first
-                        citations = mergeCitations(citations, consolidated.third.first)
+                    if (enforced.first.isNotBlank()) {
+                        finalContent = enforced.first
+                        citations = mergeCitations(citations, enforced.third.first)
                         _streamingContent.value = finalContent
                         finalReasoning = reasoningAcc.toString().trim()
                     }
@@ -2117,7 +2137,9 @@ class ChatViewModel(
                         val repairedCreation = com.example.engine.CreationLibraryHelper
                             .extractCreationsFromMarkdown(repairedText)
                             .firstOrNull()
-                        if (repairedCreation != null) {
+                        if (repairedCreation != null &&
+                            com.example.engine.CreationLibraryHelper.isSafeReplacement(brokenCreation, repairedCreation)
+                        ) {
                             val repairedErrors = com.example.engine.CreationLibraryHelper.errorCount(repairedCreation)
                             if (repairedErrors < originalErrors) {
                                 finalContent = com.example.engine.CreationLibraryHelper.replaceCreationFence(
@@ -2197,9 +2219,9 @@ class ChatViewModel(
                             if (visualAttachments.isNotEmpty()) append(" (screenshot attached)")
                             append(". The automated inspection caught these real issues:\n")
                             append(combinedDiag).append("\n\n")
-                            append("Fix every issue above while keeping all existing features, art direction, controls, and audio. ")
-                            append("Use Android 8.1 safe CSS (`height: 100%; height: 100vh;` alongside `var(--aio-vh, 100vh)`) and paint a crisp, vivid first frame immediately on load (no flat black voids or generic prototype labels). ")
-                            append("Return ONLY the COMPLETE updated file inside a single ```$fence fence.\n\n")
+                            append("Fix every issue above while keeping all existing features, art direction, CSS, controls, and audio. ")
+                            append("Use Android 8.1 safe CSS (`height: 100%; height: 100vh;` alongside `var(--aio-vh, 100vh)`), keep active controls & bottom sheet accents vivid against the canvas (no stark white defaults or overlapping HUDs), and paint a rich animated first frame immediately behind any modal. ")
+                            append("CRITICAL: Return ONLY the COMPLETE updated file inside a single ```$fence fence with ZERO prose or commentary inside the fence.\n\n")
                             append("CURRENT COMPLETE SOURCE:\n```$fence\n")
                             append(primaryCreation.rawSource.trim())
                             append("\n```")
@@ -2212,7 +2234,7 @@ class ChatViewModel(
                                 NormalizedChatRequest(
                                     model = model,
                                     messages = listOf(ChatTurn("user", visualRepairPrompt)),
-                                    systemPrompt = "You are a senior frontend & game rendering engineer reviewing your own live Android WebView screenshot. Return one complete, polished, error-free runnable file.",
+                                    systemPrompt = "You are a senior frontend & game rendering engineer reviewing your own live Android WebView screenshot. Return one complete, polished, error-free runnable file inside the code fence with zero commentary.",
                                     attachments = visualAttachments,
                                     enableSearchGrounding = false,
                                     enableHighThinking = false,
@@ -2230,6 +2252,7 @@ class ChatViewModel(
                             .extractCreationsFromMarkdown(visFull.ifBlank { visAcc.toString() })
                             .firstOrNull()
                         if (visRepaired != null &&
+                            com.example.engine.CreationLibraryHelper.isSafeReplacement(primaryCreation, visRepaired) &&
                             com.example.engine.CreationLibraryHelper.errorCount(visRepaired) <=
                             com.example.engine.CreationLibraryHelper.errorCount(primaryCreation)
                         ) {

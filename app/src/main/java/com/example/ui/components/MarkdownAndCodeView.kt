@@ -1174,24 +1174,27 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
         if (widgetBlock != null) return widgetBlock
     }
 
+    val sanitizedBody = com.example.engine.CreationLibraryHelper.sanitizeCreationPayload(trimmed)
+        .ifBlank { trimmed }
+
     // Explicit creation fences + full standalone HTML/SVG documents (avoid hijacking small JS/TS tutorial snippets!)
     val isExplicitCreationFence = cleanLang == "aio-ark" || cleanLang == "aio" || cleanLang == "ark"
-    val isAioScript = com.example.engine.AioFormat.isAioSource(trimmed)
-    val isFullHtmlDoc = trimmed.contains("<!doctype html", ignoreCase = true) ||
-        (trimmed.contains("<html", ignoreCase = true) && trimmed.contains("</html>", ignoreCase = true))
+    val isAioScript = com.example.engine.AioFormat.isAioSource(sanitizedBody)
+    val isFullHtmlDoc = sanitizedBody.contains("<!doctype html", ignoreCase = true) ||
+        (sanitizedBody.contains("<html", ignoreCase = true) && sanitizedBody.contains("</html>", ignoreCase = true))
     val isSubstantialHtmlFence = (cleanLang == "html" || cleanLang == "htm") &&
-        trimmed.length >= 80 &&
-        (trimmed.contains("<html", ignoreCase = true) ||
-            trimmed.contains("<!doctype", ignoreCase = true) ||
-            trimmed.contains("<body", ignoreCase = true) ||
-            trimmed.contains("<canvas", ignoreCase = true) ||
-            trimmed.contains("<script", ignoreCase = true) ||
-            trimmed.contains("<style", ignoreCase = true) ||
-            trimmed.contains("<svg", ignoreCase = true))
+        sanitizedBody.length >= 80 &&
+        (sanitizedBody.contains("<html", ignoreCase = true) ||
+            sanitizedBody.contains("<!doctype", ignoreCase = true) ||
+            sanitizedBody.contains("<body", ignoreCase = true) ||
+            sanitizedBody.contains("<canvas", ignoreCase = true) ||
+            sanitizedBody.contains("<script", ignoreCase = true) ||
+            sanitizedBody.contains("<style", ignoreCase = true) ||
+            sanitizedBody.contains("<svg", ignoreCase = true))
     val isStandaloneSvg = cleanLang == "svg" &&
-        trimmed.length >= 120 &&
-        trimmed.contains("<svg", ignoreCase = true) &&
-        trimmed.contains("</svg>", ignoreCase = true)
+        sanitizedBody.length >= 120 &&
+        sanitizedBody.contains("<svg", ignoreCase = true) &&
+        sanitizedBody.contains("</svg>", ignoreCase = true)
     val isAioSdkTypeScript = (cleanLang == "ts" || cleanLang == "typescript") &&
         trimmed.length >= 120 &&
         com.example.engine.ArkAuditEngine.looksLikeTypeScriptOrSdk(trimmed)
@@ -1201,17 +1204,18 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
         (trimmed.contains("<!doctype", ignoreCase = true) || trimmed.contains("<html", ignoreCase = true) || trimmed.contains("<canvas", ignoreCase = true))
 
     if (isExplicitCreationFence || isAioScript || isFullHtmlDoc || isSubstantialHtmlFence || isStandaloneSvg || isAioSdkTypeScript || isJsonCreationEnvelope) {
+        val codeForBundle = if (isJsonCreationEnvelope || isAioSdkTypeScript) trimmed else sanitizedBody
         val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
-            .find(trimmed)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            .find(codeForBundle)?.groupValues?.getOrNull(1)?.trim().orEmpty()
             .ifBlank { if (isFullHtmlDoc || isSubstantialHtmlFence) "Interactive App" else "AIO Creation" }
         val bundle = ArkEngineBuilder.buildHtmlBundle(
             kindRaw = "auto",
             title = extractedTitle,
             subtitle = "",
-            rawCode = trimmed,
+            rawCode = codeForBundle,
             langHint = cleanLang.ifBlank { if (isFullHtmlDoc || isSubstantialHtmlFence) "html" else "" }
         )
-        return MarkdownBlock.ArkBlock(bundle, trimmed)
+        return MarkdownBlock.ArkBlock(bundle, codeForBundle)
     }
 
     return null
@@ -1261,14 +1265,17 @@ private fun parseMarkdownBlocks(
                 } else if (isStreaming) {
                     val special = tryParseSpecialFence(lang, body)
                     if (special is MarkdownBlock.ArkBlock) {
+                        val mappedCategory = ArtifactClassifier.fromArkCategory(special.project.category)
                         result.add(
                             MarkdownBlock.StreamingDraftBlock(
                                 StreamingDraftInfo(
                                     title = special.project.title,
-                                    kindLabel = special.project.category.label.uppercase(),
+                                    kindLabel = mappedCategory.badge,
                                     progressPercent = 99,
                                     isFinalizing = !isVerifying,
-                                    isVerifying = isVerifying
+                                    isVerifying = isVerifying,
+                                    category = mappedCategory,
+                                    lifecycleState = if (isVerifying) ThumbnailLifecycleState.REGENERATING else ThumbnailLifecycleState.PROVISIONAL
                                 )
                             )
                         )

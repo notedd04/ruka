@@ -71,6 +71,13 @@ object HomeShortcutInstaller {
             }
 
             val iconBitmap = buildSquareShortcutBitmap(cleanTitle, resolvedCategory, safeHash, durableThumb)
+            val artifactCategoryName = runCatching {
+                com.example.ui.components.ArtifactClassifier.classify(
+                    title = cleanTitle,
+                    rawKind = resolvedCategory,
+                    partialSource = compiledHtml
+                ).category.name
+            }.getOrDefault("GENERAL_AIO")
 
             // Route through exported MainActivity so GameWindowActivity stays android:exported="false"
             val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -79,6 +86,7 @@ object HomeShortcutInstaller {
                 putExtra("EXTRA_GAME_TITLE", cleanTitle)
                 putExtra("EXTRA_THUMB_PATH", durableThumb.absolutePath)
                 putExtra("EXTRA_APP_HASH", safeHash)
+                putExtra("EXTRA_ARTIFACT_CATEGORY", artifactCategoryName)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
 

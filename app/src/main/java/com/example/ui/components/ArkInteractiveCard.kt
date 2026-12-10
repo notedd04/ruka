@@ -354,7 +354,8 @@ fun ArkInteractiveCard(
                 cornerRadius = 22.dp,
                 accentOverride = palette.accentPrimary,
                 secondaryOverride = palette.accentSecondary,
-                enabled = extendedVisuals
+                enabled = extendedVisuals,
+                highlightLowerEdge = true
             )
             .testTag("creation_app_card")
     ) {

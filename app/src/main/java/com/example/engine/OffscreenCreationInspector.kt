@@ -99,7 +99,12 @@ object OffscreenCreationInspector {
         @JavascriptInterface
         fun report(msg: String?) {
             val clean = msg?.trim().orEmpty().take(240)
-            if (clean.isNotEmpty() && errors.size < 12 && clean !in errors) {
+            val lower = clean.lowercase()
+            val benign = lower.contains("resizeobserver loop") ||
+                lower.contains("favicon") ||
+                lower.contains("audiocontext was not allowed to start") ||
+                lower.contains("play() request was interrupted")
+            if (!benign && clean.isNotEmpty() && errors.size < 12 && clean !in errors) {
                 errors.add(clean)
             }
         }
@@ -162,8 +167,16 @@ object OffscreenCreationInspector {
                         webChromeClient = object : WebChromeClient() {
                             override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
                                 if (cm != null && cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                                    val msg = "${cm.message()} (L${cm.lineNumber()})".take(240)
-                                    if (errors.size < 12 && msg !in errors) errors.add(msg)
+                                    val raw = cm.message().orEmpty()
+                                    val lower = raw.lowercase()
+                                    val benign = lower.contains("resizeobserver loop") ||
+                                        lower.contains("favicon") ||
+                                        lower.contains("audiocontext was not allowed to start") ||
+                                        lower.contains("play() request was interrupted")
+                                    if (!benign) {
+                                        val msg = "$raw (L${cm.lineNumber()})".take(240)
+                                        if (errors.size < 12 && msg !in errors) errors.add(msg)
+                                    }
                                 }
                                 return true
                             }

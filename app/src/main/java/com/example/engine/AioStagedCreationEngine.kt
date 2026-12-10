@@ -20,6 +20,25 @@ data class StagedProgressSnapshot(
     val hasActiveDrafting: Boolean
 )
 
+data class StageExecutionAudit(
+    val category: ArtifactCategory,
+    val expectedStages: List<String>,
+    val coveredStages: List<String>,
+    val missingStages: List<String>,
+    val verifiedStagesCount: Int,
+    val draftsCount: Int,
+    val totalDraftChars: Int,
+    val finalCodeChars: Int,
+    val draftFidelityRatio: Float,
+    val anchorOverlapRatio: Float,
+    val emojiUiCount: Int,
+    val requiresEnforcementPass: Boolean,
+    val failureReasons: List<String>
+) {
+    val stageCoverageSummary: String
+        get() = "${coveredStages.size}/${expectedStages.size} stages · $draftsCount draft(s) · ${verifiedStagesCount}/${expectedStages.size} verified"
+}
+
 /**
  * Category-matched staged reasoning & draft-harvesting engine.
  *
@@ -332,6 +351,131 @@ object AioStagedCreationEngine {
     }
 
     /**
+     * Extracts technical symbols (JS functions, classes, const names, DOM/CSS IDs) from drafts so
+     * we can verify that the final assembled creation actually preserved the drafted architecture.
+     */
+    fun extractDraftAnchorSymbols(drafts: List<StageDraft>, limit: Int = 24): List<String> {
+        if (drafts.isEmpty()) return emptyList()
+        val combined = drafts.joinToString("\n") { it.content }
+        val symbols = LinkedHashSet<String>()
+        val fnRegex = Regex("""\b(?:function|class|async\s+function)\s+([A-Za-z_][A-Za-z0-9_]{2,32})""")
+        val idRegex = Regex("""\bid\s*=\s*["']([A-Za-z_][A-Za-z0-9_-]{2,32})["']""")
+        val constFnRegex = Regex("""\b(?:const|let)\s+([A-Za-z_][A-Za-z0-9_]{3,28})\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>""")
+
+        fnRegex.findAll(combined).forEach { m ->
+            symbols.add(m.groupValues[1])
+            if (symbols.size >= limit) return symbols.toList()
+        }
+        constFnRegex.findAll(combined).forEach { m ->
+            symbols.add(m.groupValues[1])
+            if (symbols.size >= limit) return symbols.toList()
+        }
+        idRegex.findAll(combined).forEach { m ->
+            symbols.add(m.groupValues[1])
+            if (symbols.size >= limit) return symbols.toList()
+        }
+        return symbols.toList()
+    }
+
+    /**
+     * Audits whether the model actually planned/verified the 4 category stages, drafted working modules,
+     * avoided emoji UI chrome, and compiled its final response faithfully from those drafts.
+     */
+    fun auditStageExecution(
+        reasoningTrace: String,
+        finalContent: String,
+        category: ArtifactCategory,
+        drafts: List<StageDraft> = extractStageDrafts("$reasoningTrace\n$finalContent"),
+        promptHint: String = ""
+    ): StageExecutionAudit {
+        val expected = stagesFor(category, promptHint)
+        val combinedThinking = "$reasoningTrace\n$finalContent"
+        val lowerThinking = combinedThinking.lowercase()
+
+        val covered = mutableListOf<String>()
+        val missing = mutableListOf<String>()
+        expected.forEach { stage ->
+            val inTrace = lowerThinking.contains(stage.lowercase())
+            val inDraftName = drafts.any { it.stageName.contains(stage, ignoreCase = true) }
+            if (inTrace || inDraftName) covered += stage else missing += stage
+        }
+
+        val verifyKeywords = Regex(
+            """\b(?:verify|verified|check|checked|edge case|responsive|360px|touch|fit|confirm|confirmed|svg)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        val verifiedCount = expected.count { stage ->
+            val idx = lowerThinking.indexOf(stage.lowercase())
+            val hasStageDraft = drafts.any { it.stageName.contains(stage, ignoreCase = true) }
+            val hasVerifyNearby = idx >= 0 && verifyKeywords.containsMatchIn(
+                combinedThinking.substring(idx, minOf(combinedThinking.length, idx + 1_200))
+            )
+            hasStageDraft || hasVerifyNearby
+        }
+
+        val totalDraftChars = drafts.sumOf { it.content.length }
+        val extractedCreations = CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+        val primary = extractedCreations.firstOrNull()
+        val finalCodeChars = primary?.rawSource?.length ?: 0
+        val fidelityRatio = if (totalDraftChars > 0) {
+            (finalCodeChars.toFloat() / totalDraftChars.toFloat()).coerceIn(0f, 3f)
+        } else 1f
+
+        val anchors = extractDraftAnchorSymbols(drafts)
+        val finalSourceLower = primary?.rawSource?.lowercase().orEmpty()
+        val matchedAnchors = if (anchors.isEmpty() || finalSourceLower.isBlank()) {
+            anchors.size
+        } else {
+            anchors.count { sym -> finalSourceLower.contains(sym.lowercase()) }
+        }
+        val anchorOverlap = if (anchors.isEmpty()) 1f else matchedAnchors.toFloat() / anchors.size.toFloat()
+
+        val emojiCount = primary?.project?.htmlContent?.let {
+            AioAutonomousQualityEngine.detectUiEmojis(it).size
+        } ?: 0
+        val hasLazyTruncation = primary != null && (primary.isTruncatedFence || LAZY_TRUNCATION_REGEX.containsMatchIn(primary.rawSource))
+
+        val reasons = mutableListOf<String>()
+        val expectsRunnableArtifact = (category != ArtifactCategory.GENERAL_AIO &&
+            category != ArtifactCategory.EXTERNAL_UNCLASSIFIED) ||
+            drafts.isNotEmpty()
+        if (extractedCreations.isEmpty() && expectsRunnableArtifact) {
+            reasons += "No runnable ```aio/html creation emitted in final output"
+        }
+        if (needsDraftConsolidation(reasoningTrace, finalContent, drafts)) {
+            reasons += "Final creation drifted or shrank from harvested reasoning drafts"
+        }
+        if (expectsRunnableArtifact && missing.size >= 2 && totalDraftChars < 400) {
+            reasons += "Skipped required creation stages (${missing.joinToString()})"
+        }
+        if (anchors.size >= 3 && anchorOverlap < 0.35f) {
+            reasons += "Final code dropped core drafted symbols (${matchedAnchors}/${anchors.size} kept)"
+        }
+        if (hasLazyTruncation) {
+            reasons += "Creation is truncated or contains TODO/omitted placeholder comments"
+        }
+        if (emojiCount >= 3) {
+            reasons += "Contains $emojiCount raw Unicode emoji UI icons instead of crisp inline SVG"
+        }
+
+        return StageExecutionAudit(
+            category = category,
+            expectedStages = expected,
+            coveredStages = covered,
+            missingStages = missing,
+            verifiedStagesCount = verifiedCount,
+            draftsCount = drafts.size,
+            totalDraftChars = totalDraftChars,
+            finalCodeChars = finalCodeChars,
+            draftFidelityRatio = fidelityRatio,
+            anchorOverlapRatio = anchorOverlap,
+            emojiUiCount = emojiCount,
+            requiresEnforcementPass = reasons.isNotEmpty(),
+            failureReasons = reasons
+        )
+    }
+
+    /**
      * Detects when a deep-reasoning model produced strong implementation drafts in reasoning,
      * yet emitted a watered-down, truncated, or mismatched final output.
      */
@@ -377,18 +521,58 @@ object AioStagedCreationEngine {
         category: ArtifactCategory,
         drafts: List<StageDraft>,
         partialFinalContent: String
+    ): String = buildStrictEnforcementPrompt(
+        userPrompt = userPrompt,
+        titleHint = titleHint,
+        category = category,
+        audit = auditStageExecution(
+            reasoningTrace = drafts.joinToString("\n") { "**${it.stageName}**\n${it.content}" },
+            finalContent = partialFinalContent,
+            category = category,
+            drafts = drafts,
+            promptHint = userPrompt
+        ),
+        drafts = drafts,
+        partialFinalContent = partialFinalContent
+    )
+
+    fun buildStrictEnforcementPrompt(
+        userPrompt: String,
+        titleHint: String,
+        category: ArtifactCategory,
+        audit: StageExecutionAudit,
+        drafts: List<StageDraft>,
+        partialFinalContent: String
     ): String = buildString {
-        append("FINAL ASSEMBLY FROM VERIFIED STAGE DRAFTS\n")
+        append("FINAL STRICT ASSEMBLY & STAGE VERIFICATION (${category.label.uppercase()})\n")
         append("User Goal: ").append(userPrompt.take(700)).append("\n")
         if (titleHint.isNotBlank()) append("Title: ").append(titleHint).append("\n")
-        append("Category: ").append(category.label).append("\n\n")
-        append("Your staged reasoning already designed and verified these concrete modules. Assemble ALL of them into ONE complete, runnable, cohesive ```aio creation with ZERO placeholders, ZERO truncation, and crisp inline `<svg>` UI icons (no raw emojis).\n\n")
-        drafts.take(6).forEachIndexed { idx, draft ->
-            append("--- DRAFT ${idx + 1}: ${draft.stageName} ---\n")
-            append(draft.content.take(4_500)).append("\n\n")
+        if (audit.failureReasons.isNotEmpty()) {
+            append("\nAudit findings to fix right now:\n")
+            audit.failureReasons.forEach { append("- ").append(it).append("\n") }
+        }
+        if (audit.missingStages.isNotEmpty()) {
+            append("\nIncomplete creation stages (complete & verify these before outputting):\n")
+            audit.missingStages.forEachIndexed { i, stage ->
+                append("${i + 1}. $stage — break down sub-steps, implement, and verify mobile 360px fit + controls.\n")
+            }
+        }
+        val anchors = extractDraftAnchorSymbols(drafts)
+        if (anchors.isNotEmpty()) {
+            append("\nPRESERVE THESE DRAFTED SYMBOLS / IDs VERBATIM: ")
+            append(anchors.joinToString(", ")).append("\n")
+        }
+        if (drafts.isNotEmpty()) {
+            append("\nYour staged reasoning already designed and verified these concrete modules. Compile ALL of them directly into ONE complete, runnable, cohesive ```aio creation with ZERO placeholders, ZERO truncation, and crisp inline `<svg>` UI icons (no raw emojis):\n\n")
+            drafts.take(6).forEachIndexed { idx, draft ->
+                append("--- DRAFT ${idx + 1}: ${draft.stageName} ---\n")
+                append(draft.content.take(4_500)).append("\n\n")
+            }
+        } else {
+            append("\nComplete all 4 stages (${audit.expectedStages.joinToString(" -> ")}) and emit ONE complete, runnable, cohesive ```aio creation with crisp inline `<svg>` UI icons (no raw emojis).\n\n")
         }
         if (partialFinalContent.isNotBlank()) {
-            append("--- PREVIOUS INCOMPLETE OUTPUT (keep good structure, replace omissions) ---\n")
+            append("--- PREVIOUS OUTPUT (preserve working structure, fix every gap above) ---\n")
             append(partialFinalContent.take(2_500)).append("\n\n")
         }
         append("Return one short intro sentence, then the COMPLETE assembled ```aio fence, then one short sentence on how to use it.")

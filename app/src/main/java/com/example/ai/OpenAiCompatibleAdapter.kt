@@ -156,11 +156,19 @@ class OpenAiCompatibleAdapter(
             })
         }
 
-        val payload = JSONObject().apply {
+        val supportsReasoningEffort = request.enableHighThinking &&
+            ModelCapability.REASONING in request.model.capabilities &&
+            providerId != ProviderId.DEEPSEEK &&
+            !request.model.id.contains("deepseek", ignoreCase = true)
+
+        fun buildPayload(includeReasoningEffort: Boolean): JSONObject = JSONObject().apply {
             put("model", request.model.id)
             put("messages", messagesJson)
             put("stream", true)
             put("max_tokens", ConversationContextCompactor.recommendedMaxOutputTokens(request.model, compacted.estimatedInputTokens))
+            if (includeReasoningEffort) {
+                put("reasoning_effort", "high")
+            }
             request.temperature?.let { put("temperature", it.toDouble()) }
         }
 
@@ -174,56 +182,71 @@ class OpenAiCompatibleAdapter(
             return@flow
         }
 
-        val httpReq = Request.Builder()
-            .url("$resolvedUrl/chat/completions")
-            .header("Authorization", "Bearer $apiKey")
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
         val textAcc = StringBuilder()
         val reasonAcc = StringBuilder()
+        var includeReasoningEffort = supportsReasoningEffort
 
         try {
-            client.newCall(httpReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val err = resp.body?.string().orEmpty()
-                    emit(
-                        NormalizedStreamEvent.Error(
-                            message = "${providerId.displayName} HTTP ${resp.code}: ${err.take(240)}",
-                            isRateLimit = resp.code == 429,
-                            isUnavailable = resp.code == 404 || resp.code == 503
-                        )
-                    )
-                    return@flow
-                }
+            for (attemptIdx in 0..1) {
+                val httpReq = Request.Builder()
+                    .url("$resolvedUrl/chat/completions")
+                    .header("Authorization", "Bearer $apiKey")
+                    .header("Content-Type", "application/json")
+                    .post(buildPayload(includeReasoningEffort).toString().toRequestBody("application/json".toMediaType()))
+                    .build()
 
-                val stream = resp.body?.byteStream() ?: run {
-                    emit(NormalizedStreamEvent.Error("Empty response stream."))
-                    return@flow
-                }
-                BufferedReader(InputStreamReader(stream)).use { reader ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val line = reader.readLine() ?: break
-                        if (!line.startsWith("data:")) continue
-                        val data = line.removePrefix("data:").trim()
-                        if (data == "[DONE]" || data.isBlank()) continue
-                        try {
-                            val json = JSONObject(data)
-                            val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
-                                ?: continue
-                            val textDelta = optStringNonNull(delta, "content")
-                            val reasonDelta = optStringNonNull(delta, "reasoning_content")
-                            if (textDelta.isNotEmpty() || reasonDelta.isNotEmpty()) {
-                                textAcc.append(textDelta)
-                                reasonAcc.append(reasonDelta)
-                                emit(NormalizedStreamEvent.Delta(textDelta, reasonDelta))
+                var retryWithoutEffort = false
+                client.newCall(httpReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val err = resp.body?.string().orEmpty()
+                        if (includeReasoningEffort && attemptIdx == 0 && (resp.code == 400 || resp.code == 422) &&
+                            (err.contains("reasoning_effort", ignoreCase = true) ||
+                                err.contains("unsupported", ignoreCase = true) ||
+                                err.contains("unknown", ignoreCase = true))
+                        ) {
+                            includeReasoningEffort = false
+                            retryWithoutEffort = true
+                            return@use
+                        }
+                        emit(
+                            NormalizedStreamEvent.Error(
+                                message = "${providerId.displayName} HTTP ${resp.code}: ${err.take(240)}",
+                                isRateLimit = resp.code == 429,
+                                isUnavailable = resp.code == 404 || resp.code == 503
+                            )
+                        )
+                        return@flow
+                    }
+
+                    val stream = resp.body?.byteStream() ?: run {
+                        emit(NormalizedStreamEvent.Error("Empty response stream."))
+                        return@flow
+                    }
+                    BufferedReader(InputStreamReader(stream)).use { reader ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val line = reader.readLine() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val data = line.removePrefix("data:").trim()
+                            if (data == "[DONE]" || data.isBlank()) continue
+                            try {
+                                val json = JSONObject(data)
+                                val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+                                    ?: continue
+                                val textDelta = optStringNonNull(delta, "content")
+                                val reasonDelta = optStringNonNull(delta, "reasoning_content")
+                                    .ifEmpty { optStringNonNull(delta, "reasoning") }
+                                if (textDelta.isNotEmpty() || reasonDelta.isNotEmpty()) {
+                                    textAcc.append(textDelta)
+                                    reasonAcc.append(reasonDelta)
+                                    emit(NormalizedStreamEvent.Delta(textDelta, reasonDelta))
+                                }
+                            } catch (_: Exception) {
                             }
-                        } catch (_: Exception) {
                         }
                     }
                 }
+                if (!retryWithoutEffort) break
             }
             val finalText = textAcc.toString().ifBlank { reasonAcc.toString().trim() }
             if (finalText.isBlank()) {

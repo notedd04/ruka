@@ -138,7 +138,50 @@ class AioContainer(context: Context) {
         initScope.launch {
             runCatching { SeedDataInitializer.ensureSeeded(database) }
             runCatching { keyVault.refreshStatuses() }
+            runCatching { restoreEnabledCustomProviders() }
         }
+    }
+
+    suspend fun restoreEnabledCustomProviders() {
+        val extensions = runCatching { database.extensionDao().listExtensions() }.getOrDefault(emptyList())
+        val enabledCustom = extensions.lastOrNull { !it.builtIn && it.category == "PROVIDER" && it.enabled }
+        if (enabledCustom != null) {
+            registerCustomExtensionAdapter(enabledCustom)
+        }
+    }
+
+    fun registerCustomExtensionAdapter(ext: com.example.data.local.ExtensionEntity): Boolean {
+        if (ext.builtIn || ext.category != "PROVIDER" || !ext.enabled) return false
+        val cfg = runCatching { org.json.JSONObject(ext.configJson) }.getOrNull() ?: return false
+        val url = cfg.optString("url", "").trim()
+        if (url.isBlank()) return false
+        val modelId = cfg.optString("modelId", "").trim().ifBlank { "custom-model" }
+        val adapter = OpenAiCompatibleAdapter(
+            providerId = ProviderId.CUSTOM,
+            baseUrl = url,
+            secretKey = null,
+            keyVault = keyVault,
+            seedModels = listOf(
+                com.example.ai.CatalogModel(
+                    id = modelId,
+                    providerId = ProviderId.CUSTOM,
+                    displayName = "${ext.name} · $modelId",
+                    description = "Extension provider at $url",
+                    contextLength = 64_000,
+                    promptPricePerMillion = null,
+                    completionPricePerMillion = null,
+                    isFree = false,
+                    capabilities = setOf(
+                        com.example.ai.ModelCapability.TEXT,
+                        com.example.ai.ModelCapability.STREAMING
+                    )
+                )
+            ),
+            customBearerOverride = { keyVault.getCustomKey(ext.id) },
+            client = httpClient
+        )
+        providerRegistry.register(adapter)
+        return true
     }
 
     companion object {

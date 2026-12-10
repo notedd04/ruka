@@ -688,7 +688,9 @@ class GeminiFirebaseAdapter(
         val rawModelId = request.model.id.trim().removePrefix("models/")
         val modelId = normalizeLegacyModelId(rawModelId)
         val useSearch = request.enableSearchGrounding
-        val useHighThinking = request.enableHighThinking || modelId == "gemini-4-argon"
+        val useHighThinking = (request.enableHighThinking &&
+            !modelId.contains("lite", ignoreCase = true) &&
+            !modelId.contains("2.0", ignoreCase = true)) || modelId == "gemini-4-argon"
         val personalApiKey = personalKey()
         val firebaseInstance = ai
 

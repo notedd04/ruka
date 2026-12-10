@@ -193,6 +193,12 @@ object AioStudioBar {
         chk("depth", 2, layers >= 1, prof != "data", atmosphereSev, "No texture or atmosphere", "No grain, patterns, blend modes or overlays.", "Add subtle grain, vignette or pattern overlays that suit the art direction.")
         chk("depth", 2, props >= 6, true, S, "No design system", "Colours are hard-coded rather than defined as a coherent palette.", "Define the palette and type scale as CSS variables and use them everywhere.")
         chk("depth", 2, sizes >= 4, prof != "art" && prof != "data", S, "Flat typography", "Fewer than four type sizes, so there is no hierarchy.", "Build a type scale: a display size, a headline, body, caption, with weight contrast.")
+        val hasRangeInputs = has("""type\s*=\s*["']range["']""", low)
+        val styledSliders = has("""slider-thumb|range-thumb|accent-color""", lowCss)
+        chk("depth", 2, !hasRangeInputs || styledSliders, hasRangeInputs && prof in setOf("art", "music", "game"), S,
+            "Range sliders use browser defaults",
+            "Parameter sliders still look like plain browser bars without themed accent tracks and glow thumbs.",
+            "Style `input[type=\"range\"]` with custom tracks, `accent-color` / active fill gradients, and glowing thumbs using `var(--accent)` + `var(--ice)`.")
         chk("depth", 2, has("""font-family\s*:""", lowCss) && !has("""font-family\s*:\s*(sans-serif|serif|arial|helvetica)\s*[;}]""", lowCss), true, S, "Default typography", "Only the default font is used.", "Choose a deliberate font stack with real character for this idea.")
 
         // VOICE
@@ -316,20 +322,21 @@ object AioStudioBar {
             }
             val rest = actionable.size - focus.size
             if (rest > 0) append("(").append(rest).append(" more items will be reviewed in the next pass.)\n")
-            append("\nStudy how shipped titles do it: a title screen with a real logo treatment and atmosphere; one HUD language with a shared frame, type and spacing; ")
-            append("every state change animated; sound and haptics on every action; copy written in the world's own voice with no filler and no tutorial-speak; ")
+            append("\nStudy how shipped titles do it: a title screen with a real logo treatment and atmosphere over an animated live world; one HUD language with a shared frame, accent glow rims, type and spacing; ")
+            append("every state change animated; gameplay buttons hidden behind start/pause modals; compact translucent control sheets that leave >=56% of the canvas visible; sound and haptics on every action; copy written in the world's own voice with no filler and no tutorial-speak; ")
             append("no developer readouts. If an item does not suit this kind of creation, skip it and say why in one line.\n\n")
             append("Keep every feature and the established art direction. Do not shorten or simplify. Do not stop at the minimum: make it look like a team of ten shipped it. ")
-            append("Send the COMPLETE updated file in a single ```aio fence, with one line on what changed.")
+            append("Return ONLY the COMPLETE updated file inside a single ```aio fence with zero commentary inside the fence.")
         }
     }
 
     /** The compact list the creation prompt shows the model up front, so first drafts already clear the bar. */
     val CHECKLIST_PROMPT: String =
         "STUDIO BAR (the engine grades every creation against what a shipped product of its kind has, and pushes you to fix gaps; clear it on the first draft): " +
-        "games always need a distinct title screen with atmosphere and logo treatment, pause overlay, real end screen, settings, state machine, impact feedback (shake, particles, flash, easing), synthesised audio (aio.sfx), saved progress, and an authored layered world (gradients, shadow, vignette, texture), never plain shapes on black voids. " +
+        "games always need a distinct translucent title screen over an animated live canvas (never a bare static modal over a black void), pause overlay, real end screen, settings, state machine, impact feedback (shake, particles, flash, easing), synthesised audio (aio.sfx), saved progress, and an authored layered world (gradients, shadow, vignette, texture). " +
+        "VISUAL & LAYOUT POLISH: never bury canvases behind oversized opaque bottom sheets (cap drawers <=44vh, use frosted glass + collapsible handle); style active tabs, sliders, and sheet rims with luminous var(--accent)/var(--ice) highlights (never flat white default pills); hide floating gameplay buttons while overlays/modals are visible so controls never overlap. " +
         "CRITICAL ICON & COPY RULE: NEVER use Unicode emojis in buttons, HUD bars, headers, tabs, or game pieces — always author crisp inline <svg viewBox='0 0 24 24'> vector icons. " +
-        "Every interactive control needs styled states (:hover/:active/:focus-visible) and >=44px targets, fluid motion transitions, custom typography stack + CSS color tokens, safe-area padding, and zero browser pop-ups. " +
-        "Copy must sound distinctly human and in-world: forbid 'Welcome to', 'Embark', 'journey', 'ultimate', 'Press Start', 'Start Game', 'Score:' cliché defaults, dev readouts (FPS/coordinates), and generic panels. " +
+        "Every interactive control needs styled states (:hover/:active/:focus-visible), `white-space: nowrap`, and >=44px targets, fluid motion transitions, custom typography stack + CSS color tokens, safe-area padding, and zero browser pop-ups or runtime errors. " +
+        "Copy must sound distinctly human and in-world: forbid 'Welcome to', 'Embark', 'journey', 'ultimate', 'Press Start', 'Start Game', 'Score:', 'ARCADE v2.4' cliché defaults, dev readouts (FPS/coordinates), and generic panels. " +
         "Skip anything that genuinely does not suit the creation type (e.g. a calculator needs no title screen)."
 }

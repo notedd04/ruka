@@ -1003,7 +1003,7 @@ fun ChatScreen(
                                         if (stagedSnapshot.hasActiveDrafting) {
                                             DotMatrixDraftCard(
                                                 progressPercent = stagedSnapshot.progressPercent,
-                                                draftTitle = "Drafting ${earlyIntendedCategory.label.lowercase()}",
+                                                draftTitle = "",
                                                 kindLabel = earlyIntendedCategory.badge,
                                                 categoryHint = earlyIntendedCategory
                                             )
@@ -1168,7 +1168,8 @@ fun ChatScreen(
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                         .aioFluidCardAura(
                             cornerRadius = 22.dp,
-                            enabled = extendedVisuals
+                            enabled = extendedVisuals,
+                            highlightLowerEdge = true
                         )
                 ) {
                     FlowRow(
@@ -1274,11 +1275,13 @@ fun ChatScreen(
                     .fillMaxWidth()
                     .widthIn(max = 760.dp)
                     .align(Alignment.CenterHorizontally)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 12.dp)
+                    .padding(top = 4.dp, bottom = 8.dp)
                     .aioFluidCardAura(
                         cornerRadius = 28.dp,
-                        activePulse = isGenerating || isComposerHighlighted,
-                        enabled = extendedVisuals
+                        activePulse = isGenerating || isComposerHighlighted || composerInput.isNotBlank(),
+                        enabled = extendedVisuals,
+                        highlightLowerEdge = true
                     )
             ) {
                 Row(

@@ -123,6 +123,7 @@ class MainWorkspaceViewModel(
             _isRefreshingCatalog.value = true
             _catalogError.value = null
             try {
+                container.restoreEnabledCustomProviders()
                 val adapters = container.providerRegistry.allAdapters()
                 val results = adapters.map { adapter ->
                     async(Dispatchers.IO) {
@@ -289,32 +290,15 @@ class MainWorkspaceViewModel(
     }
 
     fun importWorkspaceFromJson(rawJson: String): Result<String> {
-        return try {
-            val obj = JSONObject(rawJson)
-            val arr = obj.optJSONArray("workspaces") ?: JSONArray().put(obj)
-            var count = 0
-            viewModelScope.launch {
-                for (i in 0 until arr.length()) {
-                    val w = arr.getJSONObject(i)
-                    val name = w.optString("name").ifBlank { continue }
-                    val target = w.optString("projectTarget").ifBlank { w.optString("godotProjectName", "") }
-                    container.database.workspaceDao().upsert(
-                        WorkspaceEntity(
-                            id = w.optString("id").ifBlank { "ws_${UUID.randomUUID().toString().take(8)}" },
-                            name = name,
-                            description = w.optString("description", ""),
-                            systemInstructions = w.optString("systemInstructions", ""),
-                            projectTarget = target,
-                            remoteEndpoint = w.optString("remoteEndpoint", "")
-                        )
-                    )
-                    count++
-                }
-            }
-            Result.success("Imported workspace bundle.")
-        } catch (e: Exception) {
-            Result.failure(e)
+        val parsed = parseWorkspaceBundle(rawJson).getOrElse { err ->
+            return Result.failure(err)
         }
+        viewModelScope.launch {
+            parsed.forEach { ws ->
+                container.database.workspaceDao().upsert(ws)
+            }
+        }
+        return Result.success("Imported ${parsed.size} workspace${if (parsed.size == 1) "" else "s"}.")
     }
 
 
@@ -453,7 +437,22 @@ class MainWorkspaceViewModel(
 
     fun toggleExtension(ext: ExtensionEntity) {
         viewModelScope.launch {
-            container.database.extensionDao().upsertExtension(ext.copy(enabled = !ext.enabled))
+            val updated = ext.copy(enabled = !ext.enabled)
+            container.database.extensionDao().upsertExtension(updated)
+            if (!ext.builtIn && ext.category == "PROVIDER") {
+                if (updated.enabled) {
+                    container.registerCustomExtensionAdapter(updated)
+                } else {
+                    val remaining = container.database.extensionDao().listExtensions()
+                        .lastOrNull { !it.builtIn && it.category == "PROVIDER" && it.enabled }
+                    if (remaining != null) {
+                        container.registerCustomExtensionAdapter(remaining)
+                    } else {
+                        container.providerRegistry.unregister(ProviderId.CUSTOM)
+                    }
+                }
+                refreshCatalog(forceRefresh = false)
+            }
         }
     }
 
@@ -463,49 +462,30 @@ class MainWorkspaceViewModel(
         modelId: String,
         apiKey: String
     ) {
+        val cleanUrl = endpointUrl.trim()
+        if (cleanUrl.isBlank()) return
+        val cleanName = name.trim().ifBlank { "Custom Endpoint" }
+        val cleanModel = modelId.trim().ifBlank { "custom-model" }
         viewModelScope.launch {
             val extId = "ext_custom_${UUID.randomUUID().toString().take(6)}"
-            container.database.extensionDao().upsertExtension(
-                ExtensionEntity(
-                    id = extId,
-                    name = name.trim().ifBlank { "Custom Endpoint" },
-                    version = "1.0.0",
-                    description = "User-authorized OpenAI-compatible extension ($endpointUrl)",
-                    category = "PROVIDER",
-                    permissionsCsv = "NETWORK_CUSTOM_ENDPOINT",
-                    operationsCsv = "discover_models,stream_chat",
-                    enabled = true,
-                    builtIn = false,
-                    configJson = JSONObject().apply {
-                        put("url", endpointUrl.trim())
-                        put("modelId", modelId.trim())
-                    }.toString()
-                )
+            container.keyVault.saveCustomKey(extId, apiKey)
+            val entity = ExtensionEntity(
+                id = extId,
+                name = cleanName,
+                version = "1.0.0",
+                description = "User-authorized OpenAI-compatible extension ($cleanUrl)",
+                category = "PROVIDER",
+                permissionsCsv = "NETWORK_CUSTOM_ENDPOINT",
+                operationsCsv = "discover_models,stream_chat",
+                enabled = true,
+                builtIn = false,
+                configJson = JSONObject().apply {
+                    put("url", cleanUrl)
+                    put("modelId", cleanModel)
+                }.toString()
             )
-            val customAdapter = OpenAiCompatibleAdapter(
-                providerId = ProviderId.CUSTOM,
-                baseUrl = endpointUrl.trim(),
-                secretKey = null,
-                keyVault = container.keyVault,
-                seedModels = listOf(
-                    CatalogModel(
-                        id = modelId.trim().ifBlank { "custom-model" },
-                        providerId = ProviderId.CUSTOM,
-                        displayName = "$name · $modelId",
-                        description = "Extension provider at $endpointUrl",
-                        contextLength = 64_000,
-                        promptPricePerMillion = null,
-                        completionPricePerMillion = null,
-                        isFree = false,
-                        capabilities = setOf(
-                            com.example.ai.ModelCapability.TEXT,
-                            com.example.ai.ModelCapability.STREAMING
-                        )
-                    )
-                ),
-                customBearerOverride = { apiKey }
-            )
-            container.providerRegistry.register(customAdapter)
+            container.database.extensionDao().upsertExtension(entity)
+            container.registerCustomExtensionAdapter(entity)
             refreshCatalog(forceRefresh = true)
         }
     }
@@ -518,27 +498,114 @@ class MainWorkspaceViewModel(
 
     fun runProactiveJobNow(job: ProactiveJobEntity) {
         viewModelScope.launch {
+            val targetLabel = job.target.ifBlank { job.name }
+            container.database.extensionDao().upsertJob(
+                job.copy(lastSummary = "Running check for $targetLabel...")
+            )
             val now = System.currentTimeMillis()
-            val summary = when (job.jobType) {
+            val timeLabel = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(now))
+            val summary = when (job.jobType.uppercase()) {
                 "RESEARCH_FEED" -> {
                     val geminiModels = container.geminiAdapter.discoverModels(forceRefresh = true).getOrElse { emptyList() }
                     val res = container.openRouterAdapter.discoverModels(forceRefresh = true)
                     res.fold(
                         onSuccess = { list ->
                             refreshCatalog(false)
-                            "Synced ${geminiModels.size} Gemini + ${list.size} OpenRouter models (${list.count { it.isFree }} free)."
+                            "Synced ${geminiModels.size} Gemini + ${list.size} OpenRouter models (${list.count { it.isFree }} free) at $timeLabel."
                         },
                         onFailure = { err ->
                             refreshCatalog(false)
-                            "Gemini ${geminiModels.size} synced · OpenRouter: ${err.localizedMessage}"
+                            "Gemini ${geminiModels.size} synced at $timeLabel · OpenRouter: ${err.localizedMessage ?: "error"}"
                         }
                     )
                 }
-                else -> "Completed check for ${job.target} at ${java.text.DateFormat.getTimeInstance().format(java.util.Date(now))}."
+                "REPO_WATCH" -> executeRepoOrEndpointWatch(job.target.trim(), job.name, timeLabel)
+                else -> executeTopicOrWebWatch(job.target.trim(), job.name, timeLabel)
             }
             container.database.extensionDao().upsertJob(
                 job.copy(lastRunMillis = now, lastSummary = summary)
             )
+        }
+    }
+
+    private suspend fun executeRepoOrEndpointWatch(
+        target: String,
+        fallbackName: String,
+        timeLabel: String
+    ): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val clean = target.ifBlank { fallbackName }
+        val githubSlugRegex = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
+        if (githubSlugRegex.matches(clean)) {
+            val req = okhttp3.Request.Builder()
+                .url("https://api.github.com/repos/$clean")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "AIO-Mobile/2.0")
+                .build()
+            val repoResult = runCatching {
+                container.httpClient.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    val raw = resp.body?.string().orEmpty()
+                    code to raw
+                }
+            }.getOrNull()
+            if (repoResult != null) {
+                val (code, raw) = repoResult
+                if (code in 200..299 && raw.isNotBlank()) {
+                    val obj = runCatching { JSONObject(raw) }.getOrNull()
+                    if (obj != null) {
+                        val fullName = obj.optString("full_name", clean)
+                        val stars = obj.optInt("stargazers_count", 0)
+                        val issues = obj.optInt("open_issues_count", 0)
+                        val pushed = obj.optString("pushed_at", "").take(10)
+                        return@withContext "$fullName · ★$stars · $issues open issues · pushed ${pushed.ifBlank { "n/a" }} ($timeLabel)"
+                    }
+                }
+                return@withContext "GitHub API returned HTTP $code for $clean at $timeLabel."
+            }
+        }
+
+        if (com.example.engine.WebResearchClient.isSafePublicUrl(clean)) {
+            val started = System.nanoTime()
+            val req = okhttp3.Request.Builder()
+                .url(clean)
+                .header("User-Agent", "AIO-Mobile/2.0")
+                .build()
+            val check = runCatching {
+                container.httpClient.newCall(req).execute().use { resp ->
+                    val ms = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                    "HTTP ${resp.code} (${ms} ms) for $clean at $timeLabel."
+                }
+            }.getOrElse { err ->
+                "Check failed for $clean at $timeLabel: ${err.localizedMessage ?: "unreachable"}"
+            }
+            return@withContext check
+        }
+
+        executeTopicOrWebWatch(clean, fallbackName, timeLabel)
+    }
+
+    private suspend fun executeTopicOrWebWatch(
+        target: String,
+        fallbackName: String,
+        timeLabel: String
+    ): String {
+        val query = target.ifBlank { fallbackName }
+        if (com.example.engine.WebResearchClient.isSafePublicUrl(query)) {
+            val page = runCatching { com.example.engine.WebResearchClient.fetchAndReadUrl(query, maxChars = 600) }.getOrNull()
+            return if (page != null) {
+                val snippet = page.description.ifBlank { page.bodyText.lineSequence().firstOrNull().orEmpty() }.take(140)
+                "${page.title} ($timeLabel): ${snippet.ifBlank { page.url }}"
+            } else {
+                "Could not fetch $query at $timeLabel (blocked or unreachable)."
+            }
+        }
+        val hits = runCatching { com.example.engine.WebResearchClient.searchWeb(query, maxResults = 3) }
+            .getOrDefault(emptyList())
+        return if (hits.isNotEmpty()) {
+            val top = hits.first()
+            "${hits.size} live hit(s) at $timeLabel · Top: \"${top.title}\" (${top.url})"
+        } else {
+            "Checked \"$query\" at $timeLabel · No live web results returned."
         }
     }
 
@@ -572,6 +639,49 @@ class MainWorkspaceViewModel(
     }
 
     companion object {
+        @Suppress("UNCHECKED_CAST")
+        fun parseWorkspaceBundle(rawJson: String): Result<List<WorkspaceEntity>> {
+            val trimmed = rawJson.trim()
+            if (trimmed.isBlank()) {
+                return Result.failure(IllegalArgumentException("Paste a non-empty workspace JSON bundle."))
+            }
+            return try {
+                val moshi = com.squareup.moshi.Moshi.Builder().build()
+                val root = moshi.adapter(Any::class.java).fromJson(trimmed)
+                    ?: return Result.failure(IllegalArgumentException("Empty workspace JSON."))
+                val rawItems: List<Map<*, *>> = when (root) {
+                    is List<*> -> root.filterIsInstance<Map<*, *>>()
+                    is Map<*, *> -> {
+                        val wsList = root["workspaces"] as? List<*>
+                        wsList?.filterIsInstance<Map<*, *>>() ?: listOf(root)
+                    }
+                    else -> emptyList()
+                }
+                val parsed = rawItems.mapNotNull { w ->
+                    val name = (w["name"] as? String)?.trim().orEmpty()
+                    if (name.isBlank()) return@mapNotNull null
+                    val target = (w["projectTarget"] as? String)?.trim().orEmpty().ifBlank {
+                        (w["godotProjectName"] as? String)?.trim().orEmpty()
+                    }
+                    WorkspaceEntity(
+                        id = (w["id"] as? String)?.trim().orEmpty().ifBlank { "ws_${UUID.randomUUID().toString().take(8)}" },
+                        name = name,
+                        description = (w["description"] as? String)?.trim().orEmpty(),
+                        systemInstructions = (w["systemInstructions"] as? String)?.trim().orEmpty(),
+                        projectTarget = target,
+                        remoteEndpoint = (w["remoteEndpoint"] as? String)?.trim().orEmpty()
+                    )
+                }
+                if (parsed.isEmpty()) {
+                    Result.failure(IllegalArgumentException("No valid workspaces with a \"name\" field were found in the JSON."))
+                } else {
+                    Result.success(parsed)
+                }
+            } catch (e: Exception) {
+                Result.failure(IllegalArgumentException("Invalid workspace JSON: ${e.localizedMessage ?: "syntax error"}"))
+            }
+        }
+
         fun provideFactory(container: AioContainer): ViewModelProvider.Factory = viewModelFactory {
             initializer { MainWorkspaceViewModel(container) }
         }

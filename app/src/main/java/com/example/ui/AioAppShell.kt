@@ -347,6 +347,8 @@ fun AioAppShell(
     val requestedFileId by studiosViewModel.requestedFileId.collectAsStateWithLifecycle()
     val pendingFixPrompt by PendingCreationFixBus.pendingPrompt.collectAsStateWithLifecycle()
     val devAiResponse by studiosViewModel.devAiResponse.collectAsStateWithLifecycle()
+    val devReasoning by studiosViewModel.devReasoning.collectAsStateWithLifecycle()
+    val devStageSummary by studiosViewModel.devStageSummary.collectAsStateWithLifecycle()
     val devAuditReport by studiosViewModel.devAuditReport.collectAsStateWithLifecycle()
     val devHealAttempt by studiosViewModel.devHealAttempt.collectAsStateWithLifecycle()
     val isDevBusy by studiosViewModel.isDevBusy.collectAsStateWithLifecycle()
@@ -811,6 +813,8 @@ fun AioAppShell(
                                 selectedProviderId = selectedProviderId,
                                 connectedProviderIds = connectedProviderIds,
                                 devAiResponse = devAiResponse,
+                                devReasoning = devReasoning,
+                                devStageSummary = devStageSummary,
                                 devAuditReport = devAuditReport,
                                 devHealAttempt = devHealAttempt,
                                 isDevBusy = isDevBusy,

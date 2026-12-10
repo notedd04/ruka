@@ -77,6 +77,27 @@ class EncryptedKeyVault(context: Context) {
         }
     }
 
+    fun getCustomKey(alias: String): String {
+        val clean = alias.trim()
+        if (clean.isEmpty()) return ""
+        return readDecrypted("custom_key_$clean")?.trim().orEmpty()
+    }
+
+    fun saveCustomKey(alias: String, rawKey: String) {
+        val cleanAlias = alias.trim()
+        if (cleanAlias.isEmpty()) return
+        val storageKey = "custom_key_$cleanAlias"
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            runCatching { prefs.edit().remove(storageKey).apply() }
+            return
+        }
+        runCatching {
+            val encrypted = encryptString(trimmed)
+            prefs.edit().putString(storageKey, encrypted).apply()
+        }
+    }
+
     private fun computeFastStatuses(): List<KeySourceStatus> = SecretProviderKey.entries.map { key ->
         val present = runCatching { !prefs.getString(key.storageKey, null).isNullOrBlank() }.getOrDefault(false)
         KeySourceStatus(

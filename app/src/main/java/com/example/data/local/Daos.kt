@@ -233,6 +233,9 @@ interface ExtensionDao {
     @Query("SELECT * FROM extensions ORDER BY builtIn DESC, name ASC")
     fun observeExtensions(): Flow<List<ExtensionEntity>>
 
+    @Query("SELECT * FROM extensions ORDER BY builtIn DESC, name ASC")
+    suspend fun listExtensions(): List<ExtensionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertExtension(item: ExtensionEntity)
 

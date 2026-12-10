@@ -988,4 +988,274 @@ class ReasoningAndCreationTest {
         assertTrue("Expected onPrimary contrast >= 4.5, was $primaryRatio", primaryRatio >= 4.5f)
         assertTrue("Expected onPrimaryContainer contrast >= 4.5, was $containerRatio", containerRatio >= 4.5f)
     }
+
+    @Test
+    fun `AioStagedCreationEngine auditStageExecution catches symbol drift, emoji chrome, and passes faithful 4-stage output`() {
+        val fullReasoning = """
+            **Sketching the world**
+            Planning terrain grid and verified 360px fit.
+            [[STAGE_DRAFT: Sketching the world]]
+            <ui><canvas id="worldCanvas"></canvas><div id="hudScore">0</div><button id="dashBtn">Dash</button></ui>
+            [[/STAGE_DRAFT]]
+
+            **Painting layers**
+            Verified background gradient layers and palette.
+
+            **Lighting the scene**
+            Confirmed radial glow lighting pass.
+            [[STAGE_DRAFT: Lighting the scene]]
+            <logic>
+            function initWorldRenderer() {}
+            function updatePlayerPhysics(dt) {}
+            function triggerDashImpulse() {}
+            </logic>
+            [[/STAGE_DRAFT]]
+
+            **Adding the HUD**
+            Verified SVG HUD controls.
+        """.trimIndent()
+
+        // 1. Weak output drops drafted symbols + includes raw Unicode emojis -> triggers enforcement pass
+        val weakOutput = """
+            ```html
+            <!DOCTYPE html><html><head><title>Arcade</title></head>
+            <body><button>🎮 Play</button><button>🔥 Boost</button><button>🏆 Rank</button><canvas id="c"></canvas></body></html>
+            ```
+        """.trimIndent()
+        val failedAudit = com.example.engine.AioStagedCreationEngine.auditStageExecution(
+            reasoningTrace = fullReasoning,
+            finalContent = weakOutput,
+            category = com.example.ui.components.ArtifactCategory.GAME
+        )
+        assertTrue(failedAudit.requiresEnforcementPass)
+        assertTrue(failedAudit.emojiUiCount >= 3)
+        assertTrue(failedAudit.anchorOverlapRatio < 0.35f)
+        assertEquals(4, failedAudit.coveredStages.size)
+
+        // 2. Faithful output preserving all anchors with zero emojis passes cleanly
+        val strongOutput = """
+            Here is your game:
+            ```aio
+            @kind game
+            @title Neon Arena
+            <ui><canvas id="worldCanvas"></canvas><div id="hudScore">0</div><button id="dashBtn">Dash</button></ui>
+            <logic>
+            function initWorldRenderer() {}
+            function updatePlayerPhysics(dt) {}
+            function triggerDashImpulse() {}
+            </logic>
+            ```
+        """.trimIndent()
+        val passingAudit = com.example.engine.AioStagedCreationEngine.auditStageExecution(
+            reasoningTrace = fullReasoning,
+            finalContent = strongOutput,
+            category = com.example.ui.components.ArtifactCategory.GAME
+        )
+        assertFalse(passingAudit.requiresEnforcementPass)
+        assertEquals(1f, passingAudit.anchorOverlapRatio, 0.01f)
+        assertEquals(0, passingAudit.emojiUiCount)
+
+        // 3. GENERAL_AIO text explanation without drafts is not falsely flagged as missing artifact
+        val textAudit = com.example.engine.AioStagedCreationEngine.auditStageExecution(
+            reasoningTrace = "**Sketching**\nVerified explanation steps.",
+            finalContent = "Here is an explanation of how RecyclerView diffing works.",
+            category = com.example.ui.components.ArtifactCategory.GENERAL_AIO
+        )
+        assertFalse(textAudit.requiresEnforcementPass)
+    }
+
+    @Test
+    fun `WorkflowExecutionEngine resolves 2-branch DAG edges and linear approval-gate bypasses cleanly`() {
+        val n1 = com.example.engine.WorkflowNode("n1", com.example.engine.WorkflowNodeType.MODEL_CALL, "Review", "gemini-4-argon")
+        val cond = com.example.engine.WorkflowNode("n2", com.example.engine.WorkflowNodeType.CONDITIONAL, "Risk Check", "risk,critical")
+        val gate = com.example.engine.WorkflowNode("n3", com.example.engine.WorkflowNodeType.APPROVAL_GATE, "Sign Off", "Approve?")
+        val archive = com.example.engine.WorkflowNode("n4", com.example.engine.WorkflowNodeType.KNOWLEDGE_SAVE, "Archive", "DOCUMENT")
+
+        val linearNodes = listOf(n1, cond, gate, archive)
+        val linearEdges = listOf(
+            com.example.engine.WorkflowEdge("n1", "n2"),
+            com.example.engine.WorkflowEdge("n2", "n3"),
+            com.example.engine.WorkflowEdge("n3", "n4")
+        )
+
+        // Matched linear -> hits approval gate n3
+        val matchedLinear = com.example.engine.WorkflowExecutionEngine.resolveConditionalTransition(
+            node = cond,
+            contextBuffer = "Detected a HIGH RISK race condition in worker.",
+            nodes = linearNodes,
+            edges = linearEdges
+        )
+        assertTrue(matchedLinear.matched)
+        assertEquals("n3", matchedLinear.nextNodeId)
+        assertEquals(null, matchedLinear.bypassedNode)
+
+        // Unmatched linear -> bypasses n3 gate directly to n4 archive
+        val unmatchedLinear = com.example.engine.WorkflowExecutionEngine.resolveConditionalTransition(
+            node = cond,
+            contextBuffer = "All static checks passed cleanly with zero anomalies.",
+            nodes = linearNodes,
+            edges = linearEdges
+        )
+        assertFalse(unmatchedLinear.matched)
+        assertEquals("n4", unmatchedLinear.nextNodeId)
+        assertEquals("n3", unmatchedLinear.bypassedNode?.id)
+
+        // Multi-edge 2-branch DAG: 1st edge on match, 2nd edge on mismatch
+        val branchedEdges = listOf(
+            com.example.engine.WorkflowEdge("n1", "n2"),
+            com.example.engine.WorkflowEdge("n2", "n3"),
+            com.example.engine.WorkflowEdge("n2", "n4")
+        )
+        val falseBranch = com.example.engine.WorkflowExecutionEngine.resolveConditionalTransition(
+            node = cond,
+            contextBuffer = "Clean build.",
+            nodes = linearNodes,
+            edges = branchedEdges
+        )
+        assertFalse(falseBranch.matched)
+        assertEquals("n4", falseBranch.nextNodeId)
+    }
+
+    @Test
+    fun `MainWorkspaceViewModel parseWorkspaceBundle validates JSON bundles synchronously and rejects invalid inputs`() {
+        val multiJson = """
+            {
+              "app": "AIO Mobile",
+              "workspaces": [
+                {"id": "ws_1", "name": "Alpha", "description": "First"},
+                {"name": "Beta", "godotProjectName": "LegacyTarget"}
+              ]
+            }
+        """.trimIndent()
+        val okMulti = com.example.viewmodel.MainWorkspaceViewModel.parseWorkspaceBundle(multiJson)
+        assertTrue(okMulti.isSuccess)
+        val items = okMulti.getOrThrow()
+        assertEquals(2, items.size)
+        assertEquals("Alpha", items[0].name)
+        assertEquals("LegacyTarget", items[1].projectTarget)
+
+        val singleObj = """{"name": "Solo Studio", "systemInstructions": "Be concise."}"""
+        assertEquals(1, com.example.viewmodel.MainWorkspaceViewModel.parseWorkspaceBundle(singleObj).getOrThrow().size)
+
+        assertTrue(com.example.viewmodel.MainWorkspaceViewModel.parseWorkspaceBundle("").isFailure)
+        assertTrue(com.example.viewmodel.MainWorkspaceViewModel.parseWorkspaceBundle("{not valid json").isFailure)
+        assertTrue(com.example.viewmodel.MainWorkspaceViewModel.parseWorkspaceBundle("""{"workspaces":[{"description":"Missing name"}]}""").isFailure)
+    }
+
+    @Test
+    fun `AioFormat recovers from leaked repair commentary, jammed inline directives, and unclosed style block`() {
+        val leakedJammed = """
+            Fixed the unclosed <ui> block by closing it properly.
+            @kind motion @title Harmonic Flow @subtitle Vector Wave Weaver @orientation portrait
+            <style>
+              body { background: #070B14; }
+            <ui>
+              <canvas id="gameCanvas"></canvas>
+              <button id="playBtn" class="primary">Pause</button>
+            </ui>
+            <logic>
+              const btn = document.getElementById('playBtn');
+              console.log(btn ? 'ok' : 'missing');
+            </logic>
+        """.trimIndent()
+
+        assertTrue(com.example.engine.AioFormat.isAioSource(leakedJammed))
+        val compiled = com.example.engine.AioFormat.compile(leakedJammed)
+        assertEquals("motion", compiled.kind)
+        assertEquals("Harmonic Flow", compiled.title)
+        assertEquals("Vector Wave Weaver", compiled.subtitle)
+        assertEquals("portrait", compiled.orientation)
+        assertTrue("Expected <canvas id=\"gameCanvas\"> to survive unclosed <style>", compiled.html.contains("<canvas id=\"gameCanvas\">"))
+        assertTrue("Expected <logic> to survive unclosed <style>", compiled.html.contains("document.getElementById('playBtn')"))
+        assertFalse("Expected leaked repair prose to be stripped from output HTML", compiled.html.contains("Fixed the unclosed"))
+    }
+
+    @Test
+    fun `CreationLibraryHelper sanitizeCreationPayload and isSafeReplacement guard repaired creations`() {
+        val leakedMarkdown = """
+            ```aio
+            Sure! Fixed the missing brace at the end.
+            @kind game
+            @title Sky Runner
+            <ui><canvas id="c"></canvas></ui>
+            <style>body{background:#090d16;color:#fff}.hud{padding:8px}</style>
+            <logic>function tick(){requestAnimationFrame(tick);}tick();</logic>
+            ```
+        """.trimIndent()
+
+        val extracted = CreationLibraryHelper.extractCreationsFromMarkdown(leakedMarkdown)
+        assertEquals(1, extracted.size)
+        val clean = extracted.first()
+        assertFalse(clean.rawSource.contains("Fixed the missing brace"))
+        assertEquals("Sky Runner", clean.project.title)
+
+        // Build a large rich original (>950 chars) and ensure a gutted replacement is rejected
+        val richOriginalSource = buildString {
+            append("@kind game\n@title Rich World\n<ui><canvas id=\"c\"></canvas></ui>\n")
+            append("<style>\n")
+            repeat(24) { idx -> append(".layer-$idx { opacity: 0.9; padding: 4px; }\n") }
+            append("</style>\n<logic>\n")
+            repeat(24) { idx -> append("function step$idx(dt) { return dt * $idx; }\n") }
+            append("</logic>")
+        }
+        val richMd = "```aio\n$richOriginalSource\n```"
+        val orig = CreationLibraryHelper.extractCreationsFromMarkdown(richMd).single()
+
+        val strippedStyleMd = "```aio\n@kind game\n@title Rich World\n<ui><canvas id=\"c\"></canvas></ui>\n<logic>\nfunction step0(dt){return dt;}\n</logic>\n```"
+        val stripped = CreationLibraryHelper.extractCreationsFromMarkdown(strippedStyleMd).single()
+        assertFalse(CreationLibraryHelper.isSafeReplacement(orig, stripped))
+
+        val intactReplacement = CreationLibraryHelper.extractCreationsFromMarkdown(richMd.replace("step0", "stepMain")).single()
+        assertTrue(CreationLibraryHelper.isSafeReplacement(orig, intactReplacement))
+    }
+
+    @Test
+    fun `AioFormat protects dark-first interactive apps from light mode bleed while keeping documents adaptive`() {
+        val motionSrc = """
+            @kind motion
+            @title Harmonic Flow
+            <ui><canvas id="gameCanvas"></canvas></ui>
+            <style>#app{color:var(--text)}</style>
+            <logic>const c = document.getElementById('gameCanvas');</logic>
+        """.trimIndent()
+        val compiledMotion = com.example.engine.AioFormat.compile(motionSrc)
+        assertTrue(compiledMotion.html.contains("color-scheme:dark"))
+        assertFalse("Dark-default motion graphics should not inject prefers-color-scheme:light override", compiledMotion.html.contains("@media (prefers-color-scheme:light)"))
+        assertTrue(compiledMotion.html.contains("white-space:nowrap"))
+
+        val docSrc = """
+            @kind document
+            @title Quarterly Brief
+            <ui><article><h1>Brief</h1></article></ui>
+            <logic>document.title='Brief';</logic>
+        """.trimIndent()
+        val compiledDoc = com.example.engine.AioFormat.compile(docSrc)
+        assertTrue("Document creations should retain adaptive light/dark media query", compiledDoc.html.contains("@media (prefers-color-scheme:light)"))
+    }
+
+    @Test
+    fun `detectStreamingDraftInfo parses jammed inline @title and avoids placeholder strings`() {
+        val partial = "Fixed brace\n@kind motion @title Harmonic Flow @orientation portrait\n<ui>"
+        val info = com.example.ui.components.detectStreamingDraftInfo("aio", partial)
+        assertNotNull(info)
+        assertEquals("Harmonic Flow", info!!.title)
+        assertEquals(com.example.ui.components.ArtifactCategory.ANIMATION_MOTION, info.category)
+
+        val earlyNoTitle = "@kind motion\n<style>\nbody{margin:0}\n</style>"
+        val infoNoTitle = com.example.ui.components.detectStreamingDraftInfo("aio", earlyNoTitle)
+        assertNotNull(infoNoTitle)
+        assertEquals("", infoNoTitle!!.title)
+    }
+
+    @Test
+    fun `AioStudioBar flags unstyled range sliders in art creations`() {
+        val unstyledSliderArt = """
+            <!DOCTYPE html><html><head><title>Wave Toy</title>
+            <style>body{font-family:Inter,sans-serif;background:#080c16;color:#f5f7ff}button{min-height:44px;transition:transform .1s}button:hover{opacity:.9}</style></head>
+            <body><canvas id="c"></canvas><input type="range" min="1" max="10" value="3"><button aria-label="Play"><svg viewBox="0 0 24 24"></svg></button>
+            <script>const ctx=document.getElementById('c').getContext('2d');ctx.createLinearGradient(0,0,10,10);</script></body></html>
+        """.trimIndent()
+        val report = com.example.engine.AioStudioBar.evaluate(unstyledSliderArt, com.example.engine.ArkCategory.MOTION_GRAPHIC)
+        assertTrue(report.gaps.any { it.title == "Range sliders use browser defaults" })
+    }
 }

@@ -115,6 +115,8 @@ fun DevToolkitScreen(
     selectedProviderId: ProviderId = ProviderId.GEMINI,
     connectedProviderIds: Set<ProviderId> = setOf(ProviderId.GEMINI),
     devAiResponse: String,
+    devReasoning: String = "",
+    devStageSummary: String? = null,
     devAuditReport: ArkAuditReport? = null,
     devHealAttempt: Int = 0,
     isDevBusy: Boolean,
@@ -1138,6 +1140,32 @@ fun DevToolkitScreen(
                                             Spacer(Modifier.width(4.dp))
                                             Text("Stop")
                                         }
+                                    }
+                                }
+                                if (devReasoning.isNotBlank()) {
+                                    Spacer(Modifier.height(10.dp))
+                                    com.example.ui.components.ReasoningStatusHeader(
+                                        reasoningTrace = devReasoning,
+                                        streamingContent = devAiResponse,
+                                        isStreaming = isDevBusy,
+                                        messageKey = "dev_ai_builder"
+                                    )
+                                }
+                                if (!devStageSummary.isNullOrBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    val tokens = LocalAioVisualTokens.current
+                                    Surface(
+                                        color = tokens.freeBadge.copy(alpha = 0.12f),
+                                        border = BorderStroke(1.dp, tokens.freeBadge.copy(alpha = 0.36f)),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = devStageSummary,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = tokens.freeBadge,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        )
                                     }
                                 }
                                 if (devAuditReport != null) {

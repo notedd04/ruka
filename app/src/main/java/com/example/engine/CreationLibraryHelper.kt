@@ -85,6 +85,64 @@ object CreationLibraryHelper {
         }
     }
 
+    private val LEAKED_PRIMARY_MARKER = Regex(
+        """(?:@(?:kind|title|subtitle|base|use|theme|palette|font|orientation)\b|<!DOCTYPE\s+html|<html\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val LEAKED_CREATION_START = Regex(
+        """(?:@(?:kind|title|subtitle|base|use|theme|palette|font|orientation)\b|<!DOCTYPE\s+html|<html\b|<ui\b|<style\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Unwraps nested fences and strips accidental model repair commentary prepended before `@kind`/HTML
+     * or appended after `</html>`.
+     */
+    fun sanitizeCreationPayload(raw: String): String {
+        var cleaned = stripNestedFence(raw).trim()
+        if (cleaned.isEmpty()) return ""
+        val firstMarker = LEAKED_PRIMARY_MARKER.find(cleaned.take(1500)) ?: LEAKED_CREATION_START.find(cleaned)
+        if (firstMarker != null && firstMarker.range.first > 0) {
+            val prefix = cleaned.substring(0, firstMarker.range.first)
+            // Only strip accidental prose when no real markup or JSON envelope precedes the marker
+            val prefixTrim = prefix.trim()
+            val mentionsTagInSentence = !prefixTrim.startsWith("{") && !prefixTrim.startsWith("<")
+            val isProseBeforeDirective = firstMarker.value.startsWith("@") ||
+                firstMarker.value.startsWith("<!", ignoreCase = true) ||
+                firstMarker.value.startsWith("<html", ignoreCase = true)
+            if (mentionsTagInSentence && (isProseBeforeDirective || !prefixTrim.contains("<"))) {
+                cleaned = cleaned.substring(firstMarker.range.first).trimStart()
+            }
+        }
+        val lower = cleaned.lowercase()
+        val endHtmlIdx = lower.lastIndexOf("</html>")
+        if (endHtmlIdx >= 0) {
+            val tail = cleaned.substring(endHtmlIdx + 7)
+            if (tail.isNotBlank() && !tail.contains("</", ignoreCase = true)) {
+                cleaned = cleaned.substring(0, endHtmlIdx + 7).trimEnd()
+            }
+        }
+        return cleaned
+    }
+
+    /**
+     * Prevents a silent repair/polish pass from overwriting a rich creation with a stub that
+     * dropped its `<style>`, `<logic>`/`<script>`, or shrank below 45% of original source size.
+     */
+    fun isSafeReplacement(original: ExtractedCreation, candidate: ExtractedCreation): Boolean {
+        val orig = original.rawSource.trim()
+        val cand = candidate.rawSource.trim()
+        if (cand.length < 48) return false
+        val origHasStyle = orig.contains("<style", ignoreCase = true)
+        val candHasStyle = cand.contains("<style", ignoreCase = true)
+        if (origHasStyle && !candHasStyle && orig.length >= 600) return false
+        val origHasScript = orig.contains("<logic", ignoreCase = true) || orig.contains("<script", ignoreCase = true)
+        val candHasScript = cand.contains("<logic", ignoreCase = true) || cand.contains("<script", ignoreCase = true)
+        if (origHasScript && !candHasScript && orig.length >= 600) return false
+        if (orig.length >= 900 && cand.length < (orig.length * 0.45f).toInt()) return false
+        return true
+    }
+
     fun extractCreationsFromMarkdown(markdown: String): List<ExtractedCreation> {
         if (markdown.isBlank()) return emptyList()
         val lines = markdown.replace("\r\n", "\n").lines()
@@ -109,7 +167,7 @@ object CreationLibraryHelper {
                     i++
                 }
                 val endLine = if (closed) i else (lines.size - 1).coerceAtLeast(startLine)
-                val source = stripNestedFence(body.toString())
+                val source = sanitizeCreationPayload(body.toString())
                 if (looksLikeCreationFence(cleanLang, source)) {
                     val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
                         .find(source)?.groupValues?.getOrNull(1)?.trim().orEmpty()
