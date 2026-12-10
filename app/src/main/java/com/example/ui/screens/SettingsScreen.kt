@@ -82,6 +82,13 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.ai.CatalogModel
 import com.example.ai.ProviderId
+import coil.compose.AsyncImage
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Description
+import com.example.core.security.GoogleWorkspaceManager
+import com.example.core.security.GoogleResourceStatus
 import com.example.core.security.KeySourceStatus
 import com.example.core.security.SecretProviderKey
 import com.example.core.security.onGoogleSignInClicked
@@ -966,14 +973,114 @@ fun SettingsScreen(
         // Optional Google Sign-In & Backup
         item {
             StudioCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Google Backup & Sync", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = if (currentUser != null) "Signed in as ${currentUser.email ?: currentUser.displayName ?: currentUser.uid}"
-                        else "Everything stays saved privately on this device. Optionally sign in with Google to back up your chats and projects across devices.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Google Account & Workspace", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (currentUser != null) "Connected as ${currentUser.displayName ?: currentUser.email ?: "Google User"}"
+                                else "Sign in with Google to sync projects and access Google Workspace resources.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (currentUser?.photoUrl != null) {
+                            AsyncImage(
+                                model = currentUser.photoUrl.toString(),
+                                contentDescription = "Profile picture",
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                            )
+                        } else if (currentUser != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = CircleShape,
+                                modifier = Modifier.size(46.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = (currentUser.displayName?.take(1) ?: currentUser.email?.take(1) ?: "G").uppercase(),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    currentUser?.email?.let { email ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                Text(email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+
+                    // Google Workspace Resources Hub
+                    var workspaceStatuses by remember { mutableStateOf<List<GoogleResourceStatus>>(emptyList()) }
+                    LaunchedEffect(currentUser) {
+                        workspaceStatuses = GoogleWorkspaceManager.fetchWorkspaceStatuses(context)
+                    }
+
+                    if (workspaceStatuses.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Google Workspace & Labs Resources", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            workspaceStatuses.forEach { resource ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Surface(
+                                            color = if (resource.connected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = when {
+                                                        resource.serviceName.contains("Calendar", true) -> Icons.Outlined.Event
+                                                        resource.serviceName.contains("Drive", true) -> Icons.Outlined.CloudSync
+                                                        resource.serviceName.contains("Gmail", true) -> Icons.Outlined.Email
+                                                        resource.serviceName.contains("Labs", true) -> Icons.Outlined.Psychology
+                                                        else -> Icons.Outlined.Description
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = if (resource.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(resource.serviceName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            Text(resource.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     authError?.let { ErrorBanner(message = it, onDismiss = { authError = null }) }
 
                     var isSigningIn by remember { mutableStateOf(false) }
@@ -1001,7 +1108,7 @@ fun SettingsScreen(
                             },
                             enabled = !isSigningIn,
                             shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("settings_google_signin_btn")
+                            modifier = Modifier.testTag("settings_google_signin_btn").fillMaxWidth()
                         ) {
                             if (isSigningIn) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -1012,12 +1119,12 @@ fun SettingsScreen(
                             Text(if (isSigningIn) "Signing in…" else "Sign in with Google")
                         }
                     } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = onTriggerCloudSync,
                                 enabled = syncStatus !is SyncStatusUi.Syncing,
                                 shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("settings_sync_now_btn")
+                                modifier = Modifier.testTag("settings_sync_now_btn").weight(1f)
                             ) {
                                 if (syncStatus is SyncStatusUi.Syncing) {
                                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -1033,7 +1140,7 @@ fun SettingsScreen(
                                     signOutGoogle(credentialManager, scope)
                                 },
                                 shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("settings_signout_btn")
+                                modifier = Modifier.testTag("settings_signout_btn").weight(1f)
                             ) {
                                 Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
