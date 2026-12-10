@@ -14,6 +14,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -31,7 +32,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AddToHomeScreen
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -102,6 +102,7 @@ import com.example.engine.StudioTier
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.aioFluidCardAura
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -331,7 +332,8 @@ fun ArkInteractiveCard(
         }
     }
 
-    val cardShape = RoundedCornerShape(24.dp)
+    val cardShape = RoundedCornerShape(22.dp)
+    val extendedVisuals = LocalExtendedVisuals.current
     val borderColor = if (tokens.isDark) {
         Color.White.copy(alpha = 0.14f)
     } else {
@@ -342,19 +344,26 @@ fun ArkInteractiveCard(
     Surface(
         shape = cardShape,
         color = palette.bgDeep,
-        border = BorderStroke(1.dp, borderColor),
+        border = if (extendedVisuals) null else BorderStroke(1.dp, borderColor),
         shadowElevation = if (tokens.isDark) 12.dp else 4.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .widthIn(max = 520.dp)
             .padding(vertical = 10.dp)
+            .aioFluidCardAura(
+                cornerRadius = 22.dp,
+                accentOverride = palette.accentPrimary,
+                secondaryOverride = palette.accentSecondary,
+                enabled = extendedVisuals
+            )
             .testTag("creation_app_card")
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9.2f)
+                .aspectRatio(4f / 3f)
                 .clip(cardShape)
-                .subtleCardShine(seedKey = contentHash, isOnScreen = true)
+                .subtleCardShine(seedKey = contentHash)
                 .semantics {
                     contentDescription = "$actionLabel $cleanTitle. Long press for more options."
                 }
@@ -381,38 +390,15 @@ fun ArkInteractiveCard(
                     genre = genre,
                     palette = palette,
                     partialSource = htmlPayload,
+                    animated = true,
                     modifier = Modifier.fillMaxSize()
                 )
-            }
-
-            // Top-left sparkling AIO badge
-            Surface(
-                color = Color(0xB30B101D),
-                border = BorderStroke(1.dp, palette.accentPrimary.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = palette.accentPrimary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = genre.ifBlank { "AIO Shipped" },
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
+                TwinklingSparkleOverlay(
+                    active = true,
+                    seedKey = contentHash,
+                    accent = palette.accentPrimary,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             // Single top-right Star button (48dp touch target, sleek translucent dark circle inside)
@@ -805,7 +791,8 @@ internal fun ProceduralCoverArt(
     genre: String,
     palette: ExtractedCoverPalette,
     modifier: Modifier = Modifier,
-    partialSource: String = ""
+    partialSource: String = "",
+    animated: Boolean = false
 ) {
     val classification = remember(title, genre, partialSource) {
         ArtifactClassifier.classify(
@@ -822,6 +809,7 @@ internal fun ProceduralCoverArt(
         secondaryOverride = palette.accentSecondary,
         bgDeepOverride = palette.bgDeep,
         bgMidOverride = palette.bgMid,
+        animated = animated,
         modifier = modifier
     )
 }

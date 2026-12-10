@@ -1,0 +1,396 @@
+package com.example.engine
+
+import com.example.ui.components.ArtifactCategory
+import kotlin.math.roundToInt
+
+data class StageDraft(
+    val stageName: String,
+    val content: String,
+    val isClosed: Boolean = true
+)
+
+data class StagedProgressSnapshot(
+    val category: ArtifactCategory,
+    val stages: List<String>,
+    val currentStageIndex: Int,
+    val currentStageLabel: String,
+    val progressPercent: Int,
+    val draftCount: Int,
+    val harvestedDraftChars: Int,
+    val hasActiveDrafting: Boolean
+)
+
+/**
+ * Category-matched staged reasoning & draft-harvesting engine.
+ *
+ * Mirrors the exact 4 stages of each thumbnail category from the Creations gallery spec,
+ * injects those stage headings + draft blocks into model reasoning so UI thinking status
+ * stays grounded, harvests concrete `[[STAGE_DRAFT: ...]]` blocks produced while thinking,
+ * and safeguards heavy reasoning models against losing fidelity when emitting the final answer.
+ */
+object AioStagedCreationEngine {
+
+    private val CAMERA_PHOTO_HINTS = Regex(
+        "\\b(?:camera|photo|photograph|snapshot|polaroid|portrait|shutter|lens|gallery)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CLOSED_STAGE_DRAFT_REGEX = Regex(
+        """\[\[STAGE_DRAFT\s*:\s*([^\]]+)\]\]([\s\S]*?)\[\[/STAGE_DRAFT\]\]""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val OPEN_STAGE_DRAFT_REGEX = Regex(
+        """\[\[STAGE_DRAFT\s*:\s*([^\]]+)\]\]([\s\S]*)$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val REASONING_CODE_FENCE_REGEX = Regex(
+        """```(?:html|htm|aio|aio-ark|javascript|js|css|svg)\s*\n([\s\S]*?)```""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val LAZY_TRUNCATION_REGEX = Regex(
+        """(?://|/\*|<!--)\s*(?:\.\.\.|rest of|remaining|omitted|same as above|insert here|TODO)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Returns the exact 4 ordered creation stages for [category], matching `AIO — Creations`.
+     */
+    fun stagesFor(category: ArtifactCategory, promptHint: String = ""): List<String> = when (category) {
+        ArtifactCategory.GAME -> listOf(
+            "Sketching the world",
+            "Painting layers",
+            "Lighting the scene",
+            "Adding the HUD"
+        )
+        ArtifactCategory.THREE_D_MODEL -> listOf(
+            "Sketching the world",
+            "Building voxel geometry",
+            "Lighting & shaders",
+            "Adding controls & HUD"
+        )
+        ArtifactCategory.ART_IMAGE -> if (CAMERA_PHOTO_HINTS.containsMatchIn(promptHint)) {
+            listOf(
+                "Framing shot",
+                "Tuning exposure",
+                "Developing image",
+                "Sharpening details"
+            )
+        } else {
+            listOf(
+                "Composing palette",
+                "Painting backdrop",
+                "Layering brushwork",
+                "Finishing details"
+            )
+        }
+        ArtifactCategory.VIDEO -> listOf(
+            "Framing shots",
+            "Grading colour",
+            "Composing the frame",
+            "Rendering"
+        )
+        ArtifactCategory.WEBSITE -> listOf(
+            "Laying out",
+            "Setting type",
+            "Styling",
+            "Polishing"
+        )
+        ArtifactCategory.APP_SOFTWARE -> listOf(
+            "Architecting layout",
+            "Wiring state & data",
+            "Styling surfaces",
+            "Polishing controls"
+        )
+        ArtifactCategory.DOCUMENT -> listOf(
+            "Outlining",
+            "Drafting",
+            "Typesetting",
+            "Proofing"
+        )
+        ArtifactCategory.MUSIC_AUDIO -> listOf(
+            "Finding the mood",
+            "Cover artwork",
+            "Lettering & pads",
+            "Mastering"
+        )
+        ArtifactCategory.STUDY_MATERIAL -> listOf(
+            "Outlining curriculum",
+            "Drafting cards & quiz",
+            "Tuning feedback",
+            "Proofing accuracy"
+        )
+        ArtifactCategory.COMIC -> listOf(
+            "Paneling layout",
+            "Inking speech",
+            "Coloring panels",
+            "Lettering SFX"
+        )
+        ArtifactCategory.ANIMATION_MOTION -> listOf(
+            "Mapping motion arcs",
+            "Setting keyframes",
+            "Tweening timing",
+            "Rendering pass"
+        )
+        ArtifactCategory.DIAGRAM -> listOf(
+            "Mapping topology",
+            "Placing nodes",
+            "Routing connectors",
+            "Polishing labels"
+        )
+        ArtifactCategory.GENERAL_AIO,
+        ArtifactCategory.EXTERNAL_UNCLASSIFIED -> listOf(
+            "Sketching",
+            "Building",
+            "Refining",
+            "Finishing"
+        )
+    }
+
+    /**
+     * Infers the target [ArtifactCategory] from the user's creation prompt, or null when the prompt
+     * is clearly a conversational question / device action rather than building an artifact.
+     */
+    fun detectIntendedCategory(prompt: String): ArtifactCategory? {
+        val lower = prompt.lowercase().trim()
+        if (lower.isBlank()) return null
+
+        val creationVerbs = Regex(
+            "\\b(?:make|build|create|design|generate|code|write|craft|develop|turn|upgrade|add|fix|redesign|animate|compose|draw|paint|draft)\\b"
+        )
+        val mediumNouns = Regex(
+            "\\b(?:game|platformer|shooter|rpg|arcade|voxel|3d|minecraft|gta|world|simulation|app|tool|calculator|tracker|timer|dashboard|website|webpage|landing|portfolio|site|document|report|resume|cv|proposal|essay|handbook|invoice|letter|music|synth|beat|sequencer|daw|drum|quiz|flashcard|study|course|comic|manga|storyboard|video|trailer|animation|motion|diagram|flowchart|mindmap|architecture|poster|artwork|painting|camera|polaroid|slides|deck|pitch)\\b"
+        )
+        if (!creationVerbs.containsMatchIn(lower) && !mediumNouns.containsMatchIn(lower)) {
+            return null
+        }
+
+        return when {
+            Regex("\\b(?:3d|voxel|minecraft|blender|three\\.?js|webgl|open\\s*world|gta|sandbox)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.THREE_D_MODEL
+            Regex("\\b(?:game|arcade|platformer|shooter|racer|puzzle|snake|tetris|mario|flappy|roguelike|rpg|boss|chess|pong)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.GAME
+            Regex("\\b(?:comic|manga|graphic novel|speech bubble|panel strip)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.COMIC
+            Regex("\\b(?:music|synth|sequencer|drum\\s*machine|beat\\s*maker|daw|audio player|piano|sampler|chords|turntable)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.MUSIC_AUDIO
+            Regex("\\b(?:study|flashcard|quiz|trivia|exam|curriculum|worksheet|spaced repetition)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.STUDY_MATERIAL
+            Regex("\\b(?:document|report|resume|cv|proposal|handbook|invoice|brief|whitepaper|letter|essay|article|pdf|slides|pitch deck|presentation)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.DOCUMENT
+            Regex("\\b(?:diagram|flowchart|mind\\s*map|org\\s*chart|architecture diagram|topology|er diagram|sequence diagram|timeline)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.DIAGRAM
+            Regex("\\b(?:video|trailer|commercial|teaser|reel|cutscene|cinema|film)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.VIDEO
+            Regex("\\b(?:animation|motion graphic|kinetic typography|lottie|tween|keyframe|animated loop)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.ANIMATION_MOTION
+            Regex("\\b(?:artwork|painting|easel|illustration|poster|portrait|camera|polaroid|snapshot|svg art)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.ART_IMAGE
+            Regex("\\b(?:website|landing page|portfolio|web page|homepage|storefront|menu page|invitation)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.WEBSITE
+            Regex("\\b(?:app|dashboard|tracker|calculator|timer|planner|notes|todo|kanban|calendar|editor|utility)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.APP_SOFTWARE
+            else -> ArtifactCategory.GENERAL_AIO
+        }
+    }
+
+    /**
+     * Builds structured staged-reasoning instructions tailored to [category] so the model plans
+     * sub-steps, drafts working pieces inside `[[STAGE_DRAFT: ...]]`, verifies each stage, and
+     * synthesizes the final response directly from its verified drafts.
+     */
+    fun buildStageReasoningPrompt(prompt: String, category: ArtifactCategory?): String {
+        val cat = category ?: return ""
+        val stages = stagesFor(cat, prompt)
+        return buildString {
+            append("\n\nSTAGED CREATION WORKFLOW (${cat.label.uppercase()} — STRICT EXECUTION):\n")
+            append("In your internal reasoning trace, execute these 4 stages in exact sequential order — NEVER skip a stage or jump straight to final code before finishing earlier stages:\n")
+            stages.forEachIndexed { idx, stage ->
+                append("${idx + 1}. **$stage**\n")
+            }
+            append("\nInside EACH stage while reasoning:\n")
+            append("- Begin the stage with its exact bold title on its own line (e.g., `**${stages.first()}**`) — never write raw bracket tags as titles.\n")
+            append("- Break that specific stage into concrete micro sub-steps and architectural decisions.\n")
+            append("- Emit working draft blocks for that stage using:\n")
+            append("  [[STAGE_DRAFT: ${stages.first()}]]\n  ...concrete structure, palette tokens, data schema, or working JS/CSS/HTML modules for this stage...\n  [[/STAGE_DRAFT]]\n")
+            append("- Briefly verify every sub-step of the current stage (edge cases, mobile 360px fit, touch/keyboard input, inline `<svg>` UI icons instead of emoji) before advancing to the next stage.\n")
+            append("\nFINAL SYNTHESIS RULE (ANTI-DRIFT): Do NOT improvise a weaker rewrite from memory after reasoning. Assemble your final ```aio creation DIRECTLY from the verified modules in your `[[STAGE_DRAFT: ...]]` blocks, merging all 4 stages into one complete, polished, playable/usable creation with zero omissions.")
+        }
+    }
+
+    /**
+     * Extracts closed and in-flight `[[STAGE_DRAFT: Stage]]...[[/STAGE_DRAFT]]` blocks, plus any
+     * substantial code blocks written directly inside a model's reasoning trace.
+     */
+    fun extractStageDrafts(text: String): List<StageDraft> {
+        if (text.isBlank()) return emptyList()
+        val out = mutableListOf<StageDraft>()
+        val coveredRanges = mutableListOf<IntRange>()
+
+        CLOSED_STAGE_DRAFT_REGEX.findAll(text).forEach { m ->
+            val name = m.groupValues[1].trim().ifBlank { "Draft" }
+            val body = m.groupValues[2].trim()
+            if (body.isNotEmpty()) {
+                out += StageDraft(stageName = name, content = body, isClosed = true)
+                coveredRanges += m.range
+            }
+        }
+
+        // Capture any currently streaming unclosed [[STAGE_DRAFT: ...]] tail
+        val tailSearchStart = coveredRanges.maxOfOrNull { it.last + 1 } ?: 0
+        if (tailSearchStart < text.length) {
+            val tail = text.substring(tailSearchStart)
+            OPEN_STAGE_DRAFT_REGEX.find(tail)?.let { openMatch ->
+                val name = openMatch.groupValues[1].trim().ifBlank { "Draft" }
+                val body = openMatch.groupValues[2].trim()
+                if (body.isNotEmpty()) {
+                    out += StageDraft(stageName = name, content = body, isClosed = false)
+                }
+            }
+        }
+
+        // Also harvest substantial code fences inside reasoning if model didn't use STAGE_DRAFT tags
+        if (out.isEmpty()) {
+            REASONING_CODE_FENCE_REGEX.findAll(text).forEachIndexed { idx, m ->
+                val body = m.groupValues[1].trim()
+                if (body.length >= 120) {
+                    out += StageDraft(
+                        stageName = "Reasoning Draft ${idx + 1}",
+                        content = body,
+                        isClosed = true
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Strips `[[STAGE_DRAFT: ...]]` markers from visible assistant prose if leaked outside code fences.
+     */
+    fun stripStageDraftMarkers(text: String): String {
+        if (text.isBlank()) return text
+        val strippedClosed = CLOSED_STAGE_DRAFT_REGEX.replace(text, "")
+        return OPEN_STAGE_DRAFT_REGEX.replace(strippedClosed, "").trim()
+    }
+
+    /**
+     * Computes live stage progress across reasoning + content so the UI can show clean percentage
+     * on the thumbnail while keeping exact stage labels inside `ReasoningStatusHeader`.
+     */
+    fun assessLiveProgress(
+        reasoningTrace: String,
+        streamingContent: String,
+        category: ArtifactCategory,
+        promptHint: String = ""
+    ): StagedProgressSnapshot {
+        val stages = stagesFor(category, promptHint)
+        val combined = buildString {
+            append(reasoningTrace)
+            if (streamingContent.isNotBlank()) {
+                append('\n')
+                append(streamingContent)
+            }
+        }
+        val lower = combined.lowercase()
+
+        var highestStageIdx = 0
+        stages.forEachIndexed { idx, stage ->
+            if (lower.contains(stage.lowercase())) {
+                highestStageIdx = idx
+            }
+        }
+
+        val drafts = extractStageDrafts(reasoningTrace)
+        val draftChars = drafts.sumOf { it.content.length }
+        val completedStages = (highestStageIdx + if (drafts.size > highestStageIdx && drafts.lastOrNull()?.isClosed == true) 1 else 0)
+            .coerceIn(0, stages.size)
+
+        // Smooth stage + draft byte curve: ~10-28% stage 1, ~30-52% stage 2, ~54-76% stage 3, ~78-96% stage 4
+        val stageBasePct = when (highestStageIdx) {
+            0 -> 12
+            1 -> 34
+            2 -> 56
+            else -> 78
+        }
+        val draftBoost = ((draftChars.coerceAtMost(3_600) / 3_600f) * 18f).roundToInt()
+        val contentBoost = ((streamingContent.length.coerceAtMost(2_400) / 2_400f) * 12f).roundToInt()
+        val pct = (stageBasePct + draftBoost + contentBoost).coerceIn(8, 97)
+
+        return StagedProgressSnapshot(
+            category = category,
+            stages = stages,
+            currentStageIndex = if (completedStages >= stages.size) stages.lastIndex else highestStageIdx,
+            currentStageLabel = stages.getOrElse(highestStageIdx) { stages.last() },
+            progressPercent = pct,
+            draftCount = drafts.size,
+            harvestedDraftChars = draftChars,
+            hasActiveDrafting = drafts.isNotEmpty() || highestStageIdx > 0 || reasoningTrace.length >= 160
+        )
+    }
+
+    /**
+     * Detects when a deep-reasoning model produced strong implementation drafts in reasoning,
+     * yet emitted a watered-down, truncated, or mismatched final output.
+     */
+    fun needsDraftConsolidation(
+        reasoningTrace: String,
+        finalContent: String,
+        drafts: List<StageDraft>
+    ): Boolean {
+        if (drafts.isEmpty()) return false
+        val substantialDraftChars = drafts.sumOf { it.content.length }
+        if (substantialDraftChars < 320) return false
+
+        val finalTrimmed = finalContent.trim()
+        if (finalTrimmed.length < 180) return true
+
+        val extractedCreations = CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+        if (extractedCreations.isEmpty()) {
+            // Model drafted code/markup while reasoning, then replied without shipping an executable creation
+            val draftsContainBuildArtifact = drafts.any { d ->
+                val l = d.content.lowercase()
+                l.contains("<canvas") || l.contains("<ui>") || l.contains("<html") ||
+                    l.contains("<style") || l.contains("<script") || l.contains("function ")
+            }
+            if (draftsContainBuildArtifact && substantialDraftChars >= 450) return true
+        } else {
+            val primary = extractedCreations.first()
+            val finalCodeLen = primary.rawSource.length
+            if (LAZY_TRUNCATION_REGEX.containsMatchIn(primary.rawSource)) return true
+            if (substantialDraftChars >= 900 && finalCodeLen < (substantialDraftChars * 0.45f).toInt()) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Builds a surgical consolidation request feeding the model its own harvested stage drafts so
+     * it compiles them faithfully instead of re-deriving a weaker version.
+     */
+    fun buildConsolidationPrompt(
+        userPrompt: String,
+        titleHint: String,
+        category: ArtifactCategory,
+        drafts: List<StageDraft>,
+        partialFinalContent: String
+    ): String = buildString {
+        append("FINAL ASSEMBLY FROM VERIFIED STAGE DRAFTS\n")
+        append("User Goal: ").append(userPrompt.take(700)).append("\n")
+        if (titleHint.isNotBlank()) append("Title: ").append(titleHint).append("\n")
+        append("Category: ").append(category.label).append("\n\n")
+        append("Your staged reasoning already designed and verified these concrete modules. Assemble ALL of them into ONE complete, runnable, cohesive ```aio creation with ZERO placeholders, ZERO truncation, and crisp inline `<svg>` UI icons (no raw emojis).\n\n")
+        drafts.take(6).forEachIndexed { idx, draft ->
+            append("--- DRAFT ${idx + 1}: ${draft.stageName} ---\n")
+            append(draft.content.take(4_500)).append("\n\n")
+        }
+        if (partialFinalContent.isNotBlank()) {
+            append("--- PREVIOUS INCOMPLETE OUTPUT (keep good structure, replace omissions) ---\n")
+            append(partialFinalContent.take(2_500)).append("\n\n")
+        }
+        append("Return one short intro sentence, then the COMPLETE assembled ```aio fence, then one short sentence on how to use it.")
+    }
+}

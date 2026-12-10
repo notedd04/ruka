@@ -131,14 +131,17 @@ import com.example.ui.components.ArtifactFallbackHandler
 import com.example.ui.components.ArtifactViewRoute
 import com.example.ui.components.ArtifactViewerResolver
 import com.example.ui.components.CreationThumbnailStore
+import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.ProceduralCoverArt
 import com.example.ui.components.ThumbnailLifecycleState
 import com.example.ui.components.ThumbnailRenderer
+import com.example.ui.components.TwinklingSparkleOverlay
 import com.example.ui.components.extractPaletteFromHtml
 import com.example.ui.components.subtleCardShine
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.aioFluidCardAura
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -1413,24 +1416,31 @@ private fun InteractiveCreationCard(
     }
 
     val cardShape = RoundedCornerShape(22.dp)
+    val extendedVisuals = LocalExtendedVisuals.current
     Surface(
         shape = cardShape,
         color = palette.bgDeep,
-        border = BorderStroke(
+        border = if (extendedVisuals) null else BorderStroke(
             1.dp,
             if (tokens.isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
         ),
-        shadowElevation = if (tokens.isDark) 6.dp else 2.dp,
+        shadowElevation = if (tokens.isDark) 8.dp else 2.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .aioFluidCardAura(
+                cornerRadius = 22.dp,
+                accentOverride = palette.accentPrimary,
+                secondaryOverride = palette.accentSecondary,
+                enabled = extendedVisuals
+            )
             .testTag("creations_card_${item.contentHash}")
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(4f / 3f)
                 .clip(cardShape)
-                .subtleCardShine(seedKey = item.contentHash, isOnScreen = true)
+                .subtleCardShine(seedKey = item.contentHash)
                 .semantics {
                     contentDescription = "Open ${item.title}. Long press for more options."
                 }
@@ -1456,6 +1466,13 @@ private fun InteractiveCreationCard(
                     genre = item.categoryLabel,
                     palette = palette,
                     partialSource = item.htmlContent,
+                    animated = true,
+                    modifier = Modifier.fillMaxSize()
+                )
+                TwinklingSparkleOverlay(
+                    active = true,
+                    seedKey = item.contentHash,
+                    accent = palette.accentPrimary,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1623,20 +1640,27 @@ private fun MediaCreationCard(
     }
 
     val cardShape = RoundedCornerShape(22.dp)
+    val extendedVisuals = LocalExtendedVisuals.current
     Surface(
         shape = cardShape,
         color = palette.bgDeep,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        border = if (extendedVisuals) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier
             .fillMaxWidth()
+            .aioFluidCardAura(
+                cornerRadius = 22.dp,
+                accentOverride = palette.accentPrimary,
+                secondaryOverride = palette.accentSecondary,
+                enabled = extendedVisuals
+            )
             .testTag("creations_media_card_${item.asset.id}")
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(4f / 3f)
                 .clip(cardShape)
-                .subtleCardShine(seedKey = item.asset.id, isOnScreen = true)
+                .subtleCardShine(seedKey = item.asset.id)
                 .semantics {
                     contentDescription = if (isAudio) "Open audio player for ${item.title}" else "Open ${item.title}"
                 }
@@ -1662,6 +1686,7 @@ private fun MediaCreationCard(
                     lifecycleState = if (classification.isExternalOrUnsupported) ThumbnailLifecycleState.FALLBACK else ThumbnailLifecycleState.FINAL,
                     seedKey = item.title,
                     formatTag = classification.subtitle,
+                    animated = !classification.isExternalOrUnsupported,
                     modifier = Modifier.fillMaxSize()
                 )
             }

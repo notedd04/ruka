@@ -39,7 +39,8 @@ object HomeShortcutInstaller {
         title: String,
         contentHash: String,
         compiledHtml: String,
-        sourceThumbFile: File? = null
+        sourceThumbFile: File? = null,
+        category: String = ""
     ): PinShortcutResult {
         if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
             return PinShortcutResult(
@@ -53,6 +54,9 @@ object HomeShortcutInstaller {
             abs(title.hashCode()).toString(16)
         }
         val cleanTitle = title.trim().ifBlank { "AIO App" }.take(28)
+        val resolvedCategory = category.trim().ifBlank {
+            runCatching { AioCreationCatalog.inferFromCode(compiledHtml).name }.getOrDefault("MINI_APP")
+        }
 
         return runCatching {
             val pinnedDir = File(context.filesDir, "pinned_creations").apply { mkdirs() }
@@ -66,7 +70,7 @@ object HomeShortcutInstaller {
                 runCatching { sourceThumbFile.copyTo(durableThumb, overwrite = true) }
             }
 
-            val iconBitmap = buildSquareShortcutBitmap(cleanTitle, safeHash, durableThumb)
+            val iconBitmap = buildSquareShortcutBitmap(cleanTitle, resolvedCategory, safeHash, durableThumb)
 
             // Route through exported MainActivity so GameWindowActivity stays android:exported="false"
             val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -96,16 +100,15 @@ object HomeShortcutInstaller {
         }
     }
 
-    private fun buildSquareShortcutBitmap(title: String, hash: String, thumbFile: File): Bitmap {
+    private fun buildSquareShortcutBitmap(title: String, category: String, hash: String, thumbFile: File): Bitmap {
         val size = 192
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-
         val decoded = if (thumbFile.exists() && thumbFile.length() > 128L) {
             runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath) }.getOrNull()
         } else null
 
         if (decoded != null && decoded.width >= 16 && decoded.height >= 16) {
+            val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
             val cropSize = minOf(decoded.width, decoded.height)
             val left = (decoded.width - cropSize) / 2
             val top = (decoded.height - cropSize) / 2
@@ -117,36 +120,11 @@ object HomeShortcutInstaller {
             return out
         }
 
-        val seed = abs(hash.hashCode())
-        val palettes = listOf(
-            intArrayOf(0xFF1E3A8A.toInt(), 0xFF06B6D4.toInt()),
-            intArrayOf(0xFF312E81.toInt(), 0xFFEC4899.toInt()),
-            intArrayOf(0xFF064E3B.toInt(), 0xFF10B981.toInt()),
-            intArrayOf(0xFF7C2D12.toInt(), 0xFFF59E0B.toInt()),
-            intArrayOf(0xFF1E293B.toInt(), 0xFF60A5FA.toInt())
+        return AioThumbnailPipeline.renderSquareBadgeBitmap(
+            artifactTitle = title,
+            category = category,
+            contentHash = hash,
+            size = size
         )
-        val colors = palettes[seed % palettes.size]
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, size.toFloat(), size.toFloat(),
-                colors[0], colors[1], Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
-
-        val initials = title.split(Regex("\\s+"))
-            .filter { it.isNotBlank() }
-            .take(2)
-            .joinToString("") { it.first().uppercase() }
-            .ifBlank { "A" }
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = if (initials.length == 1) 76f else 62f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
-        }
-        val baseline = size / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
-        canvas.drawText(initials, size / 2f, baseline, textPaint)
-        return out
     }
 }

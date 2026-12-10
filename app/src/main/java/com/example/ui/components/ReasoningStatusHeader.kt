@@ -361,30 +361,18 @@ fun ReasoningStatusHeader(
         ActivityKind.DONE -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    val chipBg = if (expanded) {
-        if (tokens.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surfaceContainerHigh
-    } else {
-        if (tokens.isDark) Color.White.copy(alpha = 0.03f) else MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val chipBorder = if (isStreaming) {
-        accent.copy(alpha = if (tokens.isDark) 0.34f else 0.28f)
-    } else if (expanded) {
-        tokens.glowPrimary.copy(alpha = 0.32f)
-    } else {
-        if (tokens.isDark) Color.White.copy(alpha = 0.09f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-    }
+    val expandedPanelAccent = accent.copy(alpha = if (tokens.isDark) 0.42f else 0.34f)
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Surface(
-            color = chipBg,
-            border = BorderStroke(1.dp, chipBorder),
-            shape = RoundedCornerShape(999.dp),
+        // Unboxed editorial status row — zero pill capsule clutter
+        Row(
             modifier = Modifier
+                .fillMaxWidth()
                 .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(999.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .then(
                     if (canExpand) {
                         Modifier.clickable {
@@ -395,53 +383,51 @@ fun ReasoningStatusHeader(
                         Modifier
                     }
                 )
-                .testTag(if (isStreaming) "streaming_reasoning_toggle" else "reasoning_status_toggle")
+                .padding(horizontal = 2.dp, vertical = 6.dp)
+                .testTag(if (isStreaming) "streaming_reasoning_toggle" else "reasoning_status_toggle"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ActivityStatusIcon(
-                    kind = summary.kind,
-                    isStreaming = isStreaming,
-                    accent = accent
-                )
+            ActivityStatusIcon(
+                kind = summary.kind,
+                isStreaming = isStreaming,
+                accent = accent
+            )
 
-                AnimatedContent(
-                    targetState = summary.statusLabel,
-                    transitionSpec = {
-                        (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
-                            (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
+            AnimatedContent(
+                targetState = summary.statusLabel,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
+                        (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
+                },
+                label = "reasoning_status_label",
+                modifier = Modifier.weight(1f, fill = false)
+            ) { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = if (isStreaming) FontWeight.SemiBold else FontWeight.Medium,
+                        fontSize = 13.sp,
+                        letterSpacing = 0.1.sp
+                    ),
+                    color = if (isStreaming) {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.94f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
                     },
-                    label = "reasoning_status_label",
-                    modifier = Modifier.weight(1f, fill = false)
-                ) { label ->
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = SpaceGroteskFamily,
-                            fontWeight = if (isStreaming) FontWeight.Medium else FontWeight.Normal,
-                            fontSize = 12.5.sp
-                        ),
-                        color = if (isStreaming) {
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-                if (canExpand) {
-                    Icon(
-                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
+            if (canExpand) {
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
 

@@ -613,53 +613,136 @@ object ArkEngineBuilder {
             ArkCategory.OPEN_WORLD -> ArkFlagshipTemplates.buildGrandMetroProject(safeTitle).htmlContent
             ArkCategory.GAME -> """
                 <!DOCTYPE html>
-                <html>
+                <html lang="en">
                 <head>
                 <meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+                <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
                 <title>$safeTitle</title>
                 <style>
+                  :root {
+                    --bg: #070B14;
+                    --panel: rgba(14, 21, 37, 0.88);
+                    --line: rgba(148, 163, 184, 0.22);
+                    --ink: #F1F5F9;
+                    --muted: #94A3B8;
+                    --accent: #38BDF8;
+                    --accent2: #F59E0B;
+                  }
                   * { box-sizing: border-box; touch-action: none; -webkit-user-select: none; user-select: none; }
                   html, body {
                     margin: 0;
                     padding: 0;
                     width: 100%;
                     height: 100%;
-                    background: #070A12;
-                    color: #F8FAFC;
-                    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+                    height: 100vh;
+                    background: var(--bg);
+                    color: var(--ink);
+                    font-family: 'Space Grotesk', system-ui, sans-serif;
                     overflow: hidden;
                   }
                   .hud-bar {
                     position: fixed;
-                    top: 10px;
+                    top: calc(10px + env(safe-area-inset-top, 0px));
                     left: 14px;
                     right: 14px;
-                    z-index: 2;
+                    z-index: 4;
                     display: flex;
                     justify-content: space-between;
                     align-items: center;
+                    gap: 8px;
+                    pointer-events: none;
+                  }
+                  .hud-stats {
+                    display: flex;
+                    gap: 14px;
+                    padding: 8px 14px;
+                    border-radius: 14px;
+                    background: var(--panel);
+                    border: 1px solid var(--line);
                     font-size: 12px;
                     font-weight: 700;
-                    color: #9EC5FF;
-                    letter-spacing: 0.5px;
-                    pointer-events: none;
-                    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
+                    letter-spacing: 0.6px;
+                    color: #BAE6FD;
+                    pointer-events: auto;
                   }
+                  .hud-actions {
+                    display: flex;
+                    gap: 8px;
+                    pointer-events: auto;
+                  }
+                  .icon-btn {
+                    min-width: 44px;
+                    min-height: 44px;
+                    border-radius: 12px;
+                    border: 1px solid var(--line);
+                    background: var(--panel);
+                    color: var(--ink);
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    cursor: pointer;
+                    transition: transform .15s, border-color .2s;
+                  }
+                  .icon-btn:active { transform: scale(0.92); border-color: var(--accent); }
                   canvas {
-                    background: radial-gradient(circle at 50% 25%, #121D33, #070A12 76%);
+                    background: radial-gradient(circle at 50% 24%, #14223D, #070B14 78%);
                     display: block;
-                    width: 100vw;
+                    width: 100%;
+                    height: 100%;
                     height: 100vh;
                   }
+                  .overlay {
+                    position: fixed;
+                    inset: 0;
+                    z-index: 6;
+                    display: flex;
+                    align-items: center;
+                    justify-content: center;
+                    padding: 24px;
+                    background: rgba(5, 8, 15, 0.72);
+                    backdrop-filter: blur(8px);
+                    transition: opacity .24s ease;
+                  }
+                  .overlay.hidden { opacity: 0; pointer-events: none; }
+                  .sheet {
+                    width: 100%;
+                    max-width: 340px;
+                    background: linear-gradient(160deg, rgba(19, 28, 49, 0.96), rgba(9, 14, 26, 0.96));
+                    border: 1px solid rgba(56, 189, 248, 0.34);
+                    border-radius: 22px;
+                    padding: 24px 20px;
+                    display: flex;
+                    flex-direction: column;
+                    gap: 14px;
+                    text-align: center;
+                    box-shadow: 0 24px 50px rgba(0,0,0,0.6);
+                  }
+                  .sheet h1, .sheet h2 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+                  .sheet p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.45; }
+                  .primary-btn {
+                    min-height: 46px;
+                    border-radius: 14px;
+                    border: 1px solid rgba(255,255,255,0.18);
+                    background: linear-gradient(135deg, var(--accent), #2563EB);
+                    color: #031122;
+                    font-weight: 700;
+                    font-size: 14px;
+                    display: inline-flex;
+                    align-items: center;
+                    justify-content: center;
+                    gap: 8px;
+                    cursor: pointer;
+                    transition: transform .15s;
+                  }
+                  .primary-btn:active { transform: scale(0.96); }
                   .hint {
                     position: fixed;
-                    bottom: 10px;
+                    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
                     left: 0;
                     right: 0;
                     z-index: 2;
                     font-size: 11px;
-                    color: rgba(148, 163, 184, 0.72);
+                    color: rgba(148, 163, 184, 0.74);
                     text-align: center;
                     pointer-events: none;
                   }
@@ -668,35 +751,92 @@ object ArkEngineBuilder {
                 </head>
                 <body>
                   <div class="hud-bar">
-                    <span id="scoreLbl">SCORE 0</span>
-                    <span id="bestLbl">BEST 0</span>
-                    <span id="levelLbl">LVL 1</span>
+                    <div class="hud-stats">
+                      <span id="scoreLbl">SHARDS 0</span>
+                      <span id="bestLbl">PEAK 0</span>
+                      <span id="levelLbl">SECTOR 1</span>
+                    </div>
+                    <div class="hud-actions">
+                      <button class="icon-btn" id="muteBtn" aria-label="Toggle audio" title="Toggle audio">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                      </button>
+                      <button class="icon-btn" id="pauseBtn" aria-label="Pause arena" title="Pause">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="overlay" id="titleOverlay">
+                    <div class="sheet">
+                      <h1>$safeTitle</h1>
+                      <p>Deflect solar pulse projectiles into prismatic crystal arrays before thermal drift settles.</p>
+                      <button class="primary-btn" id="startBtn" data-aio-start="1" aria-label="Launch arena">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                        <span>Enter Arena</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="overlay hidden" id="pauseOverlay">
+                    <div class="sheet">
+                      <h2>Paused</h2>
+                      <p>Hold position or reset this sector.</p>
+                      <button class="primary-btn" id="resumeBtn" aria-label="Resume play">Resume</button>
+                      <button class="icon-btn" id="resetBtn" style="width:100%" aria-label="Restart sector">Restart Sector</button>
+                    </div>
                   </div>
                   <canvas id="gameCanvas" width="360" height="640"></canvas>
-                  <div class="hint" id="hintLbl">Drag anywhere or use D-Pad · Tap / A to boost</div>
+                  <div class="hint" id="hintLbl">Drag deflector or use arrows · Tap Space to surge</div>
                   <script>
                     const canvas = document.getElementById('gameCanvas');
                     const ctx = canvas.getContext('2d', { alpha: false });
                     const scoreEl = document.getElementById('scoreLbl');
                     const bestEl = document.getElementById('bestLbl');
                     const levelEl = document.getElementById('levelLbl');
-                    let lastScoreTxt = '';
-                    let lastBestTxt = '';
-                    let lastLevelTxt = '';
-                    let stageW = 360;
-                    let stageH = 640;
+                    const titleOverlay = document.getElementById('titleOverlay');
+                    const pauseOverlay = document.getElementById('pauseOverlay');
+                    const startBtn = document.getElementById('startBtn');
+                    const pauseBtn = document.getElementById('pauseBtn');
+                    const resumeBtn = document.getElementById('resumeBtn');
+                    const resetBtn = document.getElementById('resetBtn');
+                    const muteBtn = document.getElementById('muteBtn');
+                    let lastScoreTxt = '', lastBestTxt = '', lastLevelTxt = '';
+                    let stageW = 360, stageH = 640;
                     let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-                    let score = 0;
-                    let best = 0;
+                    let score = 0, best = 0, level = 1, shake = 0, muted = false;
                     try { best = Number(localStorage.getItem('aio_ark_best_score') || '0') || 0; } catch (_) {}
-                    let level = 1;
-                    let paused = false;
+                    let gameState = 'title';
                     let keys = { left: false, right: false, up: false };
                     let paddle = { x: 180, y: 520, w: 86, h: 12, speed: 420 };
                     let orb = { x: 180, y: 320, vx: 186, vy: -222, r: 9 };
-                    let bricks = [];
-                    let particles = [];
-                    let pulse = 0;
+                    let bricks = [], particles = [], pulse = 0;
+
+                    function playTone(freq, dur) {
+                      if (muted) return;
+                      try {
+                        if (window.aio && window.aio.sfx) { window.aio.sfx(freq, dur); return; }
+                        const AC = window.AudioContext || window.webkitAudioContext;
+                        if (!AC) return;
+                        window.__ac = window.__ac || new AC();
+                        const osc = window.__ac.createOscillator();
+                        const gain = window.__ac.createGain();
+                        osc.frequency.value = freq;
+                        gain.gain.setValueAtTime(0.06, window.__ac.currentTime);
+                        gain.gain.exponentialRampToValueAtTime(0.001, window.__ac.currentTime + dur);
+                        osc.connect(gain); gain.connect(window.__ac.destination);
+                        osc.start(); osc.stop(window.__ac.currentTime + dur);
+                      } catch (_) {}
+                    }
+
+                    function setState(next) {
+                      gameState = next;
+                      titleOverlay.classList.toggle('hidden', next !== 'title');
+                      pauseOverlay.classList.toggle('hidden', next !== 'paused');
+                      updateHud();
+                    }
+                    startBtn.addEventListener('click', () => { setState('playing'); playTone(520, 0.08); });
+                    pauseBtn.addEventListener('click', () => setState(gameState === 'paused' ? 'playing' : 'paused'));
+                    resumeBtn.addEventListener('click', () => setState('playing'));
+                    resetBtn.addEventListener('click', () => { score = 0; level = 1; initBricks(); resizeStage(true); setState('playing'); });
+                    muteBtn.addEventListener('click', () => { muted = !muted; muteBtn.style.opacity = muted ? '0.45' : '1'; });
 
                     function layoutBricks(preserveAlive) {
                       const prev = preserveAlive ? bricks.map((b) => b.alive) : [];
@@ -707,7 +847,7 @@ object ArkEngineBuilder {
                       const padX = Math.max(12, Math.round(stageW * 0.04));
                       const bw = (stageW - padX * 2 - gap * (cols - 1)) / cols;
                       const bh = Math.max(13, Math.min(22, Math.round(stageH * 0.028)));
-                      const startY = Math.max(46, Math.round(stageH * 0.11));
+                      const startY = Math.max(66, Math.round(stageH * 0.13));
                       let idx = 0;
                       for (let r = 0; r < rows; r++) {
                         for (let c = 0; c < cols; c++) {
@@ -717,7 +857,7 @@ object ArkEngineBuilder {
                             w: bw,
                             h: bh,
                             alive: preserveAlive && idx < prev.length ? prev[idx] : true,
-                            hue: r === 0 ? '#9EC5FF' : (r === 1 ? '#5B9BFF' : '#38BDF8')
+                            hue: r === 0 ? '#F59E0B' : (r === 1 ? '#38BDF8' : '#818CF8')
                           });
                           idx++;
                         }
@@ -728,22 +868,16 @@ object ArkEngineBuilder {
                       const rect = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { width: 0, height: 0 };
                       const rawW = window.innerWidth || rect.width || (document.documentElement ? document.documentElement.clientWidth : 0) || 0;
                       const rawH = window.innerHeight || rect.height || (document.documentElement ? document.documentElement.clientHeight : 0) || 0;
-                      return {
-                        w: Math.max(240, Math.round(rawW || 360)),
-                        h: Math.max(240, Math.round(rawH || 640))
-                      };
+                      return { w: Math.max(240, Math.round(rawW || 360)), h: Math.max(240, Math.round(rawH || 640)) };
                     }
 
                     function resizeStage(isInitial, forceDpr) {
                       const dim = measureViewport();
-                      const w = dim.w;
-                      const h = dim.h;
+                      const w = dim.w, h = dim.h;
                       const nextDpr = forceDpr || Math.min(window.devicePixelRatio || 1, 1.5);
                       if (!isInitial && w === stageW && h === stageH && nextDpr === dpr) return;
                       const rx = stageW > 0 ? paddle.x / stageW : 0.5;
-                      stageW = w;
-                      stageH = h;
-                      dpr = nextDpr;
+                      stageW = w; stageH = h; dpr = nextDpr;
                       canvas.width = Math.round(w * dpr);
                       canvas.height = Math.round(h * dpr);
                       canvas.style.width = w + 'px';
@@ -755,13 +889,7 @@ object ArkEngineBuilder {
                       paddle.x = Math.max(paddle.w / 2, Math.min(w - paddle.w / 2, rx * w));
                       paddle.speed = Math.max(330, w * 1.12);
                       orb.r = Math.max(7, Math.min(12, Math.round(Math.min(w, h) * 0.024)));
-                      if (isInitial) {
-                        orb.x = w * 0.5;
-                        orb.y = Math.round(h * 0.52);
-                      } else {
-                        orb.x = Math.max(orb.r, Math.min(w - orb.r, orb.x));
-                        orb.y = Math.max(orb.r, Math.min(h - orb.r, orb.y));
-                      }
+                      if (isInitial) { orb.x = w * 0.5; orb.y = Math.round(h * 0.54); }
                       layoutBricks(!isInitial && bricks.length > 0);
                     }
 
@@ -770,10 +898,10 @@ object ArkEngineBuilder {
                     window.addEventListener('resize', () => resizeStage(false));
 
                     function spawnBurst(x, y, col) {
-                      for (let i = 0; i < 8; i++) {
-                        if (particles.length >= 64) particles.shift();
-                        const a = (Math.PI * 2 * i) / 8;
-                        particles.push({ x, y, vx: Math.cos(a) * 145, vy: Math.sin(a) * 145, life: 1.0, col });
+                      for (let i = 0; i < 10; i++) {
+                        if (particles.length >= 72) particles.shift();
+                        const a = (Math.PI * 2 * i) / 10;
+                        particles.push({ x, y, vx: Math.cos(a) * 155, vy: Math.sin(a) * 155, life: 1.0, col });
                       }
                     }
 
@@ -790,8 +918,11 @@ object ArkEngineBuilder {
                       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
                       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
                       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') keys.up = true;
-                      if (e.key === ' ') { orb.vy = Math.sign(orb.vy || -1) * Math.min(430, Math.abs(orb.vy) * 1.08); pulse = 1.0; }
-                      if (e.key === 'Enter') { paused = !paused; updateHud(); }
+                      if (e.key === ' ') {
+                        if (gameState === 'title') setState('playing');
+                        else { orb.vy = Math.sign(orb.vy || -1) * Math.min(430, Math.abs(orb.vy) * 1.08); pulse = 1.0; }
+                      }
+                      if (e.key === 'Enter' || e.key === 'Escape') { setState(gameState === 'playing' ? 'paused' : 'playing'); }
                     });
                     window.addEventListener('keyup', (e) => {
                       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
@@ -804,103 +935,94 @@ object ArkEngineBuilder {
                         best = score;
                         try { localStorage.setItem('aio_ark_best_score', String(best)); } catch (_) {}
                       }
-                      const sTxt = 'SCORE ' + score;
-                      const bTxt = 'BEST ' + best;
-                      const lTxt = paused ? 'PAUSED' : ('LVL ' + level);
+                      const sTxt = 'SHARDS ' + score;
+                      const bTxt = 'PEAK ' + best;
+                      const lTxt = gameState === 'paused' ? 'PAUSED' : ('SECTOR ' + level);
                       if (scoreEl && sTxt !== lastScoreTxt) { scoreEl.textContent = sTxt; lastScoreTxt = sTxt; }
                       if (bestEl && bTxt !== lastBestTxt) { bestEl.textContent = bTxt; lastBestTxt = bTxt; }
                       if (levelEl && lTxt !== lastLevelTxt) { levelEl.textContent = lTxt; lastLevelTxt = lTxt; }
                     }
                     updateHud();
-                    let __fpsFrames = 0;
-                    let __fpsLast = performance.now();
-                    let __prevNow = __fpsLast;
+                    let __prevNow = performance.now();
 
                     function loop(nowArg) {
                       const now = typeof nowArg === 'number' ? nowArg : performance.now();
                       const dt = Math.max(0.001, Math.min(0.05, (now - __prevNow) / 1000 || 0.016));
                       __prevNow = now;
-                      const curW = window.innerWidth || 0;
-                      const curH = window.innerHeight || 0;
+                      const curW = window.innerWidth || 0, curH = window.innerHeight || 0;
                       if (curW > 0 && curH > 0 && (Math.max(240, Math.round(curW)) !== stageW || Math.max(240, Math.round(curH)) !== stageH)) {
                         resizeStage(false);
                       }
 
-                      if (!paused) {
+                      if (gameState === 'playing') {
                         let moveDir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
                         const stickX = Number(window.__aioStickX || 0);
                         if (Math.abs(stickX) > 0.08) moveDir = stickX;
                         if (moveDir !== 0) paddle.x += moveDir * paddle.speed * dt;
                         paddle.x = Math.max(paddle.w / 2, Math.min(stageW - paddle.w / 2, paddle.x));
 
-                        orb.x += orb.vx * dt;
-                        orb.y += orb.vy * dt;
-                        if (orb.x < orb.r) { orb.x = orb.r; orb.vx = Math.abs(orb.vx); }
-                        if (orb.x > stageW - orb.r) { orb.x = stageW - orb.r; orb.vx = -Math.abs(orb.vx); }
-                        if (orb.y < orb.r) { orb.y = orb.r; orb.vy = Math.abs(orb.vy); }
+                        orb.x += orb.vx * dt; orb.y += orb.vy * dt;
+                        if (orb.x < orb.r) { orb.x = orb.r; orb.vx = Math.abs(orb.vx); playTone(320, 0.04); }
+                        if (orb.x > stageW - orb.r) { orb.x = stageW - orb.r; orb.vx = -Math.abs(orb.vx); playTone(320, 0.04); }
+                        if (orb.y < orb.r) { orb.y = orb.r; orb.vy = Math.abs(orb.vy); playTone(320, 0.04); }
 
                         if (orb.y + orb.r >= paddle.y && orb.y - orb.r <= paddle.y + paddle.h &&
                             orb.x >= paddle.x - paddle.w / 2 - 4 && orb.x <= paddle.x + paddle.w / 2 + 4 && orb.vy > 0) {
                           const offset = (orb.x - paddle.x) / (paddle.w / 2);
                           orb.vx = offset * (264 + level * 15);
                           orb.vy = -Math.min(410, Math.abs(orb.vy) * 1.02 + (keys.up ? 28 : 0));
-                          pulse = 1.0;
+                          pulse = 1.0; playTone(440, 0.06);
                         }
 
-                        let remaining = 0;
-                        let scoreChanged = false;
+                        let remaining = 0, scoreChanged = false;
                         for (let i = 0; i < bricks.length; i++) {
                           const b = bricks[i];
                           if (!b.alive) continue;
                           remaining++;
                           if (orb.x + orb.r > b.x && orb.x - orb.r < b.x + b.w &&
                               orb.y + orb.r > b.y && orb.y - orb.r < b.y + b.h) {
-                            b.alive = false;
-                            orb.vy *= -1;
-                            score += 15;
-                            scoreChanged = true;
+                            b.alive = false; orb.vy *= -1; score += 15; scoreChanged = true; shake = 4;
                             spawnBurst(b.x + b.w / 2, b.y + b.h / 2, b.hue);
+                            playTone(620 + (i % 5) * 40, 0.07);
                             remaining--;
                           }
                         }
                         if (remaining === 0) {
-                          level++;
-                          scoreChanged = true;
+                          level++; scoreChanged = true;
                           orb = { x: paddle.x, y: Math.round(stageH * 0.54), vx: 168, vy: -(204 + level * 12), r: orb.r };
                           initBricks();
                         }
-
                         if (orb.y > stageH + 22) {
-                          score = Math.max(0, score - 10);
-                          scoreChanged = true;
-                          orb = { x: stageW * 0.5, y: Math.round(stageH * 0.52), vx: (Math.random() > 0.5 ? 156 : -156), vy: -192, r: orb.r };
+                          score = Math.max(0, score - 10); scoreChanged = true; shake = 6;
+                          orb = { x: stageW * 0.5, y: Math.round(stageH * 0.54), vx: (Math.random() > 0.5 ? 156 : -156), vy: -192, r: orb.r };
                         }
                         if (scoreChanged) updateHud();
                       }
 
-                      ctx.fillStyle = '#0B101B';
+                      ctx.save();
+                      if (shake > 0.2) {
+                        ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+                        shake *= Math.exp(-10 * dt);
+                      }
+                      const bgGrad = ctx.createRadialGradient(stageW * 0.5, stageH * 0.24, 16, stageW * 0.5, stageH * 0.5, stageH * 0.85);
+                      bgGrad.addColorStop(0, '#162544');
+                      bgGrad.addColorStop(1, '#070B14');
+                      ctx.fillStyle = bgGrad;
                       ctx.fillRect(0, 0, stageW, stageH);
 
-                      // Single batched background grid draw call
-                      ctx.strokeStyle = 'rgba(91, 155, 255, 0.08)';
+                      ctx.strokeStyle = 'rgba(91, 155, 255, 0.07)';
                       ctx.lineWidth = 1;
                       ctx.beginPath();
-                      for (let g = 34; g < stageW; g += 34) {
-                        ctx.moveTo(g, 0); ctx.lineTo(g, stageH);
-                      }
-                      for (let g = 38; g < stageH; g += 38) {
-                        ctx.moveTo(0, g); ctx.lineTo(stageW, g);
-                      }
+                      for (let g = 34; g < stageW; g += 34) { ctx.moveTo(g, 0); ctx.lineTo(g, stageH); }
+                      for (let g = 38; g < stageH; g += 38) { ctx.moveTo(0, g); ctx.lineTo(stageW, g); }
                       ctx.stroke();
 
-                      let lastHue = '';
                       for (let i = 0; i < bricks.length; i++) {
                         const b = bricks[i];
                         if (!b.alive) continue;
-                        if (b.hue !== lastHue) { ctx.fillStyle = b.hue; lastHue = b.hue; }
+                        ctx.fillStyle = b.hue;
                         ctx.beginPath();
-                        if (ctx.roundRect) ctx.roundRect(b.x, b.y, b.w, b.h, 5);
-                        else ctx.rect(b.x, b.y, b.w, b.h);
+                        if (ctx.roundRect) ctx.roundRect(b.x, b.y, b.w, b.h, 5); else ctx.rect(b.x, b.y, b.w, b.h);
                         ctx.fill();
                       }
 
@@ -909,35 +1031,24 @@ object ArkEngineBuilder {
                           const p = particles[i];
                           p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt * 3.0;
                           if (p.life <= 0) { particles.splice(i, 1); continue; }
-                          ctx.globalAlpha = p.life;
-                          ctx.fillStyle = p.col;
+                          ctx.globalAlpha = p.life; ctx.fillStyle = p.col;
                           ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, Math.PI * 2); ctx.fill();
                         }
                         ctx.globalAlpha = 1;
                       }
 
-                      ctx.fillStyle = pulse > 0.1 ? '#DCEBFF' : '#5B9BFF';
+                      ctx.fillStyle = pulse > 0.1 ? '#E0F2FE' : '#38BDF8';
                       ctx.beginPath();
                       if (ctx.roundRect) ctx.roundRect(paddle.x - paddle.w / 2, paddle.y, paddle.w, paddle.h, 6);
                       else ctx.rect(paddle.x - paddle.w / 2, paddle.y, paddle.w, paddle.h);
                       ctx.fill();
                       pulse *= Math.exp(-7.5 * dt);
 
-                      // Fast two-ring glow instead of per-frame radial gradient allocation
-                      ctx.fillStyle = 'rgba(91, 155, 255, 0.22)';
+                      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
                       ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 2.5, 0, Math.PI * 2); ctx.fill();
-                      ctx.fillStyle = 'rgba(147, 197, 253, 0.48)';
-                      ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 1.45, 0, Math.PI * 2); ctx.fill();
                       ctx.fillStyle = '#FFFFFF';
-                      ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 0.72, 0, Math.PI * 2); ctx.fill();
-
-                      __fpsFrames++;
-                      if (now - __fpsLast >= 700) {
-                        const fps = Math.round((__fpsFrames * 1000) / Math.max(1, now - __fpsLast));
-                        console.log('__AIO_FPS__:' + fps);
-                        if (fps < 40 && dpr > 1.0) resizeStage(false, 1.0);
-                        __fpsFrames = 0; __fpsLast = now;
-                      }
+                      ctx.beginPath(); ctx.arc(orb.x, orb.y, orb.r * 0.78, 0, Math.PI * 2); ctx.fill();
+                      ctx.restore();
                       requestAnimationFrame(loop);
                     }
                     requestAnimationFrame(loop);
@@ -970,7 +1081,9 @@ object ArkEngineBuilder {
                 </head>
                 <body>
                   <div class="scene">
-                    <div class="orb">◈</div>
+                    <div class="orb">
+                      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><polygon points="12 2 21 12 12 22 3 12 12 2"/><circle cx="12" cy="12" r="3"/></svg>
+                    </div>
                     <div class="node-tag" id="chapterTag">CHAPTER 01 · ORBITAL RELAY</div>
                   </div>
                   <div class="dialogue">

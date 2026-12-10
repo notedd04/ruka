@@ -152,11 +152,13 @@ import com.example.ai.ChatAttachment
 import com.example.ai.ProviderId
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageEntity
+import com.example.engine.AioStagedCreationEngine
 import com.example.engine.ArkProject
 import com.example.engine.DeviceActionHelper
 import com.example.ui.components.AioOrbitalEmblem
 import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.CitationsChipRow
+import com.example.ui.components.DotMatrixDraftCard
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.MarkdownMessageContent
@@ -169,6 +171,7 @@ import com.example.ui.components.parseCitationsJson
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
+import com.example.ui.theme.aioFluidCardAura
 import com.example.ui.theme.aioGlow
 import com.example.voice.VoiceCallUiState
 
@@ -977,6 +980,36 @@ fun ChatScreen(
                                         messageKey = "active_stream_${messages.size}"
                                     )
 
+                                    val latestPromptForDraft = remember(messages) {
+                                        messages.lastOrNull { it.role == "user" }?.content.orEmpty()
+                                    }
+                                    val earlyIntendedCategory = remember(latestPromptForDraft) {
+                                        AioStagedCreationEngine.detectIntendedCategory(latestPromptForDraft)
+                                    }
+                                    val hasStreamingCreationFence = remember(streamingContent) {
+                                        streamingContent.contains("```aio", ignoreCase = true) ||
+                                            streamingContent.contains("```html", ignoreCase = true) ||
+                                            streamingContent.contains("<!doctype", ignoreCase = true)
+                                    }
+                                    if (earlyIntendedCategory != null && !hasStreamingCreationFence && streamingReasoning.isNotBlank()) {
+                                        val stagedSnapshot = remember(streamingReasoning, streamingContent, earlyIntendedCategory, latestPromptForDraft) {
+                                            AioStagedCreationEngine.assessLiveProgress(
+                                                reasoningTrace = streamingReasoning,
+                                                streamingContent = streamingContent,
+                                                category = earlyIntendedCategory,
+                                                promptHint = latestPromptForDraft
+                                            )
+                                        }
+                                        if (stagedSnapshot.hasActiveDrafting) {
+                                            DotMatrixDraftCard(
+                                                progressPercent = stagedSnapshot.progressPercent,
+                                                draftTitle = "Drafting ${earlyIntendedCategory.label.lowercase()}",
+                                                kindLabel = earlyIntendedCategory.badge,
+                                                categoryHint = earlyIntendedCategory
+                                            )
+                                        }
+                                    }
+
                                     if (streamingContent.isNotBlank()) {
                                         val isAutoVerifying = remember(streamingReasoning) {
                                             streamingReasoning.contains("Auto-fixing code issues", ignoreCase = true) &&
@@ -1125,14 +1158,18 @@ fun ChatScreen(
             ) {
                 Surface(
                     color = if (extendedVisuals) tokens.glassSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
+                    border = if (extendedVisuals) null else BorderStroke(
                         width = 1.dp,
-                        color = if (extendedVisuals) tokens.glowPrimary.copy(alpha = 0.34f) else MaterialTheme.colorScheme.outlineVariant
+                        color = MaterialTheme.colorScheme.outlineVariant
                     ),
                     shape = RoundedCornerShape(22.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .aioFluidCardAura(
+                            cornerRadius = 22.dp,
+                            enabled = extendedVisuals
+                        )
                 ) {
                     FlowRow(
                         modifier = Modifier.padding(12.dp),
@@ -1230,7 +1267,7 @@ fun ChatScreen(
                 color = cardBg,
                 contentColor = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
                 shape = RoundedCornerShape(28.dp),
-                border = BorderStroke(1.dp, cardBorderColor),
+                border = if (extendedVisuals) null else BorderStroke(1.dp, cardBorderColor),
                 tonalElevation = 0.dp,
                 shadowElevation = if (!tokens.isDark) 2.dp else if (isGenerating) 10.dp else 0.dp,
                 modifier = Modifier
@@ -1238,6 +1275,11 @@ fun ChatScreen(
                     .widthIn(max = 760.dp)
                     .align(Alignment.CenterHorizontally)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .aioFluidCardAura(
+                        cornerRadius = 28.dp,
+                        activePulse = isGenerating || isComposerHighlighted,
+                        enabled = extendedVisuals
+                    )
             ) {
                 Row(
                     modifier = Modifier

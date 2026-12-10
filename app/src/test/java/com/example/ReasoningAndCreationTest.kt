@@ -819,4 +819,173 @@ class ReasoningAndCreationTest {
         assertFalse(pending.isEmpty)
         assertEquals(1, pending.totalItems)
     }
+
+    @Test
+    fun `AioStagedCreationEngine returns exact HTML stages and harvests staged drafts cleanly`() {
+        assertEquals(
+            listOf("Outlining", "Drafting", "Typesetting", "Proofing"),
+            com.example.engine.AioStagedCreationEngine.stagesFor(com.example.ui.components.ArtifactCategory.DOCUMENT)
+        )
+        assertEquals(
+            listOf("Sketching the world", "Painting layers", "Lighting the scene", "Adding the HUD"),
+            com.example.engine.AioStagedCreationEngine.stagesFor(com.example.ui.components.ArtifactCategory.GAME)
+        )
+        assertEquals(
+            listOf("Framing shot", "Tuning exposure", "Developing image", "Sharpening details"),
+            com.example.engine.AioStagedCreationEngine.stagesFor(
+                com.example.ui.components.ArtifactCategory.ART_IMAGE,
+                promptHint = "Build a retro polaroid camera filter"
+            )
+        )
+
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.DOCUMENT,
+            com.example.engine.AioStagedCreationEngine.detectIntendedCategory("Draft an A4 interactive engineering proposal document")
+        )
+        assertEquals(
+            null,
+            com.example.engine.AioStagedCreationEngine.detectIntendedCategory("What is the weather in Tokyo right now?")
+        )
+
+        val reasoningWithDrafts = """
+            **Outlining**
+            Planning clean A4 typography and editable sections.
+            [[STAGE_DRAFT: Outlining]]
+            <ui><article class="doc"><h1>Quarterly Plan</h1><section id="exec">Executive Summary</section></article></ui>
+            <style>.doc { max-width: 720px; margin: 0 auto; font-family: Georgia, serif; padding: 32px; }</style>
+            [[/STAGE_DRAFT]]
+
+            **Drafting**
+            Writing interactive print + copy toolbar.
+            [[STAGE_DRAFT: Drafting]]
+            <logic>
+            document.getElementById('copyBtn')?.addEventListener('click', () => navigator.clipboard?.writeText(document.body.innerText));
+            function toggleSection(id) { document.getElementById(id)?.classList.toggle('open'); }
+            window.AIO?.saveData('doc_v1', 'saved');
+            </logic>
+        """.trimIndent()
+
+        val drafts = com.example.engine.AioStagedCreationEngine.extractStageDrafts(reasoningWithDrafts)
+        assertEquals(2, drafts.size)
+        assertTrue(drafts[0].isClosed)
+        assertFalse(drafts[1].isClosed)
+
+        val progress = com.example.engine.AioStagedCreationEngine.assessLiveProgress(
+            reasoningTrace = reasoningWithDrafts,
+            streamingContent = "",
+            category = com.example.ui.components.ArtifactCategory.DOCUMENT
+        )
+        assertEquals("Drafting", progress.currentStageLabel)
+        assertTrue(progress.hasActiveDrafting)
+        assertTrue(progress.progressPercent in 25..97)
+
+        // Heavy-reasoner drift check: strong drafts in reasoning, weak text-only final response -> triggers consolidation
+        assertTrue(
+            com.example.engine.AioStagedCreationEngine.needsDraftConsolidation(
+                reasoningTrace = reasoningWithDrafts,
+                finalContent = "Here is a brief outline of your document.",
+                drafts = drafts
+            )
+        )
+
+        val leaked = "Hello\n[[STAGE_DRAFT: Proofing]]hidden[[/STAGE_DRAFT]]\nDone!"
+        assertEquals("Hello\n\nDone!", com.example.engine.AioStagedCreationEngine.stripStageDraftMarkers(leaked))
+    }
+
+    @Test
+    fun `AioAutonomousQualityEngine flags raw emoji UI icons while passing crisp inline SVG chrome`() {
+        val emojiIcons = com.example.engine.AioAutonomousQualityEngine.detectUiEmojis(
+            "<button>🎮 Play</button><span class='score'>🔥 Streak</span>"
+        )
+        assertTrue(emojiIcons.isNotEmpty())
+
+        val svgCount = com.example.engine.AioAutonomousQualityEngine.countInlineSvgIcons(
+            """<button><svg viewBox="0 0 24 24"><path d="M5 3l14 9-14 9z"/></svg> Play</button>"""
+        )
+        assertEquals(1, svgCount)
+
+        val inspectorReport = com.example.engine.CreationInspectionReport(
+            contentHash = "emoji01",
+            thumbFile = null,
+            screenshotPngBytes = null,
+            runtimeErrors = emptyList(),
+            isBlankScreen = false,
+            hasHorizontalOverflow = false,
+            overflowDeltaPx = 0,
+            hasCollapsedCanvas = false,
+            minCanvasHeightPx = 480,
+            domTextLength = 120,
+            emojiUiCount = 3
+        )
+        assertTrue(inspectorReport.hasIssues)
+        assertTrue(inspectorReport.diagnosticSummary().contains("Unicode emoji"))
+    }
+
+    @Test
+    fun `ProgressiveContextReader goal scoring ranks relevant sections first and adds symbol directory`() {
+        val sections = listOf(
+            com.example.ai.TextSection(1, 4, "app.html", 1, 50, "Header CSS", ".header { display: flex; }"),
+            com.example.ai.TextSection(2, 4, "app.html", 51, 100, "Score logic", "function updateScore(delta) { score += delta; }"),
+            com.example.ai.TextSection(3, 4, "app.html", 101, 150, "Collision physics", "function checkEnemyCollision(player, enemy) { return player.hit(enemy); }"),
+            com.example.ai.TextSection(4, 4, "app.html", 151, 200, "Footer markup", "<footer>v1</footer>")
+        )
+        val plan = com.example.ai.ProgressiveContextReader.selectSectionsAndBuildLedger(
+            sections = sections,
+            maxSectionsToRead = 2,
+            userGoal = "Fix checkEnemyCollision hitbox bug"
+        )
+        assertEquals(2, plan.selected.size)
+        assertTrue(plan.selected.any { it.index == 3 })
+        assertTrue(plan.manifestLedger.contains("SYMBOL DIRECTORY:"))
+        assertTrue(plan.manifestLedger.contains("checkEnemyCollision"))
+    }
+
+    @Test
+    fun `AioModelCapabilityRouter and AioProjectVersionManager validate capability caps and source continuity`() {
+        val compactModel = CatalogModel(
+            id = "openai",
+            providerId = ProviderId.POLLINATIONS,
+            displayName = "Compact Model",
+            description = "Compact context model",
+            contextLength = 8_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING)
+        )
+        val assessment = com.example.engine.AioModelCapabilityRouter.assess(
+            model = compactModel,
+            inputChars = 14_000,
+            needsVision = true
+        )
+        assertTrue(assessment.requiresProgressiveReading)
+        assertTrue(assessment.requiresVisionFallback)
+        assertFalse(assessment.compatible)
+
+        val largeBaseline = "<html><body><script>function gameLoop(){}</script>" + "a".repeat(2_000) + "</body></html>"
+        val validEdit = largeBaseline + "\n<!-- bonus -->"
+        val brokenShrink = "<html><body>short</body></html>"
+        assertTrue(com.example.engine.AioProjectVersionManager.validateContinuity(largeBaseline, validEdit))
+        assertFalse(com.example.engine.AioProjectVersionManager.validateContinuity(largeBaseline, brokenShrink))
+    }
+
+    @Test
+    fun `WallpaperThemeExtractor ensures WCAG AA foreground contrast on vivid surfaces`() {
+        val vividYellowArgb = 0xFFE8C83C.toInt()
+        val lightScheme = com.example.ui.theme.WallpaperThemeExtractor.buildTonalColorScheme(
+            primarySeedArgb = vividYellowArgb,
+            secondarySeedArgb = 0xFFF59E0B.toInt(),
+            isDark = false
+        )
+        val primaryRatio = com.example.ui.theme.WallpaperThemeExtractor.wcagContrastRatio(
+            lightScheme.onPrimary,
+            lightScheme.primary
+        )
+        val containerRatio = com.example.ui.theme.WallpaperThemeExtractor.wcagContrastRatio(
+            lightScheme.onPrimaryContainer,
+            lightScheme.primaryContainer
+        )
+        assertTrue("Expected onPrimary contrast >= 4.5, was $primaryRatio", primaryRatio >= 4.5f)
+        assertTrue("Expected onPrimaryContainer contrast >= 4.5, was $containerRatio", containerRatio >= 4.5f)
+    }
 }

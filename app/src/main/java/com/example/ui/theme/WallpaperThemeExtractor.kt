@@ -176,6 +176,28 @@ object WallpaperThemeExtractor {
         return (primary.toLong() and 0xFFFFFFFFL) to (secondary.toLong() and 0xFFFFFFFFL)
     }
 
+    private fun wcagLuminance(c: Color): Float {
+        fun ch(v: Float): Float =
+            if (v <= 0.03928f) v / 12.92f else Math.pow(((v + 0.055) / 1.055), 2.4).toFloat()
+        return 0.2126f * ch(c.red) + 0.7152f * ch(c.green) + 0.0722f * ch(c.blue)
+    }
+
+    internal fun wcagContrastRatio(a: Color, b: Color): Float {
+        val l1 = wcagLuminance(a)
+        val l2 = wcagLuminance(b)
+        return (maxOf(l1, l2) + 0.05f) / (minOf(l1, l2) + 0.05f)
+    }
+
+    private fun ensureWcagForeground(background: Color, minRatio: Float): Color {
+        val darkInk = Color(0xFF060A14)
+        val lightInk = Color(0xFFF8FAFC)
+        val darkRatio = wcagContrastRatio(darkInk, background)
+        val lightRatio = wcagContrastRatio(lightInk, background)
+        val preferred = if (darkRatio >= lightRatio) darkInk else lightInk
+        if (maxOf(darkRatio, lightRatio) >= minRatio) return preferred
+        return if (wcagLuminance(background) > 0.35f) Color.Black else Color.White
+    }
+
     /** Pure-Kotlin Material 3 tonal palette generator with enforced WCAG contrast. */
     fun buildTonalColorScheme(
         primarySeedArgb: Int,
@@ -191,31 +213,39 @@ object WallpaperThemeExtractor {
 
         return if (isDark) {
             val primary = hslColor(hue, sat, 0.74f)
-            val onPrimary = if (primary.luminance() > 0.50f) Color(0xFF060A14) else Color.White
+            val onPrimary = ensureWcagForeground(primary, 4.5f)
             val primaryContainer = hslColor(hue, (sat * 0.75f).coerceIn(0.25f, 0.65f), 0.24f)
+            val onPrimaryContainer = ensureWcagForeground(primaryContainer, 4.5f)
             val secondary = hslColor(secHue, secSat, 0.72f)
-            val onSecondary = if (secondary.luminance() > 0.50f) Color(0xFF060A14) else Color.White
+            val onSecondary = ensureWcagForeground(secondary, 4.5f)
             val secondaryContainer = hslColor(secHue, (secSat * 0.65f).coerceIn(0.20f, 0.55f), 0.22f)
+            val onSecondaryContainer = ensureWcagForeground(secondaryContainer, 4.5f)
             val tertiary = hslColor(terHue, (secSat * 0.8f).coerceIn(0.28f, 0.78f), 0.74f)
+            val onTertiary = ensureWcagForeground(tertiary, 4.5f)
             val tertiaryContainer = hslColor(terHue, 0.45f, 0.23f)
+            val onTertiaryContainer = ensureWcagForeground(tertiaryContainer, 4.5f)
+            val background = hslColor(hue, (sat * 0.28f).coerceAtMost(0.22f), 0.04f)
+            val surface = hslColor(hue, (sat * 0.30f).coerceAtMost(0.24f), 0.065f)
+            val onBackground = ensureWcagForeground(background, 7.0f)
+            val onSurface = ensureWcagForeground(surface, 7.0f)
 
             darkColorScheme(
                 primary = primary,
                 onPrimary = onPrimary,
                 primaryContainer = primaryContainer,
-                onPrimaryContainer = Color(0xFFF1F5FF),
+                onPrimaryContainer = onPrimaryContainer,
                 secondary = secondary,
                 onSecondary = onSecondary,
                 secondaryContainer = secondaryContainer,
-                onSecondaryContainer = Color(0xFFEAF2FF),
+                onSecondaryContainer = onSecondaryContainer,
                 tertiary = tertiary,
-                onTertiary = Color(0xFF080D16),
+                onTertiary = onTertiary,
                 tertiaryContainer = tertiaryContainer,
-                onTertiaryContainer = Color(0xFFF3F6FF),
-                background = hslColor(hue, (sat * 0.28f).coerceAtMost(0.22f), 0.04f),
-                onBackground = Color(0xFFF2F5FA),
-                surface = hslColor(hue, (sat * 0.30f).coerceAtMost(0.24f), 0.065f),
-                onSurface = Color(0xFFF2F5FA),
+                onTertiaryContainer = onTertiaryContainer,
+                background = background,
+                onBackground = onBackground,
+                surface = surface,
+                onSurface = onSurface,
                 surfaceVariant = hslColor(hue, (sat * 0.30f).coerceAtMost(0.24f), 0.14f),
                 onSurfaceVariant = Color(0xFFC2CADA),
                 surfaceContainerLowest = hslColor(hue, (sat * 0.25f).coerceAtMost(0.18f), 0.035f),
@@ -228,31 +258,39 @@ object WallpaperThemeExtractor {
             )
         } else {
             val primary = hslColor(hue, sat, 0.42f)
-            val onPrimary = if (primary.luminance() > 0.56f) Color(0xFF0A0F1A) else Color.White
+            val onPrimary = ensureWcagForeground(primary, 4.5f)
             val primaryContainer = hslColor(hue, (sat * 0.80f).coerceIn(0.30f, 0.85f), 0.89f)
+            val onPrimaryContainer = ensureWcagForeground(primaryContainer, 4.5f)
             val secondary = hslColor(secHue, secSat, 0.44f)
-            val onSecondary = if (secondary.luminance() > 0.56f) Color(0xFF0A0F1A) else Color.White
+            val onSecondary = ensureWcagForeground(secondary, 4.5f)
             val secondaryContainer = hslColor(secHue, (secSat * 0.72f).coerceIn(0.25f, 0.78f), 0.88f)
+            val onSecondaryContainer = ensureWcagForeground(secondaryContainer, 4.5f)
             val tertiary = hslColor(terHue, (secSat * 0.78f).coerceIn(0.30f, 0.75f), 0.45f)
+            val onTertiary = ensureWcagForeground(tertiary, 4.5f)
             val tertiaryContainer = hslColor(terHue, 0.65f, 0.89f)
+            val onTertiaryContainer = ensureWcagForeground(tertiaryContainer, 4.5f)
+            val background = hslColor(hue, (sat * 0.22f).coerceAtMost(0.18f), 0.97f)
+            val surface = hslColor(hue, (sat * 0.20f).coerceAtMost(0.16f), 0.985f)
+            val onBackground = ensureWcagForeground(background, 7.0f)
+            val onSurface = ensureWcagForeground(surface, 7.0f)
 
             lightColorScheme(
                 primary = primary,
                 onPrimary = onPrimary,
                 primaryContainer = primaryContainer,
-                onPrimaryContainer = Color(0xFF0D1422),
+                onPrimaryContainer = onPrimaryContainer,
                 secondary = secondary,
                 onSecondary = onSecondary,
                 secondaryContainer = secondaryContainer,
-                onSecondaryContainer = Color(0xFF0F172A),
+                onSecondaryContainer = onSecondaryContainer,
                 tertiary = tertiary,
-                onTertiary = Color.White,
+                onTertiary = onTertiary,
                 tertiaryContainer = tertiaryContainer,
-                onTertiaryContainer = Color(0xFF101827),
-                background = hslColor(hue, (sat * 0.22f).coerceAtMost(0.18f), 0.97f),
-                onBackground = Color(0xFF0F172A),
-                surface = hslColor(hue, (sat * 0.20f).coerceAtMost(0.16f), 0.985f),
-                onSurface = Color(0xFF0F172A),
+                onTertiaryContainer = onTertiaryContainer,
+                background = background,
+                onBackground = onBackground,
+                surface = surface,
+                onSurface = onSurface,
                 surfaceVariant = hslColor(hue, (sat * 0.24f).coerceAtMost(0.20f), 0.90f),
                 onSurfaceVariant = Color(0xFF425066),
                 surfaceContainerLowest = Color(0xFFFFFFFF),

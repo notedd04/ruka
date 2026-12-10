@@ -211,11 +211,25 @@ object AioStudioBar {
         chk("voice", 1, excl < 2.5 || exclamations < 3, true, N, "Too many exclamation marks", "Constant excitement reads as machine-made.", "Let the design carry the energy; use plain, confident statements.")
         chk("voice", 1, cliche.isEmpty(), true, N, "Cliché title", "The name leans on a stock word.", "Name it after something specific from its own world.")
 
+        // ICONOGRAPHY + VISUAL CRAFT (never use emojis in UI buttons/HUDs; craft real inline <svg> icons)
+        val uiEmojis = AioAutonomousQualityEngine.detectUiEmojis(body)
+        val svgIconCount = AioAutonomousQualityEngine.countInlineSvgIcons(body)
+        val brokenHandlers = AioAutonomousQualityEngine.detectBrokenHandlers(html)
+        chk("interaction", 3, uiEmojis.isEmpty(), true, M,
+            "Emojis used as UI icons",
+            "Controls, buttons, or HUD readouts render emojis (${uiEmojis.take(4).joinToString(" ")}) instead of crafted vector iconography.",
+            "Replace every emoji in buttons, tabs, badges, and HUD labels with crisp inline <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"> icons.")
+        chk("depth", 2, svgIconCount >= 1 || hasCanvas, hasButtons, S,
+            "Controls lack vector SVG icons",
+            "Interactive controls rely solely on plain text labels without custom SVG icons.",
+            "Author crisp inline <svg> vector icons inside primary buttons, pause/menu toggles, sound toggles, and navigation items.")
+
         // PERSISTENCE + CRAFT
         chk("persistence", 2, has("""localstorage|aio\.store|indexeddb""", low), isGame || prof in setOf("app", "story", "music"), S, "Nothing is saved",
             "Progress, settings or data vanish when the app closes.", "Persist progress, best score, settings and user data with aio.store.")
         chk("craft", 2, has("""safe-area-inset|viewport-fit=cover""", low), true, S, "Ignores safe areas", "Content can be hidden under the notch or system bars.", "Use viewport-fit=cover and env(safe-area-inset-*) padding.")
-        chk("craft", 2, !has("""(?<![\w.])(alert|confirm|prompt)\s*\(""", lowJs), true, M, "Uses browser pop-ups", "alert/confirm/prompt break immersion and fail in some webviews.", "Use aio.dialog / aio.toast or in-world UI.")
+        chk("craft", 2, !has("""(?<![\w.])(alert|confirm|prompt)\s*\(""", lowJs) && brokenHandlers.isEmpty(), true, M,
+            "Uses browser pop-ups or dead handlers", "alert/confirm/prompt or void inline handlers break immersion and responsiveness.", "Use aio.dialog / aio.toast or in-world UI sheets with wired listeners.")
         chk("craft", 2, count("""aria-|role=|alt=""", html) >= 1 || prof == "art", hasButtons, S, "No accessibility labelling", "Controls and images have no accessible names.", "Add aria-labels, roles and alt text.")
 
         val weights: Map<String, Int> = when (prof) {
@@ -312,9 +326,10 @@ object AioStudioBar {
 
     /** The compact list the creation prompt shows the model up front, so first drafts already clear the bar. */
     val CHECKLIST_PROMPT: String =
-        "STUDIO BAR (the engine grades every creation against what a shipped product of its kind has, and will push you to fix gaps; clear it on the first draft): " +
-        "games always need a title screen with logo treatment and atmosphere, pause, a real end screen, settings, a state machine, impact feedback (shake, particles, flash, easing), synthesised audio, saved progress, and a world with depth (lighting, shadow, layering, vignette), never plain filled shapes. " +
-        "Every creation with controls needs styled controls with hover/pressed/focus states and 44px targets, motion on every state change, a defined palette and type scale with a deliberate font stack, safe-area padding, and no browser pop-ups. " +
-        "Copy must sound like the world it belongs to: no 'Welcome to', 'Embark', 'journey', 'ultimate', 'Start Game', 'Score:' defaults, no debug readouts (FPS, coordinates, console text), no filler or placeholder content. " +
-        "Skip anything that genuinely does not suit the kind of creation (a calculator needs no title screen)."
+        "STUDIO BAR (the engine grades every creation against what a shipped product of its kind has, and pushes you to fix gaps; clear it on the first draft): " +
+        "games always need a distinct title screen with atmosphere and logo treatment, pause overlay, real end screen, settings, state machine, impact feedback (shake, particles, flash, easing), synthesised audio (aio.sfx), saved progress, and an authored layered world (gradients, shadow, vignette, texture), never plain shapes on black voids. " +
+        "CRITICAL ICON & COPY RULE: NEVER use Unicode emojis in buttons, HUD bars, headers, tabs, or game pieces — always author crisp inline <svg viewBox='0 0 24 24'> vector icons. " +
+        "Every interactive control needs styled states (:hover/:active/:focus-visible) and >=44px targets, fluid motion transitions, custom typography stack + CSS color tokens, safe-area padding, and zero browser pop-ups. " +
+        "Copy must sound distinctly human and in-world: forbid 'Welcome to', 'Embark', 'journey', 'ultimate', 'Press Start', 'Start Game', 'Score:' cliché defaults, dev readouts (FPS/coordinates), and generic panels. " +
+        "Skip anything that genuinely does not suit the creation type (e.g. a calculator needs no title screen)."
 }

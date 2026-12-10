@@ -230,21 +230,46 @@ object ProgressiveContextReader {
 
     fun selectSectionsAndBuildLedger(
         sections: List<TextSection>,
-        maxSectionsToRead: Int = 8
+        maxSectionsToRead: Int = 8,
+        userGoal: String = ""
     ): SectionSelectionPlan {
         if (sections.isEmpty()) {
             return SectionSelectionPlan(emptyList(), emptyList(), "")
         }
-        val capped = if (sections.size > maxSectionsToRead) {
+        val safeMax = maxSectionsToRead.coerceAtLeast(1)
+        val capped = if (sections.size > safeMax) {
+            val goalKeywords = extractGoalKeywords(userGoal)
             val picked = linkedSetOf<Int>()
             picked += 0
-            if (sections.size > 1) picked += 1
-            val step = (sections.size - 1).toDouble() / (maxSectionsToRead - 1).coerceAtLeast(1)
-            for (k in 0 until maxSectionsToRead) {
-                picked += kotlin.math.round(k * step).toInt().coerceIn(0, sections.lastIndex)
+            if (sections.size > 1 && (safeMax >= 3 || goalKeywords.isEmpty())) picked += sections.lastIndex
+
+            // Prioritize highest goal-relevant sections first (up to half of remaining budget),
+            // then fill remaining slots evenly across the file for structural breadth.
+            if (goalKeywords.isNotEmpty() && picked.size < safeMax) {
+                val relevanceBudget = ((safeMax - picked.size) + 1) / 2
+                val ranked = sections.indices
+                    .filter { it !in picked }
+                    .map { idx -> idx to scoreSectionRelevance(sections[idx], goalKeywords) }
+                    .filter { it.second > 0 }
+                    .sortedWith(compareByDescending<Pair<Int, Int>> { it.second }.thenBy { it.first })
+                    .take(relevanceBudget)
+                ranked.forEach { picked += it.first }
             }
-            picked += sections.lastIndex
-            picked.take(maxSectionsToRead).sorted().map { sections[it] }
+
+            if (picked.size < safeMax) {
+                if (sections.size > 2 && 1 !in picked && picked.size < safeMax) picked += 1
+                val step = (sections.size - 1).toDouble() / (safeMax - 1).coerceAtLeast(1)
+                for (k in 0 until safeMax) {
+                    if (picked.size >= safeMax) break
+                    picked += kotlin.math.round(k * step).toInt().coerceIn(0, sections.lastIndex)
+                }
+                for (idx in sections.indices) {
+                    if (picked.size >= safeMax) break
+                    picked += idx
+                }
+            }
+
+            picked.take(safeMax).sorted().map { sections[it] }
         } else {
             sections
         }
@@ -256,7 +281,7 @@ object ProgressiveContextReader {
                 append("- READ [${s.sourceName} #${s.index}/${s.total} · ${s.headingHint} · ${s.content.length} chars]\n")
             }
             if (omitted.isNotEmpty()) {
-                append("OMITTED SECTIONS (${omitted.size} skipped to stay within compact model section cap of $maxSectionsToRead; do not invent unobserved details from these ranges):\n")
+                append("OMITTED SECTIONS (${omitted.size} skipped to stay within compact model section cap of $safeMax; do not invent unobserved details from these ranges):\n")
                 omitted.take(12).forEach { s ->
                     append("- OMITTED [${s.sourceName} #${s.index}/${s.total} · L${s.startLine}–${s.endLine} · ${s.headingHint}]\n")
                 }
@@ -264,8 +289,51 @@ object ProgressiveContextReader {
                     append("- ...plus ${omitted.size - 12} more omitted section(s)\n")
                 }
             }
+            val symbolLines = sections.mapNotNull { s ->
+                val syms = extractSectionSymbols(s.content).take(6)
+                if (syms.isEmpty()) null else "- #${s.index} (L${s.startLine}–${s.endLine}): ${syms.joinToString(", ")}"
+            }.take(16)
+            if (symbolLines.isNotEmpty()) {
+                append("SYMBOL DIRECTORY:\n")
+                symbolLines.forEach { append(it).append('\n') }
+            }
         }.trim()
         return SectionSelectionPlan(selected = capped, omitted = omitted, manifestLedger = ledger)
+    }
+
+    private val GOAL_STOPWORDS = setOf(
+        "the", "and", "for", "with", "that", "this", "from", "into", "your", "have",
+        "make", "create", "build", "update", "modify", "change", "please", "want", "need",
+        "file", "code", "game", "app", "screen", "button", "section", "all", "more"
+    )
+
+    private fun extractGoalKeywords(goal: String): List<String> =
+        Regex("[A-Za-z0-9_]{3,}")
+            .findAll(goal.lowercase())
+            .map { it.value }
+            .filter { it !in GOAL_STOPWORDS }
+            .distinct()
+            .take(16)
+            .toList()
+
+    private fun scoreSectionRelevance(section: TextSection, keywords: List<String>): Int {
+        val hay = (section.headingHint + "\n" + section.content).lowercase()
+        var score = 0
+        for (kw in keywords) {
+            if (hay.contains(kw)) {
+                score += if (section.headingHint.lowercase().contains(kw)) 4 else 2
+            }
+        }
+        return score
+    }
+
+    private fun extractSectionSymbols(content: String): List<String> {
+        val found = linkedSetOf<String>()
+        val fnRegex = Regex("""(?:function|class|fun|def|const|let)\s+([A-Za-z_][A-Za-z0-9_]{2,})""")
+        fnRegex.findAll(content).take(8).forEach { found += it.groupValues[1] }
+        val idRegex = Regex("""id\s*=\s*["']([A-Za-z_][A-Za-z0-9_-]{2,})["']""")
+        idRegex.findAll(content).take(4).forEach { found += "#${it.groupValues[1]}" }
+        return found.toList()
     }
 
     /**
@@ -281,7 +349,7 @@ object ProgressiveContextReader {
         maxSectionsToRead: Int = 8,
         onStatusHeading: (heading: String, detail: String) -> Unit
     ): ProgressiveReadOutcome {
-        val plan = selectSectionsAndBuildLedger(sections, maxSectionsToRead)
+        val plan = selectSectionsAndBuildLedger(sections, maxSectionsToRead, userGoal = userGoal)
         val capped = plan.selected
 
         val notebook = StringBuilder()

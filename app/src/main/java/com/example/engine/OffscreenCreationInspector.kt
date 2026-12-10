@@ -41,14 +41,19 @@ data class CreationInspectionReport(
     val domTextLength: Int,
     val interactionTested: Boolean = false,
     val interactionResponsive: Boolean = true,
-    val testedControlLabel: String = ""
+    val testedControlLabel: String = "",
+    val screensVerified: Int = 1,
+    val controlsTested: Int = 0,
+    val emojiUiCount: Int = 0,
+    val playtestSummary: String = ""
 ) {
     val hasIssues: Boolean
         get() = runtimeErrors.isNotEmpty() ||
             isBlankScreen ||
             hasCollapsedCanvas ||
             (hasHorizontalOverflow && overflowDeltaPx >= 18) ||
-            (interactionTested && !interactionResponsive)
+            (interactionTested && !interactionResponsive) ||
+            emojiUiCount > 0
 
     fun diagnosticSummary(): String = buildString {
         if (runtimeErrors.isNotEmpty()) {
@@ -66,7 +71,10 @@ data class CreationInspectionReport(
         }
         if (interactionTested && !interactionResponsive) {
             val targetName = testedControlLabel.ifBlank { "primary interactive control" }
-            append("- Interactive probe clicked `$targetName` and observed zero DOM, state, or visual change (likely dead/unwired handler). Wire real event listeners and state transitions for all buttons/controls.\n")
+            append("- Real-time playtest clicked `$targetName` and observed zero DOM, state, or visual change (likely dead/unwired handler). Wire real event listeners and scene transitions across screens.\n")
+        }
+        if (emojiUiCount > 0) {
+            append("- Real-time UI audit found $emojiUiCount Unicode emoji(s) used in buttons/HUD text. Replace emoji UI icons with crisp inline `<svg viewBox=\"0 0 24 24\">` vector icons.\n")
         }
     }.trim()
 }
@@ -203,27 +211,32 @@ object OffscreenCreationInspector {
                     // Give requestAnimationFrame + first paint time to draw
                     delay(480L)
 
+                    // Run heavy CPU inspection (UI emoji scan) off Main on Dispatchers.Default
+                    val emojiUiCount = withContext(Dispatchers.Default) {
+                        AioAutonomousQualityEngine.detectUiEmojis(instrumentedHtml).size
+                    }
+
                     // Trigger one clean layout pass & capture the 16:10 thumbnail bitmap
                     val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
                     val canvas = Canvas(bitmap)
                     webView.draw(canvas)
 
-                    var isBlank = isMostlyUniformBitmap(bitmap)
+                    var isBlank = withContext(Dispatchers.Default) { isMostlyUniformBitmap(bitmap) }
                     if (isBlank) {
-                        delay(420L)
+                        delay(400L)
                         bitmap.eraseColor(android.graphics.Color.parseColor("#060A14"))
                         webView.draw(canvas)
-                        isBlank = isMostlyUniformBitmap(bitmap)
+                        isBlank = withContext(Dispatchers.Default) { isMostlyUniformBitmap(bitmap) }
                     }
 
                     // Measure canvas height & overflow telemetry on current viewport
                     val wideMetrics = evalDomMetrics(webView)
 
-                    // Exercise the primary interactive control / canvas input to verify real responsiveness
+                    // Multi-screen real-time playtest (start button + input loop + secondary screen/menu control)
                     val probeResult = if (!isBlank) {
                         exercisePrimaryInteraction(webView, bitmap, renderW, renderH)
                     } else {
-                        InteractionProbeResult()
+                        InteractionProbeResult(summary = "Skipped playtest (blank initial frame)")
                     }
 
                     // Also quick-measure narrow 360px portrait overflow when creation is not landscape-locked
@@ -243,7 +256,7 @@ object OffscreenCreationInspector {
                     val thumbTarget = CreationThumbnailStore.thumbFile(context, contentHash)
                     val pngBytes = withContext(Dispatchers.IO) {
                         val bos = ByteArrayOutputStream()
-                        val scaled = Bitmap.createScaledBitmap(bitmap, 640, 400, true)
+                        val scaled = Bitmap.createScaledBitmap(bitmap, 640, 480, true)
                         scaled.compress(Bitmap.CompressFormat.PNG, 90, bos)
                         val bytes = bos.toByteArray()
                         if (!isBlank || !thumbTarget.exists() || thumbTarget.length() <= 512L) {
@@ -273,7 +286,11 @@ object OffscreenCreationInspector {
                         domTextLength = wideMetrics.domTextLength,
                         interactionTested = probeResult.tested,
                         interactionResponsive = probeResult.responsive,
-                        testedControlLabel = probeResult.controlLabel
+                        testedControlLabel = probeResult.controlLabel,
+                        screensVerified = probeResult.screensVerified,
+                        controlsTested = probeResult.controlsTested,
+                        emojiUiCount = emojiUiCount,
+                        playtestSummary = probeResult.summary
                     )
                 } catch (_: Throwable) {
                     null
@@ -298,7 +315,10 @@ object OffscreenCreationInspector {
     private data class InteractionProbeResult(
         val tested: Boolean = false,
         val responsive: Boolean = true,
-        val controlLabel: String = ""
+        val controlLabel: String = "",
+        val screensVerified: Int = 1,
+        val controlsTested: Int = 0,
+        val summary: String = ""
     )
 
     private suspend fun evalJsString(webView: WebView, script: String, timeoutMs: Long = 700L): String? {
@@ -349,6 +369,7 @@ object OffscreenCreationInspector {
                 if (!target) {
                   return JSON.stringify({ tested: false, sigBefore: '', label: '' });
                 }
+                window.__aioTestedEl = target;
                 var sigBefore = domSig();
                 try { target.focus && target.focus(); } catch(_) {}
                 try { target.click && target.click(); } catch(_) {}
@@ -372,11 +393,11 @@ object OffscreenCreationInspector {
         val initRaw = evalJsString(webView, triggerScript) ?: return InteractionProbeResult()
         val initObj = runCatching { JSONObject(initRaw) }.getOrNull() ?: return InteractionProbeResult()
         val tested = initObj.optBoolean("tested", false)
-        if (!tested) return InteractionProbeResult(tested = false, responsive = true)
+        if (!tested) return InteractionProbeResult(tested = false, responsive = true, summary = "Static presentation verified")
         val sigBefore = initObj.optString("sigBefore", "")
         val label = initObj.optString("label", "")
 
-        delay(240L)
+        delay(220L)
 
         val checkScript = """
             (function(){
@@ -399,16 +420,54 @@ object OffscreenCreationInspector {
                 val postBmp = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
                 val c = Canvas(postBmp)
                 webView.draw(c)
-                val changed = hasMeaningfulPixelDiff(beforeBitmap, postBmp)
+                val changed = withContext(Dispatchers.Default) { hasMeaningfulPixelDiff(beforeBitmap, postBmp) }
                 postBmp.recycle()
                 changed
             }.getOrDefault(true)
         } else true
 
+        var screensVerified = if (domChanged || visualChanged) 2 else 1
+        var controlsTested = 1
+
+        // Stage 2: Exercise a distinct secondary control / menu / pause button across screens if visible
+        val secondaryScript = """
+            (function(){
+              try {
+                var btns = document.querySelectorAll('button, [role="button"], .tab, .nav-btn');
+                for (var i = 0; i < btns.length && i < 12; i++) {
+                  var b = btns[i];
+                  if (b === window.__aioTestedEl) continue;
+                  var r = b.getBoundingClientRect();
+                  var st = window.getComputedStyle(b);
+                  if (r.width >= 16 && r.height >= 16 && st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0') {
+                    var before = (document.body.innerText.length) + '|' + (document.body.innerHTML.slice(0, 600));
+                    b.click();
+                    return before;
+                  }
+                }
+                return '';
+              } catch(e) { return ''; }
+            })();
+        """.trimIndent()
+        val secBefore = evalJsString(webView, secondaryScript).orEmpty()
+        if (secBefore.isNotBlank()) {
+            controlsTested++
+            delay(140L)
+            val secAfter = evalJsString(webView, checkScript).orEmpty()
+            if (secAfter.isNotBlank() && !secAfter.startsWith(secBefore.substringBefore('|') + "|")) {
+                screensVerified++
+            }
+        }
+
+        val responsive = domChanged || visualChanged
+        val summary = "$controlsTested controls tested · $screensVerified screen state(s) verified"
         return InteractionProbeResult(
             tested = true,
-            responsive = domChanged || visualChanged,
-            controlLabel = label
+            responsive = responsive,
+            controlLabel = label,
+            screensVerified = screensVerified,
+            controlsTested = controlsTested,
+            summary = summary
         )
     }
 

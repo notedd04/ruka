@@ -24,6 +24,9 @@ import com.example.data.local.MessageEntity
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.engine.ActiveCreationSource
+import com.example.engine.AioModelCapabilityRouter
+import com.example.engine.AioProjectVersionManager
+import com.example.engine.AioStagedCreationEngine
 import com.example.engine.CreationSourceTracker
 import com.example.engine.DeviceActionHelper
 import com.example.engine.OffscreenCreationInspector
@@ -1658,10 +1661,16 @@ class ChatViewModel(
                 runCatching { DeviceActionHelper.collectDeviceDiagnostics(container.appContext).toCompactPromptLine() }.getOrNull()
             } else null
 
+            val detectedCategory = AioStagedCreationEngine.detectIntendedCategory(latestUserMsg)
+            val stagedWorkflowInstruction = AioStagedCreationEngine.buildStageReasoningPrompt(latestUserMsg, detectedCategory)
+
             val systemPrompt = buildString {
                 append("You are AIO, a sharp, warm, proactive personal AI assistant and universal creation engine living on the user's Android phone (running on ${model.displayName}).")
                 append("\nBe genuinely helpful, grounded, and decisive. When the user asks you to play music, open an app, troubleshoot a crashing app, toggle flashlight, adjust volume, search/navigate, or schedule something, emit the appropriate ```aio-action {...}``` block so they have immediate real control on their phone.")
                 append("\nWhen using internal reasoning/thinking, separate phases with crisp 2-5 word bold activity headings on their own line (for example **Planning layout**, **Building physics loop**, **Wiring audio & controls**, **Checking edge cases**) so the user sees live status titles.")
+                if (stagedWorkflowInstruction.isNotBlank()) {
+                    append(stagedWorkflowInstruction)
+                }
                 if (!liveDiagLine.isNullOrBlank()) {
                     append("\n\nLive Device Diagnostics Snapshot (real measurements from this phone):\n$liveDiagLine")
                     append("\nUse these real measurements to diagnose root causes (e.g., low free RAM, full storage, thermal throttling, outdated WebView/app cache) and include an `open_app_settings` (for Clear Cache / Force Stop) or `open_play_store` action block when a specific app is named.")
@@ -1765,16 +1774,18 @@ class ChatViewModel(
                 return out
             }
 
-            // 3. Dynamic context check: section-by-section progressive reader for low-context models (e.g. Pollinations / DeepSeek)
+            // 3. Pre-flight capability negotiation & dynamic section-by-section progressive reader
             val textAttachmentChars = attachments.sumOf { it.textSnippet?.length ?: 0 }
             val activeSourceChars = activeCreation?.rawSource?.length ?: 0
             val combinedChars = latestUserMsg.length + textAttachmentChars + activeSourceChars + webContextBlock.length
+            val needsVisionInput = attachments.any { it.bitmap != null || it.mimeType.startsWith("video/") }
+            val capabilityAssessment = AioModelCapabilityRouter.assess(model, combinedChars, needsVisionInput)
 
             var usedProgressiveReader = false
             var requestTurns: List<ChatTurn>
             var requestAttachments: List<ChatAttachment> = attachments
 
-            if (ProgressiveContextReader.shouldUseProgressiveReading(model, combinedChars)) {
+            if (capabilityAssessment.requiresProgressiveReading) {
                 val sections = buildReadingSections(model)
                 if (sections.size >= 2) {
                     usedProgressiveReader = true
@@ -2008,9 +2019,57 @@ class ChatViewModel(
                 }
             }
 
+            // 5b. Staged reasoning draft harvesting & heavy-reasoner synthesis guard
+            val combinedReasoningForDrafts = reasoningAcc.toString().ifBlank { finalReasoning }
+            if (detectedCategory != null && combinedReasoningForDrafts.isNotBlank()) {
+                val harvestedDrafts = withContext(Dispatchers.Default) {
+                    AioStagedCreationEngine.extractStageDrafts(combinedReasoningForDrafts + "\n" + finalContent)
+                }
+                val needsAssembly = withContext(Dispatchers.Default) {
+                    AioStagedCreationEngine.needsDraftConsolidation(
+                        reasoningTrace = combinedReasoningForDrafts,
+                        finalContent = finalContent,
+                        drafts = harvestedDrafts
+                    )
+                }
+                if (needsAssembly) {
+                    emitActivityHeading(
+                        "Assembling from verified drafts",
+                        "Merging ${harvestedDrafts.size} staged draft(s) directly so reasoning craftsmanship reaches the final creation."
+                    )
+                    val titleHint = activeCreation?.title
+                        ?: Regex("""(?m)^(?:@title|title:)\s*(.+)$""").find(combinedReasoningForDrafts)?.groupValues?.getOrNull(1)?.trim()
+                        ?: ""
+                    val consolidationPrompt = AioStagedCreationEngine.buildConsolidationPrompt(
+                        userPrompt = latestUserMsg,
+                        titleHint = titleHint,
+                        category = detectedCategory,
+                        drafts = harvestedDrafts,
+                        partialFinalContent = finalContent
+                    )
+                    val consolidated = runSingleStreamPass(
+                        turns = listOf(ChatTurn("user", consolidationPrompt)),
+                        passAttachments = emptyList(),
+                        streamToUi = true
+                    )
+                    if (consolidated.first.isNotBlank()) {
+                        finalContent = consolidated.first
+                        citations = mergeCitations(citations, consolidated.third.first)
+                        _streamingContent.value = finalContent
+                        finalReasoning = reasoningAcc.toString().trim()
+                    }
+                }
+            }
+            if (finalContent.contains("[[STAGE_DRAFT", ignoreCase = true)) {
+                finalContent = AioStagedCreationEngine.stripStageDraftMarkers(finalContent)
+                _streamingContent.value = finalContent
+            }
+
             if (finalContent.isNotBlank()) {
-                // 6. Automatic single-pass static-lint self-heal
-                val initialCreations = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+                // 6. Automatic single-pass static-lint self-heal (parsed on Default dispatcher)
+                val initialCreations = withContext(Dispatchers.Default) {
+                    com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+                }
                 val brokenCreation = initialCreations.firstOrNull { creation ->
                     creation.project.repairPrompt != null || creation.isTruncatedFence
                 }
@@ -2075,7 +2134,9 @@ class ChatViewModel(
                 }
 
                 // 7. Offscreen WebView render → live screenshot capture + Studio Bar quality gate → 1 silent visual self-review pass if broken or prototype-tier
-                val postLintCreations = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+                val postLintCreations = withContext(Dispatchers.Default) {
+                    com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+                }
                 val primaryCreation = postLintCreations.firstOrNull()
                 if (primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
                     emitActivityHeading(
@@ -2091,10 +2152,12 @@ class ChatViewModel(
                     }.getOrNull()
 
                     val studioReport = runCatching {
-                        com.example.engine.AioStudioBar.evaluate(
-                            html = primaryCreation.project.htmlContent,
-                            category = primaryCreation.project.category
-                        )
+                        withContext(Dispatchers.Default) {
+                            com.example.engine.AioStudioBar.evaluate(
+                                html = primaryCreation.project.htmlContent,
+                                category = primaryCreation.project.category
+                            )
+                        }
                     }.getOrNull()
 
                     val mustQualityGaps = studioReport?.gaps
@@ -2112,7 +2175,7 @@ class ChatViewModel(
                             val renderDiag = report?.diagnosticSummary().orEmpty()
                             if (renderDiag.isNotBlank()) append(renderDiag).append("\n")
                             if (failsQualityGate && mustQualityGaps.isNotEmpty()) {
-                                append("Universal Quality Gate (${studioReport!!.tier.label}, rubric ${"%.1f".format(studioReport.rubric.averageScore)}/5.0):\n")
+                                append("Universal Quality Gate (${studioReport.tier.label}, rubric ${"%.1f".format(studioReport.rubric.averageScore)}/5.0):\n")
                                 mustQualityGaps.take(4).forEach { gap ->
                                     append("- ${gap.title}: ${gap.fix}\n")
                                 }
@@ -2184,10 +2247,18 @@ class ChatViewModel(
                                     contentHash = visRepaired.contentHash
                                 )
                             }
-                            emitActivityHeading("Verified creation ready", "All screens, buttons and interactions verified cleanly.")
+                            emitActivityHeading(
+                                "Verified creation ready",
+                                report?.playtestSummary?.takeIf { it.isNotBlank() }
+                                    ?: "All screens, buttons and interactions verified cleanly."
+                            )
                         }
                     } else if (report?.thumbFile != null) {
-                        emitActivityHeading("Verified creation ready", "Interactive playtest & thumbnail verified.")
+                        emitActivityHeading(
+                            "Verified creation ready",
+                            report.playtestSummary.takeIf { it.isNotBlank() }
+                                ?: "Interactive playtest & thumbnail verified."
+                        )
                     }
                     finalReasoning = reasoningAcc.toString().trim()
                 }
@@ -2219,53 +2290,76 @@ class ChatViewModel(
                 runCatching {
                     val devDao = container.database.devFileDao()
                     val cpDao = container.database.creationCheckpointDao()
-                    com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
-                        .forEach { extracted ->
-                            val existing = devDao.getById(extracted.storageId)
-                            var latestVer = cpDao.latestVersion(extracted.storageId)
-                            if (existing != null && latestVer == 0 && existing.content != extracted.rawSource) {
-                                cpDao.insert(
-                                    com.example.data.local.CreationCheckpointEntity(
-                                        id = "cp_${UUID.randomUUID().toString().take(10)}",
-                                        creationId = extracted.storageId,
-                                        versionNumber = 1,
-                                        title = extracted.project.title,
-                                        language = existing.language.ifBlank { extracted.storageLanguage },
-                                        rawSource = existing.content,
-                                        note = "Pre-edit backup",
-                                        createdAtMillis = (savedNow - 1L).coerceAtLeast(0L)
-                                    )
-                                )
-                                latestVer = 1
-                            }
-                            devDao.upsert(
-                                com.example.data.local.DevFileEntity(
-                                    id = extracted.storageId,
-                                    workspaceId = targetWorkspaceId,
-                                    path = extracted.storageFileName,
-                                    language = extracted.storageLanguage,
-                                    content = extracted.rawSource,
-                                    updatedAtMillis = savedNow,
-                                    isStarred = existing?.isStarred ?: false
+                    val extractedCreationsToSave = withContext(Dispatchers.Default) {
+                        com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+                    }
+                    extractedCreationsToSave.forEach { extracted ->
+                        val existing = devDao.getById(extracted.storageId)
+                        var latestVer = cpDao.latestVersion(extracted.storageId)
+                        val continuity = AioProjectVersionManager.assessContinuity(
+                            previousSource = existing?.content.orEmpty(),
+                            newSource = extracted.rawSource
+                        )
+                        if (existing != null && latestVer == 0 && existing.content != extracted.rawSource) {
+                            val preEditRecord = AioProjectVersionManager.createVersionRecord(
+                                version = 1,
+                                title = extracted.project.title,
+                                source = existing.content,
+                                note = "Pre-edit backup"
+                            )
+                            cpDao.insert(
+                                com.example.data.local.CreationCheckpointEntity(
+                                    id = "cp_${UUID.randomUUID().toString().take(10)}",
+                                    creationId = extracted.storageId,
+                                    versionNumber = preEditRecord.versionNumber,
+                                    title = preEditRecord.title,
+                                    language = existing.language.ifBlank { extracted.storageLanguage },
+                                    rawSource = existing.content,
+                                    note = preEditRecord.changeSummary,
+                                    createdAtMillis = (savedNow - 1L).coerceAtLeast(0L)
                                 )
                             )
-                            val prevCheckpoint = cpDao.listForCreation(extracted.storageId).firstOrNull()
-                            if (prevCheckpoint == null || prevCheckpoint.rawSource != extracted.rawSource) {
-                                cpDao.insert(
-                                    com.example.data.local.CreationCheckpointEntity(
-                                        id = "cp_${UUID.randomUUID().toString().take(10)}",
-                                        creationId = extracted.storageId,
-                                        versionNumber = latestVer + 1,
-                                        title = extracted.project.title,
-                                        language = extracted.storageLanguage,
-                                        rawSource = extracted.rawSource,
-                                        note = if (latestVer == 0) "Initial generation" else "Chat update / polish",
-                                        createdAtMillis = savedNow
-                                    )
-                                )
-                                cpDao.pruneOldVersions(extracted.storageId, keepCount = 12)
-                            }
+                            latestVer = 1
                         }
+                        devDao.upsert(
+                            com.example.data.local.DevFileEntity(
+                                id = extracted.storageId,
+                                workspaceId = targetWorkspaceId,
+                                path = extracted.storageFileName,
+                                language = extracted.storageLanguage,
+                                content = extracted.rawSource,
+                                updatedAtMillis = savedNow,
+                                isStarred = existing?.isStarred ?: false
+                            )
+                        )
+                        val prevCheckpoint = cpDao.listForCreation(extracted.storageId).firstOrNull()
+                        if (prevCheckpoint == null || prevCheckpoint.rawSource != extracted.rawSource) {
+                            val baseNote = when {
+                                !continuity.valid && !continuity.reason.isNullOrBlank() -> "Continuity warning: ${continuity.reason}"
+                                latestVer == 0 -> "Initial generation"
+                                else -> "Chat update / polish"
+                            }
+                            val nextRecord = AioProjectVersionManager.createVersionRecord(
+                                version = latestVer + 1,
+                                title = extracted.project.title,
+                                source = extracted.rawSource,
+                                note = baseNote
+                            )
+                            cpDao.insert(
+                                com.example.data.local.CreationCheckpointEntity(
+                                    id = "cp_${UUID.randomUUID().toString().take(10)}",
+                                    creationId = extracted.storageId,
+                                    versionNumber = nextRecord.versionNumber,
+                                    title = nextRecord.title,
+                                    language = extracted.storageLanguage,
+                                    rawSource = extracted.rawSource,
+                                    note = nextRecord.changeSummary,
+                                    createdAtMillis = savedNow
+                                )
+                            )
+                            cpDao.pruneOldVersions(extracted.storageId, keepCount = 12)
+                        }
+                    }
                 }
 
                 tokenEstimate = (finalContent.length / 4).coerceAtLeast(1)

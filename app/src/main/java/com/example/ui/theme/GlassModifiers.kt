@@ -186,6 +186,95 @@ fun Modifier.aioGlow(
 }
 
 /**
+ * Gives creation cards, live drafting cards, and lower card chrome the fluid accent rim +
+ * warm ambient under-glow when Extended Visuals ([LocalExtendedVisuals]) is enabled.
+ * Falls back cleanly to a subtle standard hairline stroke when Extended Visuals is off.
+ */
+fun Modifier.aioFluidCardAura(
+    cornerRadius: Dp = 22.dp,
+    accentOverride: Color? = null,
+    secondaryOverride: Color? = null,
+    activePulse: Boolean = false,
+    enabled: Boolean = true
+): Modifier = composed {
+    val extended = LocalExtendedVisuals.current
+    val tokens = LocalAioVisualTokens.current
+    val cPrimary = accentOverride ?: tokens.glowPrimary
+    val cSecondary = secondaryOverride ?: tokens.glowSecondary
+
+    if (!extended || !enabled) {
+        val fallbackBorder = if (tokens.isDark) {
+            Color.White.copy(alpha = 0.12f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+        }
+        return@composed this.border(1.dp, fallbackBorder, RoundedCornerShape(cornerRadius))
+    }
+
+    val pulseAlpha = if (activePulse) {
+        val infinite = rememberInfiniteTransition(label = "fluid_card_aura")
+        infinite.animateFloat(
+            initialValue = 0.52f,
+            targetValue = 0.92f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "aura_pulse"
+        ).value
+    } else {
+        0.72f
+    }
+
+    this
+        .drawBehind {
+            val rPx = cornerRadius.toPx()
+            val expand = 8.dp.toPx()
+            // Fluid lower-edge and corner wash halo underneath card
+            drawRoundRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        cPrimary.copy(alpha = (if (tokens.isDark) 0.26f else 0.14f) * pulseAlpha),
+                        cSecondary.copy(alpha = (if (tokens.isDark) 0.14f else 0.08f) * pulseAlpha),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.5f, size.height * 0.94f),
+                    radius = (size.maxDimension * 0.86f).coerceAtLeast(1f)
+                ),
+                topLeft = Offset(-expand, -expand * 0.45f),
+                size = Size(size.width + expand * 2f, size.height + expand * 1.9f),
+                cornerRadius = CornerRadius(rPx + expand * 0.5f, rPx + expand * 0.5f)
+            )
+            // Upper-right subtle secondary harmonic glow
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        cSecondary.copy(alpha = (if (tokens.isDark) 0.18f else 0.10f) * pulseAlpha),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.86f, size.height * 0.12f),
+                    radius = (size.minDimension * 0.65f).coerceAtLeast(1f)
+                ),
+                center = Offset(size.width * 0.86f, size.height * 0.12f),
+                radius = (size.minDimension * 0.65f).coerceAtLeast(1f)
+            )
+        }
+        .border(
+            width = 1.15.dp,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    cPrimary.copy(alpha = (if (tokens.isDark) 0.55f else 0.36f) * pulseAlpha),
+                    tokens.highlightRim.copy(alpha = (if (tokens.isDark) 0.42f else 0.28f) * pulseAlpha),
+                    cSecondary.copy(alpha = (if (tokens.isDark) 0.62f else 0.40f) * pulseAlpha)
+                ),
+                start = Offset.Zero,
+                end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+            ),
+            shape = RoundedCornerShape(cornerRadius)
+        )
+}
+
+/**
  * Full-screen atmospheric backdrop driven by the active [ThemeProfile] and [AioVisualTokens].
  * When [extendedVisuals] ("More Visuals") is true, gently animates dual orbital aurora blooms,
  * subtle diagonal glass veil sheen, and profile depth gradients so switching theme profiles
