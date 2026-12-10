@@ -1,9 +1,9 @@
 {
   "name": "AIO Mobile",
-  "description": "AIO Mobile v2 with Gemini 4 Hydrogen, multi-account key failover, opt-in Firebase, game creation, and Pointscape 2D-3D canvas renderer.",
+  "description": "AIO Mobile v3 Neo-Dark Studio with smart-intent Gemini AI Logic, Three.js PBR/GLSL 3D & 2D game creation, Media Forge, and encrypted local + Firestore sync.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
   ],
-  "version": "2.0.0"
+  "version": "3.0.0"
 }

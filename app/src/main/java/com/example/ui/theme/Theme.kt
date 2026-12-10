@@ -93,48 +93,6 @@ enum class IconCostume(
     )
 }
 
-enum class LauncherIconCostume(
-    val label: String,
-    val subtitle: String,
-    val aliasClassName: String,
-    val bgHex: Long,
-    val primaryHex: Long,
-    val accentHex: Long
-) {
-    OBSIDIAN_PRISM(
-        label = "Obsidian Orbital",
-        subtitle = "Signature Blueprint Ring",
-        aliasClassName = "com.example.ObsidianPrismLauncher",
-        bgHex = 0xFF070A11,
-        primaryHex = 0xFF3B82F6,
-        accentHex = 0xFF9EC5FF
-    ),
-    CYBER_NEON(
-        label = "Cyber Orbital",
-        subtitle = "Magenta & Mint Pulse",
-        aliasClassName = "com.example.CyberNeonLauncher",
-        bgHex = 0xFF0B0617,
-        primaryHex = 0xFFF43F9E,
-        accentHex = 0xFF10F5B5
-    ),
-    SUNSET_GOLD(
-        label = "Sunset Orbital",
-        subtitle = "Amber Velvet Luxe",
-        aliasClassName = "com.example.SunsetGoldLauncher",
-        bgHex = 0xFF160912,
-        primaryHex = 0xFFF59E0B,
-        accentHex = 0xFFFB7185
-    ),
-    STEALTH_TITANIUM(
-        label = "Stealth Orbital",
-        subtitle = "Titanium & Ice Linework",
-        aliasClassName = "com.example.StealthTitaniumLauncher",
-        bgHex = 0xFF0B0E14,
-        primaryHex = 0xFFCBD5E1,
-        accentHex = 0xFF38BDF8
-    )
-}
-
 @Immutable
 data class AioVisualTokens(
     val profile: ThemeProfile,
@@ -176,29 +134,29 @@ fun resolveAioVisualTokens(profile: ThemeProfile, isDark: Boolean): AioVisualTok
         AioVisualTokens(
             profile = profile,
             isDark = true,
-            backdropTop = Color(0xFF000000),
-            backdropBottom = Color(0xFF040714),
-            ambientOrbPrimary = Color(0xFF3559FF),
-            ambientOrbSecondary = Color(0xFF4F46E5),
-            glowPrimary = Color(0xFF4C7BFF),
-            glowSecondary = Color(0xFF4338FF),
-            highlightRim = Color(0xFFAECBFF),
-            glassSurface = Color(0xFF0D111C).copy(alpha = 0.78f),
-            glassSurfaceElevated = Color(0xFF171A26).copy(alpha = 0.92f),
-            glassBorderTop = Color(0xFFAECBFF).copy(alpha = 0.34f),
-            glassBorderBottom = Color(0xFF283152).copy(alpha = 0.45f),
-            neuShadowDark = Color(0xFF000000).copy(alpha = 0.88f),
-            neuHighlightLight = Color(0xFFC8DCFF).copy(alpha = 0.28f),
+            backdropTop = Color(0xFF060913),
+            backdropBottom = Color(0xFF0A0F1E),
+            ambientOrbPrimary = Color(0xFF3B82F6),
+            ambientOrbSecondary = Color(0xFF06B6D4),
+            glowPrimary = Color(0xFF5B9BFF),
+            glowSecondary = Color(0xFF22D3EE),
+            highlightRim = Color(0xFF93C5FD),
+            glassSurface = Color(0xFF0F1628).copy(alpha = 0.88f),
+            glassSurfaceElevated = Color(0xFF162039).copy(alpha = 0.94f),
+            glassBorderTop = Color(0xFF7FAFFF).copy(alpha = 0.28f),
+            glassBorderBottom = Color(0xFF233252).copy(alpha = 0.45f),
+            neuShadowDark = Color(0xFF020409).copy(alpha = 0.85f),
+            neuHighlightLight = Color(0xFFC8DCFF).copy(alpha = 0.24f),
             orbCoreInner = Color(0xFFC8DEFF),
             orbCoreMid = Color(0xFF4C7BFF),
-            orbCoreOuter = Color(0xFF03050D),
-            voiceBackdrop = Color(0xFF000000),
-            codeSurface = Color(0xFF070A12),
-            codeHeaderSurface = Color(0xFF111626),
+            orbCoreOuter = Color(0xFF050914),
+            voiceBackdrop = Color(0xFF050811),
+            codeSurface = Color(0xFF080C17),
+            codeHeaderSurface = Color(0xFF111829),
             codeKeyword = Color(0xFF7FA8FF),
-            codeTag = Color(0xFF6B8CFF),
+            codeTag = Color(0xFF38BDF8),
             codeComment = Color(0xFF6B7898),
-            freeBadge = Color(0xFF5B8BFF),
+            freeBadge = Color(0xFF38BDF8),
             paidBadge = Color(0xFF94A3B8)
         )
     } else {

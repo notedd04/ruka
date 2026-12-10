@@ -27,7 +27,6 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.IconCostume
-import com.example.ui.theme.LauncherIconCostume
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.LocalIconCostume
 import kotlin.math.PI
@@ -267,91 +266,6 @@ fun NeumorphicGlassIconBadge(
     }
 }
 
-/**
- * Miniature preview badge for the 4 Home-Screen Launcher Icon Costumes.
- */
-@Composable
-fun LauncherCostumeEmblem(
-    costume: LauncherIconCostume,
-    modifier: Modifier = Modifier
-) {
-    val bg = Color(costume.bgHex)
-    val primary = Color(costume.primaryHex)
-    val accent = Color(costume.accentHex)
-
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val cr = CornerRadius(size.minDimension * 0.24f, size.minDimension * 0.24f)
-
-        drawRoundRect(
-            brush = Brush.radialGradient(
-                colors = listOf(primary.copy(alpha = 0.26f), bg),
-                center = Offset(w * 0.36f, h * 0.30f),
-                radius = size.maxDimension * 0.95f
-            ),
-            cornerRadius = cr
-        )
-
-        // Subtle architectural blueprint grid & guide ring (Ref 2)
-        val gridPaintColor = Color.White.copy(alpha = 0.08f)
-        for (frac in listOf(0.28f, 0.50f, 0.72f)) {
-            drawLine(gridPaintColor, Offset(w * frac, 0f), Offset(w * frac, h), strokeWidth = 0.7.dp.toPx())
-            drawLine(gridPaintColor, Offset(0f, h * frac), Offset(w, h * frac), strokeWidth = 0.7.dp.toPx())
-        }
-        val cx = w / 2f
-        val cy = h / 2f
-        drawCircle(
-            color = accent.copy(alpha = 0.16f),
-            radius = size.minDimension * 0.40f,
-            center = Offset(cx, cy),
-            style = Stroke(width = 0.8.dp.toPx())
-        )
-
-        drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(accent.copy(alpha = 0.65f), primary.copy(alpha = 0.25f), Color.Black.copy(alpha = 0.5f))
-            ),
-            cornerRadius = cr,
-            style = Stroke(width = 1.2.dp.toPx())
-        )
-
-        // Pure Geometric Orbital Circle Emblem
-        val r = size.minDimension * 0.27f
-        val strokeW = (size.minDimension * 0.065f).coerceAtLeast(1.8.dp.toPx())
-        val stroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        val ringColor = if (costume == LauncherIconCostume.OBSIDIAN_PRISM) Color.White else accent
-
-        drawCircle(
-            color = ringColor,
-            radius = r,
-            center = Offset(cx, cy),
-            style = stroke
-        )
-        val arc1 = Path().apply {
-            moveTo(cx - 0.55f * r, cy - 0.835f * r)
-            cubicTo(
-                cx - 0.51f * r, cy + 0.02f * r,
-                cx + 0.04f * r, cy + 0.37f * r,
-                cx + 0.91f * r, cy + 0.415f * r
-            )
-        }
-        val arc2 = Path().apply {
-            moveTo(cx + 0.67f * r, cy - 0.742f * r)
-            cubicTo(
-                cx - 0.43f * r, cy - 0.49f * r,
-                cx - 0.65f * r, cy + 0.16f * r,
-                cx - 0.34f * r, cy + 0.940f * r
-            )
-        }
-        drawPath(path = arc1, color = Color.White, style = stroke)
-        drawPath(
-            path = arc2,
-            color = if (costume == LauncherIconCostume.OBSIDIAN_PRISM) Color.White.copy(alpha = 0.92f) else primary,
-            style = stroke
-        )
-    }
-}
 
 /**
  * Multi-pass sculptural geometric iconography suite:

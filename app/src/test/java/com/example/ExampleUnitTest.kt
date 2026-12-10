@@ -27,7 +27,6 @@ import com.example.engine.UniversalVoiceEngine
 import com.example.ui.components.detectStreamingDraftInfo
 import com.example.ui.components.estimateDraftProgressPercent
 import com.example.ui.theme.IconCostume
-import com.example.ui.theme.LauncherIconCostume
 import com.example.ui.theme.ThemeProfile
 import com.example.ui.theme.resolveAioVisualTokens
 import com.example.ui.theme.resolveColorScheme
@@ -226,14 +225,10 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `icon costumes and launcher icon costumes have unique labels and manifest aliases`() {
+    fun `v3 icon costumes have unique labels and non-empty descriptions`() {
         assertEquals(4, IconCostume.entries.size)
         assertEquals(4, IconCostume.entries.map { it.label }.toSet().size)
-
-        assertEquals(4, LauncherIconCostume.entries.size)
-        val aliases = LauncherIconCostume.entries.map { it.aliasClassName }
-        assertEquals(4, aliases.toSet().size)
-        assertTrue(aliases.all { it.startsWith("com.example.") && it.endsWith("Launcher") })
+        assertTrue(IconCostume.entries.all { it.subtitle.isNotBlank() })
     }
 
     @Test
@@ -876,5 +871,98 @@ try {
             harnessFile.delete()
         }
     }
+
+    @Test
+    fun `smart intent blocks casual greetings, approvals, and stop from attaching source`() {
+        val sampleGame = """
+            ```aio
+            @kind game
+            @title Skyward Blade
+            <ui><canvas id="game"></canvas></ui>
+            <logic>let score = 0;</logic>
+            ```
+        """.trimIndent()
+        val history = listOf(
+            ChatTurn("user", "Build a 3D action RPG game"),
+            ChatTurn("assistant", "Built it!\n$sampleGame")
+        )
+
+        listOf("hello", "hi", "yes this is good", "stop", "please stop", "thanks!").forEach { prompt ->
+            val intent = com.example.engine.CreationSourceTracker.classifyPromptIntent(prompt, hasInThreadCreation = true)
+            assertFalse("Expected $prompt not to trigger creation or edit intent, got $intent",
+                intent == com.example.engine.PromptIntent.CREATE_NEW || intent == com.example.engine.PromptIntent.EDIT_CREATION)
+            val resolved = com.example.engine.CreationSourceTracker.resolveForFollowUp(prompt, history)
+            assertEquals("Expected null active source for '$prompt'", null, resolved)
+        }
+
+        assertEquals(
+            com.example.engine.PromptIntent.STOP,
+            com.example.engine.CreationSourceTracker.classifyPromptIntent("stop", hasInThreadCreation = true)
+        )
+        assertNotNull(
+            com.example.engine.CreationSourceTracker.resolveForFollowUp("add boss battle and dash button", history)
+        )
+    }
+
+    @Test
+    fun `staged creation engine skips casual chat and detects 3D games cleanly`() {
+        assertEquals(null, com.example.engine.AioStagedCreationEngine.detectIntendedCategory("hello"))
+        assertEquals(null, com.example.engine.AioStagedCreationEngine.detectIntendedCategory("yes this is good"))
+        assertEquals(null, com.example.engine.AioStagedCreationEngine.detectIntendedCategory("stop"))
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.THREE_D_MODEL,
+            com.example.engine.AioStagedCreationEngine.detectIntendedCategory("Create a playable 3D Genshin style open world RPG with Three.js")
+        )
+        assertEquals(
+            com.example.ui.components.ArtifactCategory.GAME,
+            com.example.engine.AioStagedCreationEngine.detectIntendedCategory("Build a P.T. corridor horror game")
+        )
+    }
+
+    @Test
+    fun `three js cdn is permitted with offline fallback while untrusted external scripts remain flagged`() {
+        val threeJsWithFallback = """
+            <!doctype html><html><head><title>3D World</title>
+            <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js" crossorigin="anonymous"></script>
+            </head><body><canvas id="c"></canvas><script>
+            if (typeof THREE !== 'undefined') { new THREE.Scene(); } else { document.getElementById('c').getContext('2d').fillRect(0,0,10,10); }
+            </script></body></html>
+        """.trimIndent()
+        val notesClean = com.example.engine.AioCreationCatalog.qualityNotes(threeJsWithFallback, ArkCategory.GAME)
+        assertTrue("Expected curated Three.js CDN + fallback not to flag external script error: $notesClean",
+            notesClean.none { it.contains("Loads files from the internet") })
+
+        val untrustedCdn = """
+            <!doctype html><html><head><script src="https://cdn.example.com/lib.js"></script></head><body><canvas id="c"></canvas></body></html>
+        """.trimIndent()
+        val notesBlocked = com.example.engine.AioCreationCatalog.qualityNotes(untrustedCdn, ArkCategory.GAME)
+        assertTrue("Expected untrusted CDN URL to remain flagged: $notesBlocked",
+            notesBlocked.any { it.contains("Loads files from the internet") })
+    }
+
+    @Test
+    fun `aio format compiles @use three directive into three js cdn head script`() {
+        val src = """
+            @kind game
+            @title Celestial Ruin
+            @use three
+            <ui><canvas id="scene"></canvas></ui>
+            <logic>const ok = typeof THREE !== 'undefined';</logic>
+        """.trimIndent()
+        val compiled = com.example.engine.AioFormat.compile(src)
+        assertTrue(compiled.diagnostics.none { it.contains("Unknown @use") })
+        assertTrue(compiled.html.contains("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"))
+    }
+
+    @Test
+    fun `custom provider maps to null vault secret key and ssrf redirect blocker rejects loopback and metadata`() {
+        assertEquals(null, com.example.ui.components.secretKeyForProvider(ProviderId.CUSTOM))
+        assertEquals(SecretProviderKey.OPENROUTER, com.example.ui.components.secretKeyForProvider(ProviderId.OPENROUTER))
+
+        assertEquals(null, com.example.engine.WebResearchClient.resolveSafeRedirectUrl("https://example.com/a", "http://127.0.0.1/admin"))
+        assertEquals(null, com.example.engine.WebResearchClient.resolveSafeRedirectUrl("https://example.com/a", "http://169.254.169.254/latest/meta-data/"))
+        assertEquals("https://example.com/docs", com.example.engine.WebResearchClient.resolveSafeRedirectUrl("https://example.com/a", "/docs"))
+    }
 }
+
 

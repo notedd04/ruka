@@ -1,41 +1,30 @@
-const { describe, it, before, after, beforeEach } = require("node:test");
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const { createRequire } = require("node:module");
-
-const rulesPkgPath = require.resolve("@firebase/rules-unit-testing");
-const rulesRequire = createRequire(rulesPkgPath);
 const {
   initializeTestEnvironment,
-  assertSucceeds,
   assertFails,
-} = require(rulesPkgPath);
-const {
-  doc,
-  getDoc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  collection,
-  getDocs,
-  query,
-  orderBy,
-  serverTimestamp,
-  Timestamp,
-} = rulesRequire("firebase/firestore");
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
 
-const PROJECT_ID = "gen-lang-client-0357345090";
-const DATABASE_ID = "ai-studio-android-ruka-2a5755e4-491b-4b2f-8100-d569af9d5e80";
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const DATABASE_ID = "ai-studio-android-ruka-34ee6b6e-5648-4378-99e5-1115786067c6";
+const ALICE_UID = "alice_123";
+const BOB_UID = "bob_456";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
 
 let testEnv;
 
 before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
   testEnv = await initializeTestEnvironment({
     projectId: PROJECT_ID,
     firestore: {
-      rules: fs.readFileSync("firestore.rules", "utf8"),
-      host: "127.0.0.1",
-      port: 8085,
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
     },
   });
 });
@@ -45,7 +34,7 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  await testEnv.clearFirestore();
+  if (testEnv) await testEnv.clearFirestore();
 });
 
 function dbFor(uid) {
@@ -53,122 +42,159 @@ function dbFor(uid) {
   return ctx.firestore(DATABASE_ID);
 }
 
-describe("Ruka Firestore Security Rules", () => {
-  it("denies all unauthenticated access", async () => {
-    const anonDb = dbFor(null);
-    await assertFails(getDoc(doc(anonDb, "users", "alice")));
-    await assertFails(
-      setDoc(doc(anonDb, "users", "alice", "game_projects", "p1"), {
-        userId: "alice",
-        title: "Test Game",
-        engineType: "VELOCITY_3D",
-        prompt: "Room demo",
-        htmlCode: "<html></html>",
-        notes: "",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-  });
+test("Unauthenticated user cannot read or write any user-scoped collection", async () => {
+  const unauthDb = dbFor(null);
+  const now = new Date(Date.now() - 1000);
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("workspaces").get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("workspaces").doc("ws_1").set({
+      userId: ALICE_UID,
+      name: "Unauthorized",
+      description: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
 
-  it("allows owner CRUD on profile and game_projects while blocking cross-user access", async () => {
-    const aliceDb = dbFor("alice");
-    const bobDb = dbFor("bob");
+test("Authenticated owner CRUD works across profile, workspaces, conversations, and messages while blocking cross-user access", async () => {
+  const aliceDb = dbFor(ALICE_UID);
+  const bobDb = dbFor(BOB_UID);
+  const created = new Date(Date.now() - 10000);
 
-    await assertSucceeds(
-      setDoc(doc(aliceDb, "users", "alice"), {
-        userId: "alice",
-        displayName: "Alice",
-        email: "alice@example.com",
-        preferredProvider: "GEMINI",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-    await assertSucceeds(getDoc(doc(aliceDb, "users", "alice")));
-    await assertFails(getDoc(doc(bobDb, "users", "alice")));
+  // User profile (mirrors FirestoreSyncRepository create/update)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ displayName: "Hijack", updatedAt: new Date() }));
 
-    const projRef = doc(aliceDb, "users", "alice", "game_projects", "room-v1");
-    await assertSucceeds(
-      setDoc(projRef, {
-        userId: "alice",
-        title: "Velocity Room",
-        engineType: "VELOCITY_3D",
-        prompt: "2D to 3D velocity demo",
-        htmlCode: "<!doctype html><html><canvas></canvas></html>",
-        notes: "Initial pass",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
+  // Workspace create + partial update
+  const wsRef = aliceDb.collection("users").doc(ALICE_UID).collection("workspaces").doc("ws_default");
+  await assertSucceeds(
+    wsRef.set({
+      userId: ALICE_UID,
+      name: "General Studio",
+      description: "Primary workspace",
+      systemInstructions: "Concise helper",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    wsRef.update({
+      name: "General Studio v3",
+      description: "Primary workspace",
+      systemInstructions: "",
+      godotProjectName: "",
+      remoteEndpoint: "",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("workspaces").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("workspaces").get());
 
-    const listQ = query(
-      collection(aliceDb, "users", "alice", "game_projects"),
-      orderBy("updatedAt", "desc")
-    );
-    const snap = await assertSucceeds(getDocs(listQ));
-    assert.equal(snap.size, 1);
+  // Conversation + append-only message
+  const convRef = aliceDb.collection("users").doc(ALICE_UID).collection("conversations").doc("conv_1");
+  await assertSucceeds(
+    convRef.set({
+      userId: ALICE_UID,
+      workspaceId: "ws_default",
+      title: "Three.js PBR Scene",
+      pinned: true,
+      providerId: "gemini",
+      modelId: "gemini-4-hydrogen",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  const msgRef = convRef.collection("messages").doc("msg_1");
+  await assertSucceeds(
+    msgRef.set({
+      userId: ALICE_UID,
+      conversationId: "conv_1",
+      role: "user",
+      content: "Build a playable 3D forest shrine.",
+      providerId: "gemini",
+      modelId: "gemini-4-hydrogen",
+      tokenCount: 12,
+      createdAt: created,
+    })
+  );
+  // Messages are append-only (no update)
+  await assertFails(msgRef.update({ content: "Tampered" }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("conversations").doc("conv_1").collection("messages").get());
+});
 
-    await assertFails(getDocs(collection(bobDb, "users", "alice", "game_projects")));
-    await assertFails(deleteDoc(doc(bobDb, "users", "alice", "game_projects", "room-v1")));
+test("Schema validation enforces ownership, immutable createdAt, valid timestamps, and shadow-field rejection", async () => {
+  const aliceDb = dbFor(ALICE_UID);
+  const created = new Date(Date.now() - 10000);
 
-    await assertSucceeds(
-      updateDoc(projRef, {
-        title: "Velocity Room v2",
-        updatedAt: serverTimestamp(),
-      })
-    );
-    await assertSucceeds(deleteDoc(projRef));
-  });
+  // Reject userId spoofing
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("knowledge").doc("k_spoof").set({
+      userId: BOB_UID,
+      workspaceId: "ws_default",
+      kind: "FACT",
+      title: "Spoof",
+      body: "Body",
+      sourceOrigin: "User Entry",
+      verificationStatus: "PROPOSED",
+      tags: ["3d"],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
 
-  it("enforces field validation, bounds, and immutable createdAt", async () => {
-    const aliceDb = dbFor("alice");
-    const projRef = doc(aliceDb, "users", "alice", "game_projects", "p-invalid");
+  // Reject ghost field / @DocumentId "id" field
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("model_collections").doc("col_bad").set({
+      id: "col_bad",
+      userId: ALICE_UID,
+      name: "Favorites",
+      modelIds: ["gemini-4-hydrogen"],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
 
-    await assertFails(
-      setDoc(projRef, {
-        userId: "bob",
-        title: "Spoofed",
-        engineType: "CANVAS_2D",
-        prompt: "",
-        htmlCode: "<html></html>",
-        notes: "",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
+  // Reject future client timestamp (> request.time)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("workflows").doc("wf_future").set({
+      userId: ALICE_UID,
+      workspaceId: "ws_default",
+      name: "Future Flow",
+      nodesJson: "[]",
+      edgesJson: "[]",
+      createdAt: new Date(Date.now() + 60000),
+      updatedAt: created,
+    })
+  );
 
-    await assertFails(
-      setDoc(projRef, {
-        userId: "alice",
-        title: "Bad Engine",
-        engineType: "UNREAL",
-        prompt: "",
-        htmlCode: "<html></html>",
-        notes: "",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-
-    const memRef = doc(aliceDb, "users", "alice", "workspace_memories", "m1");
-    await assertSucceeds(
-      setDoc(memRef, {
-        userId: "alice",
-        title: "Engine Goal",
-        fact: "Zero shaders, pure 2D vertex + velocity math.",
-        guildHint: "",
-        pinned: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-    );
-
-    await assertFails(
-      updateDoc(memRef, {
-        createdAt: Timestamp.fromMillis(1000),
-        updatedAt: serverTimestamp(),
-      })
-    );
-  });
+  // Reject createdAt mutation on update
+  const colRef = aliceDb.collection("users").doc(ALICE_UID).collection("model_collections").doc("col_fav");
+  await assertSucceeds(
+    colRef.set({
+      userId: ALICE_UID,
+      name: "Personal Favourites",
+      modelIds: ["gemini-4-hydrogen"],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    colRef.update({
+      createdAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(colRef.delete());
 });

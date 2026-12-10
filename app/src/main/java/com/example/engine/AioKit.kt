@@ -299,7 +299,7 @@ object AioKit {
 
     /** Names in `@use` that are not modules (so the compiler can say so). */
     fun unknown(declared: Collection<String>): List<String> =
-        declared.filter { it != "all" && it != "core" && it !in MODULES }
+        declared.filter { it != "all" && it != "core" && it != "three" && it != "3d" && it !in MODULES }
 
     /** The JavaScript to inject for the declared modules plus any detected from [code]; empty if none. */
     fun bundleFor(declared: Collection<String>, code: String): String {

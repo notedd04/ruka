@@ -68,54 +68,29 @@ fun Modifier.aioGlassSurface(
             .background(fillColor, shape)
             .drawBehind {
                 val rPx = cornerRadius.toPx()
-                // Volumetric top-left radial light well inside smoked glass
                 drawRoundRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.18f else 0.12f),
-                            tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.08f else 0.05f),
+                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.14f else 0.09f),
+                            tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.06f else 0.04f),
                             Color.Transparent
                         ),
-                        center = Offset(size.width * 0.18f, size.height * 0.10f),
-                        radius = size.maxDimension * 0.85f
+                        center = Offset(size.width * 0.18f, size.height * 0.08f),
+                        radius = size.maxDimension.coerceAtLeast(1f) * 0.85f
                     ),
                     cornerRadius = CornerRadius(rPx, rPx)
                 )
-                // Diagonal frosted glass sheen band (works cleanly on Android 7.0–8.1+ Hardware/Software Canvas)
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            tokens.neuHighlightLight.copy(alpha = if (tokens.isDark) 0.055f else 0.16f),
-                            Color.Transparent
-                        ),
-                        start = Offset(0f, 0f),
-                        end = Offset(size.width * 0.85f, size.height * 0.85f)
-                    ),
-                    cornerRadius = CornerRadius(rPx, rPx)
-                )
-                // Soft inner lower depth shadow gradient
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            tokens.neuShadowDark.copy(alpha = if (tokens.isDark) 0.26f else 0.07f)
-                        )
-                    ),
-                    cornerRadius = CornerRadius(rPx, rPx)
-                )
-                // Top horizontal glass specular rim
                 drawLine(
                     brush = Brush.horizontalGradient(
                         listOf(
                             Color.Transparent,
-                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.58f else 0.38f),
+                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.48f else 0.32f),
                             Color.Transparent
                         )
                     ),
-                    start = Offset(16.dp.toPx(), 1.dp.toPx()),
-                    end = Offset((size.width - 16.dp.toPx()).coerceAtLeast(18.dp.toPx()), 1.dp.toPx()),
-                    strokeWidth = 1.15.dp.toPx()
+                    start = Offset(14.dp.toPx(), 1.dp.toPx()),
+                    end = Offset((size.width - 14.dp.toPx()).coerceAtLeast(16.dp.toPx()), 1.dp.toPx()),
+                    strokeWidth = 1.dp.toPx()
                 )
             }
             .border(
@@ -407,42 +382,19 @@ fun AioAmbientBackdrop(
             )
     ) {
         if (extendedVisuals) {
-            val infinite = rememberInfiniteTransition(label = "ambient_backdrop")
-            val drift by infinite.animateFloat(
-                initialValue = 0f,
-                targetValue = (2f * PI).toFloat(),
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 16_000, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "backdrop_drift"
-            )
-            val pulse by infinite.animateFloat(
-                initialValue = 0.88f,
-                targetValue = 1.12f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 7_500, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "backdrop_pulse"
-            )
-
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val primaryAlpha = if (tokens.isDark) 0.24f else 0.13f
-                val secondaryAlpha = if (tokens.isDark) 0.22f else 0.10f
+                val w = size.width.coerceAtLeast(1f)
+                val h = size.height.coerceAtLeast(1f)
+                val primaryAlpha = if (tokens.isDark) 0.18f else 0.12f
+                val secondaryAlpha = if (tokens.isDark) 0.15f else 0.09f
 
-                val c1 = Offset(
-                    x = w * (0.80f + 0.08f * cos(drift)),
-                    y = h * (0.14f + 0.05f * sin(drift))
-                )
-                val r1 = size.minDimension * 0.94f * pulse
+                val c1 = Offset(x = w * 0.82f, y = h * 0.14f)
+                val r1 = size.minDimension.coerceAtLeast(1f) * 0.88f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
                             tokens.ambientOrbPrimary.copy(alpha = primaryAlpha),
-                            tokens.ambientOrbPrimary.copy(alpha = primaryAlpha * 0.30f),
+                            tokens.ambientOrbPrimary.copy(alpha = primaryAlpha * 0.28f),
                             Color.Transparent
                         ),
                         center = c1,
@@ -452,16 +404,13 @@ fun AioAmbientBackdrop(
                     radius = r1
                 )
 
-                val c2 = Offset(
-                    x = w * (0.24f + 0.07f * sin(drift * 0.8f)),
-                    y = h * (0.86f + 0.04f * cos(drift * 0.8f))
-                )
-                val r2 = size.minDimension * 0.92f * (2f - pulse)
+                val c2 = Offset(x = w * 0.20f, y = h * 0.84f)
+                val r2 = size.minDimension.coerceAtLeast(1f) * 0.86f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
                             tokens.ambientOrbSecondary.copy(alpha = secondaryAlpha),
-                            tokens.ambientOrbPrimary.copy(alpha = secondaryAlpha * 0.32f),
+                            tokens.ambientOrbSecondary.copy(alpha = secondaryAlpha * 0.25f),
                             Color.Transparent
                         ),
                         center = c2,
@@ -469,19 +418,6 @@ fun AioAmbientBackdrop(
                     ),
                     center = c2,
                     radius = r2
-                )
-
-                // Soft diagonal glass light wash when More Visuals is enabled
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            tokens.neuHighlightLight.copy(alpha = if (tokens.isDark) 0.035f else 0.14f),
-                            Color.Transparent,
-                            tokens.glowSecondary.copy(alpha = if (tokens.isDark) 0.04f else 0.03f)
-                        ),
-                        start = Offset.Zero,
-                        end = Offset(w, h)
-                    )
                 )
             }
         }

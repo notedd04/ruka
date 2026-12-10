@@ -11,6 +11,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,13 +23,16 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -79,6 +83,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -120,11 +125,13 @@ fun CreativeStudioScreen(
     onStopAndTranscribeMic: () -> Unit,
     onSaveTranscript: (String) -> Unit = {},
     onDeleteAsset: (String) -> Unit,
+    onUseImageInChat: ((prompt: String, savedPath: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
+    val headerTokens = LocalAioVisualTokens.current
     var activeTab by remember { mutableIntStateOf(0) } // 0: Image, 1: Voice & Audio, 2: Vault
 
     // Image state
@@ -181,7 +188,36 @@ fun CreativeStudioScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(if (headerTokens.isDark) Color(0xFF000000) else MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .testTag("media_screen")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Media",
+                    fontFamily = SpaceGroteskFamily,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "2D concepts, textures, neural voice & asset vault",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
         SegmentedPillRow(
             items = listOf(
                 "image" to "Image Forge",
@@ -439,11 +475,16 @@ fun CreativeStudioScreen(
                                                     lightboxTitle = opState.modelId
                                                 }
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
                                             OutlinedButton(
                                                 onClick = { remixImageFromPath(opState.savedPath) },
                                                 shape = RoundedCornerShape(999.dp),
-                                                modifier = Modifier.testTag("creative_remix_latest_btn")
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("creative_remix_latest_btn")
                                             ) {
                                                 Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
@@ -452,11 +493,24 @@ fun CreativeStudioScreen(
                                             OutlinedButton(
                                                 onClick = { shareAssetFile(context, File(opState.savedPath), "image/png", "Share Generated Image") },
                                                 shape = RoundedCornerShape(999.dp),
-                                                modifier = Modifier.testTag("creative_share_latest_btn")
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("creative_share_latest_btn")
                                             ) {
                                                 Icon(Icons.Outlined.Share, null, Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text("Share")
+                                            }
+                                            if (onUseImageInChat != null) {
+                                                Button(
+                                                    onClick = { onUseImageInChat(imagePrompt.trim(), opState.savedPath) },
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    modifier = Modifier
+                                                        .height(48.dp)
+                                                        .testTag("creative_use_in_chat_btn")
+                                                ) {
+                                                    Text("Build 3D / App")
+                                                }
                                             }
                                         }
                                     }
@@ -625,7 +679,7 @@ fun CreativeStudioScreen(
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Speech Transcription", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = "Model: gemini-3.8-flash",
+                                    text = "Model: Gemini Multimodal Audio",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )

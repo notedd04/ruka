@@ -47,6 +47,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -79,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
+import com.example.ai.CatalogModel
 import com.example.ai.ProviderId
 import com.example.core.security.KeySourceStatus
 import com.example.core.security.SecretProviderKey
@@ -86,7 +88,6 @@ import com.example.core.security.onGoogleSignInClicked
 import com.example.core.security.signOutGoogle
 import com.example.ai.GeminiFirebaseAdapter
 import com.example.data.local.AppPreferences
-import com.example.data.local.DevFileEntity
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.data.local.WorkspaceEntity
@@ -94,7 +95,7 @@ import com.example.engine.NaturalVoiceOption
 import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.ErrorBanner
-import com.example.ui.components.LauncherCostumeEmblem
+import com.example.ui.components.ModelPickerBottomSheet
 import com.example.ui.components.NeumorphicGlassIconBadge
 import com.example.ui.components.SegmentedPillRow
 import com.example.ui.components.StudioCard
@@ -103,7 +104,6 @@ import com.example.ui.components.StudioIconKind
 import com.example.ui.components.VibrantStudioHeroBanner
 import com.example.ui.theme.IconCostume
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.LauncherIconCostume
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.ThemePreference
@@ -127,7 +127,6 @@ fun SettingsScreen(
     onSetTheme: (ThemePreference) -> Unit,
     onSetThemeProfile: (ThemeProfile) -> Unit,
     onSetIconCostume: (IconCostume) -> Unit = {},
-    onSetLauncherIconCostume: (LauncherIconCostume) -> Unit = {},
     onSetDynamicColor: (Boolean) -> Unit,
     onSetCustomWallpaperColors: (Long, Long) -> Unit = { _, _ -> },
     onSetUnstarredRetentionDays: (Int) -> Unit = {},
@@ -154,12 +153,13 @@ fun SettingsScreen(
     onReplayIntro: () -> Unit = {},
     selectedModelId: String = "gemini-4-hydrogen",
     selectedProviderId: ProviderId = ProviderId.GEMINI,
-    onOpenModelLibrary: () -> Unit = {},
+    catalog: List<CatalogModel> = emptyList(),
+    connectedProviderIds: Set<ProviderId> = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS),
+    onSelectModel: (CatalogModel) -> Unit = {},
     workspaces: List<WorkspaceEntity> = emptyList(),
-    devFiles: List<DevFileEntity> = emptyList(),
     onSelectWorkspace: (String) -> Unit = {},
-    onOpenArkStudio: () -> Unit = {},
-    onOpenWorkspaces: () -> Unit = {},
+    onCreateWorkspace: (name: String, systemInstructions: String) -> Unit = { _, _ -> },
+    onDeleteWorkspace: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -172,6 +172,8 @@ fun SettingsScreen(
     var keyDraft by remember { mutableStateOf("") }
     var remoteUrlDraft by remember(preferences.remoteCompanionUrl) { mutableStateOf(preferences.remoteCompanionUrl) }
     var confirmWipeUnstarred by remember { mutableStateOf(false) }
+    var showModelPicker by remember { mutableStateOf(false) }
+    var showWorkspacesDialog by remember { mutableStateOf(false) }
 
     val wallpaperPhotoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -236,7 +238,7 @@ fun SettingsScreen(
                 title = "General & Privacy",
                 subtitle = if (currentUser != null) "Backed up as ${currentUser.email ?: currentUser.displayName ?: "Google Account"}"
                 else "All chats and keys stay encrypted locally on this device.",
-                badge = "AIO MOBILE",
+                badge = "AIO V3",
                 studioIconKind = StudioIconKind.SETTINGS,
                 style = StudioGradientStyle.AURORA
             )
@@ -272,7 +274,7 @@ fun SettingsScreen(
                         )
                     }
                     OutlinedButton(
-                        onClick = onOpenModelLibrary,
+                        onClick = { showModelPicker = true },
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.testTag("settings_change_model_btn")
                     ) {
@@ -496,76 +498,6 @@ fun SettingsScreen(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "HOME SCREEN APP ICON COSTUME",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            color = tokens.highlightRim
-                        )
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            items(LauncherIconCostume.entries, key = { it.name }) { launcher ->
-                                val isSelected = preferences.launcherIconCostume == launcher
-                                Surface(
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                    else tokens.glassSurfaceElevated,
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(
-                                        width = if (isSelected) 1.6.dp else 1.dp,
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary else tokens.glassBorderTop
-                                    ),
-                                    modifier = Modifier
-                                        .width(158.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .clickable { onSetLauncherIconCostume(launcher) }
-                                        .testTag("launcher_costume_${launcher.name.lowercase()}")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(11.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.Top
-                                        ) {
-                                            LauncherCostumeEmblem(
-                                                costume = launcher,
-                                                modifier = Modifier.size(42.dp)
-                                            )
-                                            if (isSelected) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.CheckCircle,
-                                                    contentDescription = "Active home screen icon",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = launcher.label,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = if (isSelected) "Active on Home" else launcher.subtitle,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
@@ -1044,24 +976,40 @@ fun SettingsScreen(
                     )
                     authError?.let { ErrorBanner(message = it, onDismiss = { authError = null }) }
 
+                    var isSigningIn by remember { mutableStateOf(false) }
                     if (currentUser == null) {
                         Button(
                             onClick = {
                                 authError = null
+                                isSigningIn = true
                                 onGoogleSignInClicked(
                                     context = context,
                                     credentialManager = credentialManager,
                                     scope = scope,
-                                    onAuthSuccess = { onTriggerCloudSync() },
-                                    onAuthError = { msg -> authError = msg }
+                                    onAuthSuccess = {
+                                        isSigningIn = false
+                                        onTriggerCloudSync()
+                                    },
+                                    onAuthError = { msg ->
+                                        isSigningIn = false
+                                        authError = msg
+                                    },
+                                    onAuthCancelled = {
+                                        isSigningIn = false
+                                    }
                                 )
                             },
+                            enabled = !isSigningIn,
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.testTag("settings_google_signin_btn")
                         ) {
-                            Icon(Icons.AutoMirrored.Outlined.Login, stringResource(R.string.cd_google_sign_in), Modifier.size(18.dp))
+                            if (isSigningIn) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.AutoMirrored.Outlined.Login, stringResource(R.string.cd_google_sign_in), Modifier.size(18.dp))
+                            }
                             Spacer(Modifier.width(6.dp))
-                            Text("Sign in with Google")
+                            Text(if (isSigningIn) "Signing in…" else "Sign in with Google")
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1081,6 +1029,7 @@ fun SettingsScreen(
                             }
                             OutlinedButton(
                                 onClick = {
+                                    isSigningIn = false
                                     signOutGoogle(credentialManager, scope)
                                 },
                                 shape = RoundedCornerShape(999.dp),
@@ -1189,7 +1138,7 @@ fun SettingsScreen(
                         )
                     }
                     OutlinedButton(
-                        onClick = onOpenWorkspaces,
+                        onClick = { showWorkspacesDialog = true },
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.testTag("settings_workspace_manage_btn")
                     ) {
@@ -1405,6 +1354,122 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmWipeUnstarred = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showModelPicker) {
+        ModelPickerBottomSheet(
+            catalog = catalog,
+            selectedModelId = selectedModelId,
+            selectedProviderId = selectedProviderId,
+            connectedProviderIds = connectedProviderIds,
+            onSelectModel = onSelectModel,
+            onDismiss = { showModelPicker = false }
+        )
+    }
+
+    if (showWorkspacesDialog) {
+        var newProjectName by remember { mutableStateOf("") }
+        var newProjectPrompt by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showWorkspacesDialog = false },
+            title = { Text("Projects & Workspaces", fontFamily = SpaceGroteskFamily) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    workspaces.forEach { ws ->
+                        val isActive = ws.id == preferences.activeWorkspaceId
+                        Surface(
+                            color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(
+                                width = if (isActive) 1.3.dp else 1.dp,
+                                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectWorkspace(ws.id) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = ws.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (ws.systemInstructions.isNotBlank()) {
+                                        Text(
+                                            text = ws.systemInstructions,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (workspaces.size > 1 && !isActive) {
+                                    IconButton(
+                                        onClick = { onDeleteWorkspace(ws.id) },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.DeleteSweep,
+                                            contentDescription = "Delete ${ws.name}",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else if (isActive) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = "Active workspace",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newProjectName,
+                        onValueChange = { newProjectName = it },
+                        label = { Text("New project name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newProjectPrompt,
+                        onValueChange = { newProjectPrompt = it },
+                        label = { Text("System instructions (optional)") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newProjectName.isNotBlank()) {
+                            onCreateWorkspace(newProjectName.trim(), newProjectPrompt.trim())
+                            newProjectName = ""
+                            newProjectPrompt = ""
+                        } else {
+                            showWorkspacesDialog = false
+                        }
+                    }
+                ) {
+                    Text(if (newProjectName.isNotBlank()) "Create" else "Done")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWorkspacesDialog = false }) { Text("Close") }
             }
         )
     }

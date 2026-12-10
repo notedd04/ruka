@@ -62,15 +62,9 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `launcher icon costumes map to declared activity aliases and switch cleanly`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals(com.example.ui.theme.LauncherIconCostume.OBSIDIAN_PRISM, com.example.core.LauncherIconManager.resolveActiveCostume(context))
-
-        com.example.ui.theme.LauncherIconCostume.entries.forEach { costume ->
-            val result = com.example.core.LauncherIconManager.applyLauncherCostume(context, costume)
-            assertTrue("Expected applyLauncherCostume(${costume.name}) to succeed", result.isSuccess)
-            assertEquals(costume, com.example.core.LauncherIconManager.resolveActiveCostume(context))
-        }
+    fun `v3 icon costumes have distinct labels and descriptions without activity aliases`() {
+        assertEquals(4, com.example.ui.theme.IconCostume.entries.size)
+        assertEquals(4, com.example.ui.theme.IconCostume.entries.map { it.label }.toSet().size)
     }
 
     @Test

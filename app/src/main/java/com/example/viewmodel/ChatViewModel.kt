@@ -30,6 +30,7 @@ import com.example.engine.AioStagedCreationEngine
 import com.example.engine.CreationSourceTracker
 import com.example.engine.DeviceActionHelper
 import com.example.engine.OffscreenCreationInspector
+import com.example.engine.PromptIntent
 import com.example.engine.SpeechTurnResult
 import com.example.engine.UniversalVoiceEngine
 import com.example.engine.WebPageExtract
@@ -87,7 +88,7 @@ class ChatViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _selectedModelId = MutableStateFlow("gemini-3.8-flash")
+    private val _selectedModelId = MutableStateFlow("gemini-4-hydrogen")
     val selectedModelId: StateFlow<String> = _selectedModelId.asStateFlow()
 
     private val _selectedProviderId = MutableStateFlow(ProviderId.GEMINI)
@@ -384,6 +385,26 @@ class ChatViewModel(
             )
             container.database.messageDao().upsert(userMsg)
             _pendingAttachments.value = emptyList()
+
+            // Instant local fast-path for explicit stop/cancel prompts without triggering any model call
+            if (attachments.isEmpty() && CreationSourceTracker.isStopOrCancelPrompt(trimmed)) {
+                val doneAt = System.currentTimeMillis()
+                container.database.messageDao().upsert(
+                    MessageEntity(
+                        id = "msg_${UUID.randomUUID().toString().take(10)}",
+                        conversationId = convId,
+                        role = "assistant",
+                        content = "Stopped. Let me know what you'd like to do next.",
+                        providerId = model.providerId.id,
+                        modelId = model.id,
+                        createdAtMillis = doneAt
+                    )
+                )
+                _isGenerating.value = false
+                _streamingContent.value = ""
+                _streamingReasoning.value = ""
+                return@launch
+            }
 
             // Instant local fast-path for unambiguous hardware/device commands (no network roundtrip)
             if (attachments.isEmpty() && trimmed.isNotEmpty()) {
@@ -1657,50 +1678,27 @@ class ChatViewModel(
                 .map { ChatTurn(if (it.role == "assistant") "assistant" else "user", it.content) }
 
             val latestUserMsg = rawHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
-            val liveDiagLine = if (DeviceActionHelper.needsDiagnosticsContext(latestUserMsg)) {
-                runCatching { DeviceActionHelper.collectDeviceDiagnostics(container.appContext).toCompactPromptLine() }.getOrNull()
-            } else null
-
-            val detectedCategory = AioStagedCreationEngine.detectIntendedCategory(latestUserMsg)
-            val stagedWorkflowInstruction = AioStagedCreationEngine.buildStageReasoningPrompt(latestUserMsg, detectedCategory)
-
-            val systemPrompt = buildString {
-                append("You are AIO, a sharp, warm, proactive personal AI assistant and universal creation engine living on the user's Android phone (running on ${model.displayName}).")
-                append("\nBe genuinely helpful, grounded, and decisive. When the user asks you to play music, open an app, troubleshoot a crashing app, toggle flashlight, adjust volume, search/navigate, or schedule something, emit the appropriate ```aio-action {...}``` block so they have immediate real control on their phone.")
-                append("\nWhen using internal reasoning/thinking, separate phases with crisp 2-5 word bold activity headings on their own line (for example **Planning layout**, **Building physics loop**, **Wiring audio & controls**, **Checking edge cases**) so the user sees live status titles.")
-                if (stagedWorkflowInstruction.isNotBlank()) {
-                    append(stagedWorkflowInstruction)
-                }
-                if (!liveDiagLine.isNullOrBlank()) {
-                    append("\n\nLive Device Diagnostics Snapshot (real measurements from this phone):\n$liveDiagLine")
-                    append("\nUse these real measurements to diagnose root causes (e.g., low free RAM, full storage, thermal throttling, outdated WebView/app cache) and include an `open_app_settings` (for Clear Cache / Force Stop) or `open_play_store` action block when a specific app is named.")
-                }
-                append(toolSchemaPromptSuffix(compactForVoice = false))
-                if (workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n$workspaceSystemPrompt")
-                if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
-                if (_includeWorkspaceKnowledge.value && knowledgeContextSummary.isNotBlank()) {
-                    append("\n\nPinned Workspace Knowledge:\n$knowledgeContextSummary")
-                }
-            }
-
-            val contentAcc = StringBuilder()
-            val reasoningAcc = StringBuilder()
-
-            fun emitActivityHeading(heading: String, detail: String = "") {
-                if (reasoningAcc.isNotEmpty()) reasoningAcc.append("\n\n")
-                reasoningAcc.append("**").append(heading).append("**")
-                if (detail.isNotBlank()) reasoningAcc.append("\n").append(detail)
-                _streamingReasoning.value = reasoningAcc.toString()
-            }
-
-            if (!routingNote.isNullOrBlank()) {
-                emitActivityHeading("Switched to ${model.displayName}", routingNote)
-            }
-
-            // 1. Recover FULL source of the active creation (thread history or saved library) on iterative follow-ups
             val hasAttachedSource = attachments.any { (it.textSnippet?.length ?: 0) >= 120 }
-            val savedDevFiles = runCatching { container.database.devFileDao().listAll() }.getOrElse { emptyList() }
-            val activeCreation: ActiveCreationSource? = if (!hasAttachedSource) {
+            val hasInThreadCreation = CreationSourceTracker.findLatestInHistory(rawHistory) != null
+            val promptIntent = CreationSourceTracker.classifyPromptIntent(
+                prompt = latestUserMsg,
+                hasInThreadCreation = hasInThreadCreation,
+                hasExplicitSourceAttachment = hasAttachedSource
+            )
+
+            // 1. Recover FULL source ONLY on genuine iterative creation edits (never on casual greetings/approvals/stop)
+            val savedDevFiles = if (promptIntent == PromptIntent.EDIT_CREATION ||
+                promptIntent == PromptIntent.CREATE_NEW ||
+                (!hasInThreadCreation && promptIntent != PromptIntent.CASUAL_CHAT)
+            ) {
+                runCatching { container.database.devFileDao().listAll() }.getOrElse { emptyList() }
+            } else {
+                emptyList()
+            }
+            val activeCreation: ActiveCreationSource? = if (!hasAttachedSource &&
+                promptIntent != PromptIntent.CASUAL_CHAT &&
+                promptIntent != PromptIntent.STOP
+            ) {
                 CreationSourceTracker.resolveForFollowUp(
                     latestUserPrompt = latestUserMsg,
                     history = rawHistory,
@@ -1709,52 +1707,81 @@ class ChatViewModel(
             } else {
                 null
             }
-            val effectiveHighThinking = _highThinkingEnabled.value || detectedCategory != null
-            if (activeCreation != null) {
-                val byteLen = activeCreation.rawSource.length
-                val sizeLabel = when {
-                    byteLen < 1024 -> "$byteLen B"
-                    byteLen < 10 * 1024 -> String.format(java.util.Locale.US, "%.1f KB", byteLen / 1024.0)
-                    else -> "${byteLen / 1024} KB"
-                }
-                emitActivityHeading(
-                    "Loading old source",
-                    "Restoring full codebase of \"${activeCreation.title}\" ($sizeLabel)."
-                )
-            } else if (detectedCategory != null) {
-                val initialStage = AioStagedCreationEngine.stagesFor(detectedCategory, latestUserMsg).first()
-                emitActivityHeading(
-                    initialStage,
-                    "Planning ${detectedCategory.label.lowercase()} architecture & verifying step plan."
-                )
+
+            val isCreationRequest = hasAttachedSource ||
+                activeCreation != null ||
+                promptIntent == PromptIntent.CREATE_NEW ||
+                promptIntent == PromptIntent.EDIT_CREATION
+            val detectedCategory = if (isCreationRequest) {
+                AioStagedCreationEngine.detectIntendedCategory(latestUserMsg)
             } else {
-                emitActivityHeading("Responding", "Synthesizing professional implementation.")
+                null
+            }
+            val stagedWorkflowInstruction = if (detectedCategory != null) {
+                AioStagedCreationEngine.buildStageReasoningPrompt(latestUserMsg, detectedCategory)
+            } else {
+                ""
+            }
+            val needsDiagnostics = DeviceActionHelper.needsDiagnosticsContext(latestUserMsg)
+            val liveDiagLine = if (needsDiagnostics) {
+                runCatching { DeviceActionHelper.collectDeviceDiagnostics(container.appContext).toCompactPromptLine() }.getOrNull()
+            } else null
+
+            val systemPrompt = buildString {
+                if (isCreationRequest) {
+                    append("You are AIO, an expert interactive software, 3D WebGL/Three.js, and 2D creation engineer living on the user's Android phone (running on ${model.displayName}).")
+                    append("\nOnly emit ```aio-action {...}``` blocks if the user explicitly asks to control the phone.")
+                    if (stagedWorkflowInstruction.isNotBlank()) {
+                        append(stagedWorkflowInstruction)
+                    }
+                    append(toolSchemaPromptSuffix(compactForVoice = false, includeCreationCatalog = true, includeDeviceActions = promptIntent == PromptIntent.DEVICE_ACTION))
+                } else if (promptIntent == PromptIntent.DEVICE_ACTION || liveDiagLine != null) {
+                    append("You are AIO, a sharp, warm personal AI assistant on Android (running on ${model.displayName}).")
+                    append("\nEmit the matching ```aio-action {...}``` block so you immediately control the phone when helpful.")
+                    if (!liveDiagLine.isNullOrBlank()) {
+                        append("\n\nLive Device Diagnostics Snapshot:\n$liveDiagLine")
+                        append("\nDiagnose root causes accurately and suggest `open_app_settings` or `open_play_store` when relevant.")
+                    }
+                    append(toolSchemaPromptSuffix(compactForVoice = true, includeCreationCatalog = false, includeDeviceActions = true))
+                } else {
+                    append("You are AIO, a warm, concise, intelligent personal assistant (running on ${model.displayName}). Answer naturally and directly in plain conversation. Only generate games or apps if the user explicitly asks you to build one.")
+                }
+                if (workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n$workspaceSystemPrompt")
+                if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
+                if (_includeWorkspaceKnowledge.value && knowledgeContextSummary.isNotBlank() && isCreationRequest) {
+                    append("\n\nPinned Workspace Knowledge:\n$knowledgeContextSummary")
+                }
             }
 
-            // 2. Universal live web search + URL reader (gives Pollinations, DeepSeek, OpenRouter & explicit URLs real web access)
+            val contentAcc = StringBuilder()
+            val reasoningAcc = StringBuilder()
+            val effectiveHighThinking = _highThinkingEnabled.value || (isCreationRequest && detectedCategory != null)
+            if (!routingNote.isNullOrBlank()) {
+                _compactionNotice.value = routingNote
+            }
+
+            // 2. Universal live web search + URL reader (skipped on casual greetings/approvals)
             var prefetchedCitations: List<GroundingCitation> = emptyList()
             val explicitUrls = WebResearchClient.extractUrlsFromPrompt(latestUserMsg)
-            val runClientSearch = (model.providerId != ProviderId.GEMINI &&
-                WebResearchClient.shouldAutoSearch(latestUserMsg, _searchGroundingEnabled.value)) ||
-                (model.providerId == ProviderId.GEMINI && !_searchGroundingEnabled.value &&
-                    WebResearchClient.shouldAutoSearch(latestUserMsg, searchGroundingEnabled = false))
+            val allowAutoSearch = !CreationSourceTracker.isCasualChatOrApproval(latestUserMsg) &&
+                !CreationSourceTracker.isStopOrCancelPrompt(latestUserMsg)
+            val runClientSearch = allowAutoSearch && (
+                (model.providerId != ProviderId.GEMINI &&
+                    WebResearchClient.shouldAutoSearch(latestUserMsg, _searchGroundingEnabled.value)) ||
+                    (model.providerId == ProviderId.GEMINI && !_searchGroundingEnabled.value &&
+                        WebResearchClient.shouldAutoSearch(latestUserMsg, searchGroundingEnabled = false))
+                )
 
             val searchResults = mutableListOf<WebSearchResult>()
             val fetchedPages = mutableListOf<WebPageExtract>()
             if (runClientSearch) {
-                emitActivityHeading("Searching the web", latestUserMsg.take(90))
                 searchResults += WebResearchClient.searchWeb(latestUserMsg, maxResults = 5)
             }
             for (url in explicitUrls.take(2)) {
-                val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault(url)
-                emitActivityHeading("Reading ${host.ifBlank { "page" }}", url)
                 WebResearchClient.fetchAndReadUrl(url, maxChars = 4_000)?.let { fetchedPages += it }
             }
-            // If a search ran without explicit URLs, fetch the top hit snippet page for richer grounding
             if (explicitUrls.isEmpty() && searchResults.isNotEmpty() && !ProgressiveContextReader.isLowContextModel(model)) {
                 val top = searchResults.first()
-                val host = runCatching { java.net.URI(top.url).host.orEmpty() }.getOrDefault("")
-                emitActivityHeading("Inspecting top result", host.ifBlank { top.title })
                 WebResearchClient.fetchAndReadUrl(top.url, maxChars = 2_800)?.let { fetchedPages += it }
             }
             val (webContextBlock, webCites) = WebResearchClient.formatResearchContext(
@@ -1810,12 +1837,8 @@ class ChatViewModel(
                         sections = sections,
                         maxSectionsToRead = 8
                     ) { heading, detail ->
-                        emitActivityHeading(heading, detail)
+                        _compactionNotice.value = "$heading · $detail"
                     }
-                    emitActivityHeading(
-                        "Synthesizing response",
-                        "Read ${outcome.sectionsRead} section(s) (${outcome.totalCharsRead / 1024} KB)."
-                    )
                     val goalPreview = if (latestUserMsg.length > 900) {
                         latestUserMsg.take(700) + "\n…[full prompt read in sections above]"
                     } else latestUserMsg
@@ -1957,10 +1980,7 @@ class ChatViewModel(
             ) {
                 val sections = buildReadingSections(model)
                 if (sections.isNotEmpty()) {
-                    emitActivityHeading(
-                        "Context limit detected — reading in sections",
-                        "Splitting input into ${sections.size} chunks and retrying."
-                    )
+                    _compactionNotice.value = "Context limit detected — reading in ${sections.size} sections…"
                     val outcome = ProgressiveContextReader.readSectionsProgressively(
                         adapter = adapter,
                         model = model,
@@ -1968,7 +1988,7 @@ class ChatViewModel(
                         sections = sections,
                         maxSectionsToRead = 6
                     ) { heading, detail ->
-                        emitActivityHeading(heading, detail)
+                        _compactionNotice.value = "$heading · $detail"
                     }
                     val retryPrompt = buildString {
                         append("USER REQUEST:\n").append(latestUserMsg.take(650)).append("\n\n")
@@ -2003,12 +2023,9 @@ class ChatViewModel(
                     for (call in toolCalls.take(3)) {
                         when (call) {
                             is WebToolCall.Search -> {
-                                emitActivityHeading("Searching the web", call.query)
                                 extraResults += WebResearchClient.searchWeb(call.query, maxResults = 4)
                             }
                             is WebToolCall.ReadUrl -> {
-                                val host = runCatching { java.net.URI(call.url).host.orEmpty() }.getOrDefault(call.url)
-                                emitActivityHeading("Reading $host", call.url)
                                 WebResearchClient.fetchAndReadUrl(call.url, maxChars = 3_200)?.let { extraPages += it }
                             }
                         }
@@ -2051,11 +2068,7 @@ class ChatViewModel(
                     (harvestedDrafts.sumOf { it.content.length } + finalContent.length) <=
                     ProgressiveContextReader.effectiveSafeInputChars(model)
                 if (stageAudit.requiresEnforcementPass && canAffordEnforcement) {
-                    val primaryReason = stageAudit.failureReasons.firstOrNull() ?: "Completing verified stage assembly"
-                    emitActivityHeading(
-                        "Enforcing ${detectedCategory.label.lowercase()} stages",
-                        "${stageAudit.stageCoverageSummary} · $primaryReason"
-                    )
+                    _compactionNotice.value = "Completing ${detectedCategory.label.lowercase()} build stages…"
                     val titleHint = activeCreation?.title
                         ?: Regex("""(?m)^(?:@title|title:)\s*(.+)$""").find(combinedReasoningForDrafts)?.groupValues?.getOrNull(1)?.trim()
                         ?: ""
@@ -2103,10 +2116,7 @@ class ChatViewModel(
                         append("\n").append(brokenCreation.rawSource.trim()).append("\n```")
                     }
                     if (originalErrors > 0) {
-                        emitActivityHeading(
-                            "Auto-fixing code issues",
-                            "Detected $originalErrors fatal issue${if (originalErrors == 1) "" else "s"} — repairing before finishing."
-                        )
+                        _compactionNotice.value = "Repairing $originalErrors syntax issue(s)…"
                         finalReasoning = reasoningAcc.toString().trim()
 
                         val repairAcc = StringBuilder()
@@ -2148,7 +2158,7 @@ class ChatViewModel(
                                     replacement = repairedCreation
                                 )
                                 _streamingContent.value = finalContent
-                                emitActivityHeading("Static check passed", "Repair succeeded.")
+                                _compactionNotice.value = "Static syntax check repaired cleanly."
                                 finalReasoning = reasoningAcc.toString().trim()
                             }
                         }
@@ -2161,10 +2171,7 @@ class ChatViewModel(
                 }
                 val primaryCreation = postLintCreations.firstOrNull()
                 if (primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
-                    emitActivityHeading(
-                        "Playtesting the game in realtime (offscreen background thread)",
-                        "Verifying screens, buttons and controls for \"${primaryCreation.project.title}\"."
-                    )
+                    _compactionNotice.value = "Playtesting \"${primaryCreation.project.title}\" in WebView…"
                     val report = runCatching {
                         OffscreenCreationInspector.inspectAndCapture(
                             context = container.appContext,
@@ -2203,7 +2210,7 @@ class ChatViewModel(
                                 }
                             }
                         }.trim()
-                        emitActivityHeading("Reviewing & polishing render", combinedDiag.lineSequence().firstOrNull().orEmpty().take(120))
+                        _compactionNotice.value = "Polishing render layout for \"${primaryCreation.project.title}\"…"
                         val fence = if (primaryCreation.isAioScript) "aio" else "html"
                         val visualAttachments = buildList {
                             val bytes = report?.screenshotPngBytes
@@ -2270,18 +2277,12 @@ class ChatViewModel(
                                     contentHash = visRepaired.contentHash
                                 )
                             }
-                            emitActivityHeading(
-                                "Verified creation ready",
-                                report?.playtestSummary?.takeIf { it.isNotBlank() }
-                                    ?: "All screens, buttons and interactions verified cleanly."
-                            )
+                            _compactionNotice.value = report?.playtestSummary?.takeIf { it.isNotBlank() }
+                                ?: "Verified creation ready."
                         }
                     } else if (report?.thumbFile != null) {
-                        emitActivityHeading(
-                            "Verified creation ready",
-                            report.playtestSummary.takeIf { it.isNotBlank() }
-                                ?: "Interactive playtest & thumbnail verified."
-                        )
+                        _compactionNotice.value = report.playtestSummary.takeIf { it.isNotBlank() }
+                            ?: "Interactive playtest & thumbnail verified."
                     }
                     finalReasoning = reasoningAcc.toString().trim()
                 }
@@ -2461,30 +2462,36 @@ class ChatViewModel(
         return map.values.toList()
     }
 
-    private fun toolSchemaPromptSuffix(compactForVoice: Boolean = false): String = buildString {
-        append("\n\nReal Android Device Actions (emit inside ```aio-action {JSON}``` whenever relevant): ")
-        append("{\"type\":\"play_music\",\"query\":\"song or playlist\",\"artist\":\"optional\",\"app\":\"optional e.g. Spotify|YouTube Music\"}, ")
-        append("{\"type\":\"media_control\",\"command\":\"play|pause|toggle|next|previous|stop\"}, ")
-        append("{\"type\":\"open_app\",\"app\":\"Spotify\"}, ")
-        append("{\"type\":\"open_app_settings\",\"app\":\"App Name\"} (opens App Info for Force Stop/Clear Cache), ")
-        append("{\"type\":\"open_play_store\",\"app\":\"App Name\"} (check crash-fix updates), ")
-        append("{\"type\":\"device_diagnostics\"} (live RAM/storage/battery/thermal card), ")
-        append("{\"type\":\"open_settings\",\"section\":\"wifi|bluetooth|battery|storage|display|sound|notifications|apps|location|main\"}, ")
-        append("{\"type\":\"search_web\",\"query\":\"...\"}, ")
-        append("{\"type\":\"search_youtube\",\"query\":\"...\"}, ")
-        append("{\"type\":\"open_url\",\"url\":\"https://...\"}, ")
-        append("{\"type\":\"navigate_maps\",\"destination\":\"...\"}, ")
-        append("{\"type\":\"set_alarm\",\"hour\":7,\"minute\":30,\"message\":\"\"}, ")
-        append("{\"type\":\"set_timer\",\"seconds\":300,\"message\":\"\"}, ")
-        append("{\"type\":\"add_calendar_event\",\"title\":\"\",\"startIso\":\"2026-12-06T10:00\",\"durationMinutes\":60,\"location\":\"\"}, ")
-        append("{\"type\":\"send_email\",\"to\":\"\",\"subject\":\"\",\"body\":\"\"}, ")
-        append("{\"type\":\"draft_sms\",\"to\":\"\",\"body\":\"\"}, ")
-        append("{\"type\":\"dial\",\"number\":\"\"}, ")
-        append("{\"type\":\"flashlight\",\"state\":\"on|off|toggle\"}, ")
-        append("{\"type\":\"volume\",\"direction\":\"up|down|mute|unmute\"}, ")
-        append("{\"type\":\"copy_text\",\"text\":\"\"}, ")
-        append("{\"type\":\"share_text\",\"text\":\"\"}.")
-        if (!compactForVoice) {
+    private fun toolSchemaPromptSuffix(
+        compactForVoice: Boolean = false,
+        includeCreationCatalog: Boolean = !compactForVoice,
+        includeDeviceActions: Boolean = true
+    ): String = buildString {
+        if (includeDeviceActions) {
+            append("\n\nReal Android Device Actions (emit inside ```aio-action {JSON}``` whenever relevant): ")
+            append("{\"type\":\"play_music\",\"query\":\"song or playlist\",\"artist\":\"optional\",\"app\":\"optional e.g. Spotify|YouTube Music\"}, ")
+            append("{\"type\":\"media_control\",\"command\":\"play|pause|toggle|next|previous|stop\"}, ")
+            append("{\"type\":\"open_app\",\"app\":\"Spotify\"}, ")
+            append("{\"type\":\"open_app_settings\",\"app\":\"App Name\"} (opens App Info for Force Stop/Clear Cache), ")
+            append("{\"type\":\"open_play_store\",\"app\":\"App Name\"} (check crash-fix updates), ")
+            append("{\"type\":\"device_diagnostics\"} (live RAM/storage/battery/thermal card), ")
+            append("{\"type\":\"open_settings\",\"section\":\"wifi|bluetooth|battery|storage|display|sound|notifications|apps|location|main\"}, ")
+            append("{\"type\":\"search_web\",\"query\":\"...\"}, ")
+            append("{\"type\":\"search_youtube\",\"query\":\"...\"}, ")
+            append("{\"type\":\"open_url\",\"url\":\"https://...\"}, ")
+            append("{\"type\":\"navigate_maps\",\"destination\":\"...\"}, ")
+            append("{\"type\":\"set_alarm\",\"hour\":7,\"minute\":30,\"message\":\"\"}, ")
+            append("{\"type\":\"set_timer\",\"seconds\":300,\"message\":\"\"}, ")
+            append("{\"type\":\"add_calendar_event\",\"title\":\"\",\"startIso\":\"2026-12-06T10:00\",\"durationMinutes\":60,\"location\":\"\"}, ")
+            append("{\"type\":\"send_email\",\"to\":\"\",\"subject\":\"\",\"body\":\"\"}, ")
+            append("{\"type\":\"draft_sms\",\"to\":\"\",\"body\":\"\"}, ")
+            append("{\"type\":\"dial\",\"number\":\"\"}, ")
+            append("{\"type\":\"flashlight\",\"state\":\"on|off|toggle\"}, ")
+            append("{\"type\":\"volume\",\"direction\":\"up|down|mute|unmute\"}, ")
+            append("{\"type\":\"copy_text\",\"text\":\"\"}, ")
+            append("{\"type\":\"share_text\",\"text\":\"\"}.")
+        }
+        if (!compactForVoice && includeCreationCatalog) {
             append("\nWidgets: Checklist ```aio-widget {\"type\":\"checklist\",\"title\":\"\",\"items\":[\"\"]}```, Flashcards ```aio-widget {\"type\":\"flashcards\",\"title\":\"\",\"cards\":[{\"front\":\"\",\"back\":\"\"}]}```.")
             append("\n\n")
             val dm = container.appContext.resources.displayMetrics

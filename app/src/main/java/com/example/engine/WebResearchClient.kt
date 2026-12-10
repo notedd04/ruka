@@ -44,14 +44,16 @@ object WebResearchClient {
 
     private const val AIO_USER_AGENT = "AIO-Mobile/2.0 (Android; WebResearch)"
 
+    private const val MAX_REDIRECTS = 4
+
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(CookieJar.NO_COOKIES)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
@@ -370,22 +372,47 @@ object WebResearchClient {
         return sb.toString().trim().take(maxTotalChars) to citations.values.toList()
     }
 
+    /** Exposed for unit tests: verifies redirect Location resolves to a public host. */
+    fun resolveSafeRedirectUrl(baseUrl: String, locationHeader: String?): String? {
+        val rawLoc = locationHeader?.trim().orEmpty()
+        if (rawLoc.isEmpty()) return null
+        val resolved = runCatching { URI(baseUrl).resolve(rawLoc).toString() }.getOrNull() ?: return null
+        return resolved.takeIf { isSafePublicUrl(it) }
+    }
+
     private fun executeBounded(req: Request): String? = runCatching {
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val body = resp.body ?: return null
-            val stream = body.byteStream()
-            val buffer = ByteArray(8192)
-            val out = java.io.ByteArrayOutputStream()
-            var total = 0
-            while (total < MAX_BODY_BYTES) {
-                val read = stream.read(buffer, 0, minOf(buffer.size, MAX_BODY_BYTES - total))
-                if (read <= 0) break
-                out.write(buffer, 0, read)
-                total += read
+        var currentReq = req
+        for (hop in 0..MAX_REDIRECTS) {
+            val currentUrl = currentReq.url.toString()
+            val currentHost = currentReq.url.host.lowercase()
+            if (!isSafePublicUrl(currentUrl) || !isSafeResolvedHost(currentHost)) {
+                return@runCatching null
             }
-            out.toString("UTF-8")
+            client.newCall(currentReq).execute().use { resp ->
+                if (resp.code in 300..399) {
+                    val loc = resp.header("Location")
+                    val nextUrl = resolveSafeRedirectUrl(currentUrl, loc) ?: return@runCatching null
+                    val nextHost = runCatching { URI(nextUrl).host?.lowercase().orEmpty() }.getOrDefault("")
+                    if (nextHost.isBlank() || !isSafeResolvedHost(nextHost)) return@runCatching null
+                    currentReq = currentReq.newBuilder().url(nextUrl).build()
+                    return@use
+                }
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body ?: return@runCatching null
+                val stream = body.byteStream()
+                val buffer = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0
+                while (total < MAX_BODY_BYTES) {
+                    val read = stream.read(buffer, 0, minOf(buffer.size, MAX_BODY_BYTES - total))
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    total += read
+                }
+                return@runCatching out.toString("UTF-8")
+            }
         }
+        null
     }.getOrNull()
 
     private fun stripTags(html: String): String =

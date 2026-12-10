@@ -86,25 +86,28 @@ class FirestoreSyncRepository(
             )
             val uid = requireUserId(auth)
             val displayName = auth.currentUser?.displayName?.take(120)?.ifBlank { "AIO User" } ?: "AIO User"
+            val email = auth.currentUser?.email?.trim()?.take(256).orEmpty()
 
             val userRef = db.collection("users").document(uid)
             currentPath = userRef.path
             val existingUser = userRef.get().await()
             if (!existingUser.exists()) {
                 userRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "displayName" to displayName,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                    buildMap {
+                        put("userId", uid)
+                        put("displayName", displayName)
+                        if (email.isNotBlank()) put("email", email)
+                        put("createdAt", FieldValue.serverTimestamp())
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
                 ).await()
             } else {
                 userRef.update(
-                    mapOf(
-                        "displayName" to displayName,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                    buildMap {
+                        put("displayName", displayName)
+                        if (email.isNotBlank()) put("email", email)
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
                 ).await()
             }
 
@@ -357,7 +360,7 @@ class FirestoreSyncRepository(
                         body = node.body,
                         sourceOrigin = node.sourceOrigin,
                         verificationStatus = node.verificationStatus,
-                        tags = node.tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(20)
+                        tags = node.tagsCsv.split(",").map { it.trim().take(64) }.filter { it.isNotEmpty() }.take(20)
                     )
                     if (remote == null) {
                         ref.set(fsModel.toCreateMap(uid)).await()
@@ -502,7 +505,7 @@ class FirestoreSyncRepository(
                     val ref = userRef.collection("model_collections").document(docId)
                     currentPath = ref.path
                     val remote = remoteById[docId]
-                    val modelIdsList = col.modelIdsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(200)
+                    val modelIdsList = col.modelIdsCsv.split(",").map { it.trim().take(160) }.filter { it.isNotEmpty() }.take(200)
                     val fsModel = FsModelCollection(
                         userId = uid,
                         name = col.name,

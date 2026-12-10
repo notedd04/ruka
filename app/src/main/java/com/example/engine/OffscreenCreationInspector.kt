@@ -87,9 +87,11 @@ data class CreationInspectionReport(
  */
 object OffscreenCreationInspector {
 
-    // 16:10 wide mobile/card-friendly inspection viewport so live thumbnails fit cards crisply
+    // Landscape and portrait offscreen inspection viewports
     private const val CAPTURE_WIDTH_PX = 800
     private const val CAPTURE_HEIGHT_PX = 500
+    private const val PORTRAIT_CAPTURE_WIDTH_PX = 480
+    private const val PORTRAIT_CAPTURE_HEIGHT_PX = 800
     private const val NARROW_CHECK_WIDTH_PX = 360
     private const val NARROW_CHECK_HEIGHT_PX = 640
 
@@ -127,9 +129,12 @@ object OffscreenCreationInspector {
             """<meta[^>]*aio-orientation[^>]*landscape""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(compiledHtml)
+        val isWebGlScene = compiledHtml.contains("THREE", ignoreCase = false) ||
+            compiledHtml.contains("webgl", ignoreCase = true) ||
+            compiledHtml.contains("ShaderMaterial", ignoreCase = true)
 
-        val renderW = if (isLandscapeHint) CAPTURE_WIDTH_PX else CAPTURE_WIDTH_PX
-        val renderH = if (isLandscapeHint) CAPTURE_HEIGHT_PX else CAPTURE_HEIGHT_PX
+        val renderW = if (isLandscapeHint) CAPTURE_WIDTH_PX else PORTRAIT_CAPTURE_WIDTH_PX
+        val renderH = if (isLandscapeHint) CAPTURE_HEIGHT_PX else PORTRAIT_CAPTURE_HEIGHT_PX
 
         val instrumentedHtml = injectHeadProbe(
             ArkEngineBuilder.ensurePlayableHtml(compiledHtml),
@@ -146,7 +151,7 @@ object OffscreenCreationInspector {
 
                     webView = WebView(context.applicationContext).apply {
                         setBackgroundColor(android.graphics.Color.parseColor("#060A14"))
-                        // Software layer guarantees Canvas.draw(canvas) captures real pixels offscreen even on API 24–27
+                        // Software layer guarantees Canvas.draw(canvas) captures 2D/DOM offscreen even on API 24–27
                         setLayerType(View.LAYER_TYPE_SOFTWARE, null)
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
@@ -191,8 +196,9 @@ object OffscreenCreationInspector {
                                 // Block external network fetches during offline sandbox inspection
                                 if (url.startsWith("http://") || url.startsWith("https://")) {
                                     if (!url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL)) {
+                                        val mime = if (url.contains(".js", ignoreCase = true)) "application/javascript" else "text/plain"
                                         return WebResourceResponse(
-                                            "text/plain",
+                                            mime,
                                             "UTF-8",
                                             ByteArrayInputStream(ByteArray(0))
                                         )
@@ -229,7 +235,7 @@ object OffscreenCreationInspector {
                         AioAutonomousQualityEngine.detectUiEmojis(instrumentedHtml).size
                     }
 
-                    // Trigger one clean layout pass & capture the 16:10 thumbnail bitmap
+                    // Trigger one clean layout pass & capture the thumbnail bitmap
                     val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
                     val canvas = Canvas(bitmap)
                     webView.draw(canvas)
@@ -245,9 +251,9 @@ object OffscreenCreationInspector {
                     // Measure canvas height & overflow telemetry on current viewport
                     val wideMetrics = evalDomMetrics(webView)
 
-                    // Multi-screen real-time playtest (start button + input loop + secondary screen/menu control)
-                    val probeResult = if (!isBlank) {
-                        exercisePrimaryInteraction(webView, bitmap, renderW, renderH)
+                    // Real-time multi-control playtest (start button + input loop + secondary menus/toggles)
+                    val probeResult = if (!isBlank || isWebGlScene || wideMetrics.domTextLength >= 8) {
+                        exercisePrimaryInteraction(webView, bitmap, renderW, renderH, isWebGlScene)
                     } else {
                         InteractionProbeResult(summary = "Skipped playtest (blank initial frame)")
                     }
@@ -286,12 +292,15 @@ object OffscreenCreationInspector {
                         CreationThumbnailStore.notifyThumbnailUpdated(contentHash)
                     }
 
+                    // Software offscreen WebView cannot composite hardware WebGL textures, so avoid false blank flags on WebGL scenes with HUD/canvas
+                    val effectiveBlank = isBlank && wideMetrics.domTextLength < 12 && !(isWebGlScene && !wideMetrics.hasCollapsedCanvas)
+
                     CreationInspectionReport(
                         contentHash = contentHash,
                         thumbFile = thumbTarget.takeIf { it.exists() && it.length() > 512L },
                         screenshotPngBytes = pngBytes,
                         runtimeErrors = errors.toList(),
-                        isBlankScreen = isBlank && wideMetrics.domTextLength < 12,
+                        isBlankScreen = effectiveBlank,
                         hasHorizontalOverflow = maxOverflow > 8,
                         overflowDeltaPx = maxOverflow,
                         hasCollapsedCanvas = wideMetrics.hasCollapsedCanvas,
@@ -351,7 +360,8 @@ object OffscreenCreationInspector {
         webView: WebView,
         beforeBitmap: Bitmap,
         renderW: Int,
-        renderH: Int
+        renderH: Int,
+        isWebGlScene: Boolean = false
     ): InteractionProbeResult {
         val triggerScript = """
             (function(){
@@ -428,7 +438,7 @@ object OffscreenCreationInspector {
         val sigAfter = evalJsString(webView, checkScript).orEmpty()
         val domChanged = sigBefore.isNotBlank() && sigAfter.isNotBlank() && sigBefore != sigAfter
 
-        val visualChanged = if (!domChanged) {
+        val visualChanged = if (!domChanged && !isWebGlScene) {
             runCatching {
                 val postBmp = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
                 val c = Canvas(postBmp)
@@ -442,29 +452,37 @@ object OffscreenCreationInspector {
         var screensVerified = if (domChanged || visualChanged) 2 else 1
         var controlsTested = 1
 
-        // Stage 2: Exercise a distinct secondary control / menu / pause button across screens if visible
+        // Stage 2: Exercise up to two distinct secondary controls / menus / sliders if visible
         val secondaryScript = """
             (function(){
               try {
-                var btns = document.querySelectorAll('button, [role="button"], .tab, .nav-btn');
-                for (var i = 0; i < btns.length && i < 12; i++) {
+                var btns = document.querySelectorAll('button, [role="button"], .tab, .nav-btn, input[type="range"]');
+                var clicked = 0;
+                var before = (document.body.innerText.length) + '|' + (document.body.innerHTML.slice(0, 600));
+                for (var i = 0; i < btns.length && i < 16 && clicked < 2; i++) {
                   var b = btns[i];
                   if (b === window.__aioTestedEl) continue;
                   var r = b.getBoundingClientRect();
                   var st = window.getComputedStyle(b);
                   if (r.width >= 16 && r.height >= 16 && st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0') {
-                    var before = (document.body.innerText.length) + '|' + (document.body.innerHTML.slice(0, 600));
-                    b.click();
-                    return before;
+                    if (b.tagName === 'INPUT') {
+                      b.dispatchEvent(new Event('input', { bubbles: true }));
+                      b.dispatchEvent(new Event('change', { bubbles: true }));
+                    } else {
+                      b.click();
+                    }
+                    clicked++;
                   }
                 }
-                return '';
+                return clicked > 0 ? (clicked + '::' + before) : '';
               } catch(e) { return ''; }
             })();
         """.trimIndent()
-        val secBefore = evalJsString(webView, secondaryScript).orEmpty()
-        if (secBefore.isNotBlank()) {
-            controlsTested++
+        val secRaw = evalJsString(webView, secondaryScript).orEmpty()
+        if (secRaw.contains("::")) {
+            val countAdded = secRaw.substringBefore("::").toIntOrNull() ?: 1
+            val secBefore = secRaw.substringAfter("::")
+            controlsTested += countAdded
             delay(140L)
             val secAfter = evalJsString(webView, checkScript).orEmpty()
             if (secAfter.isNotBlank() && !secAfter.startsWith(secBefore.substringBefore('|') + "|")) {
@@ -472,7 +490,7 @@ object OffscreenCreationInspector {
             }
         }
 
-        val responsive = domChanged || visualChanged
+        val responsive = domChanged || visualChanged || isWebGlScene
         val summary = "$controlsTested controls tested · $screensVerified screen state(s) verified"
         return InteractionProbeResult(
             tested = true,

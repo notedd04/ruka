@@ -464,16 +464,9 @@ class StudiosViewModel(
                 }
 
                 val reasoningAcc = StringBuilder()
-                fun appendStageHeading(title: String, detail: String = "") {
-                    if (reasoningAcc.isNotEmpty()) reasoningAcc.append("\n\n")
-                    reasoningAcc.append("**").append(title).append("**")
-                    if (detail.isNotBlank()) reasoningAcc.append("\n").append(detail)
-                    _devReasoning.value = reasoningAcc.toString()
-                }
-
                 if (intendedCategory != null) {
                     val firstStage = com.example.engine.AioStagedCreationEngine.stagesFor(intendedCategory, prompt).first()
-                    appendStageHeading(firstStage, "Planning ${intendedCategory.label.lowercase()} architecture & verifying steps.")
+                    _devStageSummary.value = "$firstStage · ${intendedCategory.label}"
                 }
 
                 suspend fun runSinglePass(
@@ -536,7 +529,7 @@ class StudiosViewModel(
                     while (!audit.passed && attempts < MAX_SELF_HEAL_ATTEMPTS) {
                         attempts++
                         _devHealAttempt.value = attempts
-                        appendStageHeading("Auto-fixing TypeScript ($attempts/$MAX_SELF_HEAL_ATTEMPTS)", audit.formatDiagnostics().take(180))
+                        _devStageSummary.value = "Auto-fixing TypeScript ($attempts/$MAX_SELF_HEAL_ATTEMPTS)…"
                         val repairPrompt = buildString {
                             append("The TypeScript code failed automated in-app audit (attempt $attempts/$MAX_SELF_HEAL_ATTEMPTS).\n")
                             append("Fix ONLY the reported issues and return a complete clean ```ts block:\n")
@@ -567,10 +560,7 @@ class StudiosViewModel(
                             )
                         }
                         if (stageAudit.requiresEnforcementPass) {
-                            appendStageHeading(
-                                "Enforcing ${effectiveCategory.label.lowercase()} stages",
-                                stageAudit.stageCoverageSummary
-                            )
+                            _devStageSummary.value = "Completing ${effectiveCategory.label.lowercase()} stages…"
                             val enforcePrompt = com.example.engine.AioStagedCreationEngine.buildStrictEnforcementPrompt(
                                 userPrompt = prompt,
                                 titleHint = activeFile?.path?.substringAfterLast('/')?.substringBeforeLast('.').orEmpty(),
@@ -595,10 +585,7 @@ class StudiosViewModel(
                         com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(currentResponse).firstOrNull()
                     }
                     if (primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
-                        appendStageHeading(
-                            "Playtesting build in WebView",
-                            "Auditing runtime render, controls & Studio Bar quality for \"${primaryCreation.project.title}\"."
-                        )
+                        _devStageSummary.value = "Playtesting \"${primaryCreation.project.title}\" in WebView…"
                         val renderReport = runCatching {
                             com.example.engine.OffscreenCreationInspector.inspectAndCapture(
                                 context = container.appContext,
@@ -629,7 +616,7 @@ class StudiosViewModel(
                                     mustGaps.take(4).forEach { append("- ${it.title}: ${it.fix}\n") }
                                 }
                             }.trim()
-                            appendStageHeading("Polishing & self-healing render", diagSummary.lineSequence().firstOrNull().orEmpty().take(120))
+                            _devStageSummary.value = "Polishing render layout for \"${primaryCreation.project.title}\"…"
                             val fence = if (primaryCreation.isAioScript) "aio" else "html"
                             val repairPrompt = buildString {
                                 append("Fix all detected runtime/layout/quality issues in \"${primaryCreation.project.title}\" while keeping every feature, style, and audio:\n")
@@ -695,7 +682,6 @@ class StudiosViewModel(
                         )
                         val rubricLabel = studioReport?.let { "${it.tier.label} · ${"%.1f".format(it.rubric.averageScore)}/5" } ?: "Verified"
                         _devStageSummary.value = "Saved ${finalCreation.storageFileName} · Playtest OK · $rubricLabel"
-                        appendStageHeading("Verified creation saved", _devStageSummary.value.orEmpty())
                     }
                 }
             } catch (e: CancellationException) {

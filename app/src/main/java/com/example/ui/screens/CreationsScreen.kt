@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -238,6 +239,13 @@ private fun isRunnableFile(file: DevFileEntity): Boolean {
         file.content.contains("<html", ignoreCase = true)
 }
 
+private data class SourceEditorState(
+    val title: String,
+    val language: String,
+    val content: String,
+    val devFile: DevFileEntity?
+)
+
 @Composable
 fun CreationsScreen(
     devFiles: List<DevFileEntity>,
@@ -263,13 +271,10 @@ fun CreationsScreen(
     onDismissCleanupNotice: () -> Unit = {},
     onNewCreationPrompt: (String) -> Unit,
     onOpenInChatToImprove: (title: String, language: String, rawSource: String, prompt: String) -> Unit,
-    onEditInCodeStudio: (DevFileEntity) -> Unit,
-    onSaveAndEditChatCreation: (title: String, language: String, rawSource: String) -> Unit,
+    onSaveCodeChanges: (existingFile: DevFileEntity?, title: String, language: String, updatedContent: String) -> Unit,
     onOpenMediaForge: () -> Unit,
-    onOpenCodeStudio: () -> Unit,
     onDeleteDevFile: (String) -> Unit,
     onDeleteCreativeAsset: (String) -> Unit,
-    onOpenToolsSheet: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -287,6 +292,7 @@ fun CreationsScreen(
     var videoPlayerAsset by remember { mutableStateOf<CreativeAssetEntity?>(null) }
     var documentReaderAsset by remember { mutableStateOf<CreativeAssetEntity?>(null) }
     var historyItem by remember { mutableStateOf<UnifiedCreationItem.Interactive?>(null) }
+    var sourceEditorState by remember { mutableStateOf<SourceEditorState?>(null) }
     var confirmDeleteDevFile by remember { mutableStateOf<DevFileEntity?>(null) }
     var confirmDeleteMedia by remember { mutableStateOf<CreativeAssetEntity?>(null) }
     var confirmCleanupAll by remember { mutableStateOf(false) }
@@ -510,34 +516,20 @@ fun CreationsScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = {
-                        searchOpen = !searchOpen
-                        if (!searchOpen) searchQuery = ""
-                    },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("creations_search_toggle")
-                ) {
-                    Icon(
-                        imageVector = if (searchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
-                        contentDescription = if (searchOpen) "Close search" else "Search creations",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                IconButton(
-                    onClick = onOpenToolsSheet,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("creations_tools_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Apps,
-                        contentDescription = "All tools",
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+            IconButton(
+                onClick = {
+                    searchOpen = !searchOpen
+                    if (!searchOpen) searchQuery = ""
+                },
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("creations_search_toggle")
+            ) {
+                Icon(
+                    imageVector = if (searchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
+                    contentDescription = if (searchOpen) "Close search" else "Search creations",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
 
@@ -623,7 +615,7 @@ fun CreationsScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp)
+                                .height(48.dp)
                                 .testTag("creations_new_btn")
                         ) {
                             Icon(Icons.Outlined.Add, null, modifier = Modifier.size(17.dp))
@@ -631,30 +623,32 @@ fun CreationsScreen(
                             Text("Build", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                         }
                         OutlinedButton(
+                            onClick = {
+                                onNewCreationPrompt("Build a 3D Three.js interactive game with dynamic lighting, procedural PBR materials, responsive mobile touch joystick controls, WebAudio SFX, HUD score, and start/restart flow.")
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("creations_3d_btn")
+                        ) {
+                            Icon(Icons.Outlined.VideogameAsset, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("3D Game", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                        }
+                        OutlinedButton(
                             onClick = onOpenMediaForge,
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp)
+                                .height(48.dp)
                                 .testTag("creations_media_btn")
                         ) {
                             Icon(Icons.Outlined.Palette, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
                             Text("Media", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-                        }
-                        OutlinedButton(
-                            onClick = onOpenCodeStudio,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .testTag("creations_code_btn")
-                        ) {
-                            Icon(Icons.Outlined.Code, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Editor", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -806,12 +800,12 @@ fun CreationsScreen(
                                         )
                                     },
                                     onEditCode = {
-                                        val existing = item.devFile
-                                        if (existing != null) {
-                                            onEditInCodeStudio(existing)
-                                        } else {
-                                            onSaveAndEditChatCreation(item.title, item.language, item.rawSource)
-                                        }
+                                        sourceEditorState = SourceEditorState(
+                                            title = item.title,
+                                            language = item.language,
+                                            content = item.rawSource,
+                                            devFile = item.devFile
+                                        )
                                     },
                                     onShowHistory = { historyItem = item },
                                     onShare = { shareText("${item.title}.html", item.htmlContent) },
@@ -864,7 +858,14 @@ fun CreationsScreen(
                             }
                             is UnifiedCreationItem.CodeFile -> CodeFileCreationRow(
                                 item = item,
-                                onOpen = { onEditInCodeStudio(item.devFile) },
+                                onOpen = {
+                                    sourceEditorState = SourceEditorState(
+                                        title = item.title,
+                                        language = item.devFile.language,
+                                        content = item.devFile.content,
+                                        devFile = item.devFile
+                                    )
+                                },
                                 onShare = { shareText(item.title, item.devFile.content) },
                                 onDelete = { confirmDeleteDevFile = item.devFile }
                             )
@@ -1374,6 +1375,114 @@ fun CreationsScreen(
                 TextButton(onClick = { confirmDeleteMedia = null }) { Text("Cancel") }
             }
         )
+    }
+
+    sourceEditorState?.let { editing ->
+        var draftCode by remember(editing) { mutableStateOf(editing.content) }
+        Dialog(
+            onDismissRequest = { sourceEditorState = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = editing.title,
+                                fontFamily = SpaceGroteskFamily,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${editing.language.uppercase()} · ${draftCode.lines().size} lines",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = { sourceEditorState = null },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Close editor")
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = draftCode,
+                        onValueChange = { draftCode = it },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("creations_inline_code_editor")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val title = editing.title
+                                val lang = editing.language
+                                sourceEditorState = null
+                                onOpenInChatToImprove(
+                                    title,
+                                    lang,
+                                    draftCode,
+                                    "Improve \"$title\" — upgrade visuals, controls, audio, and fix any issues while preserving existing features."
+                                )
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Improve")
+                        }
+                        Button(
+                            onClick = {
+                                onSaveCodeChanges(editing.devFile, editing.title, editing.language, draftCode)
+                                Toast.makeText(context, "Saved changes", Toast.LENGTH_SHORT).show()
+                                sourceEditorState = null
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("creations_save_code_btn")
+                        ) {
+                            Text("Save")
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

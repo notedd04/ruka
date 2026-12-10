@@ -14,7 +14,10 @@ import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.InlineDataPart
 import com.google.firebase.ai.type.LiveSession
 import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.SpeechConfig
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.Tool
@@ -602,64 +605,28 @@ class GeminiFirebaseAdapter(
             }.getOrDefault(false)
 
             var verifiedCount = 0
-            val probedCatalog = coroutineScope {
-                geminiCatalog.map { candidate ->
-                    async {
-                        if (ModelCapability.LIVE_VOICE in candidate.capabilities) {
-                            val liveReady = runCatching { firebaseAi.liveModel(candidate.id) }.isSuccess
-                            if (liveReady) verifiedCount++
-                            candidate.copy(
-                                isAvailable = liveReady,
-                                providerBadge = "Firebase AI Live",
-                                notes = if (liveReady) {
-                                    "Firebase AI Logic Live session bound & ready."
-                                } else {
-                                    "Live session currently unavailable; Continuous VAD fallback ready."
-                                }
-                            )
+            val probedCatalog = geminiCatalog.map { candidate ->
+                if (ModelCapability.LIVE_VOICE in candidate.capabilities) {
+                    val liveReady = runCatching { firebaseAi.liveModel(candidate.id) }.isSuccess
+                    if (liveReady) verifiedCount++
+                    candidate.copy(
+                        isAvailable = liveReady,
+                        providerBadge = "Firebase AI Live",
+                        notes = if (liveReady) {
+                            "Firebase AI Logic Live session bound & ready."
                         } else {
-                            val probeResult = withTimeoutOrNull(4500L) {
-                                runCatching {
-                                    firebaseAi.generativeModel(candidate.id).countTokens("ping")
-                                }
-                            }
-                            when {
-                                probeResult?.isSuccess == true -> {
-                                    verifiedCount++
-                                    candidate.copy(
-                                        isAvailable = true,
-                                        providerBadge = "Firebase AI Verified",
-                                        notes = "Discovered & verified live via Firebase AI Logic."
-                                    )
-                                }
-                                probeResult == null -> {
-                                    // Timeout (e.g. offline/constrained network) — keep selectable via Firebase AI Logic
-                                    candidate.copy(
-                                        isAvailable = true,
-                                        providerBadge = "Firebase AI Logic",
-                                        notes = candidate.notes.ifBlank { "Firebase AI Logic ready (network probe deferred)." }
-                                    )
-                                }
-                                else -> {
-                                    val errMsg = probeResult.exceptionOrNull()?.localizedMessage.orEmpty()
-                                    val explicitlyUnsupported = errMsg.contains("NOT_FOUND", ignoreCase = true) ||
-                                        errMsg.contains("is not found", ignoreCase = true) ||
-                                        errMsg.contains("not supported for", ignoreCase = true)
-                                    val keepAvailable = candidate.id == "gemini-3.8-flash" || !explicitlyUnsupported
-                                    candidate.copy(
-                                        isAvailable = keepAvailable,
-                                        providerBadge = if (keepAvailable) "Firebase AI Logic" else "Unavailable",
-                                        notes = if (explicitlyUnsupported && !keepAvailable) {
-                                            "Not enabled for this project backend ($errMsg)."
-                                        } else {
-                                            candidate.notes.ifBlank { "Configured via Firebase AI Logic." }
-                                        }
-                                    )
-                                }
-                            }
+                            "Live session currently unavailable; Continuous VAD fallback ready."
                         }
-                    }
-                }.awaitAll()
+                    )
+                } else {
+                    val configured = runCatching { firebaseAi.generativeModel(candidate.id) }.isSuccess
+                    if (configured) verifiedCount++
+                    candidate.copy(
+                        isAvailable = configured,
+                        providerBadge = if (configured) "Firebase AI Logic" else "Unavailable",
+                        notes = candidate.notes.ifBlank { "Configured via Firebase AI Logic (zero-quota discovery)." }
+                    )
+                }
             }
 
             // If user ALSO connected a personal Gemini key (AQ. or AIza), merge live REST-discovered models too
@@ -709,33 +676,78 @@ class GeminiFirebaseAdapter(
             return@flow
         }
 
-        var firebaseError: Exception? = null
+        val firebaseAi = resolveAi()
+        if (firebaseAi == null) {
+            if (personalApiKey.isNotBlank()) {
+                streamViaRestApiKey(
+                    apiKey = personalApiKey,
+                    modelId = rawModelId,
+                    request = request,
+                    useSearch = useSearch,
+                    emitDelta = { delta, reason -> emit(NormalizedStreamEvent.Delta(delta, reason)) },
+                    emitDone = { completed -> emit(completed) },
+                    emitErr = { err -> emit(err) }
+                )
+            } else {
+                emit(NormalizedStreamEvent.Error("Firebase AI Logic is not initialized and no personal Gemini key is saved."))
+            }
+            return@flow
+        }
+
+        val thinkingSplitter = ThinkTagStreamSplitter()
         val accumulated = StringBuilder()
+        val reasoningAcc = StringBuilder()
         val citations = mutableListOf<GroundingCitation>()
         var searchEntryHtml: String? = null
         var thoughtTokens = 0
 
-        try {
+        fun thinkingLevelFor(targetId: String): ThinkingLevel? {
+            val lower = targetId.lowercase()
+            return when {
+                lower == "gemini-3.5-flash-lite" -> ThinkingLevel.MINIMAL
+                useHighThinking && (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> ThinkingLevel.HIGH
+                lower.startsWith("gemini-4") || lower == "gemini-3.8-flash" -> ThinkingLevel.LOW
+                else -> null
+            }
+        }
+
+        fun buildFirebaseModel(targetId: String): com.google.firebase.ai.GenerativeModel {
+            val level = thinkingLevelFor(targetId)
             val config = generationConfig {
                 request.temperature?.let { temperature = it }
-                if (useHighThinking) {
-                    // Critical invariant: do NOT set maxOutputTokens when ThinkingLevel.HIGH is enabled
+                if (level != null) {
                     thinkingConfig = thinkingConfig {
-                        thinkingLevel = ThinkingLevel.HIGH
+                        thinkingLevel = level
                     }
                 }
             }
             val tools = if (useSearch) listOf(Tool.googleSearch()) else emptyList()
-
-            val model = requireAi().generativeModel(
-                modelName = modelId,
+            return firebaseAi.generativeModel(
+                modelName = targetId,
                 generationConfig = config,
                 tools = tools,
                 systemInstruction = request.systemPrompt.takeIf { it.isNotBlank() }?.let {
                     content { text(it) }
                 }
             )
+        }
 
+        fun isTransientFirebaseFailure(e: Exception): Boolean {
+            if (e is RequestTimeoutException || e is QuotaExceededException) return true
+            if (e is ServerException) {
+                val msg = e.message.orEmpty().lowercase()
+                if ("app check" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) {
+                    return false
+                }
+                return Regex("\\b(?:429|503|504)\\b").containsMatchIn(msg) ||
+                    listOf("unavailable", "overloaded", "high demand", "resource exhausted", "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded")
+                        .any { it in msg }
+            }
+            return false
+        }
+
+        suspend fun runFirebaseAttempt(targetId: String, timeoutMs: Long) {
+            val model = buildFirebaseModel(targetId)
             val historyContents = request.messages.dropLast(1).map { turn ->
                 content(role = if (turn.role == "assistant") "model" else "user") {
                     text(turn.content)
@@ -755,7 +767,7 @@ class GeminiFirebaseAdapter(
                 if (lastTurnText.isNotBlank()) text(lastTurnText)
             }
 
-            withTimeout(120_000L) {
+            withTimeout(timeoutMs) {
                 val stream = if (historyContents.isNotEmpty() && request.attachments.isEmpty()) {
                     val chat = model.startChat(history = historyContents)
                     chat.sendMessageStream(lastTurnText)
@@ -764,10 +776,9 @@ class GeminiFirebaseAdapter(
                         promptContent
                     } else {
                         content("user") {
-                            historyContents.forEach { prev ->
-                                prev.parts.forEach { part ->
-                                    text(part.toString())
-                                }
+                            request.messages.dropLast(1).forEach { prev ->
+                                val speaker = if (prev.role == "assistant") "Assistant" else "User"
+                                if (prev.content.isNotBlank()) text("[$speaker]\n${prev.content}")
                             }
                             request.attachments.forEach { att ->
                                 if (att.bitmap != null) image(att.bitmap)
@@ -777,7 +788,7 @@ class GeminiFirebaseAdapter(
                                     text("[Attached: ${att.name}]\n${att.textSnippet}")
                                 }
                             }
-                            text(lastTurnText)
+                            if (lastTurnText.isNotBlank()) text(lastTurnText)
                         }
                     }
                     model.generateContentStream(fullPrompt)
@@ -786,8 +797,12 @@ class GeminiFirebaseAdapter(
                 stream.collect { chunk ->
                     val chunkText = chunk.text.orEmpty()
                     if (chunkText.isNotEmpty()) {
-                        accumulated.append(chunkText)
-                        emit(NormalizedStreamEvent.Delta(textDelta = chunkText))
+                        val (ansDelta, reasonDelta) = thinkingSplitter.push(chunkText)
+                        if (ansDelta.isNotEmpty()) accumulated.append(ansDelta)
+                        if (reasonDelta.isNotEmpty()) reasoningAcc.append(reasonDelta)
+                        if (ansDelta.isNotEmpty() || reasonDelta.isNotEmpty()) {
+                            emit(NormalizedStreamEvent.Delta(textDelta = ansDelta, reasoningDelta = reasonDelta))
+                        }
                     }
                     val candidate = chunk.candidates.firstOrNull()
                     val grounding = candidate?.groundingMetadata
@@ -805,19 +820,61 @@ class GeminiFirebaseAdapter(
                     chunk.usageMetadata?.thoughtsTokenCount?.let { thoughtTokens = it }
                 }
             }
+        }
+
+        val primaryTimeoutMs = if (useHighThinking) 90_000L else 25_000L
+        var firebaseError: Exception? = null
+        try {
+            runFirebaseAttempt(modelId, primaryTimeoutMs)
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            firebaseError = e
+            val canFailover = accumulated.isEmpty() && modelId != "gemini-3.5-flash-lite" && modelId != "gemini-4-argon"
+            if (canFailover) {
+                Log.w(TAG, "Primary model $modelId timed out; failing over to gemini-3.5-flash-lite", e)
+                try {
+                    runFirebaseAttempt("gemini-3.5-flash-lite", 35_000L)
+                    firebaseError = null
+                } catch (e2: CancellationException) {
+                    throw e2
+                } catch (e2: Exception) {
+                    firebaseError = e2
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Firebase Gemini path failed for $modelId: ${e.localizedMessage}")
             firebaseError = e
+            val canFailover = accumulated.isEmpty() &&
+                modelId != "gemini-3.5-flash-lite" &&
+                modelId != "gemini-4-argon" &&
+                isTransientFirebaseFailure(e)
+            if (canFailover) {
+                Log.w(TAG, "Primary model $modelId hit transient error; failing over to gemini-3.5-flash-lite", e)
+                try {
+                    runFirebaseAttempt("gemini-3.5-flash-lite", 35_000L)
+                    firebaseError = null
+                } catch (e2: CancellationException) {
+                    throw e2
+                } catch (e2: Exception) {
+                    firebaseError = e2
+                }
+            }
+        }
+
+        val (tailAns, tailReason) = thinkingSplitter.flush()
+        if (tailAns.isNotEmpty()) accumulated.append(tailAns)
+        if (tailReason.isNotEmpty()) reasoningAcc.append(tailReason)
+        if (tailAns.isNotEmpty() || tailReason.isNotEmpty()) {
+            emit(NormalizedStreamEvent.Delta(textDelta = tailAns, reasoningDelta = tailReason))
         }
 
         if (accumulated.isNotBlank()) {
-            val traceNote = if (thoughtTokens > 0) "Reasoning tokens used: $thoughtTokens" else ""
             emit(
                 NormalizedStreamEvent.Completed(
                     fullText = accumulated.toString(),
-                    reasoningTrace = traceNote,
+                    reasoningTrace = reasoningAcc.toString().trim(),
                     citations = citations,
                     searchEntryHtml = searchEntryHtml,
                     estimatedTokens = (accumulated.length / 4) + thoughtTokens
@@ -841,7 +898,7 @@ class GeminiFirebaseAdapter(
         }
 
         val errMsg = when (firebaseError) {
-            is TimeoutCancellationException -> "Generation timed out after 120 seconds. Please retry."
+            is TimeoutCancellationException -> "Generation timed out. Please retry."
             null -> "Gemini returned an empty response."
             else -> firebaseError.localizedMessage ?: "Firebase AI Logic inference failed. Please retry."
         }

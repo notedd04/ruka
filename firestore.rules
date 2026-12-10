@@ -15,84 +15,227 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
     function validStr(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
     function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['userId', 'displayName', 'email', 'preferredProvider', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'displayName', 'email', 'preferredProvider', 'createdAt', 'updatedAt'])
-        && data.userId is string && data.userId == userId
-        && validStr(data.displayName, 0, 120)
-        && validStr(data.email, 0, 256)
-        && validStr(data.preferredProvider, 0, 64)
+      return data.userId is string && data.userId == userId
+        && validStr(data.displayName, 1, 120)
+        && (!('email' in data) || validStr(data.email, 0, 256))
+        && (!('preferredProvider' in data) || validStr(data.preferredProvider, 0, 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
-    function isValidGameProject(data, userId) {
-      return data.keys().hasAll(['userId', 'title', 'engineType', 'prompt', 'htmlCode', 'notes', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'title', 'engineType', 'prompt', 'htmlCode', 'notes', 'createdAt', 'updatedAt'])
-        && data.userId is string && data.userId == userId
-        && validStr(data.title, 1, 120)
-        && validStr(data.engineType, 1, 40)
-        && data.engineType in ['VELOCITY_3D', 'CANVAS_2D', 'THREE_D']
-        && validStr(data.prompt, 0, 4000)
-        && validStr(data.htmlCode, 1, 250000)
-        && validStr(data.notes, 0, 2000)
+    function isValidWorkspace(data, userId) {
+      return data.userId is string && data.userId == userId
+        && validStr(data.name, 1, 120)
+        && validStr(data.description, 0, 2000)
+        && (!('systemInstructions' in data) || validStr(data.systemInstructions, 0, 8000))
+        && (!('godotProjectName' in data) || validStr(data.godotProjectName, 0, 160))
+        && (!('remoteEndpoint' in data) || validStr(data.remoteEndpoint, 0, 300))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
-    function isValidWorkspaceMemory(data, userId) {
-      return data.keys().hasAll(['userId', 'title', 'fact', 'guildHint', 'pinned', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'title', 'fact', 'guildHint', 'pinned', 'createdAt', 'updatedAt'])
-        && data.userId is string && data.userId == userId
-        && validStr(data.title, 1, 120)
-        && validStr(data.fact, 1, 2000)
-        && validStr(data.guildHint, 0, 120)
+    function isValidConversation(data, userId) {
+      return data.userId is string && data.userId == userId
+        && validStr(data.workspaceId, 0, 128)
+        && validStr(data.title, 1, 200)
         && data.pinned is bool
+        && validStr(data.providerId, 1, 64)
+        && validStr(data.modelId, 1, 160)
+        && (!('summary' in data) || validStr(data.summary, 0, 4000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, userId, conversationId) {
+      return data.userId is string && data.userId == userId
+        && data.conversationId is string && data.conversationId == conversationId && isValidId(conversationId)
+        && data.role is string && data.role in ['user', 'assistant', 'system']
+        && validStr(data.content, 0, 64000)
+        && (!('reasoningTrace' in data) || validStr(data.reasoningTrace, 0, 32000))
+        && validStr(data.providerId, 1, 64)
+        && validStr(data.modelId, 1, 160)
+        && (!('citationsJson' in data) || validStr(data.citationsJson, 0, 16000))
+        && data.tokenCount is int && data.tokenCount >= 0 && data.tokenCount <= 10000000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidKnowledgeNode(data, userId) {
+      return data.userId is string && data.userId == userId
+        && validStr(data.workspaceId, 0, 128)
+        && data.kind is string && data.kind in ['FACT', 'CLAIM', 'HYPOTHESIS', 'EXPERIMENT', 'DECISION', 'DOCUMENT']
+        && validStr(data.title, 1, 200)
+        && validStr(data.body, 0, 32000)
+        && validStr(data.sourceOrigin, 1, 500)
+        && data.verificationStatus is string && data.verificationStatus in ['OBSERVED', 'PROPOSED', 'VERIFIED', 'REFUTED']
+        && data.tags is list && data.tags.size() <= 20
+        && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkflow(data, userId) {
+      return data.userId is string && data.userId == userId
+        && validStr(data.workspaceId, 0, 128)
+        && validStr(data.name, 1, 160)
+        && (!('description' in data) || validStr(data.description, 0, 2000))
+        && validStr(data.nodesJson, 0, 64000)
+        && validStr(data.edgesJson, 0, 32000)
+        && (!('lastRunStatus' in data) || validStr(data.lastRunStatus, 0, 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidModelCollection(data, userId) {
+      return data.userId is string && data.userId == userId
+        && validStr(data.name, 1, 120)
+        && (!('description' in data) || validStr(data.description, 0, 1000))
+        && data.modelIds is list && data.modelIds.size() <= 200
+        && (data.modelIds.size() == 0 || (data.modelIds[0] is string && data.modelIds[0].size() <= 160))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     match /users/{userId} {
-      allow get: if isOwner(userId);
-      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(userId);
       allow create: if isOwner(userId)
-        && isValidUserProfile(request.resource.data, userId)
-        && request.resource.data.createdAt <= request.time
-        && request.resource.data.updatedAt <= request.time;
+        && isValidId(userId)
+        && incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'displayName', 'email', 'preferredProvider', 'createdAt', 'updatedAt'])
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt <= request.time
+        && incoming().updatedAt <= request.time;
       allow update: if isOwner(userId)
-        && isValidUserProfile(request.resource.data, userId)
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.updatedAt <= request.time;
-      allow delete: if isOwner(userId);
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt <= request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'preferredProvider', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
 
-      match /game_projects/{projectId} {
-        allow get, list: if isOwner(userId);
+      match /workspaces/{workspaceId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(workspaceId);
         allow create: if isOwner(userId)
-          && isValidGameProject(request.resource.data, userId)
-          && request.resource.data.createdAt <= request.time
-          && request.resource.data.updatedAt <= request.time;
+          && isValidId(workspaceId)
+          && incoming().keys().hasAll(['userId', 'name', 'description', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'name', 'description', 'systemInstructions', 'godotProjectName', 'remoteEndpoint', 'createdAt', 'updatedAt'])
+          && isValidWorkspace(incoming(), userId)
+          && incoming().createdAt <= request.time
+          && incoming().updatedAt <= request.time;
         allow update: if isOwner(userId)
-          && isValidGameProject(request.resource.data, userId)
-          && request.resource.data.createdAt == resource.data.createdAt
-          && request.resource.data.updatedAt <= request.time;
-        allow delete: if isOwner(userId);
+          && isValidId(workspaceId)
+          && isValidWorkspace(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt <= request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'systemInstructions', 'godotProjectName', 'remoteEndpoint', 'updatedAt']);
       }
 
-      match /workspace_memories/{memoryId} {
-        allow get, list: if isOwner(userId);
+      match /conversations/{conversationId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(conversationId);
         allow create: if isOwner(userId)
-          && isValidWorkspaceMemory(request.resource.data, userId)
-          && request.resource.data.createdAt <= request.time
-          && request.resource.data.updatedAt <= request.time;
+          && isValidId(conversationId)
+          && incoming().keys().hasAll(['userId', 'workspaceId', 'title', 'pinned', 'providerId', 'modelId', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'workspaceId', 'title', 'pinned', 'providerId', 'modelId', 'summary', 'createdAt', 'updatedAt'])
+          && isValidConversation(incoming(), userId)
+          && incoming().createdAt <= request.time
+          && incoming().updatedAt <= request.time;
         allow update: if isOwner(userId)
-          && isValidWorkspaceMemory(request.resource.data, userId)
-          && request.resource.data.createdAt == resource.data.createdAt
-          && request.resource.data.updatedAt <= request.time;
-        allow delete: if isOwner(userId);
+          && isValidId(conversationId)
+          && isValidConversation(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt <= request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceId', 'title', 'pinned', 'providerId', 'modelId', 'summary', 'updatedAt']);
+
+        match /messages/{messageId} {
+          allow list: if isOwner(userId);
+          allow get, delete: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+          allow create: if isOwner(userId)
+            && isValidId(conversationId)
+            && isValidId(messageId)
+            && incoming().keys().hasAll(['userId', 'conversationId', 'role', 'content', 'providerId', 'modelId', 'tokenCount', 'createdAt'])
+            && incoming().keys().hasOnly(['userId', 'conversationId', 'role', 'content', 'reasoningTrace', 'providerId', 'modelId', 'citationsJson', 'tokenCount', 'createdAt'])
+            && isValidMessage(incoming(), userId, conversationId)
+            && incoming().createdAt <= request.time;
+          allow update: if false;
+        }
+      }
+
+      match /knowledge/{knowledgeId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(knowledgeId);
+        allow create: if isOwner(userId)
+          && isValidId(knowledgeId)
+          && incoming().keys().hasAll(['userId', 'workspaceId', 'kind', 'title', 'body', 'sourceOrigin', 'verificationStatus', 'tags', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'workspaceId', 'kind', 'title', 'body', 'sourceOrigin', 'verificationStatus', 'tags', 'createdAt', 'updatedAt'])
+          && isValidKnowledgeNode(incoming(), userId)
+          && incoming().createdAt <= request.time
+          && incoming().updatedAt <= request.time;
+        allow update: if isOwner(userId)
+          && isValidId(knowledgeId)
+          && isValidKnowledgeNode(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt <= request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceId', 'kind', 'title', 'body', 'sourceOrigin', 'verificationStatus', 'tags', 'updatedAt']);
+      }
+
+      match /workflows/{workflowId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(workflowId);
+        allow create: if isOwner(userId)
+          && isValidId(workflowId)
+          && incoming().keys().hasAll(['userId', 'workspaceId', 'name', 'nodesJson', 'edgesJson', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'workspaceId', 'name', 'description', 'nodesJson', 'edgesJson', 'lastRunStatus', 'createdAt', 'updatedAt'])
+          && isValidWorkflow(incoming(), userId)
+          && incoming().createdAt <= request.time
+          && incoming().updatedAt <= request.time;
+        allow update: if isOwner(userId)
+          && isValidId(workflowId)
+          && isValidWorkflow(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt <= request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceId', 'name', 'description', 'nodesJson', 'edgesJson', 'lastRunStatus', 'updatedAt']);
+      }
+
+      match /model_collections/{collectionId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(collectionId);
+        allow create: if isOwner(userId)
+          && isValidId(collectionId)
+          && incoming().keys().hasAll(['userId', 'name', 'modelIds', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'name', 'description', 'modelIds', 'createdAt', 'updatedAt'])
+          && isValidModelCollection(incoming(), userId)
+          && incoming().createdAt <= request.time
+          && incoming().updatedAt <= request.time;
+        allow update: if isOwner(userId)
+          && isValidId(collectionId)
+          && isValidModelCollection(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt <= request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'modelIds', 'updatedAt']);
       }
     }
   }

@@ -40,35 +40,22 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -83,17 +70,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.local.WorkspaceEntity
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
-import com.example.ui.theme.LocalThemeProvider
 import com.example.ui.theme.SpaceGroteskFamily
-import com.example.ui.theme.aioGlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -495,7 +478,7 @@ fun KineticIntroOverlay(
                         }
                     }
                     Text(
-                        text = "MOBILE",
+                        text = "STUDIO · V3",
                         fontFamily = JetBrainsMonoFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 11.sp,
@@ -750,262 +733,6 @@ fun ShimmerWaveLoader(
                             endX = x + size.width * 0.35f
                         )
                     )
-                }
-            }
-        }
-    }
-}
-
-data class StudioSheetEntry(
-    val route: String,
-    val title: String,
-    val subtitle: String,
-    val category: String,
-    val iconKind: StudioIconKind
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun FloatingStudiosSheet(
-    currentRoute: String,
-    workspaces: List<WorkspaceEntity>,
-    activeWorkspaceId: String,
-    signedInEmail: String?,
-    isVoiceCallActive: Boolean = false,
-    syncStatusLabel: String? = null,
-    onSelectWorkspace: (String) -> Unit,
-    onNavigate: (String) -> Unit,
-    onReturnToVoiceCall: () -> Unit = {},
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val groups = remember {
-        listOf(
-            "Create & Media" to listOf(
-                StudioSheetEntry("creative", "Image & Voice Forge", "Generate images, voice & transcripts", "Create & Media", StudioIconKind.CREATIVE),
-                StudioSheetEntry("dev", "Code Editor", "Inspect & run HTML, AIO & TypeScript", "Create & Media", StudioIconKind.ARK)
-            ),
-            "Intelligence" to listOf(
-                StudioSheetEntry("models", "AI Models", "Browse models, providers & health", "Intelligence", StudioIconKind.MODELS),
-                StudioSheetEntry("research", "Deep Research", "Grounded web synthesis & citations", "Intelligence", StudioIconKind.RESEARCH),
-                StudioSheetEntry("knowledge", "Knowledge Map", "Saved facts & concepts graph", "Intelligence", StudioIconKind.KNOWLEDGE),
-                StudioSheetEntry("workflows", "Workflows", "Multi-step automation runs", "Intelligence", StudioIconKind.WORKFLOW)
-            ),
-            "Workspace" to listOf(
-                StudioSheetEntry("workspaces", "Projects", "Switch instructions & workspaces", "Workspace", StudioIconKind.WORKSPACES),
-                StudioSheetEntry("extensions", "Extensions", "Custom endpoints & monitors", "Workspace", StudioIconKind.EXTENSIONS),
-                StudioSheetEntry("settings", "Settings", "Voice, theme, backup & API keys", "Workspace", StudioIconKind.SETTINGS)
-            )
-        )
-    }
-
-    val tokens = LocalAioVisualTokens.current
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = if (tokens.isDark) Color(0xFF070A12) else MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
-        SyncSheetSystemBars(isDark = tokens.isDark)
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Tools",
-                            fontFamily = SpaceGroteskFamily,
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        val statusText = when {
-                            !syncStatusLabel.isNullOrBlank() && signedInEmail != null -> "$syncStatusLabel · $signedInEmail"
-                            signedInEmail != null -> signedInEmail
-                            else -> "Local on this device"
-                        }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close tools")
-                    }
-                }
-            }
-
-            if (isVoiceCallActive) {
-                item {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                onDismiss()
-                                onReturnToVoiceCall()
-                            }
-                            .testTag("sheet_active_voice_pill")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            AioStudioIcon(
-                                kind = StudioIconKind.VOICE_WAVE,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Text(
-                                text = "Return to live voice call",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                                contentDescription = "Return to Voice Call",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (workspaces.size > 1) {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(workspaces, key = { it.id }) { ws ->
-                            val selected = ws.id == activeWorkspaceId
-                            Surface(
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable { onSelectWorkspace(ws.id) }
-                                    .testTag("sheet_ws_${ws.id}")
-                            ) {
-                                Text(
-                                    text = ws.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            groups.forEach { (category, entries) ->
-                item(key = "cat_$category") {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = category.uppercase(),
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            letterSpacing = 0.8.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
-                        )
-                        Surface(
-                            color = if (tokens.isDark) Color(0xFF0E121D) else MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                entries.forEachIndexed { idx, entry ->
-                                    val isCurrent = currentRoute == entry.route
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .minimumInteractiveComponentSize()
-                                            .background(
-                                                if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = if (tokens.isDark) 0.14f else 0.08f)
-                                                else Color.Transparent
-                                            )
-                                            .clickable {
-                                                onDismiss()
-                                                onNavigate(entry.route)
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                                            .testTag("studio_tile_${entry.route}"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Surface(
-                                            color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                                            else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                AioStudioIcon(
-                                                    kind = entry.iconKind,
-                                                    tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                            Text(
-                                                text = entry.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = entry.subtitle,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                                            contentDescription = "Open ${entry.title}",
-                                            tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                    if (idx < entries.lastIndex) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 62.dp)
-                                                .height(1.dp)
-                                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }

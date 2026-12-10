@@ -61,7 +61,7 @@ data class FsConversation(
         put("title", title.take(200).ifBlank { "Conversation" })
         put("pinned", pinned)
         put("providerId", providerId.take(64).ifBlank { "gemini" })
-        put("modelId", modelId.take(160).ifBlank { "gemini-3.8-flash" })
+        put("modelId", modelId.take(160).ifBlank { "gemini-4-hydrogen" })
         if (!summary.isNullOrBlank()) put("summary", summary.take(4000))
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
@@ -72,7 +72,7 @@ data class FsConversation(
         put("title", title.take(200).ifBlank { "Conversation" })
         put("pinned", pinned)
         put("providerId", providerId.take(64).ifBlank { "gemini" })
-        put("modelId", modelId.take(160).ifBlank { "gemini-3.8-flash" })
+        put("modelId", modelId.take(160).ifBlank { "gemini-4-hydrogen" })
         put("summary", (summary ?: "").take(4000))
         put("updatedAt", FieldValue.serverTimestamp())
     }
@@ -95,12 +95,12 @@ data class FsMessage(
 ) {
     fun toCreateMap(uid: String): Map<String, Any> = buildMap {
         put("userId", uid)
-        put("conversationId", conversationId)
+        put("conversationId", conversationId.take(128))
         put("role", if (role in listOf("user", "assistant", "system")) role else "user")
         put("content", content.take(64000))
         if (!reasoningTrace.isNullOrBlank()) put("reasoningTrace", reasoningTrace.take(32000))
         put("providerId", providerId.take(64).ifBlank { "gemini" })
-        put("modelId", modelId.take(160).ifBlank { "gemini-3.8-flash" })
+        put("modelId", modelId.take(160).ifBlank { "gemini-4-hydrogen" })
         if (!citationsJson.isNullOrBlank()) put("citationsJson", citationsJson.take(16000))
         put("tokenCount", tokenCount.coerceIn(0L, 10_000_000L))
         put("createdAt", FieldValue.serverTimestamp())

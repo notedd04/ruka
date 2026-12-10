@@ -212,6 +212,12 @@ object AioFormat {
             val overrides = listOfNotNull(paletteCss ?: meta["theme"]?.lowercase()?.let { THEMES[it] }, meta["font"]?.lowercase()?.let { FONTS[it] }).joinToString(";")
             if (overrides.isNotEmpty()) append("<style>\n:root{").append(overrides).append("}\n</style>\n")
             if (css.isNotBlank()) append("<style>\n").append(css.toString().trim()).append("\n</style>\n")
+            val wantsThreeCdn = ("three" in declaredUse || "3d" in declaredUse) &&
+                !uiHtml.contains("three.min.js", ignoreCase = true) &&
+                !uiHtml.contains("three@", ignoreCase = true)
+            if (wantsThreeCdn) {
+                append("<script src=\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js\" crossorigin=\"anonymous\"></script>\n")
+            }
             append("</head>\n<body>\n").append(uiHtml).append('\n')
             if (kit.isNotEmpty()) append("<script>\n").append(kit.replace("</script", "<\\/script")).append("\n</script>\n")
             val all = (if (dataDecls.isEmpty()) emptyList() else listOf(dataDecls.joinToString("\n"))) + scripts

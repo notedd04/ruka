@@ -55,6 +55,20 @@ import com.example.ui.theme.LocalAioVisualTokens
  * - Pollinations (Zero-key public text & Flux image gateway — never borrows another provider's key)
  * - OpenRouter / Groq / Cerebras / Cloudflare / DeepSeek / xAI / Anthropic / OpenAI (AES-256 Encrypted Vault key setup)
  */
+internal fun secretKeyForProvider(providerId: ProviderId): SecretProviderKey? = when (providerId) {
+    ProviderId.GEMINI -> SecretProviderKey.GEMINI
+    ProviderId.POLLINATIONS -> SecretProviderKey.POLLINATIONS
+    ProviderId.OPENROUTER -> SecretProviderKey.OPENROUTER
+    ProviderId.GROQ -> SecretProviderKey.GROQ
+    ProviderId.CEREBRAS -> SecretProviderKey.CEREBRAS
+    ProviderId.CLOUDFLARE -> SecretProviderKey.CLOUDFLARE
+    ProviderId.DEEPSEEK -> SecretProviderKey.DEEPSEEK
+    ProviderId.XAI -> SecretProviderKey.XAI
+    ProviderId.ANTHROPIC -> SecretProviderKey.ANTHROPIC
+    ProviderId.OPENAI -> SecretProviderKey.OPENAI
+    ProviderId.CUSTOM -> null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProviderSetupSheet(
@@ -69,21 +83,7 @@ fun ProviderSetupSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tokens = LocalAioVisualTokens.current
 
-    val secretKey: SecretProviderKey? = remember(providerId) {
-        when (providerId) {
-            ProviderId.GEMINI -> SecretProviderKey.GEMINI
-            ProviderId.POLLINATIONS -> SecretProviderKey.POLLINATIONS
-            ProviderId.OPENROUTER -> SecretProviderKey.OPENROUTER
-            ProviderId.GROQ -> SecretProviderKey.GROQ
-            ProviderId.CEREBRAS -> SecretProviderKey.CEREBRAS
-            ProviderId.CLOUDFLARE -> SecretProviderKey.CLOUDFLARE
-            ProviderId.DEEPSEEK -> SecretProviderKey.DEEPSEEK
-            ProviderId.XAI -> SecretProviderKey.XAI
-            ProviderId.ANTHROPIC -> SecretProviderKey.ANTHROPIC
-            ProviderId.OPENAI -> SecretProviderKey.OPENAI
-            ProviderId.CUSTOM -> SecretProviderKey.OPENROUTER
-        }
-    }
+    val secretKey: SecretProviderKey? = remember(providerId) { secretKeyForProvider(providerId) }
     val keyStatus = secretKey?.let { sk -> keyStatuses.firstOrNull { it.providerKey == sk } }
 
     var inputKey by remember(providerId) { mutableStateOf("") }
@@ -251,7 +251,11 @@ fun ProviderSetupSheet(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "No API key needed. Tap Refresh Models to sync the latest public Pollinations roster.",
+                                text = if (providerId == ProviderId.CUSTOM) {
+                                    "Custom OpenAI-compatible endpoints are managed directly in Settings."
+                                } else {
+                                    "No API key needed. Tap Refresh Models to sync the latest public Pollinations roster."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

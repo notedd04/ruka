@@ -1,26 +1,32 @@
-# ProGuard / R8 rules for AIO Mobile
+# ProGuard / R8 rules for AIO Mobile v3
+
+# Keep @Keep annotated classes & members (Firestore DTOs, serialization helpers)
+-keep class androidx.annotation.Keep
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep *;
+}
+
+# Preserve WebView JavascriptInterface runtime bridges
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
 # Preserve Room entities, DAOs, and database
 -keep class androidx.room.** { *; }
+-keep class com.example.data.local.*Entity { *; }
 -dontwarn androidx.room.**
+
+# Preserve Firestore remote models
+-keep class com.example.data.remote.** { *; }
 
 # Preserve Moshi adapters and JSON models
 -keep class com.squareup.moshi.** { *; }
 -dontwarn com.squareup.moshi.**
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 -keepclassmembers class * {
     @com.squareup.moshi.Json *;
 }
-
-# Preserve App models, DAOs, ViewModel state, and database entities
--keep class com.example.data.local.** { *; }
--keep class com.example.data.remote.** { *; }
--keep class com.example.ai.** { *; }
--keep class com.example.core.** { *; }
--keep class com.example.engine.** { *; }
--keep class com.example.voice.** { *; }
--keep class com.example.viewmodel.** { *; }
--keep class com.example.ui.** { *; }
 
 # OkHttp & Okio
 -dontwarn okhttp3.**

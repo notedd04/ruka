@@ -1,5 +1,6 @@
 package com.example.voice
 
+import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Notification
@@ -9,6 +10,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Canvas
 import android.graphics.Color
@@ -101,15 +103,34 @@ class FloatingVoiceOverlayService : Service() {
         }
 
         val notification = buildNotification(coordinator.state.value)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!hasMicrophonePermission(this)) {
+                stopSelfSafe()
+                return START_NOT_STICKY
+            }
+            val started = runCatching {
                 startForeground(
                     NOTIFICATION_ID,
                     notification,
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                 )
-            } catch (_: Exception) {
-                startForeground(NOTIFICATION_ID, notification)
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                stopSelfSafe()
+                return START_NOT_STICKY
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val started = runCatching {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                )
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                runCatching { startForeground(NOTIFICATION_ID, notification) }
             }
         } else {
             startForeground(NOTIFICATION_ID, notification)
@@ -1091,7 +1112,17 @@ class FloatingVoiceOverlayService : Service() {
         const val ACTION_END_CALL = "com.example.voice.ACTION_END_CALL"
         const val EXTRA_EXPAND_VOICE = "aio_expand_voice"
 
+        fun hasMicrophonePermission(context: Context): Boolean {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+
         fun startOrUpdate(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasMicrophonePermission(context)) {
+                return
+            }
             val intent = Intent(context, FloatingVoiceOverlayService::class.java)
             runCatching {
                 ContextCompat.startForegroundService(context, intent)

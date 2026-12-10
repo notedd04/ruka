@@ -175,21 +175,31 @@ object AioStagedCreationEngine {
     fun detectIntendedCategory(prompt: String): ArtifactCategory? {
         val lower = prompt.lowercase().trim()
         if (lower.isBlank()) return null
+        if (CreationSourceTracker.isStopOrCancelPrompt(lower) || CreationSourceTracker.isCasualChatOrApproval(lower)) {
+            return null
+        }
 
         val creationVerbs = Regex(
-            "\\b(?:make|build|create|design|generate|code|write|craft|develop|turn|upgrade|add|fix|redesign|animate|compose|draw|paint|draft)\\b"
+            "\\b(?:make|build|create|design|generate|code|write|craft|develop|turn|upgrade|redesign|animate|compose|draw|paint|draft|remake|recreate|rebuild|clone|prototype|scaffold)\\b"
         )
         val mediumNouns = Regex(
-            "\\b(?:game|platformer|shooter|rpg|arcade|voxel|3d|minecraft|gta|world|simulation|app|tool|calculator|tracker|timer|dashboard|website|webpage|landing|portfolio|site|document|report|resume|cv|proposal|essay|handbook|invoice|letter|music|synth|beat|sequencer|daw|drum|quiz|flashcard|study|course|comic|manga|storyboard|video|trailer|animation|motion|diagram|flowchart|mindmap|architecture|poster|artwork|painting|camera|polaroid|slides|deck|pitch)\\b"
+            "\\b(?:game|platformer|shooter|rpg|arcade|voxel|3d|three\\.?js|minecraft|gta|world|simulation|app|tool|calculator|tracker|timer|dashboard|website|webpage|landing|portfolio|site|document|report|resume|cv|proposal|essay|handbook|invoice|letter|music|synth|beat|sequencer|daw|drum|quiz|flashcard|study|course|comic|manga|storyboard|video|trailer|animation|motion|diagram|flowchart|mindmap|architecture|poster|artwork|painting|camera|polaroid|slides|deck|pitch)\\b"
         )
-        if (!creationVerbs.containsMatchIn(lower) && !mediumNouns.containsMatchIn(lower)) {
+        val conversationalQuestionOnly = Regex(
+            "^\\s*(?:what|why|how|who|when|where|which|explain|tell\\s+me|describe|recommend|suggest|do\\s+you|can\\s+we|is\\s+(?:this|that|it)|did\\s+you|why\\s+is)\\b"
+        )
+        val hasVerb = creationVerbs.containsMatchIn(lower)
+        val hasNoun = mediumNouns.containsMatchIn(lower)
+        if (!hasVerb && !hasNoun) return null
+        // Never treat pure questions/opinions (e.g. "what is your favorite game?", "why is the game slow?") as new builds unless paired with a creation verb
+        if (!hasVerb && (conversationalQuestionOnly.containsMatchIn(lower) || lower.endsWith("?") || lower.length > 72)) {
             return null
         }
 
         return when {
             Regex("\\b(?:3d|voxel|minecraft|blender|three\\.?js|webgl|open\\s*world|gta|sandbox)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.THREE_D_MODEL
-            Regex("\\b(?:game|arcade|platformer|shooter|racer|puzzle|snake|tetris|mario|flappy|roguelike|rpg|boss|chess|pong)\\b").containsMatchIn(lower) ->
+            Regex("\\b(?:game|arcade|platformer|shooter|racer|puzzle|snake|tetris|mario|flappy|roguelike|rpg|boss|chess|pong|genshin|p\\.t\\.)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.GAME
             Regex("\\b(?:comic|manga|graphic novel|speech bubble|panel strip)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.COMIC

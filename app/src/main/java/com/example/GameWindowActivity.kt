@@ -759,11 +759,15 @@ class GameWindowActivity : ComponentActivity() {
                                     settings.displayZoomControls = false
                                     settings.mediaPlaybackRequiresUserGesture = false
                                     settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                    settings.allowFileAccess = true
-                                    settings.allowContentAccess = true
-                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    settings.mixedContentMode = if (isRemoteUrl) {
+                                        WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    } else {
+                                        WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    }
                                     @Suppress("DEPRECATION")
-                                    settings.databaseEnabled = true
+                                    settings.databaseEnabled = !isRemoteUrl
 
                                     // Sync real native CSS viewport whenever immersive system bars toggle or device rotates
                                     addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
@@ -776,22 +780,24 @@ class GameWindowActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    addJavascriptInterface(
-                                        AioNativeRuntimeBridge { msg ->
-                                            runOnUiThread {
-                                                val lower = msg.lowercase()
-                                                val benign = lower.contains("resizeobserver loop") ||
-                                                    lower.contains("favicon") ||
-                                                    lower.contains("audiocontext was not allowed to start") ||
-                                                    lower.contains("play() request was interrupted")
-                                                if (!benign && runtimeErrors.size < 30 && msg !in runtimeErrors) {
-                                                    runtimeErrors.add(msg)
+                                    if (!isRemoteUrl) {
+                                        addJavascriptInterface(
+                                            AioNativeRuntimeBridge { msg ->
+                                                runOnUiThread {
+                                                    val lower = msg.lowercase()
+                                                    val benign = lower.contains("resizeobserver loop") ||
+                                                        lower.contains("favicon") ||
+                                                        lower.contains("audiocontext was not allowed to start") ||
+                                                        lower.contains("play() request was interrupted")
+                                                    if (!benign && runtimeErrors.size < 30 && msg !in runtimeErrors) {
+                                                        runtimeErrors.add(msg)
+                                                    }
+                                                    if (runtimeLogs.size < 80) runtimeLogs.add("ERR: $msg")
                                                 }
-                                                if (runtimeLogs.size < 80) runtimeLogs.add("ERR: $msg")
-                                            }
-                                        },
-                                        "__aioNativeBridge"
-                                    )
+                                            },
+                                            "__aioNativeBridge"
+                                        )
+                                    }
 
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
@@ -854,6 +860,31 @@ class GameWindowActivity : ComponentActivity() {
                                     }
 
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean {
+                                            val targetUri = request?.url ?: return false
+                                            val scheme = targetUri.scheme?.lowercase().orEmpty()
+                                            if (scheme == "file" || scheme == "content") {
+                                                return true
+                                            }
+                                            if (!isRemoteUrl && request.isForMainFrame) {
+                                                val urlStr = targetUri.toString()
+                                                val isLocalSandbox = urlStr.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) ||
+                                                    scheme == "about" || scheme == "data" || scheme == "blob"
+                                                if (!isLocalSandbox) {
+                                                    if (scheme == "http" || scheme == "https") {
+                                                        runCatching {
+                                                            startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+                                                        }
+                                                    }
+                                                    return true
+                                                }
+                                            }
+                                            return false
+                                        }
+
                                         override fun shouldInterceptRequest(
                                             view: WebView?,
                                             request: WebResourceRequest?

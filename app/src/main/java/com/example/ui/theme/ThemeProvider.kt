@@ -19,7 +19,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
@@ -138,7 +138,7 @@ fun ThemeProvider(
     val view = LocalView.current
     if (!view.isInEditMode) {
         val lightNavScrim = rawTokens.backdropBottom.copy(alpha = 0.0f).toArgb()
-        SideEffect {
+        LaunchedEffect(view, darkTheme) {
             val activity = view.context.findActivity()
             if (activity is ComponentActivity) {
                 activity.enableEdgeToEdge(

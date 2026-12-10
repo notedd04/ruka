@@ -73,7 +73,6 @@ import androidx.compose.material.icons.automirrored.outlined.CompareArrows
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Alarm
-import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
@@ -205,9 +204,7 @@ fun ChatScreen(
     transcribedDraft: String?,
     voiceCallState: VoiceCallUiState,
     compareResults: List<Pair<String, String>>,
-    showStudiosTrigger: Boolean = true,
     hasBottomNavBar: Boolean = false,
-    onOpenStudios: () -> Unit,
     onSelectConversation: (ConversationEntity) -> Unit,
     onNewConversation: () -> Unit,
     onPinConversation: (ConversationEntity) -> Unit,
@@ -637,17 +634,6 @@ fun ChatScreen(
                                 },
                                 modifier = Modifier.testTag("chat_context_inspector_btn")
                             )
-                            if (showStudiosTrigger) {
-                                DropdownMenuItem(
-                                    text = { Text("All Tools") },
-                                    leadingIcon = { Icon(Icons.Outlined.Apps, null) },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onOpenStudios()
-                                    },
-                                    modifier = Modifier.testTag("open_studios_sheet_btn")
-                                )
-                            }
                             val activeConv = conversations.firstOrNull { it.id == activeConversationId }
                             if (activeConv != null && messages.isNotEmpty()) {
                                 DropdownMenuItem(
@@ -1296,7 +1282,7 @@ fun ChatScreen(
                             showToolsTray = !showToolsTray
                         },
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("chat_tools_toggle_btn")
                     ) {
                         Icon(
@@ -1401,7 +1387,7 @@ fun ChatScreen(
                                 triggerMicOrPermission(forVoiceCall = false)
                             },
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("chat_mic_transcribe_btn")
                         ) {
                             Icon(

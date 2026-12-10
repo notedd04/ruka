@@ -1,12 +1,17 @@
 {
-  "firestore": {
-    "database": "ai-studio-android-ruka-2a5755e4-491b-4b2f-8100-d569af9d5e80",
-    "rules": "firestore.rules"
-  },
+  "firestore": [
+    {
+      "database": "ai-studio-android-ruka-34ee6b6e-5648-4378-99e5-1115786067c6",
+      "rules": "firestore.rules"
+    }
+  ],
   "emulators": {
     "firestore": {
       "host": "127.0.0.1",
       "port": 8085
+    },
+    "ui": {
+      "enabled": false
     }
   }
 }

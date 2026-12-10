@@ -11,7 +11,6 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.ui.theme.IconCostume
-import com.example.ui.theme.LauncherIconCostume
 import com.example.ui.theme.ThemePreference
 import com.example.ui.theme.ThemeProfile
 import kotlinx.coroutines.flow.Flow
@@ -53,7 +52,6 @@ data class AppPreferences(
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
     val iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
-    val launcherIconCostume: LauncherIconCostume = LauncherIconCostume.OBSIDIAN_PRISM,
     val dynamicColor: Boolean = false,
     val requirePaidApproval: Boolean = true,
     val activeWorkspaceId: String = "ws_aio_dev",
@@ -87,10 +85,6 @@ class UserPreferencesStore(context: Context) {
         val iconCostume = IconCostume.entries.firstOrNull { it.name == costumeStr }
             ?: IconCostume.NEUMORPHIC_GLASS
 
-        val launcherCostumeStr = prefs[KEY_LAUNCHER_ICON_COSTUME] ?: LauncherIconCostume.OBSIDIAN_PRISM.name
-        val launcherIconCostume = LauncherIconCostume.entries.firstOrNull { it.name == launcherCostumeStr }
-            ?: LauncherIconCostume.OBSIDIAN_PRISM
-
         val voiceStr = prefs[KEY_VOICE_MODE] ?: VoiceNaturalnessMode.GEMINI_NATURAL.name
         val voiceMode = VoiceNaturalnessMode.entries.firstOrNull { it.name == voiceStr }
             ?: VoiceNaturalnessMode.GEMINI_NATURAL
@@ -110,7 +104,6 @@ class UserPreferencesStore(context: Context) {
             themePreference = theme,
             themeProfile = themeProfile,
             iconCostume = iconCostume,
-            launcherIconCostume = launcherIconCostume,
             dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
             requirePaidApproval = prefs[KEY_PAID_APPROVAL] ?: true,
             activeWorkspaceId = prefs[KEY_ACTIVE_WORKSPACE] ?: "ws_aio_dev",
@@ -140,10 +133,6 @@ class UserPreferencesStore(context: Context) {
 
     suspend fun setIconCostume(costume: IconCostume) {
         store.edit { it[KEY_ICON_COSTUME] = costume.name }
-    }
-
-    suspend fun setLauncherIconCostume(costume: LauncherIconCostume) {
-        store.edit { it[KEY_LAUNCHER_ICON_COSTUME] = costume.name }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {
@@ -218,7 +207,6 @@ class UserPreferencesStore(context: Context) {
         val KEY_THEME = stringPreferencesKey("theme_preference")
         val KEY_THEME_PROFILE = stringPreferencesKey("theme_profile")
         val KEY_ICON_COSTUME = stringPreferencesKey("icon_costume")
-        val KEY_LAUNCHER_ICON_COSTUME = stringPreferencesKey("launcher_icon_costume")
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val KEY_PAID_APPROVAL = booleanPreferencesKey("require_paid_approval")
         val KEY_ACTIVE_WORKSPACE = stringPreferencesKey("active_workspace_id")

@@ -1,3 +1,26 @@
+## 3.0.0 — 2026-12-10 — AIO Mobile v3 full console-tier upgrade: Neo-Dark 4-tab UI, smart intent chat, Three.js 3D engine, Claude-tier procedural audio/3D assets, Firebase Firestore zero-trust sync, and APK <= 30 MB safe export
+
+### Neo-Dark 4-Tab UI & Android 8.1+ Parity
+- Stripped unused bloat screens and refactored the app shell to a clean, focused 4-tab Neo-Dark studio interface (`Chat`, `Creations`, `Media`, `Settings`).
+- Upgraded typography (`Type.kt`), custom adaptive launcher icon, and Material 3 touch targets (`>= 48dp`) ensuring seamless compatibility across Android 8.1 to 15+.
+
+### Smart Intent Chat & Genuine AI Routing
+- Added robust prompt intent classification (`CreationSourceTracker`) preventing casual greetings and approvals from triggering heavy game prompts, fake loading states, or 4000+ token spam.
+- Removed synthetic mock reasoning headings so only authentic model `<thought>` / reasoning tokens stream.
+
+### Console-Tier 3D Game Creation & Claude-Tier Procedural Engines
+- Integrated curated Three.js CDN loading with offline Canvas2D graceful fallbacks for robust 3D/2D game playtesting (`GameWindowActivity`, `AioCreationCatalog`).
+- Added `@aio/audio` (`ArkMusicComposerEngine`) for procedural sound effect and polyphonic music composition via Web Audio API, and `@aio/3d-assets` (`Ark3dAssetEngine`) for procedural 3D models and PBR shaders.
+- Hardened `OffscreenCreationInspector`, `FloatingVoiceOverlayService`, and `WebResearchClient`.
+
+### Firebase Firestore Sync & Security Hardening
+- Provisioned and wired Firebase Firestore, Authentication (Google Sign-In via Credential Manager), and App Check.
+- Deployed zero-trust security rules and validated sync repositories.
+
+### Validation & Safe APK Export
+- Passed all unit and Robolectric test suites successfully.
+- Built clean debug and release APKs (release unsigned APK is 24.45 MB, well below the 30 MB limit), and exported verified APK to `safe_builds/aio-v3.0.0.apk.txt`.
+
 ## 2.0.0 — 2026-12-09 — Zero-UI cards, starred permanence, progressive reading, web tools & Android 8.1 parity
 
 ### Pure zero-UI cards, starred persistence & retention cleanup

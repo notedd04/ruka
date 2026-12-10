@@ -65,17 +65,6 @@ class MainWorkspaceViewModel(
         viewModelScope.launch { container.preferencesStore.setIconCostume(costume) }
     }
 
-    fun setLauncherIconCostume(
-        context: android.content.Context,
-        costume: com.example.ui.theme.LauncherIconCostume
-    ) {
-        viewModelScope.launch {
-            com.example.core.LauncherIconManager.applyLauncherCostume(context, costume)
-            container.preferencesStore.setLauncherIconCostume(costume)
-            android.widget.Toast.makeText(context, "Home screen icon updated to ${costume.label}", android.widget.Toast.LENGTH_SHORT).show()
-        }
-    }
-
     val workspaces: StateFlow<List<WorkspaceEntity>> = container.database.workspaceDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

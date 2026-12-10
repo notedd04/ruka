@@ -2,62 +2,147 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Non-secret user cloud sync profile and display preferences.",
+      "description": "Authenticated user's cloud sync profile (non-secret).",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
         "displayName": { "type": "string", "description": "Google account display name." },
-        "email": { "type": "string", "description": "Google account email address." },
-        "preferredProvider": { "type": "string", "description": "Last selected AI provider identifier." },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "email": { "type": "string", "description": "Optional verified Google account email." },
+        "preferredProvider": { "type": "string", "description": "Optional preferred AI provider ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()." }
       },
-      "required": ["userId", "displayName", "email", "preferredProvider", "createdAt", "updatedAt"]
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
     },
-    "GameProject": {
-      "title": "GameProject",
-      "description": "Saved 2D, 3D, or Velocity-Math 2D-to-3D HTML5 game project owned by a signed-in user.",
+    "Workspace": {
+      "title": "Workspace",
+      "description": "User-owned workspace definition synced by FirestoreSyncRepository.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
-        "title": { "type": "string" },
-        "engineType": { "type": "string" },
-        "prompt": { "type": "string" },
-        "htmlCode": { "type": "string" },
-        "notes": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "systemInstructions": { "type": "string" },
+        "godotProjectName": { "type": "string" },
+        "remoteEndpoint": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "title", "engineType", "prompt", "htmlCode", "notes", "createdAt", "updatedAt"]
+      "required": ["userId", "name", "description", "createdAt", "updatedAt"]
     },
-    "WorkspaceMemory": {
-      "title": "WorkspaceMemory",
-      "description": "Synced non-secret Ruka server memory note owned by a signed-in user.",
+    "Conversation": {
+      "title": "Conversation",
+      "description": "User-owned chat conversation thread metadata.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
+        "workspaceId": { "type": "string" },
         "title": { "type": "string" },
-        "fact": { "type": "string" },
-        "guildHint": { "type": "string" },
         "pinned": { "type": "boolean" },
+        "providerId": { "type": "string" },
+        "modelId": { "type": "string" },
+        "summary": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "title", "fact", "guildHint", "pinned", "createdAt", "updatedAt"]
+      "required": ["userId", "workspaceId", "title", "pinned", "providerId", "modelId", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Append-only chat message within a user-owned conversation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+        "content": { "type": "string" },
+        "reasoningTrace": { "type": "string" },
+        "providerId": { "type": "string" },
+        "modelId": { "type": "string" },
+        "citationsJson": { "type": "string" },
+        "tokenCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "conversationId", "role", "content", "providerId", "modelId", "tokenCount", "createdAt"]
+    },
+    "KnowledgeNode": {
+      "title": "KnowledgeNode",
+      "description": "Synced workspace memory or knowledge graph node owned by the user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["FACT", "CLAIM", "HYPOTHESIS", "EXPERIMENT", "DECISION", "DOCUMENT"] },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "sourceOrigin": { "type": "string" },
+        "verificationStatus": { "type": "string", "enum": ["OBSERVED", "PROPOSED", "VERIFIED", "REFUTED"] },
+        "tags": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "workspaceId", "kind", "title", "body", "sourceOrigin", "verificationStatus", "tags", "createdAt", "updatedAt"]
+    },
+    "Workflow": {
+      "title": "Workflow",
+      "description": "Synced user automation workflow graph.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "nodesJson": { "type": "string" },
+        "edgesJson": { "type": "string" },
+        "lastRunStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "workspaceId", "name", "nodesJson", "edgesJson", "createdAt", "updatedAt"]
+    },
+    "ModelCollection": {
+      "title": "ModelCollection",
+      "description": "User-curated collection of AI model IDs.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "modelIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "modelIds", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile document gated by owner UID."
+      "description": "Private authenticated user profile document."
     },
-    "/users/{userId}/game_projects/{projectId}": {
-      "schema": { "$ref": "#/entities/GameProject" },
-      "description": "Private Game Studio HTML5 projects owned by the signed-in user."
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Private synced workspaces owned by the signed-in user."
     },
-    "/users/{userId}/workspace_memories/{memoryId}": {
-      "schema": { "$ref": "#/entities/WorkspaceMemory" },
-      "description": "Private synced Ruka notes owned by the signed-in user (no secrets or tokens)."
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Private synced chat threads owned by the signed-in user."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Append-only synced messages inside a user-owned conversation."
+    },
+    "/users/{userId}/knowledge/{knowledgeId}": {
+      "schema": { "$ref": "#/entities/KnowledgeNode" },
+      "description": "Private synced knowledge nodes owned by the signed-in user."
+    },
+    "/users/{userId}/workflows/{workflowId}": {
+      "schema": { "$ref": "#/entities/Workflow" },
+      "description": "Private synced workflows owned by the signed-in user."
+    },
+    "/users/{userId}/model_collections/{collectionId}": {
+      "schema": { "$ref": "#/entities/ModelCollection" },
+      "description": "Private synced AI model collections owned by the signed-in user."
     }
   }
 }
