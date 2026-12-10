@@ -43,6 +43,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.automirrored.outlined.Login
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.credentials.CredentialManager
+import com.example.core.security.onGoogleSignInClicked
+import com.example.core.security.safeCurrentFirebaseUser
+import androidx.compose.runtime.rememberCoroutineScope
 import com.example.ai.ProviderHealth
 import com.example.ai.ProviderId
 import com.example.core.security.KeySourceStatus
@@ -186,15 +196,69 @@ fun ProviderSetupSheet(
                 when (providerId) {
                     ProviderId.GEMINI -> {
                         Text(
-                            text = "Personal Gemini API Key",
+                            text = "Google Sign-In & Firebase AI",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Uses Firebase AI Logic when available, or connects directly over REST with a Google AI Studio key (AIza…) or Vertex AI Express key (AQ.…). Stored on-device in your AES-256-GCM vault.",
+                            text = "Sign in with your Google account to access all free Gemini models via Firebase AI Logic. Alternatively, you can paste a personal AIza… or AQ… key below.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        val context = LocalContext.current
+                        val scope = rememberCoroutineScope()
+                        val credentialManager = remember { CredentialManager.create(context) }
+                        val currentUser = remember { safeCurrentFirebaseUser(context) }
+                        var signInError by remember { mutableStateOf<String?>(null) }
+                        var isSigningIn by remember { mutableStateOf(false) }
+
+                        if (currentUser == null) {
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = {
+                                    signInError = null
+                                    isSigningIn = true
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onAuthSuccess = {
+                                            isSigningIn = false
+                                            onRefreshCatalog()
+                                        },
+                                        onAuthError = { err ->
+                                            isSigningIn = false
+                                            signInError = err
+                                        },
+                                        onAuthCancelled = {
+                                            isSigningIn = false
+                                        }
+                                    )
+                                },
+                                enabled = !isSigningIn,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("provider_google_signin_btn")
+                            ) {
+                                if (isSigningIn) {
+                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.AutoMirrored.Outlined.Login, null, Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isSigningIn) "Signing in…" else "Sign in with Google")
+                            }
+                            signInError?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            }
+                        } else {
+                            Text(
+                                text = "Signed in as ${currentUser.email ?: currentUser.displayName ?: currentUser.uid}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                     ProviderId.POLLINATIONS -> {
                         Text(

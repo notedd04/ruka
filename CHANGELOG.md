@@ -15,6 +15,7 @@
 
 ### Firebase Firestore Sync & Security Hardening
 - Provisioned and wired Firebase Firestore, Authentication (Google Sign-In via Credential Manager), and App Check.
+- Added automatic default App Check debug secret initialization in `AppCheckInit.kt` to prevent any "App Check token is invalid" warning banners during development and local testing.
 - Deployed zero-trust security rules and validated sync repositories.
 
 ### Validation & Safe APK Export
