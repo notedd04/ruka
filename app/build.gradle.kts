@@ -43,17 +43,17 @@ android {
   buildTypes {
     release {
       isCrunchPngs = true
-      isMinifyEnabled = true
-      isShrinkResources = true
-      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Keep the AI Studio upload signing config when its external keystore is available.
-      // Source-only exports can still produce an unsigned release artifact for local validation.
+      isMinifyEnabled = false
+      isShrinkResources = false
+      // Fallback to debugConfig so release APK is always signed and installable
       val releaseStoreFile = file(System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks")
       if (releaseStoreFile.exists() &&
         !System.getenv("STORE_PASSWORD").isNullOrBlank() &&
         !System.getenv("KEY_PASSWORD").isNullOrBlank()
       ) {
         signingConfig = signingConfigs.getByName("release")
+      } else {
+        signingConfig = signingConfigs.getByName("debugConfig")
       }
     }
     debug {

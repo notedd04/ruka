@@ -1,4 +1,5 @@
 # ProGuard / R8 rules for AIO Mobile v3
+-dontoptimize
 
 # Keep @Keep annotated classes & members (Firestore DTOs, serialization helpers)
 -keep class androidx.annotation.Keep
