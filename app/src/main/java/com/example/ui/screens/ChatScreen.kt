@@ -96,10 +96,14 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Slideshow
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.outlined.Web
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -183,7 +187,6 @@ import com.example.ui.components.parseCitationsJson
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
-import com.example.ui.theme.aioFluidCardAura
 import com.example.ui.theme.aioGlow
 import com.example.voice.VoiceCallUiState
 
@@ -692,7 +695,7 @@ fun ChatScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 4.dp),
+                        .padding(horizontal = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
@@ -704,14 +707,14 @@ fun ChatScreen(
                         ),
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
-                            .widthIn(min = 112.dp, max = 228.dp)
+                            .widthIn(min = 112.dp, max = 260.dp)
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { showModelPicker = true }
                             .testTag("chat_select_model_chip")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
@@ -796,7 +799,7 @@ fun ChatScreen(
                     } else {
                         Surface(
                             color = if (tokens.isDark) Color(0xFF101624) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.44f)),
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -805,7 +808,7 @@ fun ChatScreen(
                                 .testTag("chat_account_btn")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -817,7 +820,10 @@ fun ChatScreen(
                                 )
                                 Text(
                                     text = stringResource(R.string.chat_signin_pill),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
                                     color = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.primary,
                                     maxLines = 1
                                 )
@@ -1492,20 +1498,15 @@ fun ChatScreen(
                 exit = fadeOut() + shrinkVertically()
             ) {
                 Surface(
-                    color = if (extendedVisuals) tokens.glassSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = if (extendedVisuals) null else BorderStroke(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant
+                    color = if (tokens.isDark) Color(0xFF0E131E) else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(
+                        width = 0.9.dp,
+                        color = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant
                     ),
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .aioFluidCardAura(
-                            cornerRadius = 22.dp,
-                            enabled = extendedVisuals,
-                            highlightLowerEdge = true
-                        )
                 ) {
                     FlowRow(
                         modifier = Modifier.padding(12.dp),
@@ -1586,17 +1587,17 @@ fun ChatScreen(
                 }
             }
 
-            // Crisp Matte Floating Composer Card sitting sharply above the nebula bloom (no muddy wash)
+            // Crisp monolithic floating composer pill without fuzzy outer halos or streaks
             val cardBg = when {
                 !tokens.isDark -> Color(0xFFFFFFFF)
-                isGenerating -> Color(0xFF05060C)
-                else -> Color(0xFF07080F)
+                isGenerating -> Color(0xFF0D111A)
+                else -> Color(0xFF0F131D)
             }
             val cardBorderColor = when {
-                !tokens.isDark -> if (isComposerHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
-                isGenerating -> Color.White.copy(alpha = 0.10f)
-                isComposerHighlighted -> tokens.glowPrimary.copy(alpha = 0.68f)
-                else -> tokens.glowPrimary.copy(alpha = 0.30f)
+                !tokens.isDark -> if (isComposerHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
+                isGenerating -> tokens.glowPrimary.copy(alpha = 0.52f)
+                isComposerHighlighted -> tokens.glowPrimary.copy(alpha = 0.48f)
+                else -> Color.White.copy(alpha = 0.12f)
             }
 
             if (!isOnline) {
@@ -1635,21 +1636,15 @@ fun ChatScreen(
                 color = cardBg,
                 contentColor = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
                 shape = RoundedCornerShape(28.dp),
-                border = if (extendedVisuals) null else BorderStroke(1.dp, cardBorderColor),
+                border = BorderStroke(1.dp, cardBorderColor),
                 tonalElevation = 0.dp,
-                shadowElevation = if (!tokens.isDark) 2.dp else if (isGenerating) 10.dp else 0.dp,
+                shadowElevation = if (!tokens.isDark) 2.dp else 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 760.dp)
                     .align(Alignment.CenterHorizontally)
-                    .padding(horizontal = 12.dp)
-                    .padding(top = 4.dp, bottom = 8.dp)
-                    .aioFluidCardAura(
-                        cornerRadius = 28.dp,
-                        activePulse = isGenerating || isComposerHighlighted || composerInput.isNotBlank(),
-                        enabled = extendedVisuals,
-                        highlightLowerEdge = true
-                    )
+                    .padding(horizontal = 14.dp)
+                    .padding(top = 4.dp, bottom = 10.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -2101,7 +2096,7 @@ private fun formatProviderModelLabel(providerLabel: String, modelLabel: String):
 private data class StarterItem(
     val prompt: String,
     val title: String,
-    val iconKind: StudioIconKind
+    val icon: ImageVector
 )
 
 @Composable
@@ -2116,7 +2111,7 @@ private fun GlowingNebulaOrb(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isActive) 2000 else 5600, easing = LinearEasing),
+            animation = tween(durationMillis = if (isActive) 2200 else 5600, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "nebula_orb_spin"
@@ -2126,25 +2121,23 @@ private fun GlowingNebulaOrb(
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
         val r = this.size.minDimension * 0.41f
 
-        // Soft glowing rim halo
         drawCircle(
             brush = Brush.radialGradient(
-                0.0f to tokens.glowPrimary.copy(alpha = if (isActive) 0.45f else 0.25f),
-                0.65f to tokens.glowSecondary.copy(alpha = if (isActive) 0.30f else 0.14f),
+                0.0f to tokens.glowPrimary.copy(alpha = if (isActive) 0.42f else 0.22f),
+                0.65f to tokens.glowSecondary.copy(alpha = if (isActive) 0.26f else 0.12f),
                 1.0f to Color.Transparent,
                 center = c,
-                radius = this.size.minDimension * 0.56f
+                radius = this.size.minDimension * 0.54f
             ),
-            radius = this.size.minDimension * 0.56f,
+            radius = this.size.minDimension * 0.54f,
             center = c
         )
 
-        // Sphere core: sculpted obsidian pupil with inner volumetric shimmer so Light mode never looks like a flat red dot
         drawCircle(
             brush = Brush.radialGradient(
                 0.0f to if (tokens.isDark) Color(0xFF0E1426) else Color(0xFF1E293B),
                 0.68f to Color(0xFF060812),
-                1.0f to tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.55f else 0.75f),
+                1.0f to tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.52f else 0.70f),
                 center = c,
                 radius = r
             ),
@@ -2152,26 +2145,24 @@ private fun GlowingNebulaOrb(
             center = c
         )
 
-        // Rotating sweep luminous ring matching Ref-1 mini orb
         rotate(degrees = spin, pivot = c) {
             drawCircle(
                 brush = Brush.sweepGradient(
-                    0.0f to tokens.glowPrimary.copy(alpha = 0.28f),
-                    0.28f to tokens.highlightRim.copy(alpha = 0.96f),
-                    0.55f to tokens.glowSecondary.copy(alpha = 0.90f),
-                    0.82f to tokens.glowPrimary.copy(alpha = 0.34f),
-                    1.0f to tokens.glowPrimary.copy(alpha = 0.28f),
+                    0.0f to tokens.glowPrimary.copy(alpha = 0.26f),
+                    0.28f to tokens.highlightRim.copy(alpha = 0.94f),
+                    0.55f to tokens.glowSecondary.copy(alpha = 0.86f),
+                    0.82f to tokens.glowPrimary.copy(alpha = 0.32f),
+                    1.0f to tokens.glowPrimary.copy(alpha = 0.26f),
                     center = c
                 ),
                 radius = r,
                 center = c,
-                style = Stroke(width = 2.2.dp.toPx())
+                style = Stroke(width = 2.dp.toPx())
             )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatWelcomeStage(
     workspaceName: String,
@@ -2189,142 +2180,137 @@ private fun ChatWelcomeStage(
             StarterItem(
                 prompt = "Build a fast, playable arcade game with crisp touch controls, sound effects, score counter, and restart screen",
                 title = "Arcade Game",
-                iconKind = StudioIconKind.ARK
+                icon = Icons.Outlined.SportsEsports
             ),
             StarterItem(
                 prompt = "Build a clean, practical focus timer and daily task micro-app with local storage",
                 title = "Micro-App",
-                iconKind = StudioIconKind.HUB
+                icon = Icons.Outlined.Widgets
             ),
             StarterItem(
                 prompt = "Make me a crisp pitch deck for an original startup idea with real content and keyboard/swipe navigation",
                 title = "Pitch Deck",
-                iconKind = StudioIconKind.CHAT
+                icon = Icons.Outlined.Slideshow
             ),
             StarterItem(
                 prompt = "Build a responsive landing page for a modern local business with interactive sections",
                 title = "Landing Page",
-                iconKind = StudioIconKind.HUB
+                icon = Icons.Outlined.Web
             )
         )
     }
 
-    val subtitleModel = remember(activeProviderLabel, activeModelLabel, workspaceName) {
-        val base = formatProviderModelLabel(activeProviderLabel, activeModelLabel)
-        if (workspaceName != "Default" && workspaceName.isNotBlank()) "$base · $workspaceName" else base
-    }
+    val hasCustomWorkspace = workspaceName.isNotBlank() && !workspaceName.equals("Default", ignoreCase = true)
 
-    // Calm, spacious welcome stage sized cleanly for compact phones and tablets
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
                 top = when {
-                    isCompact -> 10.dp
-                    isSpacious -> (viewportHeight * 0.10f).coerceAtMost(72.dp)
+                    isCompact -> 12.dp
+                    isSpacious -> (viewportHeight * 0.08f).coerceAtMost(64.dp)
                     else -> 24.dp
                 },
                 bottom = if (isCompact) 12.dp else 20.dp
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (isCompact) 12.dp else 18.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCompact) 14.dp else 20.dp)
     ) {
-        if (!isCompact) {
-            Surface(
-                color = if (tokens.isDark) Color(0xFF0A0E18) else MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(
-                    1.dp,
-                    MaterialTheme.colorScheme.primary.copy(alpha = if (tokens.isDark) 0.34f else 0.24f)
-                ),
-                shape = RoundedCornerShape(24.dp),
-                modifier = Modifier
-                    .widthIn(max = 320.dp)
-                    .fillMaxWidth(0.84f)
-                    .height(112.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Image(
-                        painter = painterResource(R.drawable.img_welcome_obsidian_1796963101122),
-                        contentDescription = stringResource(R.string.cd_aio_banner),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.radialGradient(
-                                    0.0f to Color.Black.copy(alpha = 0.22f),
-                                    0.72f to Color(0xFF060912).copy(alpha = if (tokens.isDark) 0.54f else 0.45f),
-                                    1.0f to Color(0xFF060912).copy(alpha = 0.78f)
-                                )
-                            )
-                    )
-                    GlowingNebulaOrb(size = 54.dp, isActive = true)
-                }
-            }
-        } else {
-            GlowingNebulaOrb(size = 42.dp, isActive = true)
-        }
+        GlowingNebulaOrb(size = if (isCompact) 42.dp else 52.dp, isActive = true)
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = "Ask or build anything",
                 style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = if (isCompact) 23.sp else if (isSpacious) 30.sp else 26.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.4).sp
+                    fontSize = if (isCompact) 22.sp else if (isSpacious) 28.sp else 25.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = (-0.5).sp
                 ),
                 fontFamily = SpaceGroteskFamily,
                 color = if (tokens.isDark) Color.White.copy(alpha = 0.94f) else MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
-            Text(
-                text = subtitleModel,
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(onClick = onBrowseModels)
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-                    .testTag("empty_state_action_button")
-            )
-        }
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp)
-        ) {
-            starters.forEachIndexed { idx, starter ->
+            if (hasCustomWorkspace) {
                 Surface(
-                    color = if (tokens.isDark) Color(0xFF0E121D) else MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = if (tokens.isDark) Color(0xFF0E131E) else MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.55f else 0.85f)
+                        0.8.dp,
+                        if (tokens.isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant
                     ),
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable { onSelectStarter(starter.prompt) }
-                        .testTag("chat_starter_card_$idx")
+                        .clickable(onClick = onBrowseModels)
+                        .testTag("empty_state_action_button")
                 ) {
                     Text(
-                        text = starter.title,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp)
+                        text = workspaceName,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 360.dp)
+                .padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            starters.chunked(2).forEachIndexed { rowIdx, pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    pair.forEachIndexed { colIdx, starter ->
+                        val idx = rowIdx * 2 + colIdx
+                        Surface(
+                            color = if (tokens.isDark) Color(0xFF0D111B) else MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(
+                                0.85.dp,
+                                if (tokens.isDark) Color.White.copy(alpha = 0.09f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectStarter(starter.prompt) }
+                                .testTag("chat_starter_card_$idx")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp)
+                            ) {
+                                Icon(
+                                    imageVector = starter.icon,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = starter.title,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = if (tokens.isDark) Color.White.copy(alpha = 0.88f) else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

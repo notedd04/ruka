@@ -3,6 +3,7 @@ package com.example.core.security
 import android.accounts.Account
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentSender
 import android.graphics.BitmapFactory
@@ -30,6 +31,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -109,9 +111,14 @@ fun isNetworkOnline(context: Context): Boolean {
     }.getOrDefault(true)
 }
 
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 private fun resolveDefaultWebClientId(context: Context): String? = runCatching {
-    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    if (resId == 0) null else context.getString(resId).takeIf { it.isNotBlank() }
+    context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
 }.getOrNull()
 
 fun attemptAutoSignIn(
@@ -122,6 +129,11 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit
 ) {
     if (!isFirebaseAvailable(context) || credentialManager == null) {
+        onUnauthenticated()
+        return
+    }
+    val activity = context.findActivity()
+    if (activity == null) {
         onUnauthenticated()
         return
     }
@@ -153,7 +165,7 @@ fun attemptAutoSignIn(
         .build()
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
+            val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
@@ -161,6 +173,8 @@ fun attemptAutoSignIn(
             } else {
                 onUnauthenticated()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             onUnauthenticated()
         }
@@ -193,7 +207,7 @@ fun onGoogleSignInClicked(
         onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
         return
     }
-    val activity = context as? Activity
+    val activity = context.findActivity()
     if (activity == null) {
         onAuthError("Activity context required for interactive Google Sign-In.")
         return
@@ -229,6 +243,8 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialCancellationException) {
             Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: NoCredentialException) {
             Log.w(TAG, "No Google account available on device: ${e.message}", e)
             onAuthError("No Google account found on this device. Add a Google account in system Settings and try again.")
