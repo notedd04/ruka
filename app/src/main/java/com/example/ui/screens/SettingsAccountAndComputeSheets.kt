@@ -303,10 +303,15 @@ fun GoogleWorkspaceHubCard(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "GOOGLE ECOSYSTEM",
+                    text = "GOOGLE ECOSYSTEM (OPTIONAL)",
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "Google Sign-In & Cloud Sync work with any account. Drive, Calendar & Gmail OAuth require a listed test account until verification completes.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 workspaceSnapshot.statuses.forEach { resource ->
                     val badgeText = when {
@@ -444,7 +449,6 @@ fun GoogleWorkspaceHubCard(
                             onAuthSuccess = {
                                 isSigningIn = false
                                 onTriggerCloudSync()
-                                onRequestWorkspaceConsent()
                             },
                             onAuthError = { msg ->
                                 isSigningIn = false

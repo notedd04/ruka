@@ -1598,8 +1598,9 @@ internal fun parseMarkdownBlocks(
                     i++
                 }
                 val body = sb.toString()
-                val cleanLang = lang.lowercase().trim()
-                val bodyTrim = body.trim()
+                val inlineHeaderTail = lang.trim().substringAfter('{', "").let { if (it.isNotEmpty()) "{$it" else "" }
+                val cleanLang = lang.lowercase().trim().substringBefore(' ').substringBefore('{').trim()
+                val bodyTrim = (inlineHeaderTail + "\n" + body).trim()
                 val isToolJsonFence = AioToolRegistry.isToolFenceLanguage(cleanLang) ||
                     ((cleanLang == "json" || cleanLang.isBlank()) &&
                         bodyTrim.startsWith("{") &&
@@ -1611,7 +1612,7 @@ internal fun parseMarkdownBlocks(
                     val isStreamingToolJson = AioToolRegistry.isToolFenceLanguage(cleanLang) ||
                         ((cleanLang == "json" || cleanLang.isBlank()) &&
                             bodyTrim.startsWith("{") &&
-                            (bodyTrim.contains("\"type\"") || bodyTrim.contains("\"action\"")))
+                            (bodyTrim.contains("\"type\"") || bodyTrim.contains("\"tool\"") || bodyTrim.contains("\"action\"")))
                     if (isStreamingToolJson) {
                         val label = if (bodyTrim.contains("generate_image") || bodyTrim.contains("create_image")) {
                             "Generating artwork…"

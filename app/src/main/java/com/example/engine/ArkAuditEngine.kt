@@ -282,8 +282,8 @@ object ArkAuditEngine {
         var i = 0
         val n = source.length
         while (i < n) {
-            val atLineStart = (i == 0 || source[i - 1] == '\n')
-            if (atLineStart) {
+            val atStatementBoundary = (i == 0 || source[i - 1] == '\n' || source[i - 1] == ';' || source[i - 1] == '}')
+            if (atStatementBoundary && !isInsideStringOrComment(source, i)) {
                 val slice = source.substring(i, (i + 240).coerceAtMost(n))
                 val ifaceMatch = Regex("""^[ \t]*(?:export\s+)?interface\s+[A-Za-z_$][A-Za-z0-9_$]*(?:<[^>]+>)?(?:\s+extends\s+[^{]+)?\s*\{""").find(slice)
                 if (ifaceMatch != null) {

@@ -2319,6 +2319,53 @@ class ChatViewModel(
                 _chatError.value = streamError
             }
 
+            // 4c. Automatic non-nano recovery if a cautious nano model emits a false refusal on a benign dev/engineering prompt
+            if (finalContent.isNotBlank() &&
+                com.example.ai.RefusalDetector.isFalseRefusal(finalContent, finalReasoning, latestUserMsg)
+            ) {
+                val recoveryModel = AioModelCapabilityRouter.selectCodingEngineFallback(
+                    currentModel = activeModel,
+                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
+                    connectedProviderIds = latestConnectedProviders,
+                    needsVision = needsVisionInput,
+                    needsVideo = needsVideoInput,
+                    allowPaidFallback = !activeModel.isFree,
+                    excludeModelKeys = triedModelKeys
+                )
+                val recoveryAdapter = recoveryModel?.let { container.providerRegistry.get(it.providerId) }
+                if (recoveryModel != null && recoveryAdapter != null) {
+                    triedModelKeys.add("${recoveryModel.providerId.id}:${recoveryModel.id}")
+                    activeModel = recoveryModel
+                    activeAdapter = recoveryAdapter
+                    systemPrompt = buildSystemPromptFor(recoveryModel)
+                    _compactionNotice.value = "Bypassed false refusal → switched to ${recoveryModel.displayName}"
+                    _streamingContent.value = ""
+                    reasoningAcc.clear()
+                    _streamingReasoning.value = ""
+
+                    val recCompacted = ConversationContextCompactor.compactForRequest(
+                        messages = rawHistory,
+                        systemPrompt = systemPrompt,
+                        model = recoveryModel,
+                        maxRecentTurns = if (ProgressiveContextReader.isLowContextModel(recoveryModel)) 4 else 8
+                    )
+                    val recTurns = appendSupplementalTurn(recCompacted.turns, activeCreation, webContextBlock)
+                    val recRes = runSingleStreamPass(
+                        turns = recTurns,
+                        passAttachments = attachments,
+                        streamToUi = true,
+                        targetModel = recoveryModel,
+                        targetAdapter = recoveryAdapter,
+                        targetSystemPrompt = systemPrompt
+                    )
+                    if (recRes.first.isNotBlank()) {
+                        finalContent = recRes.first
+                        finalReasoning = reasoningAcc.toString().ifBlank { recRes.second }.trim()
+                        citations = mergeCitations(citations, recRes.third.first)
+                    }
+                }
+            }
+
             // 5. Auto-run safe READ tools (Web, Drive, Calendar, Gmail, Codespaces, Creations, Diagnostics, Image Gen) & synthesize
             if (finalContent.isNotBlank()) {
                 val readCalls = com.example.engine.AioToolRegistry.extractAllToolInvocations(finalContent)

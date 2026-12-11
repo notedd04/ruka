@@ -117,7 +117,8 @@ object AioModelCapabilityRouter {
         connectedProviderIds: Set<ProviderId>,
         needsVision: Boolean = false,
         needsVideo: Boolean = false,
-        allowPaidFallback: Boolean = false
+        allowPaidFallback: Boolean = false,
+        excludeModelKeys: Set<String> = emptySet()
     ): CatalogModel? {
         val currentKey = "${currentModel.providerId.id}:${currentModel.id}"
         return catalog
@@ -125,6 +126,7 @@ object AioModelCapabilityRouter {
             .filter { m ->
                 val key = "${m.providerId.id}:${m.id}"
                 key != currentKey &&
+                    key !in excludeModelKeys &&
                     m.isAvailable &&
                     (m.providerId in connectedProviderIds || m.providerId == ProviderId.POLLINATIONS) &&
                     !RefusalDetector.isOverRefusalNanoModel(m) &&

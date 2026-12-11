@@ -53,7 +53,7 @@ data class AppPreferences(
     val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
     val iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     val dynamicColor: Boolean = false,
-    val useGoogleAvatarAccent: Boolean = true,
+    val useGoogleAvatarAccent: Boolean = false,
     val avatarAccentPrimaryArgb: Long = 0L,
     val avatarAccentSecondaryArgb: Long = 0L,
     val cachedGoogleUid: String = "",
@@ -114,7 +114,7 @@ class UserPreferencesStore(context: Context) {
             themeProfile = themeProfile,
             iconCostume = iconCostume,
             dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
-            useGoogleAvatarAccent = prefs[KEY_USE_GOOGLE_AVATAR_ACCENT] ?: true,
+            useGoogleAvatarAccent = prefs[KEY_USE_GOOGLE_AVATAR_ACCENT] ?: false,
             avatarAccentPrimaryArgb = prefs[KEY_AVATAR_PRIMARY_ARGB] ?: 0L,
             avatarAccentSecondaryArgb = prefs[KEY_AVATAR_SECONDARY_ARGB] ?: 0L,
             cachedGoogleUid = prefs[KEY_CACHED_GOOGLE_UID] ?: "",
@@ -146,7 +146,11 @@ class UserPreferencesStore(context: Context) {
     }
 
     suspend fun setThemeProfile(profile: ThemeProfile) {
-        store.edit { it[KEY_THEME_PROFILE] = profile.name }
+        store.edit {
+            it[KEY_THEME_PROFILE] = profile.name
+            it[KEY_DYNAMIC_COLOR] = false
+            it[KEY_USE_GOOGLE_AVATAR_ACCENT] = false
+        }
     }
 
     suspend fun setIconCostume(costume: IconCostume) {

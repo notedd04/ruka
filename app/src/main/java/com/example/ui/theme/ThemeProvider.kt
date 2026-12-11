@@ -82,7 +82,7 @@ fun ThemeProvider(
     iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     moreVisualsEnabled: Boolean = true,
     dynamicColor: Boolean = false,
-    useGoogleAvatarAccent: Boolean = true,
+    useGoogleAvatarAccent: Boolean = false,
     avatarAccentPrimaryArgb: Long = 0L,
     avatarAccentSecondaryArgb: Long = 0L,
     customWallpaperPrimaryArgb: Long = 0L,

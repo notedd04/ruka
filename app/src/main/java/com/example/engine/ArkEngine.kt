@@ -252,15 +252,51 @@ object ArkEngineBuilder {
                 }
               }
 
-              // 4. Adapt desktop-only "Press any key to start" prompts cleanly for touchscreens
+              // 4. Adapt desktop-only "Press any key to start" prompts cleanly for touchscreens (DOM + Canvas)
+              try {
+                if (!window.__aioFillTextPatched && typeof CanvasRenderingContext2D !== 'undefined') {
+                  window.__aioFillTextPatched = true;
+                  var origFillText = CanvasRenderingContext2D.prototype.fillText;
+                  CanvasRenderingContext2D.prototype.fillText = function(text, x, y, maxWidth) {
+                    var s = typeof text === 'string'
+                      ? text.replace(/press\s+(?:any\s+)?key\s+to\s+(start|begin|play|continue)/ig, 'Tap anywhere to $1')
+                      : text;
+                    return maxWidth !== undefined
+                      ? origFillText.call(this, s, x, y, maxWidth)
+                      : origFillText.call(this, s, x, y);
+                  };
+                }
+              } catch (_) {}
               var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null, false);
               var tn;
               var foundKeyPrompt = false;
+              var promptContainers = [];
               while ((tn = walker.nextNode())) {
                 var val = tn.nodeValue || '';
                 if (/press\s+(?:any\s+)?key\s+to\s+(?:start|begin|play|continue)/i.test(val)) {
                   tn.nodeValue = val.replace(/press\s+(?:any\s+)?key\s+to\s+(start|begin|play|continue)/ig, 'Tap anywhere to $1');
                   foundKeyPrompt = true;
+                  if (tn.parentElement) promptContainers.push(tn.parentElement);
+                } else if (/tap\s+anywhere\s+to\s+(?:start|begin|play|continue)/i.test(val)) {
+                  if (tn.parentElement) promptContainers.push(tn.parentElement);
+                }
+              }
+              // Keep touch prompt from obscuring primary menu buttons (e.g. Continue / Play)
+              if (promptContainers.length > 0) {
+                var menuBtns = document.body.querySelectorAll('button, [role="button"]');
+                for (var pi = 0; pi < promptContainers.length; pi++) {
+                  var pEl = promptContainers[pi];
+                  if (pEl.tagName === 'BUTTON') continue;
+                  var prPrompt = pEl.getBoundingClientRect();
+                  for (var mbi = 0; mbi < menuBtns.length; mbi++) {
+                    var br = menuBtns[mbi].getBoundingClientRect();
+                    if (br.width > 16 && br.height > 16 &&
+                        prPrompt.left < br.right && prPrompt.right > br.left &&
+                        prPrompt.top < br.bottom && prPrompt.bottom > br.top) {
+                      pEl.style.display = 'none';
+                      break;
+                    }
+                  }
                 }
               }
               if (foundKeyPrompt && !window.__aioTouchStartWired) {
@@ -579,30 +615,67 @@ object ArkEngineBuilder {
     """
 
     private val SCRIPT_OPEN_BODY = Regex("""<script\b([^>]*)>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
-    private val ESM_SYNTAX = Regex("""(?:^|\n)\s*(?:import\s+(?:[\w*{}\s,]+\s+from\s+|["'])|export\s+(?:default|const|let|var|function|class|\{))""")
+    private val ESM_SYNTAX = Regex("""(?:^|[\n;])\s*(?:import\s*(?:[*{\w$]|["'])|export\s+(?:default|const|let|var|function|class|async|\{))""")
+    private val BARE_THREE_MAIN = Regex("""(\bfrom\s*|import\s*\(\s*|import\s+)(['"])three\2""")
+    private val BARE_THREE_ADDONS = Regex("""(\bfrom\s*|import\s*\(\s*|import\s+)(['"])three/(?:addons|examples/jsm)/([^'"]+)\2""")
+    private val INLINE_TS_HINT = Regex("""\b(?:interface|enum)\s+[A-Za-z_$]|:\s*THREE\.[A-Za-z0-9_$]+|\bas\s+THREE\.[A-Za-z0-9_$]+|\b(?:private|public|protected|readonly)\s+[A-Za-z_$]""")
 
     /**
      * Promotes inline classic <script> tags containing ES module `import`/`export` syntax to `<script type="module">`,
-     * and injects the offline-backed `three` + `three/addons/` importmap before the first module/external script when needed.
+     * strips accidental TypeScript residue, rewrites bare `three` module specifiers to local offline HTTPS URLs,
+     * and injects the `three` + `three/addons/` importmap before the first script when needed.
      */
     fun normalizeScriptsAndImports(html: String): String {
+        val hadThreeOrModule = html.contains("from 'three", ignoreCase = true) ||
+            html.contains("from \"three", ignoreCase = true) ||
+            html.contains("from'three", ignoreCase = true) ||
+            html.contains("from\"three", ignoreCase = true) ||
+            html.contains("type=\"module\"", ignoreCase = true) ||
+            html.contains("type='module'", ignoreCase = true)
+
         val normalizedScripts = SCRIPT_OPEN_BODY.replace(html) { match ->
             val attrs = match.groupValues[1]
-            val body = match.groupValues[2]
+            var body = match.groupValues[2]
             val hasSrc = Regex("""\bsrc\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+            val isImportMap = Regex("""\btype\s*=\s*["']importmap["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+            val isJsonType = Regex("""\btype\s*=\s*["']application/(?:ld\+)?json["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+            if (hasSrc || isImportMap || isJsonType) {
+                return@replace match.value
+            }
+
+            if (INLINE_TS_HINT.containsMatchIn(body)) {
+                body = ArkAuditEngine.transpileTypeScriptToJs(body, preserveModuleBindings = true)
+            }
+
+            val hasEsm = ESM_SYNTAX.containsMatchIn(body)
+            val isModuleAttr = Regex("""\btype\s*=\s*["']module["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+            if (hasEsm || isModuleAttr) {
+                body = BARE_THREE_ADDONS.replace(body) { m ->
+                    val prefix = m.groupValues[1]
+                    val quote = m.groupValues[2]
+                    val subpath = m.groupValues[3].removePrefix("/")
+                    "${prefix}${quote}https://aio.ark.local/vendor/three/jsm/$subpath${quote}"
+                }
+                body = BARE_THREE_MAIN.replace(body) { m ->
+                    val prefix = m.groupValues[1]
+                    val quote = m.groupValues[2]
+                    "${prefix}${quote}https://aio.ark.local/vendor/three/three.module.min.js${quote}"
+                }
+            }
+
             val hasType = Regex("""\btype\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
             val isClassicType = Regex("""\btype\s*=\s*["']text/javascript["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
-            if (!hasSrc && (!hasType || isClassicType) && ESM_SYNTAX.containsMatchIn(body)) {
+            if ((!hasType || isClassicType) && hasEsm) {
                 val cleanedAttrs = attrs.replace(Regex("""\btype\s*=\s*["']text/javascript["']""", RegexOption.IGNORE_CASE), "").trim()
                 val attrSuffix = if (cleanedAttrs.isNotEmpty()) " $cleanedAttrs" else ""
                 "<script type=\"module\"$attrSuffix>$body</script>"
             } else {
-                match.value
+                "<script$attrs>$body</script>"
             }
         }
 
-        val needsImportMap = (normalizedScripts.contains("from 'three", ignoreCase = true) ||
-            normalizedScripts.contains("from \"three", ignoreCase = true) ||
+        val needsImportMap = (hadThreeOrModule ||
+            normalizedScripts.contains("https://aio.ark.local/vendor/three/", ignoreCase = true) ||
             normalizedScripts.contains("type=\"module\"", ignoreCase = true) ||
             normalizedScripts.contains("type='module'", ignoreCase = true)) &&
             !normalizedScripts.contains("type=\"importmap\"", ignoreCase = true) &&

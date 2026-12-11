@@ -150,7 +150,11 @@ object AioToolRegistry {
 
     fun parseInvocation(rawJson: String): AioToolInvocation? {
         val obj = runCatching { JSONObject(rawJson.trim()) }.getOrNull() ?: return null
-        val type = obj.optString("type").lowercase().trim()
+        val type = obj.optString("type")
+            .ifBlank { obj.optString("tool") }
+            .ifBlank { obj.optString("action") }
+            .lowercase()
+            .trim()
         if (type.isBlank()) return null
 
         if (type in READ_TOOL_NAMES) {
@@ -271,12 +275,24 @@ object AioToolRegistry {
         return null
     }
 
-    fun isToolFenceLanguage(lang: String): Boolean =
-        lang.lowercase().trim() in setOf("aio-action", "device-action", "aio-tool", "action", "tool")
+    private val JSON_FENCE_REGEX = Regex(
+        "```(?:json)?\\s*(\\{[\\s\\S]*?\\})\\s*```",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isToolFenceLanguage(lang: String): Boolean {
+        val normalized = lang.lowercase().trim().substringBefore(' ').substringBefore('{').trim()
+        return normalized in setOf("aio-action", "device-action", "aio-tool", "action", "tool")
+    }
 
     fun stripReadToolFences(markdown: String): String {
         var cleaned = WebResearchClient.stripAgentToolCalls(markdown)
         cleaned = FENCE_REGEX.replace(cleaned) { match ->
+            val raw = match.groupValues[1].trim()
+            val inv = parseInvocation(raw)
+            if (inv?.category == ToolCategory.READ) "" else match.value
+        }
+        cleaned = JSON_FENCE_REGEX.replace(cleaned) { match ->
             val raw = match.groupValues[1].trim()
             val inv = parseInvocation(raw)
             if (inv?.category == ToolCategory.READ) "" else match.value

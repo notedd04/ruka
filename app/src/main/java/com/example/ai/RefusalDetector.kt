@@ -20,15 +20,21 @@ object RefusalDetector {
         "i'm sorry, i can't help with that",
         "i’m sorry, i can’t help with that",
         "i'm sorry, but i cannot help with that",
+        "sorry, i can't help with that",
+        "sorry, i cannot help with that",
         "i cannot assist with that",
         "i can't assist with that",
         "i cannot help with that",
         "i can't help with that",
+        "i'm unable to help with that",
+        "i'm unable to assist with that",
+        "unable to fulfill that request",
         "i must refuse",
         "i cannot comply with",
         "i can't comply with",
         "as an ai, i cannot",
         "cannot provide code that trains",
+        "against my guidelines",
         "not allowed to assist with"
     )
 
@@ -46,6 +52,7 @@ object RefusalDetector {
         val hay = "${model.id} ${model.displayName}".lowercase()
         return hay.contains("nemotron-3-nano") ||
             hay.contains("nemotron nano") ||
+            (hay.contains("nemotron") && hay.contains("nano")) ||
             Regex("""\bnano\b""").containsMatchIn(hay) && hay.contains("free") ||
             Regex("""[-_/](?:1b|2b|3b)\b""").containsMatchIn(hay)
     }

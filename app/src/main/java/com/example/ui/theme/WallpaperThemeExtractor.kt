@@ -105,7 +105,9 @@ object WallpaperThemeExtractor {
         val baseHsl = argbToHsl(primarySeedArgb)
         val hue = baseHsl[0]
         if (!isDark) {
-            // Crisp neutral porcelain/alabaster surfaces paired with balanced avatar accents (never pink wash)
+            // Crisp neutral porcelain/alabaster surfaces paired with subtle slate-neutral containers (never pink wash)
+            val neutralTint = hslColor(hue, 0.14f, 0.92f)
+            val neutralSecondaryTint = hslColor(hue, 0.10f, 0.94f)
             return tonal.copy(
                 background = Color(0xFFF8FAFC),
                 onBackground = Color(0xFF0F172A),
@@ -118,8 +120,10 @@ object WallpaperThemeExtractor {
                 surfaceContainer = Color(0xFFE2E8F0),
                 surfaceContainerHigh = Color(0xFFD8E0EC),
                 surfaceContainerHighest = Color(0xFFCBD5E1),
-                primaryContainer = hslColor(hue, 0.36f, 0.93f),
-                onPrimaryContainer = ensureWcagForeground(hslColor(hue, 0.36f, 0.93f), 4.5f),
+                primaryContainer = neutralTint,
+                onPrimaryContainer = ensureWcagForeground(neutralTint, 4.5f),
+                secondaryContainer = neutralSecondaryTint,
+                onSecondaryContainer = ensureWcagForeground(neutralSecondaryTint, 4.5f),
                 outline = Color(0xFFCBD5E1),
                 outlineVariant = Color(0xFFE2E8F0)
             )

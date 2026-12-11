@@ -133,6 +133,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnLayout
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.HomeShortcutInstaller
 import com.example.engine.PendingCreationFixBus
@@ -621,7 +622,21 @@ class GameWindowActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         setContent {
-            AioMobileTheme {
+            val prefs by remember {
+                com.example.core.AioContainer.getInstance(applicationContext).preferencesStore.preferences
+            }.collectAsStateWithLifecycle(com.example.data.local.AppPreferences())
+            AioMobileTheme(
+                themePreference = prefs.themePreference,
+                themeProfile = prefs.themeProfile,
+                iconCostume = prefs.iconCostume,
+                moreVisualsEnabled = prefs.extendedVisuals,
+                dynamicColor = prefs.dynamicColor,
+                useGoogleAvatarAccent = prefs.useGoogleAvatarAccent,
+                avatarAccentPrimaryArgb = prefs.avatarAccentPrimaryArgb,
+                avatarAccentSecondaryArgb = prefs.avatarAccentSecondaryArgb,
+                customWallpaperPrimaryArgb = prefs.customWallpaperPrimaryArgb,
+                customWallpaperSecondaryArgb = prefs.customWallpaperSecondaryArgb
+            ) {
                 val activeIntent = launchIntentState ?: intent
                 val gamePath = activeIntent.getStringExtra("EXTRA_GAME_PATH") ?: ""
                 val gameTitle = activeIntent.getStringExtra("EXTRA_GAME_TITLE")?.ifBlank { "App" } ?: "App"

@@ -720,6 +720,11 @@ fun AioMobileTheme(
     iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     moreVisualsEnabled: Boolean = true,
     dynamicColor: Boolean = false,
+    useGoogleAvatarAccent: Boolean = false,
+    avatarAccentPrimaryArgb: Long = 0L,
+    avatarAccentSecondaryArgb: Long = 0L,
+    customWallpaperPrimaryArgb: Long = 0L,
+    customWallpaperSecondaryArgb: Long = 0L,
     renderAmbientBackdrop: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -729,6 +734,11 @@ fun AioMobileTheme(
         iconCostume = iconCostume,
         moreVisualsEnabled = moreVisualsEnabled,
         dynamicColor = dynamicColor,
+        useGoogleAvatarAccent = useGoogleAvatarAccent,
+        avatarAccentPrimaryArgb = avatarAccentPrimaryArgb,
+        avatarAccentSecondaryArgb = avatarAccentSecondaryArgb,
+        customWallpaperPrimaryArgb = customWallpaperPrimaryArgb,
+        customWallpaperSecondaryArgb = customWallpaperSecondaryArgb,
         renderAmbientBackdrop = renderAmbientBackdrop,
         content = content
     )

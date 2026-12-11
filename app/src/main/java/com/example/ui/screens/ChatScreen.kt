@@ -617,11 +617,11 @@ fun ChatScreen(
                     )
                 } else {
                     val c1 = Offset(w * 0.22f, h * 0.88f)
-                    val r1 = size.maxDimension * 0.54f * auroraPulse
+                    val r1 = size.maxDimension * 0.44f * auroraPulse
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to tokens.glowPrimary.copy(alpha = bloomIntensity * 0.65f),
-                            0.42f to tokens.glowSecondary.copy(alpha = bloomIntensity * 0.35f),
+                            0.0f to tokens.glowPrimary.copy(alpha = bloomIntensity * 0.16f),
+                            0.46f to tokens.glowSecondary.copy(alpha = bloomIntensity * 0.08f),
                             1.0f to Color.Transparent,
                             center = c1,
                             radius = r1
@@ -630,11 +630,11 @@ fun ChatScreen(
                         radius = r1
                     )
                     val topSpot = Offset(w * 0.18f, h * 0.12f)
-                    val topR = size.maxDimension * 0.48f
+                    val topR = size.maxDimension * 0.42f
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to tokens.glowSecondary.copy(alpha = 0.07f),
-                            0.55f to tokens.glowPrimary.copy(alpha = 0.03f),
+                            0.0f to tokens.glowSecondary.copy(alpha = 0.05f),
+                            0.55f to tokens.glowPrimary.copy(alpha = 0.02f),
                             1.0f to Color.Transparent,
                             center = topSpot,
                             radius = topR
@@ -951,7 +951,7 @@ fun ChatScreen(
                         start = if (maxWidth < 360.dp) 12.dp else 18.dp,
                         end = if (maxWidth < 360.dp) 12.dp else 18.dp,
                         top = if (viewportHeight < 430.dp) 8.dp else 14.dp,
-                        bottom = 28.dp
+                        bottom = 32.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(if (viewportHeight < 430.dp) 14.dp else 20.dp)
                 ) {
@@ -1854,10 +1854,10 @@ fun ChatScreen(
                                             .testTag("chat_live_voice_btn")
                                     ) {
                                         Surface(
-                                            color = if (tokens.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                            color = if (tokens.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surfaceContainerLow,
                                             border = BorderStroke(
                                                 1.2.dp,
-                                                if (tokens.isDark) tokens.glowPrimary.copy(alpha = 0.68f) else MaterialTheme.colorScheme.primary
+                                                if (tokens.isDark) tokens.glowPrimary.copy(alpha = 0.68f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                                             ),
                                             shape = CircleShape,
                                             modifier = Modifier.size(38.dp)

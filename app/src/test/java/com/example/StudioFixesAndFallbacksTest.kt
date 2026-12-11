@@ -243,4 +243,65 @@ class StudioFixesAndFallbacksTest {
         assertTrue(RemoteComputeManager.COLAB_BRIDGE_SNIPPET.contains("@app.post(\"/run\")"))
         assertTrue(RemoteComputeManager.COLAB_BRIDGE_SNIPPET.contains("""https://[a-z0-9-]+\.trycloudflare\.com"""))
     }
+
+    @Test
+    fun `default preferences keep avatar accent disabled and tool-keyed json fences never leak`() {
+        val defaults = com.example.data.local.AppPreferences()
+        assertFalse(defaults.useGoogleAvatarAccent)
+
+        // Both "tool" and inline header aio-action fences must parse and be hidden during/after streaming
+        val toolInv = com.example.engine.AioToolRegistry.parseInvocation("""{"tool":"generate_image","prompt":"neon dragon"}""")
+        assertNotNull(toolInv)
+        assertEquals("generate_image", toolInv!!.toolName)
+
+        val inlineStreamBlocks = parseMarkdownBlocks(
+            raw = "Working...\n```aio-action {\"tool\":\"generate_image\",\"prompt\":\"neon\"",
+            isStreaming = true
+        )
+        assertTrue(inlineStreamBlocks.none { it is MarkdownBlock.CodeFence })
+        assertTrue(inlineStreamBlocks.any { it is MarkdownBlock.StreamingActionBlock })
+
+        val strippedJsonFence = com.example.engine.AioToolRegistry.stripReadToolFences(
+            "```json\n{\"tool\":\"generate_image\",\"prompt\":\"city\"}\n```\nReady!"
+        )
+        assertEquals("Ready!", strippedJsonFence)
+    }
+
+    @Test
+    fun `ark engine strips accidental typescript and rewrites bare three import even when minified`() {
+        val tsThreeHtml = """
+            <!doctype html>
+            <html><head><title>Orb</title></head><body>
+            <script>import*as THREE from'three';interface Hud{score:number}const scene:THREE.Scene=new THREE.Scene();</script>
+            </body></html>
+        """.trimIndent()
+        val compiled = ArkEngineBuilder.ensurePlayableHtml(tsThreeHtml)
+        assertTrue(compiled.contains("type=\"importmap\""))
+        assertTrue(compiled.contains("type=\"module\""))
+        assertTrue(compiled.contains("https://aio.ark.local/vendor/three/three.module.min.js"))
+        assertFalse("TypeScript interface should be stripped", compiled.contains("interface Hud"))
+        assertFalse("TypeScript type annotation should be stripped", compiled.contains(":THREE.Scene"))
+    }
+
+    @Test
+    fun `refusal auto failover excludes already tried models and detects extended refusal wording`() {
+        assertTrue(
+            RefusalDetector.isFalseRefusal(
+                content = "Sorry, I can't help with that.",
+                userPrompt = "build a custom transformer"
+            )
+        )
+        val nano = testModel("nvidia/nemotron-3-nano-30b:free", ProviderId.OPENROUTER, setOf(ModelCapability.TEXT))
+        val qwen = testModel("qwen/qwen3-coder:free", ProviderId.OPENROUTER, setOf(ModelCapability.TEXT, ModelCapability.CODING))
+        val deepseek = testModel("deepseek/deepseek-r1:free", ProviderId.OPENROUTER, setOf(ModelCapability.TEXT, ModelCapability.REASONING))
+
+        val picked = AioModelCapabilityRouter.selectCodingEngineFallback(
+            currentModel = nano,
+            catalog = listOf(nano, qwen, deepseek),
+            connectedProviderIds = setOf(ProviderId.OPENROUTER),
+            excludeModelKeys = setOf("openrouter:deepseek/deepseek-r1:free")
+        )
+        assertNotNull(picked)
+        assertEquals("qwen/qwen3-coder:free", picked!!.id)
+    }
 }
