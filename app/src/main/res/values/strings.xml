@@ -16,4 +16,5 @@
     <string name="cd_copy_content">Copy content to clipboard</string>
     <string name="cd_refresh_catalog">Refresh live model catalog</string>
     <string name="cd_google_sign_in">Sign in with Google for cloud sync</string>
+    <string name="default_web_client_id">953406505314-placeholder.apps.googleusercontent.com</string>
 </resources>

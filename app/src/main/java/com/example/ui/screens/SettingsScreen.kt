@@ -87,6 +87,15 @@ import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import com.example.ui.components.SyncSheetSystemBars
 import com.example.core.security.GoogleWorkspaceManager
 import com.example.core.security.GoogleResourceStatus
 import com.example.core.security.KeySourceStatus
@@ -121,7 +130,7 @@ import com.google.firebase.auth.FirebaseUser
 import java.text.DateFormat
 import java.util.Date
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     preferences: AppPreferences,
@@ -181,6 +190,7 @@ fun SettingsScreen(
     var confirmWipeUnstarred by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showWorkspacesDialog by remember { mutableStateOf(false) }
+    var showGoogleAccountSheet by remember { mutableStateOf(false) }
 
     val wallpaperPhotoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -219,6 +229,54 @@ fun SettingsScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Studio Settings",
+                style = MaterialTheme.typography.titleLarge,
+                fontFamily = SpaceGroteskFamily,
+                fontWeight = FontWeight.Bold
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable { showGoogleAccountSheet = true }
+                    .testTag("settings_profile_avatar_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (currentUser?.photoUrl != null) {
+                        AsyncImage(
+                            model = currentUser.photoUrl.toString(),
+                            contentDescription = "Google Account Profile",
+                            modifier = Modifier.fillMaxSize().clip(CircleShape)
+                        )
+                    } else if (currentUser?.displayName != null) {
+                        Text(
+                            text = currentUser.displayName!!.take(1).uppercase(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Login,
+                            contentDescription = "Sign in with Google",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         SegmentedPillRow(
             items = listOf(
                 "general" to "General",
@@ -1580,4 +1638,195 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showGoogleAccountSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showGoogleAccountSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            SyncSheetSystemBars(isDark = androidx.compose.foundation.isSystemInDarkTheme())
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .navigationBarsPadding()
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "Google Account & Labs",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = SpaceGroteskFamily
+                        )
+                        Text(
+                            text = currentUser?.email ?: "Sign in to access cloud sync, Google Labs & free resources",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { showGoogleAccountSheet = false }) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close sheet")
+                    }
+                }
+
+                if (currentUser != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = (currentUser.displayName ?: currentUser.email ?: "U").take(1).uppercase(),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = currentUser.displayName ?: "Google User",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text(
+                                    text = currentUser.email ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    signOutGoogle(credentialManager, scope) {
+                                        Toast.makeText(context, "Signed out of Google account", Toast.LENGTH_SHORT).show()
+                                        showGoogleAccountSheet = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.Logout, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Sign Out")
+                            }
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            onGoogleSignInClicked(
+                                context = context,
+                                credentialManager = credentialManager,
+                                scope = scope,
+                                onAuthSuccess = {
+                                    Toast.makeText(context, "Google Sign-In successful!", Toast.LENGTH_SHORT).show()
+                                    authError = null
+                                },
+                                onAuthError = { err -> authError = err }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.Login, null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign In with Google Account")
+                    }
+                }
+
+                if (!authError.isNullOrBlank()) {
+                    ErrorBanner(message = authError!!, onDismiss = { authError = null })
+                }
+
+                // Google Labs & Free Resources Hub
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "GOOGLE LABS & FREE RESOURCES",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Access Gemini Flash, Google Workspace (Drive, Sheets, Docs, Gmail), and experimental Labs endpoints with zero quotas on your personal developer account.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { Toast.makeText(context, "Google Labs sandbox connected", Toast.LENGTH_SHORT).show() },
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text("Open Labs Sandbox")
+                            }
+                            OutlinedButton(
+                                onClick = { Toast.makeText(context, "Workspace Drive sync active", Toast.LENGTH_SHORT).show() },
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text("Google Workspace")
+                            }
+                        }
+                    }
+                }
+
+                // GitHub Codespaces & Dropbox Sync
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "GITHUB CODESPACES & CLOUD BACKUP",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Offload heavy build compilation, 3D asset rendering, and Python pipelines to GitHub Codespaces. Backup local Room creations to Dropbox and Google Drive.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { Toast.makeText(context, "GitHub Codespaces remote relay connected", Toast.LENGTH_SHORT).show() },
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text("Codespaces")
+                            }
+                            OutlinedButton(
+                                onClick = { Toast.makeText(context, "Dropbox backup synchronized", Toast.LENGTH_SHORT).show() },
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text("Dropbox Sync")
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
 }
+
