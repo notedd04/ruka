@@ -90,9 +90,14 @@ import com.example.core.security.WorkspaceAuthSnapshot
 import com.example.core.security.onGoogleSignInClicked
 import com.example.core.security.signOutGoogle
 import com.example.data.local.AppPreferences
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Shield
+import com.example.engine.OffloadedTaskState
 import com.example.engine.RemoteComputeManager
 import com.example.engine.RemoteComputeState
 import com.example.ui.components.ErrorBanner
+import com.example.ui.components.OffloadedTaskCard
 import com.example.ui.components.StudioCard
 import com.example.ui.components.SyncSheetSystemBars
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -629,9 +634,16 @@ fun RemoteComputeHubCard(
     preferences: AppPreferences,
     isOnline: Boolean,
     remoteComputeState: RemoteComputeState,
+    actionMessage: String? = null,
+    onClearActionMessage: () -> Unit = {},
     onSaveGithubToken: (String) -> Unit,
     onDisconnectGithub: () -> Unit,
     onControlCodespace: (name: String, action: String) -> Unit,
+    onInitializeWorkspaceRepo: () -> Unit = {},
+    onCreateWorkspaceCodespace: () -> Unit = {},
+    onSyncSecretsToGithub: () -> Unit = {},
+    onRefreshOffloadTasks: () -> Unit = {},
+    onOpenOffloadedCreation: (OffloadedTaskState) -> Unit = {},
     onPingRemoteBridge: (String) -> Unit,
     onRefreshRemoteCompute: () -> Unit
 ) {
@@ -682,7 +694,35 @@ fun RemoteComputeHubCard(
                 }
             }
 
-            // Friendly GitHub Codespaces section
+            if (!actionMessage.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = actionMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onClearActionMessage,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Dismiss status", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            // GitHub Codespaces & Private Autonomous Workspace section
             Surface(
                 color = tokens.glassSurfaceElevated,
                 border = BorderStroke(1.dp, tokens.glassBorderTop),
@@ -738,7 +778,7 @@ fun RemoteComputeHubCard(
                         OutlinedTextField(
                             value = githubPatDraft,
                             onValueChange = { githubPatDraft = it },
-                            label = { Text("Paste GitHub Token (codespace scope)") },
+                            label = { Text("Paste GitHub Token (repo, workflow, codespace)") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
@@ -763,6 +803,147 @@ fun RemoteComputeHubCard(
                             Text("Encrypt & Connect Codespaces")
                         }
                     } else {
+                        // Private aio-workspace repository & sealed-box secret sync controls
+                        val repoStatus = remoteComputeState.workspaceRepo
+                        Surface(
+                            color = if (tokens.isDark) Color(0xFF070A12) else MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(
+                                1.dp,
+                                if (repoStatus.bootstrapped) MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Lock,
+                                            contentDescription = "Private repository",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = repoStatus.repoFullName.ifBlank { "Private aio-workspace Repo" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            text = if (repoStatus.bootstrapped) "PRIVATE · READY" else "PRIVATE",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 9.5.sp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = repoStatus.statusDetail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Button(
+                                        onClick = onInitializeWorkspaceRepo,
+                                        enabled = isOnline && !remoteComputeState.isBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("compute_init_workspace_repo_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.CloudUpload, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (repoStatus.bootstrapped) "Sync Templates" else "Init Private Repo",
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onCreateWorkspaceCodespace,
+                                        enabled = isOnline && !remoteComputeState.isBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("compute_create_codespace_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Launch Codespace", maxLines = 1, softWrap = false)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onSyncSecretsToGithub,
+                                        enabled = isOnline && !remoteComputeState.isBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("compute_sync_secrets_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Shield, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Sync Encrypted Keys", maxLines = 1, softWrap = false)
+                                    }
+                                    if (repoStatus.htmlUrl.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = { openExternalUrl(context, repoStatus.htmlUrl) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("compute_open_repo_btn")
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Open Repo", maxLines = 1, softWrap = false)
+                                        }
+                                    }
+                                }
+                                if (repoStatus.syncedSecretNames.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        repoStatus.syncedSecretNames.forEach { secretName ->
+                                            Surface(
+                                                color = Color(0xFF34D399).copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(999.dp)
+                                            ) {
+                                                Text(
+                                                    text = secretName,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontSize = 9.5.sp,
+                                                    color = Color(0xFF34D399),
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         remoteComputeState.codespaces.forEach { cs ->
                             val isActive = cs.state.equals("Available", ignoreCase = true)
                             Surface(
@@ -775,24 +956,33 @@ fun RemoteComputeHubCard(
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalAlignment = Alignment.Top
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                             Text(cs.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text(
                                                 text = listOf(cs.repository, cs.branch, cs.machineName).filter { it.isNotBlank() }.joinToString(" · "),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Text(
-                                            text = cs.state,
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 10.sp,
-                                            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Surface(
+                                            color = if (isActive) Color(0xFF34D399).copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            shape = RoundedCornerShape(999.dp)
+                                        ) {
+                                            Text(
+                                                text = cs.state,
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                color = if (isActive) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(
@@ -807,7 +997,7 @@ fun RemoteComputeHubCard(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Spacer(Modifier.width(4.dp))
-                                            Text(if (isActive) "Stop" else "Start")
+                                            Text(if (isActive) "Stop" else "Start", maxLines = 1, softWrap = false)
                                         }
                                         OutlinedButton(
                                             onClick = { openExternalUrl(context, cs.webUrl) },
@@ -816,13 +1006,18 @@ fun RemoteComputeHubCard(
                                         ) {
                                             Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text("Open")
+                                            Text("Open", maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             OutlinedButton(
                                 onClick = { openExternalUrl(context, RemoteComputeManager.GITHUB_CODESPACES_WEB_URL) },
                                 shape = RoundedCornerShape(999.dp),
@@ -830,14 +1025,46 @@ fun RemoteComputeHubCard(
                             ) {
                                 Icon(Icons.Outlined.Code, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Codespaces Web")
+                                Text("Codespaces Web", maxLines = 1, softWrap = false)
                             }
                             TextButton(
                                 onClick = onDisconnectGithub,
-                                modifier = Modifier.heightIn(min = 48.dp)
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("codespaces_disconnect_btn")
                             ) {
-                                Text("Disconnect")
+                                Text("Disconnect", maxLines = 1, softWrap = false)
                             }
+                        }
+                    }
+
+                    if (remoteComputeState.offloadedTasks.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Cloud Reasoning & Build Tasks (${remoteComputeState.offloadedTasks.size})",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            TextButton(
+                                onClick = onRefreshOffloadTasks,
+                                enabled = isOnline,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("compute_refresh_offload_btn")
+                            ) {
+                                Text("Sync Status", maxLines = 1, softWrap = false)
+                            }
+                        }
+                        remoteComputeState.offloadedTasks.take(5).forEach { task ->
+                            OffloadedTaskCard(
+                                task = task,
+                                onOpenCreation = onOpenOffloadedCreation,
+                                onOpenRepoOrRun = { url -> openExternalUrl(context, url) },
+                                onRefreshNow = { onRefreshOffloadTasks() }
+                            )
                         }
                     }
                 }

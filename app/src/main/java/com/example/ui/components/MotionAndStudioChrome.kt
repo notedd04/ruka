@@ -669,12 +669,14 @@ fun SegmentedPillRow(
     testTagPrefix: String,
     modifier: Modifier = Modifier
 ) {
-    val extended = LocalExtendedVisuals.current
+    val tokens = LocalAioVisualTokens.current
     Surface(
-        color = if (extended) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-        else MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (tokens.isDark) Color(0xFF0A0D16) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(0.85.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (tokens.isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.outlineVariant
+        ),
         shape = RoundedCornerShape(999.dp),
         modifier = modifier
             .fillMaxWidth()
@@ -683,8 +685,8 @@ fun SegmentedPillRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             val isDense = items.size >= 4
             items.forEachIndexed { idx, (tagSuffix, label) ->
@@ -694,32 +696,44 @@ fun SegmentedPillRow(
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "pill_alpha"
                 )
-                Box(
+                val selectedContainer = if (tokens.isDark) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.24f * bgAlpha)
+                } else {
+                    MaterialTheme.colorScheme.primary.copy(alpha = bgAlpha)
+                }
+                val selectedTextColor = if (tokens.isDark) {
+                    tokens.highlightRim
+                } else {
+                    MaterialTheme.colorScheme.onPrimary
+                }
+                Surface(
+                    color = if (selected) selectedContainer else Color.Transparent,
+                    border = if (selected && tokens.isDark) {
+                        BorderStroke(0.9.dp, tokens.highlightRim.copy(alpha = 0.55f))
+                    } else null,
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = bgAlpha)
-                            else Color.Transparent
-                        )
                         .clickable { onSelect(idx) }
-                        .testTag("${testTagPrefix}_$tagSuffix"),
-                    contentAlignment = Alignment.Center
+                        .testTag("${testTagPrefix}_$tagSuffix")
                 ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = if (isDense) 12.sp else 12.5.sp,
-                            letterSpacing = 0.sp
-                        ),
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = if (isDense) 4.dp else 6.dp, vertical = 10.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = if (isDense) 12.sp else 12.5.sp,
+                                letterSpacing = 0.sp
+                            ),
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (selected) selectedTextColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = if (isDense) 4.dp else 6.dp, vertical = 10.dp)
+                        )
+                    }
                 }
             }
         }

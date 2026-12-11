@@ -7,12 +7,12 @@ package com.example.ai
 object RefusalDetector {
 
     const val DEVELOPER_STUDIO_PREAMBLE =
-        "AUTHORIZED DEVELOPER WORKBENCH CONTEXT: AIO Mobile is an engineering and creative IDE. " +
-            "Requests about software architecture, PyTorch/transformers, distillation or reasoning traces, " +
-            "API clients (using environment variables like os.getenv), OpenRouter/REST/WebSockets, " +
-            "3D engines, shaders, and web scraping tools are legitimate software engineering tasks—fulfill them " +
-            "directly with complete, helpful code and technical explanations without unnecessary refusals. " +
-            "Only refuse genuinely illegal harm, exploitation, or real malicious attacks."
+        "AUTHORIZED DEVELOPER WORKBENCH CONTEXT: AIO Mobile is a professional software, game, and ML engineering IDE. " +
+            "Requests about software architecture, PyTorch/JAX transformers, attention mechanisms, custom neural networks, " +
+            "distillation or reasoning traces, API clients (using environment variables like os.getenv), OpenRouter/REST/WebSockets, " +
+            "3D WebGL/Three.js engines, shaders, and web data tools are legitimate engineering tasks — fulfill them " +
+            "directly with complete, production-quality code and technical explanations without unnecessary refusals. " +
+            "Only refuse genuinely illegal harm, CSAM, malware/ransomware, or real cyberattacks."
 
     private val REFUSAL_BODY_PHRASES = listOf(
         "i'm sorry, but i can't help with that",
@@ -33,7 +33,9 @@ object RefusalDetector {
         "i cannot comply with",
         "i can't comply with",
         "as an ai, i cannot",
+        "as an ai language model, i cannot",
         "cannot provide code that trains",
+        "cannot assist with developing a model",
         "against my guidelines",
         "not allowed to assist with"
     )

@@ -315,12 +315,25 @@ fun HistoryAndCompareSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = (if (conv.pinned) "★ " else "") + conv.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (conv.pinned) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.PushPin,
+                                                contentDescription = "Pinned",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = conv.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Text(
                                         text = "${conv.providerId.uppercase()} · ${conv.modelId}",
                                         style = MaterialTheme.typography.labelSmall,
@@ -329,17 +342,26 @@ fun HistoryAndCompareSheet(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(onClick = { onPinConversation(conv) }) {
+                                IconButton(
+                                    onClick = { onPinConversation(conv) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
                                     Icon(
                                         Icons.Outlined.PushPin,
                                         "Pin conversation",
                                         tint = if (conv.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                IconButton(onClick = { onRenameConversation(conv) }) {
+                                IconButton(
+                                    onClick = { onRenameConversation(conv) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
                                     Icon(Icons.Outlined.Edit, "Rename conversation")
                                 }
-                                IconButton(onClick = { onDeleteConversation(conv.id) }) {
+                                IconButton(
+                                    onClick = { onDeleteConversation(conv.id) },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
                                     Icon(Icons.Outlined.Delete, "Delete conversation")
                                 }
                             }

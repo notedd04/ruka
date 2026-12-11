@@ -1,3 +1,17 @@
+## 3.1.0 — 2026-12-11 — Autonomous Codespace & Private Workspace Offload, Modern Tool Calling, Runtime/HUD Hardening, Obsidian UI Cleanup & Safe APK Export
+
+### Autonomous Codespace & Private Workspace Offload
+- Added `CodespaceWorkspaceManager`, `WorkspaceTemplates`, `GitHubSealedBoxCrypto` (pure-Kotlin LibSodium `crypto_box_seal`), Room v5 `offloaded_tasks` persistence, and `OffloadSyncWorker` background delta polling (`ETag` + `sinceSeq`).
+- Auto-creates private `<owner>/aio-workspace` repository with FastAPI devcontainer daemon + GitHub Actions Playwright Chromium verification fallback and encrypted provider key sync.
+
+### Modern Tool Calling, Streaming Sanitizer & Output Hardening
+- Added OpenAI/OpenRouter native `tools`/`tool_calls` plus `<tool_call>`, `<invoke>`, and `<offload_codespace>` XML parsing alongside ```` ```aio-action ````; `StreamSanitizer` removes `<think>`, `[[STAGE_DRAFT]]`, prompt leaks, and unclosed XML/JSON blocks live during streaming.
+- Rewrote bare `'three'` / CDN imports to offline vendor modules, flagged JS reserved-word identifiers in `ArkAuditEngine`, enforced top HUD safe-area insets, locked vision/video capability fallbacks, and reduced false ML refusals and trivial `"."` replies.
+
+### Obsidian Studio UI Overhaul & Safe APK Export
+- Removed all UI emojis/symbol pictographs in favor of Material vector icons, refined Obsidian Dark & Light surfaces, fixed `"3D Game"` / `"Disconnect"` wrapping, and added `OffloadedTaskCard` with activity feed and zoomable screenshots.
+- Verified 136/136 unit & Robolectric tests and exported signed release APK (`24.17 MiB`, 25,339,390 bytes) to `safe_builds/aio-v3.1.0.apk.txt`.
+
 ## 3.0.0 — 2026-12-10 — AIO Mobile v3 full console-tier upgrade: Neo-Dark 4-tab UI, smart intent chat, Three.js 3D engine, Claude-tier procedural audio/3D assets, Firebase Firestore zero-trust sync, and APK <= 30 MB safe export
 
 ### Neo-Dark 4-Tab UI & Android 8.1+ Parity

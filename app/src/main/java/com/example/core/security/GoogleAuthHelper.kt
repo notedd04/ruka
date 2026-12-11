@@ -109,8 +109,10 @@ fun isNetworkOnline(context: Context): Boolean {
     }.getOrDefault(true)
 }
 
-private fun resolveDefaultWebClientId(context: Context): String? =
-    runCatching { context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() } }.getOrNull()
+private fun resolveDefaultWebClientId(context: Context): String? = runCatching {
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    if (resId == 0) null else context.getString(resId).takeIf { it.isNotBlank() }
+}.getOrNull()
 
 fun attemptAutoSignIn(
     context: Context,

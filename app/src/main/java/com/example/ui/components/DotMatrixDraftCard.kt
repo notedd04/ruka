@@ -179,10 +179,10 @@ fun DotMatrixDraftCard(
     )
 
     val shape = RoundedCornerShape(22.dp)
-    val fallbackBorderColor = if (tokens.isDark) {
+    val borderStrokeColor = if (tokens.isDark) {
         Color.White.copy(alpha = 0.14f)
     } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
     }
 
     val pctDisplay = if (isFinalizing) 100 else progressPercent.coerceIn(1, 99)
@@ -194,9 +194,9 @@ fun DotMatrixDraftCard(
     }
 
     Surface(
-        color = if (tokens.isDark) Color(0xFF0D1018) else MaterialTheme.colorScheme.surfaceContainerLow,
+        color = if (tokens.isDark) Color(0xFF0B0E17) else MaterialTheme.colorScheme.surfaceContainerLow,
         shape = shape,
-        border = if (extendedVisuals) null else BorderStroke(1.dp, fallbackBorderColor),
+        border = BorderStroke(1.dp, borderStrokeColor),
         shadowElevation = if (tokens.isDark) 10.dp else 3.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -218,7 +218,7 @@ fun DotMatrixDraftCard(
                     .fillMaxWidth()
                     .aspectRatio(4f / 3f)
                     .clip(coverShape)
-                    .background(Color(0xFF090B10))
+                    .background(if (tokens.isDark) Color(0xFF070910) else Color(0xFF0E1424))
                     .subtleCardShine(
                         seedKey = "$draftTitle-$kindLabel",
                         shineBurstKey = if (isFinalizing) 1 else 0
@@ -243,7 +243,7 @@ fun DotMatrixDraftCard(
                     if (revealFraction < 0.995f) {
                         // Unrevealed lower canvas veil with subtle hairline drafting slats
                         drawRect(
-                            color = Color(0xD407090F),
+                            color = if (tokens.isDark) Color(0xD407090F) else Color(0xCC0D1322),
                             topLeft = Offset(0f, revealY),
                             size = Size(w, h - revealY)
                         )

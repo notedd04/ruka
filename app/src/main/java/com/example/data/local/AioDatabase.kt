@@ -25,7 +25,8 @@ import kotlinx.coroutines.withContext
         CreationCheckpointEntity::class,
         CreativeAssetEntity::class,
         ExtensionEntity::class,
-        ProactiveJobEntity::class
+        ProactiveJobEntity::class,
+        OffloadedTaskEntity::class
     ],
     version = AioDatabase.CURRENT_VERSION,
     exportSchema = true
@@ -41,9 +42,10 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun creationCheckpointDao(): CreationCheckpointDao
     abstract fun creativeAssetDao(): CreativeAssetDao
     abstract fun extensionDao(): ExtensionDao
+    abstract fun offloadedTaskDao(): OffloadedTaskDao
 
     companion object {
-        const val CURRENT_VERSION = 4
+        const val CURRENT_VERSION = 5
         const val DB_NAME = "aio_mobile_studio.db"
         private const val MAX_BACKUPS = 3
 
@@ -77,13 +79,53 @@ abstract class AioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `offloaded_tasks` (
+                        `taskId` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `messageId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `prompt` TEXT NOT NULL,
+                        `targetType` TEXT NOT NULL,
+                        `repoFullName` TEXT NOT NULL,
+                        `runnerMode` TEXT NOT NULL,
+                        `phase` TEXT NOT NULL,
+                        `seq` INTEGER NOT NULL,
+                        `lastEtag` TEXT NOT NULL,
+                        `reasoningSummary` TEXT NOT NULL,
+                        `stepsJson` TEXT NOT NULL,
+                        `activityJson` TEXT NOT NULL,
+                        `screenshotPathsJson` TEXT NOT NULL,
+                        `localScreenshotPathsJson` TEXT NOT NULL,
+                        `verificationJson` TEXT NOT NULL,
+                        `artifactRepoPath` TEXT NOT NULL,
+                        `localArtifactPath` TEXT NOT NULL,
+                        `localCreationId` TEXT NOT NULL,
+                        `workflowRunUrl` TEXT NOT NULL,
+                        `codespaceName` TEXT NOT NULL,
+                        `errorMessage` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`taskId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_offloaded_tasks_conversationId_updatedAtMillis` ON `offloaded_tasks` (`conversationId`, `updatedAtMillis`)"
+                )
+            }
+        }
+
         /**
          * Every schema change from here on must add a [Migration] to this list and a matching
          * schema JSON (exported to app/schemas). Destructive fallback is deliberately NOT enabled
          * for any version except the unreleased-schema v1, whose layout was never exported and
          * cannot be migrated safely; it is backed up first (see [backupBeforeUpgrade]).
          */
-        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4)
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 
         @Volatile
         private var INSTANCE: AioDatabase? = null

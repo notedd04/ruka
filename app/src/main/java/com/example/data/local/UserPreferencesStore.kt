@@ -76,7 +76,11 @@ data class AppPreferences(
     val selectedProviderId: String = "gemini",
     val unstarredRetentionDays: Int = 14,
     val customWallpaperPrimaryArgb: Long = 0L,
-    val customWallpaperSecondaryArgb: Long = 0L
+    val customWallpaperSecondaryArgb: Long = 0L,
+    val workspaceRepoFullName: String = "",
+    val workspaceBootstrapped: Boolean = false,
+    val syncedSecretNamesCsv: String = "",
+    val lastSecretSyncMillis: Long = 0L
 )
 
 class UserPreferencesStore(context: Context) {
@@ -137,7 +141,11 @@ class UserPreferencesStore(context: Context) {
             selectedProviderId = storedProviderId,
             unstarredRetentionDays = (prefs[KEY_UNSTARRED_RETENTION_DAYS] ?: 14).coerceIn(0, 90),
             customWallpaperPrimaryArgb = prefs[KEY_WALLPAPER_PRIMARY_ARGB] ?: 0L,
-            customWallpaperSecondaryArgb = prefs[KEY_WALLPAPER_SECONDARY_ARGB] ?: 0L
+            customWallpaperSecondaryArgb = prefs[KEY_WALLPAPER_SECONDARY_ARGB] ?: 0L,
+            workspaceRepoFullName = prefs[KEY_WORKSPACE_REPO_FULL_NAME] ?: "",
+            workspaceBootstrapped = prefs[KEY_WORKSPACE_BOOTSTRAPPED] ?: false,
+            syncedSecretNamesCsv = prefs[KEY_SYNCED_SECRET_NAMES_CSV] ?: "",
+            lastSecretSyncMillis = prefs[KEY_LAST_SECRET_SYNC_MILLIS] ?: 0L
         )
     }
 
@@ -271,6 +279,20 @@ class UserPreferencesStore(context: Context) {
         }
     }
 
+    suspend fun setWorkspaceRepoState(repoFullName: String, bootstrapped: Boolean) {
+        store.edit {
+            it[KEY_WORKSPACE_REPO_FULL_NAME] = repoFullName.trim()
+            it[KEY_WORKSPACE_BOOTSTRAPPED] = bootstrapped
+        }
+    }
+
+    suspend fun setSyncedSecretNames(names: List<String>, syncedAtMillis: Long) {
+        store.edit {
+            it[KEY_SYNCED_SECRET_NAMES_CSV] = names.distinct().joinToString(",")
+            it[KEY_LAST_SECRET_SYNC_MILLIS] = syncedAtMillis
+        }
+    }
+
     private companion object {
         val KEY_THEME = stringPreferencesKey("theme_preference")
         val KEY_THEME_PROFILE = stringPreferencesKey("theme_profile")
@@ -300,5 +322,9 @@ class UserPreferencesStore(context: Context) {
         val KEY_UNSTARRED_RETENTION_DAYS = intPreferencesKey("unstarred_retention_days")
         val KEY_WALLPAPER_PRIMARY_ARGB = longPreferencesKey("custom_wallpaper_primary_argb")
         val KEY_WALLPAPER_SECONDARY_ARGB = longPreferencesKey("custom_wallpaper_secondary_argb")
+        val KEY_WORKSPACE_REPO_FULL_NAME = stringPreferencesKey("workspace_repo_full_name")
+        val KEY_WORKSPACE_BOOTSTRAPPED = booleanPreferencesKey("workspace_bootstrapped")
+        val KEY_SYNCED_SECRET_NAMES_CSV = stringPreferencesKey("synced_secret_names_csv")
+        val KEY_LAST_SECRET_SYNC_MILLIS = longPreferencesKey("last_secret_sync_millis")
     }
 }

@@ -45,7 +45,9 @@ data class CreationInspectionReport(
     val screensVerified: Int = 1,
     val controlsTested: Int = 0,
     val emojiUiCount: Int = 0,
-    val playtestSummary: String = ""
+    val playtestSummary: String = "",
+    val hasTopHudOverlap: Boolean = false,
+    val overlapDescription: String = ""
 ) {
     val hasIssues: Boolean
         get() = runtimeErrors.isNotEmpty() ||
@@ -53,7 +55,8 @@ data class CreationInspectionReport(
             hasCollapsedCanvas ||
             (hasHorizontalOverflow && overflowDeltaPx >= 18) ||
             (interactionTested && !interactionResponsive) ||
-            emojiUiCount > 0
+            emojiUiCount > 0 ||
+            hasTopHudOverlap
 
     fun diagnosticSummary(): String = buildString {
         if (runtimeErrors.isNotEmpty()) {
@@ -68,6 +71,10 @@ data class CreationInspectionReport(
         }
         if (hasHorizontalOverflow && overflowDeltaPx >= 18) {
             append("- Horizontal overflow detected at mobile width (+${overflowDeltaPx}px wider than viewport). Use `box-sizing: border-box`, `max-width: 100%`, `grid-template-columns: repeat(N, minmax(0, 1fr))`, and `flex-wrap: wrap` on toolbars.\n")
+        }
+        if (hasTopHudOverlap) {
+            val detail = overlapDescription.ifBlank { "Overlapping HUD or control elements detected." }
+            append("- Layout collision detected: $detail Add `padding-top: max(12px, env(safe-area-inset-top))` on top HUD bars and ensure overlays/prompts never cover interactive buttons.\n")
         }
         if (interactionTested && !interactionResponsive) {
             val targetName = testedControlLabel.ifBlank { "primary interactive control" }
@@ -192,7 +199,20 @@ object OffscreenCreationInspector {
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
-                                val url = request?.url?.toString().orEmpty()
+                                val reqUri = request?.url
+                                val url = reqUri?.toString().orEmpty()
+                                val bundledPath = reqUri?.let { com.example.GameWindowActivity.resolveBundledVendorAssetPath(it) }
+                                if (bundledPath != null) {
+                                    val mime = when {
+                                        bundledPath.endsWith(".js") || bundledPath.endsWith(".mjs") -> "application/javascript"
+                                        bundledPath.endsWith(".json") -> "application/json"
+                                        else -> "application/octet-stream"
+                                    }
+                                    val stream = runCatching { context.applicationContext.assets.open(bundledPath) }.getOrNull()
+                                    if (stream != null) {
+                                        return WebResourceResponse(mime, "UTF-8", stream)
+                                    }
+                                }
                                 // Block external network fetches during offline sandbox inspection
                                 if (url.startsWith("http://") || url.startsWith("https://")) {
                                     if (!url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL)) {
@@ -312,7 +332,9 @@ object OffscreenCreationInspector {
                         screensVerified = probeResult.screensVerified,
                         controlsTested = probeResult.controlsTested,
                         emojiUiCount = emojiUiCount,
-                        playtestSummary = probeResult.summary
+                        playtestSummary = probeResult.summary,
+                        hasTopHudOverlap = wideMetrics.hasTopHudOverlap,
+                        overlapDescription = wideMetrics.overlapDescription
                     )
                 } catch (_: Throwable) {
                     null
@@ -331,7 +353,9 @@ object OffscreenCreationInspector {
         val overflowDeltaPx: Int = 0,
         val hasCollapsedCanvas: Boolean = false,
         val minCanvasHeightPx: Int = 0,
-        val domTextLength: Int = 0
+        val domTextLength: Int = 0,
+        val hasTopHudOverlap: Boolean = false,
+        val overlapDescription: String = ""
     )
 
     private data class InteractionProbeResult(
@@ -546,9 +570,30 @@ object OffscreenCreationInspector {
                 }
                 if (minH === 9999) minH = 0;
                 var txt = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
-                return JSON.stringify({ overflow: overflow, collapsed: collapsed, minH: minH, txt: txt });
+                var overlap = false;
+                var overlapDesc = '';
+                var btns = document.querySelectorAll('button, [role="button"]');
+                for (var bi = 0; bi < btns.length && bi < 12; bi++) {
+                  var r1 = btns[bi].getBoundingClientRect();
+                  var s1 = window.getComputedStyle(btns[bi]);
+                  if (r1.width < 12 || r1.height < 12 || s1.display === 'none' || s1.visibility === 'hidden' || s1.opacity === '0') continue;
+                  for (var bj = bi + 1; bj < btns.length && bj < 12; bj++) {
+                    var r2 = btns[bj].getBoundingClientRect();
+                    var s2 = window.getComputedStyle(btns[bj]);
+                    if (r2.width < 12 || r2.height < 12 || s2.display === 'none' || s2.visibility === 'hidden' || s2.opacity === '0') continue;
+                    var ix = Math.max(0, Math.min(r1.right, r2.right) - Math.max(r1.left, r2.left));
+                    var iy = Math.max(0, Math.min(r1.bottom, r2.bottom) - Math.max(r1.top, r2.top));
+                    if (ix * iy > 64) {
+                      overlap = true;
+                      overlapDesc = 'Interactive controls overlap each other (' + Math.round(ix) + 'x' + Math.round(iy) + 'px).';
+                      break;
+                    }
+                  }
+                  if (overlap) break;
+                }
+                return JSON.stringify({ overflow: overflow, collapsed: collapsed, minH: minH, txt: txt, overlap: overlap, overlapDesc: overlapDesc });
               } catch(e) {
-                return JSON.stringify({ overflow: 0, collapsed: false, minH: 0, txt: 0 });
+                return JSON.stringify({ overflow: 0, collapsed: false, minH: 0, txt: 0, overlap: false, overlapDesc: '' });
               }
             })();
         """.trimIndent()
@@ -567,7 +612,9 @@ object OffscreenCreationInspector {
                 overflowDeltaPx = obj.optInt("overflow", 0),
                 hasCollapsedCanvas = obj.optBoolean("collapsed", false),
                 minCanvasHeightPx = obj.optInt("minH", 0),
-                domTextLength = obj.optInt("txt", 0)
+                domTextLength = obj.optInt("txt", 0),
+                hasTopHudOverlap = obj.optBoolean("overlap", false),
+                overlapDescription = obj.optString("overlapDesc", "")
             )
         }.getOrElse { DomMetrics() }
     }

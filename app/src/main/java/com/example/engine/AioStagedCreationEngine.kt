@@ -234,18 +234,14 @@ object AioStagedCreationEngine {
         val cat = category ?: return ""
         val stages = stagesFor(cat, prompt)
         return buildString {
-            append("\n\nSTAGED CREATION WORKFLOW (${cat.label.uppercase()} — STRICT EXECUTION):\n")
-            append("In your internal reasoning trace, execute these 4 stages in exact sequential order — NEVER skip a stage or jump straight to final code before finishing earlier stages:\n")
-            stages.forEachIndexed { idx, stage ->
-                append("${idx + 1}. **$stage**\n")
-            }
-            append("\nInside EACH stage while reasoning:\n")
-            append("- Begin the stage with its exact bold title on its own line (e.g., `**${stages.first()}**`) — never write raw bracket tags as titles.\n")
-            append("- Break that specific stage into concrete micro sub-steps and architectural decisions.\n")
-            append("- Emit working draft blocks for that stage using:\n")
-            append("  [[STAGE_DRAFT: ${stages.first()}]]\n  ...concrete structure, palette tokens, data schema, or working JS/CSS/HTML modules for this stage...\n  [[/STAGE_DRAFT]]\n")
-            append("- Briefly verify every sub-step of the current stage (edge cases, mobile 360px fit, touch/keyboard input, inline `<svg>` UI icons instead of emoji) before advancing to the next stage.\n")
-            append("\nFINAL SYNTHESIS RULE (ANTI-DRIFT): Do NOT improvise a weaker rewrite from memory after reasoning. Assemble your final ```aio creation DIRECTLY from the verified modules in your `[[STAGE_DRAFT: ...]]` blocks, merging all 4 stages into one complete, polished, playable/usable creation with zero omissions.")
+            append("\n\nSILENT STAGED ARCHITECTURE (${cat.label.uppercase()}):\n")
+            append("Plan internally across these 4 stages before writing the final code: ")
+            append(stages.joinToString(" -> "))
+            append(".\n")
+            append("Engineering checklist:\n")
+            append("- Keep all HUD headers below `max(16px, env(safe-area-inset-top))` with zero overlap against touch controls.\n")
+            append("- Use crisp inline `<svg>` UI icons (no raw Unicode emoji icons), valid ES5/ES6 JS syntax (no reserved words as variable names, no bare `'three'` imports unless using bundled globals), and mobile 360px responsive fit.\n")
+            append("- CRITICAL OUTPUT RULE: Never echo workflow rules, stage checklists, or bracket markers like `[[STAGE_DRAFT]]` in the visible response. Reply with one crisp intro sentence, ONE complete runnable ```aio (or ```html) fence, and one short control guide.")
         }
     }
 

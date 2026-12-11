@@ -177,7 +177,7 @@ section{padding:clamp(40px,8vw,84px) 0}section h2{font-size:clamp(1.6rem,5vw,2.4
 .card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:22px}.card h3{font-size:1.1rem;margin:10px 0 6px}.card p{margin:0;color:var(--muted);font-size:.95rem}
 .ico{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:linear-gradient(135deg,var(--cobalt),var(--ice));color:#fff;font-weight:700}
 .price{font:700 2.4rem var(--disp)}.price small{font:400 .9rem var(--font);color:var(--muted)}.card.pop{border-color:var(--cobalt);box-shadow:0 0 0 1px var(--cobalt),0 18px 50px color-mix(in srgb,var(--cobalt) 25%,transparent)}
-.card ul{list-style:none;padding:0;margin:14px 0 0;color:var(--muted);font-size:.92rem}.card li{padding:5px 0}.card li::before{content:"✓ ";color:var(--ok)}
+.card ul{list-style:none;padding:0;margin:14px 0 0;color:var(--muted);font-size:.92rem}.card li{padding:5px 0 5px 16px;position:relative}.card li::before{content:"";position:absolute;left:0;top:11px;width:6px;height:6px;border-radius:50%;background:var(--ok)}
 details{border-bottom:1px solid var(--line);padding:14px 0}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}details p{color:var(--muted);margin:6px 0 0}
 form{display:grid;gap:12px;max-width:460px}label{font-size:.9rem;color:var(--muted)}input,textarea{width:100%;min-height:48px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);color:var(--text);font:inherit;margin-top:6px}
 input[aria-invalid=true],textarea[aria-invalid=true]{border-color:var(--bad)}.err{color:var(--bad);font-size:.82rem;min-height:1em}
@@ -259,7 +259,7 @@ function count(el,to,f){var t0=null,dur=700;function step(t){if(t0===null)t0=t;v
 function render(){var v=series(range),tot=v.reduce(function(a,b){return a+b},0),first=v[0],last=v[v.length-1],ch=(last-first)/first*100;
 document.getElementById('take').textContent='Revenue is '+(ch>=0?'up ':'down ')+Math.abs(ch).toFixed(1)+'% over the last '+range+' days.';
 var k=[{l:'Revenue',v:tot,f:money,d:ch},{l:'Orders',v:Math.round(tot/48),f:fmt,d:ch*.6},{l:'Avg. order',v:48.6,f:function(n){return '${'$'}'+n.toFixed(2)},d:1.8},{l:'Conversion',v:3.4,f:function(n){return n.toFixed(1)+'%'},d:-.4}];
-var h='';k.forEach(function(x,i){h+='<div class="panel kpi"><span>'+x.l+'</span><b id="k'+i+'">0</b><span class="'+(x.d>=0?'up':'down')+'">'+(x.d>=0?'▲ ':'▼ ')+Math.abs(x.d).toFixed(1)+'%</span></div>'});document.getElementById('kpis').innerHTML=h;k.forEach(function(x,i){count(document.getElementById('k'+i),x.v,x.f)});
+var h='';k.forEach(function(x,i){h+='<div class="panel kpi"><span>'+x.l+'</span><b id="k'+i+'">0</b><span class="'+(x.d>=0?'up':'down')+'">'+(x.d>=0?'+':'-')+Math.abs(x.d).toFixed(1)+'%</span></div>'});document.getElementById('kpis').innerHTML=h;k.forEach(function(x,i){count(document.getElementById('k'+i),x.v,x.f)});
 document.getElementById('line').innerHTML=lineChart(v);var lp=document.getElementById('lp'),L=lp.getTotalLength?lp.getTotalLength():0;if(L){lp.style.strokeDasharray=L;lp.style.strokeDashoffset=L;lp.getBoundingClientRect();lp.style.transition='stroke-dashoffset 1s ease';lp.style.strokeDashoffset=0}
 var svg=document.querySelector('#line svg'),hit=document.getElementById('hit'),dot=document.getElementById('dot'),tip=document.getElementById('tip'),W=640,H=260,P=28,mx=Math.max.apply(null,v),mn=Math.min.apply(null,v);
 function move(e){var r=svg.getBoundingClientRect(),px=(e.clientX-r.left)/r.width*W,i=Math.max(0,Math.min(v.length-1,Math.round((px-P)/((W-P*2)/(v.length-1))))),X=P+i*(W-P*2)/(v.length-1),Y=H-P-(v[i]-mn)/(mx-mn||1)*(H-P*2);dot.setAttribute('cx',X);dot.setAttribute('cy',Y);tip.textContent='Day '+(i+1)+' · '+money(v[i]);tip.style.left=(X/W*r.width+16)+'px';tip.style.top=(Y/H*r.height+44)+'px';tip.style.opacity=1}
@@ -297,7 +297,7 @@ html,body{height:100%;overflow:hidden;overscroll-behavior:none}
 </style></head><body>
 <div id="stage"><svg id="svg" role="img" aria-label="Diagram"><g id="vp"></g></svg></div>
 <div class="bar"><b>__TITLE__</b><button id="fit" aria-label="Fit to screen">Fit</button><button id="zi" aria-label="Zoom in">+</button><button id="zo" aria-label="Zoom out">−</button></div>
-<div class="sheet" id="sheet" role="dialog" aria-label="Details"><button class="x" id="cl" aria-label="Close">✕</button><h3 id="st"></h3><p id="sd"></p><p id="sc"></p></div>
+<div class="sheet" id="sheet" role="dialog" aria-label="Details"><button class="x" id="cl" aria-label="Close"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg></button><h3 id="st"></h3><p id="sd"></p><p id="sc"></p></div>
 <script>
 (function(){
 /* DATA: edit nodes and edges; layout is automatic. */

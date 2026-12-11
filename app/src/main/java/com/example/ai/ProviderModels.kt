@@ -79,6 +79,12 @@ data class ChatTurn(
     val content: String
 )
 
+data class StructuredToolCall(
+    val id: String = "",
+    val name: String,
+    val argumentsJson: String
+)
+
 data class NormalizedChatRequest(
     val model: CatalogModel,
     val messages: List<ChatTurn>,
@@ -87,7 +93,8 @@ data class NormalizedChatRequest(
     val enableSearchGrounding: Boolean = false,
     val enableHighThinking: Boolean = false,
     val allowPaidFallback: Boolean = false,
-    val temperature: Float? = null
+    val temperature: Float? = null,
+    val toolsSchemaJson: String? = null
 )
 
 sealed interface NormalizedStreamEvent {
@@ -101,7 +108,8 @@ sealed interface NormalizedStreamEvent {
         val reasoningTrace: String = "",
         val citations: List<GroundingCitation> = emptyList(),
         val searchEntryHtml: String? = null,
-        val estimatedTokens: Int = 0
+        val estimatedTokens: Int = 0,
+        val toolCalls: List<StructuredToolCall> = emptyList()
     ) : NormalizedStreamEvent
 
     data class Error(

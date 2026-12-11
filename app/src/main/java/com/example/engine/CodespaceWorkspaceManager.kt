@@ -1,0 +1,646 @@
+package com.example.engine
+
+import android.content.Context
+import com.example.core.security.EncryptedKeyVault
+import com.example.core.security.GitHubSealedBoxCrypto
+import com.example.core.security.SecretProviderKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.URLEncoder
+
+data class PrivateRepoInfo(
+    val id: Long,
+    val fullName: String,
+    val owner: String,
+    val name: String,
+    val htmlUrl: String,
+    val defaultBranch: String,
+    val isPrivate: Boolean
+)
+
+data class SecretSyncReport(
+    val repoFullName: String,
+    val codespaceSynced: List<String>,
+    val actionsSynced: List<String>,
+    val skippedReason: String = ""
+)
+
+class CodespaceWorkspaceManager(
+    private val appContext: Context,
+    private val keyVault: EncryptedKeyVault,
+    private val httpClient: OkHttpClient
+) {
+    private fun requirePat(): String {
+        val pat = keyVault.getCustomKey(RemoteComputeManager.GITHUB_PAT_ALIAS).trim()
+        require(pat.isNotBlank()) { "Connect a GitHub token (repo, workflow, codespace) in Settings > Compute first." }
+        return pat
+    }
+
+    private fun githubReq(url: String, pat: String, extraHeaders: Map<String, String> = emptyMap()): Request.Builder {
+        val b = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $pat")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "AIO-Mobile/3.1")
+        extraHeaders.forEach { (k, v) -> b.header(k, v) }
+        return b
+    }
+
+    suspend fun fetchUsername(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            httpClient.newCall(githubReq("https://api.github.com/user", pat).get().build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("GitHub user HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                JSONObject(raw).optString("login").ifBlank { throw IllegalStateException("Empty GitHub login") }
+            }
+        }
+    }
+
+    suspend fun ensurePrivateWorkspaceRepo(): Result<PrivateRepoInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val owner = fetchUsername().getOrThrow()
+            val repoName = WorkspaceTemplates.WORKSPACE_REPO_NAME
+            val getReq = githubReq("https://api.github.com/repos/$owner/$repoName", pat).get().build()
+            httpClient.newCall(getReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    return@runCatching parseRepoInfo(JSONObject(raw), owner, repoName)
+                }
+                if (resp.code != 404) {
+                    throw IllegalStateException("GitHub repo check HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+            }
+
+            val createBody = JSONObject().apply {
+                put("name", repoName)
+                put("description", "AIO Mobile private autonomous workspace (reasoning traces, checkpoints, verified artifacts)")
+                put("private", true)
+                put("auto_init", true)
+            }.toString()
+            val createReq = githubReq("https://api.github.com/user/repos", pat)
+                .post(createBody.toRequestBody(JSON_MEDIA))
+                .build()
+            httpClient.newCall(createReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val hint = if (resp.code == 403 || resp.code == 404) {
+                        " Ensure your GitHub token includes 'repo' and 'workflow' scopes."
+                    } else ""
+                    throw IllegalStateException("Create private repo HTTP ${resp.code}: ${extractMessage(raw)}$hint")
+                }
+                parseRepoInfo(JSONObject(raw), owner, repoName)
+            }
+        }
+    }
+
+    suspend fun bootstrapWorkspaceTemplates(forceUpdate: Boolean = false): Result<PrivateRepoInfo> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val repo = ensurePrivateWorkspaceRepo().getOrThrow()
+                val pat = requirePat()
+                val files = linkedMapOf(
+                    ".gitignore" to WorkspaceTemplates.GITIGNORE,
+                    "README.md" to WorkspaceTemplates.README_MD,
+                    ".devcontainer/devcontainer.json" to WorkspaceTemplates.DEVCONTAINER_JSON,
+                    "agent_runner/__init__.py" to "# AIO Autonomous Runner package\n",
+                    "agent_runner/requirements.txt" to WorkspaceTemplates.REQUIREMENTS_TXT,
+                    "agent_runner/autonomous_worker.py" to WorkspaceTemplates.AUTONOMOUS_WORKER_PY,
+                    "agent_runner/server.py" to WorkspaceTemplates.SERVER_PY,
+                    ".github/workflows/aio-autonomous-task.yml" to WorkspaceTemplates.WORKFLOW_YML
+                )
+                for ((path, content) in files) {
+                    upsertRepoFile(
+                        pat = pat,
+                        repoFullName = repo.fullName,
+                        branch = repo.defaultBranch,
+                        path = path,
+                        bytes = content.toByteArray(Charsets.UTF_8),
+                        commitMessage = "aio-bootstrap: sync $path",
+                        skipIfUnchanged = !forceUpdate
+                    )
+                }
+                repo
+            }
+        }
+
+    suspend fun createOrGetWorkspaceCodespace(repo: PrivateRepoInfo): Result<CodespaceSummary> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val pat = requirePat()
+                val listReq = githubReq("https://api.github.com/repos/${repo.fullName}/codespaces", pat).get().build()
+                httpClient.newCall(listReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val existing = RemoteComputeManager.parseCodespacesResponse(resp.body?.string().orEmpty())
+                        existing.firstOrNull()?.let { return@runCatching it }
+                    }
+                }
+                val createBody = JSONObject().apply {
+                    put("ref", repo.defaultBranch)
+                    put("idle_timeout_minutes", 30)
+                }.toString()
+                val createReq = githubReq("https://api.github.com/repos/${repo.fullName}/codespaces", pat)
+                    .post(createBody.toRequestBody(JSON_MEDIA))
+                    .build()
+                httpClient.newCall(createReq).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("Create Codespace HTTP ${resp.code}: ${extractMessage(raw)}")
+                    }
+                    val obj = JSONObject(raw)
+                    CodespaceSummary(
+                        name = obj.optString("name"),
+                        displayName = obj.optString("display_name").ifBlank { obj.optString("name") },
+                        repository = repo.fullName,
+                        branch = repo.defaultBranch,
+                        state = obj.optString("state", "Starting"),
+                        machineName = obj.optJSONObject("machine")?.optString("display_name").orEmpty(),
+                        webUrl = obj.optString("web_url", RemoteComputeManager.GITHUB_CODESPACES_WEB_URL),
+                        lastUsedAt = obj.optString("last_used_at", "")
+                    )
+                }
+            }
+        }
+
+    suspend fun syncKeysToGitHubSecrets(
+        providersToSync: Set<SecretProviderKey> = SecretProviderKey.entries.toSet()
+    ): Result<SecretSyncReport> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val repo = ensurePrivateWorkspaceRepo().getOrThrow()
+            val nonBlankSecrets = providersToSync.mapNotNull { provider ->
+                val rawVal = keyVault.getKey(provider).trim()
+                if (rawVal.isBlank()) null else provider.envVarName to rawVal
+            }
+            require(nonBlankSecrets.isNotEmpty()) {
+                "No non-empty AI provider API keys saved in Settings > Providers yet."
+            }
+
+            val csSynced = mutableListOf<String>()
+            val actionsSynced = mutableListOf<String>()
+            val notes = mutableListOf<String>()
+
+            // 1. User Codespaces Encrypted Secrets scoped to private aio-workspace repo ID
+            val csKeyPair = fetchPublicKey(pat, "https://api.github.com/user/codespaces/secrets/public-key")
+            if (csKeyPair != null) {
+                nonBlankSecrets.forEach { (envName, secretVal) ->
+                    val sealed = GitHubSealedBoxCrypto.sealToBase64(secretVal, csKeyPair.second)
+                    val body = JSONObject().apply {
+                        put("encrypted_value", sealed)
+                        put("key_id", csKeyPair.first)
+                        put("selected_repository_ids", JSONArray().put(repo.id))
+                    }.toString()
+                    val putReq = githubReq("https://api.github.com/user/codespaces/secrets/$envName", pat)
+                        .put(body.toRequestBody(JSON_MEDIA))
+                        .build()
+                    httpClient.newCall(putReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            csSynced += envName
+                        } else {
+                            notes += "Codespaces secret $envName HTTP ${resp.code}"
+                        }
+                    }
+                }
+            } else {
+                notes += "Codespaces secrets public-key unavailable (check codespace:secrets/codespace scope)"
+            }
+
+            // 2. Private Repo Actions Encrypted Secrets (powers headless Actions fallback when Codespace sleeps)
+            val actionsKeyPair = fetchPublicKey(
+                pat,
+                "https://api.github.com/repos/${repo.fullName}/actions/secrets/public-key"
+            )
+            if (actionsKeyPair != null) {
+                nonBlankSecrets.forEach { (envName, secretVal) ->
+                    val sealed = GitHubSealedBoxCrypto.sealToBase64(secretVal, actionsKeyPair.second)
+                    val body = JSONObject().apply {
+                        put("encrypted_value", sealed)
+                        put("key_id", actionsKeyPair.first)
+                    }.toString()
+                    val putReq = githubReq(
+                        "https://api.github.com/repos/${repo.fullName}/actions/secrets/$envName",
+                        pat
+                    ).put(body.toRequestBody(JSON_MEDIA)).build()
+                    httpClient.newCall(putReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            actionsSynced += envName
+                        } else {
+                            notes += "Actions secret $envName HTTP ${resp.code}"
+                        }
+                    }
+                }
+            } else {
+                notes += "Repo Actions secrets public-key unavailable (check repo scope)"
+            }
+
+            if (csSynced.isEmpty() && actionsSynced.isEmpty()) {
+                throw IllegalStateException("Secret sync failed: ${notes.joinToString("; ")}")
+            }
+            SecretSyncReport(
+                repoFullName = repo.fullName,
+                codespaceSynced = csSynced,
+                actionsSynced = actionsSynced,
+                skippedReason = notes.distinct().joinToString("; ")
+            )
+        }
+    }
+
+    suspend fun dispatchOffloadTask(
+        taskId: String,
+        conversationId: String,
+        messageId: String,
+        title: String,
+        prompt: String,
+        targetType: String,
+        providerId: String,
+        modelId: String,
+        daemonBridgeUrl: String
+    ): Result<OffloadedTaskState> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val repo = bootstrapWorkspaceTemplates(forceUpdate = false).getOrThrow()
+
+            val specJson = JSONObject().apply {
+                put("taskId", taskId)
+                put("title", title)
+                put("prompt", prompt)
+                put("targetType", targetType)
+                put("providerId", providerId)
+                put("modelId", modelId)
+            }.toString(2)
+
+            val initialStateObj = JSONObject().apply {
+                put("taskId", taskId)
+                put("seq", 1)
+                put("phase", "QUEUED")
+                put("runnerMode", "HYBRID")
+                put("reasoningSummary", "Synced task spec to ${repo.fullName}; starting autonomous runner...")
+                put("steps", JSONArray())
+                put("activity", JSONArray())
+                put("screenshots", JSONArray())
+                put("verification", JSONObject().put("passed", false))
+                put("artifactPath", "")
+                put("error", "")
+            }
+
+            upsertRepoFile(
+                pat = pat,
+                repoFullName = repo.fullName,
+                branch = repo.defaultBranch,
+                path = "tasks/$taskId/spec.json",
+                bytes = specJson.toByteArray(Charsets.UTF_8),
+                commitMessage = "aio-task($taskId): queue task spec",
+                skipIfUnchanged = false
+            )
+            upsertRepoFile(
+                pat = pat,
+                repoFullName = repo.fullName,
+                branch = repo.defaultBranch,
+                path = "tasks/$taskId/state.json",
+                bytes = initialStateObj.toString(2).toByteArray(Charsets.UTF_8),
+                commitMessage = "aio-task($taskId): initial queued state",
+                skipIfUnchanged = false
+            )
+
+            val cleanDaemon = RemoteComputeManager.normalizeHttpUrl(daemonBridgeUrl).trimEnd('/')
+            var chosenMode = OffloadRunnerMode.GITHUB_ACTIONS
+            var statusReason = "Dispatched to private GitHub Actions fallback runner (${repo.fullName}); continues even if phone locks or powers off."
+            if (cleanDaemon.isNotBlank()) {
+                val startedOnDaemon = runCatching {
+                    val req = Request.Builder()
+                        .url("$cleanDaemon/tasks")
+                        .post(specJson.toRequestBody(JSON_MEDIA))
+                        .header("User-Agent", "AIO-Mobile/3.1")
+                        .build()
+                    httpClient.newCall(req).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                if (startedOnDaemon) {
+                    chosenMode = OffloadRunnerMode.CODESPACE_DAEMON
+                    statusReason = "Running live on Codespace daemon ($cleanDaemon); synced to ${repo.fullName}."
+                }
+            }
+
+            if (chosenMode == OffloadRunnerMode.GITHUB_ACTIONS) {
+                val dispatchBody = JSONObject().apply {
+                    put("ref", repo.defaultBranch)
+                    put("inputs", JSONObject().apply {
+                        put("task_id", taskId)
+                        put("resume_from_repo", "true")
+                    })
+                }.toString()
+                val dispatchReq = githubReq(
+                    "https://api.github.com/repos/${repo.fullName}/actions/workflows/aio-autonomous-task.yml/dispatches",
+                    pat
+                ).post(dispatchBody.toRequestBody(JSON_MEDIA)).build()
+                httpClient.newCall(dispatchReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        throw IllegalStateException("Workflow dispatch HTTP ${resp.code}: ${extractMessage(raw)}")
+                    }
+                }
+            }
+
+            OffloadedTaskState(
+                taskId = taskId,
+                conversationId = conversationId,
+                messageId = messageId,
+                title = title,
+                prompt = prompt,
+                targetType = targetType,
+                repoFullName = repo.fullName,
+                runnerMode = chosenMode,
+                phase = OffloadPhase.QUEUED,
+                seq = 1L,
+                reasoningSummary = statusReason,
+                workflowRunUrl = "https://github.com/${repo.fullName}/actions/workflows/aio-autonomous-task.yml"
+            )
+        }
+    }
+
+    /**
+     * Conditional ETag / sinceSeq delta poll. Returns null when nothing changed (HTTP 304 Not Modified).
+     */
+    suspend fun pollTaskDelta(
+        current: OffloadedTaskState,
+        daemonBridgeUrl: String
+    ): Result<OffloadedTaskState?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanDaemon = RemoteComputeManager.normalizeHttpUrl(daemonBridgeUrl).trimEnd('/')
+            var updated: OffloadedTaskState? = null
+
+            if (current.runnerMode == OffloadRunnerMode.CODESPACE_DAEMON && cleanDaemon.isNotBlank()) {
+                val url = "$cleanDaemon/tasks/${current.taskId}/delta?sinceSeq=${current.seq}"
+                val reqBuilder = Request.Builder().url(url).header("User-Agent", "AIO-Mobile/3.1")
+                if (current.lastEtag.isNotBlank()) reqBuilder.header("If-None-Match", current.lastEtag)
+                val daemonRes = runCatching {
+                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        when (resp.code) {
+                            304 -> Pair(false, null)
+                            in 200..299 -> Pair(true, Pair(resp.header("ETag").orEmpty(), resp.body?.string().orEmpty()))
+                            else -> Pair(false, null)
+                        }
+                    }
+                }.getOrNull()
+                if (daemonRes != null && !daemonRes.first && daemonRes.second == null) {
+                    // 304 unchanged on live daemon — zero bytes parsed
+                    return@runCatching null
+                }
+                val payload = daemonRes?.second
+                if (payload != null && payload.second.isNotBlank()) {
+                    updated = OffloadJsonCodec.parseRemoteStateJson(
+                        rawJson = payload.second,
+                        existing = current,
+                        newEtag = payload.first.ifBlank { current.lastEtag }
+                    )
+                }
+            }
+
+            if (updated == null) {
+                val pat = requirePat()
+                val reqBuilder = githubReq(
+                    "https://api.github.com/repos/${current.repoFullName}/contents/tasks/${current.taskId}/state.json",
+                    pat
+                )
+                if (current.lastEtag.isNotBlank()) {
+                    reqBuilder.header("If-None-Match", current.lastEtag)
+                }
+                httpClient.newCall(reqBuilder.get().build()).execute().use { resp ->
+                    if (resp.code == 304) return@runCatching null
+                    if (!resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        throw IllegalStateException("Repo state poll HTTP ${resp.code}: ${extractMessage(raw)}")
+                    }
+                    val etag = resp.header("ETag").orEmpty()
+                    val jsonObj = JSONObject(resp.body?.string().orEmpty())
+                    val decoded = decodeGitHubContentBase64(jsonObj.optString("content"))
+                    updated = OffloadJsonCodec.parseRemoteStateJson(
+                        rawJson = decoded,
+                        existing = current,
+                        newEtag = etag.ifBlank { current.lastEtag }
+                    )
+                }
+            }
+
+            val next = updated ?: return@runCatching null
+            // Download any newly published verification screenshots
+            val localShots = next.localScreenshotPaths.toMutableList()
+            val taskDir = File(appContext.filesDir, "offload_tasks/${next.taskId}/screenshots").apply { mkdirs() }
+            next.screenshotPaths.forEach { repoShotPath ->
+                val name = repoShotPath.substringAfterLast('/').ifBlank { return@forEach }
+                val dest = File(taskDir, name)
+                if (!dest.exists()) {
+                    val bytes = downloadTaskBinary(next.repoFullName, repoShotPath, cleanDaemon, next.taskId, name)
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        dest.writeBytes(bytes)
+                    }
+                }
+                if (dest.exists() && dest.absolutePath !in localShots) {
+                    localShots += dest.absolutePath
+                }
+            }
+
+            // Download verified artifact once finished
+            var localArtifact = next.localArtifactPath
+            if (next.phase == OffloadPhase.VERIFIED && next.artifactRepoPath.isNotBlank() && localArtifact.isBlank()) {
+                val pat = keyVault.getCustomKey(RemoteComputeManager.GITHUB_PAT_ALIAS).trim()
+                if (pat.isNotBlank()) {
+                    val raw = downloadRawTextFromRepo(pat, next.repoFullName, next.artifactRepoPath)
+                    if (raw != null && raw.isNotBlank()) {
+                        val distDir = File(appContext.filesDir, "offload_tasks/${next.taskId}/dist").apply { mkdirs() }
+                        val outFile = File(distDir, next.artifactRepoPath.substringAfterLast('/').ifBlank { "index.html" })
+                        outFile.writeText(raw, Charsets.UTF_8)
+                        localArtifact = outFile.absolutePath
+                    }
+                }
+            }
+
+            next.copy(
+                localScreenshotPaths = localShots,
+                localArtifactPath = localArtifact
+            )
+        }
+    }
+
+    suspend fun listRepoTree(repoFullName: String, branch: String = "main"): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val pat = requirePat()
+                val req = githubReq(
+                    "https://api.github.com/repos/$repoFullName/git/trees/$branch?recursive=1",
+                    pat
+                ).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}: ${extractMessage(raw)}")
+                    val arr = JSONObject(raw).optJSONArray("tree") ?: JSONArray()
+                    val paths = (0 until minOf(arr.length(), 140)).mapNotNull { i ->
+                        val item = arr.optJSONObject(i) ?: return@mapNotNull null
+                        val p = item.optString("path")
+                        if (item.optString("type") == "tree") "$p/" else p
+                    }
+                    paths.joinToString("\n")
+                }
+            }
+        }
+
+    suspend fun readRepoFile(repoFullName: String, path: String, ref: String = "main"): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val pat = requirePat()
+                downloadRawTextFromRepo(pat, repoFullName, path, ref)
+                    ?: throw IllegalStateException("File $path not found in $repoFullName")
+            }
+        }
+
+    suspend fun searchRepoCode(repoFullName: String, query: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val pat = requirePat()
+                val encodedQ = URLEncoder.encode("$query repo:$repoFullName", "UTF-8")
+                val req = githubReq("https://api.github.com/search/code?q=$encodedQ&per_page=15", pat).get().build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}: ${extractMessage(raw)}")
+                    val items = JSONObject(raw).optJSONArray("items") ?: JSONArray()
+                    buildString {
+                        for (i in 0 until items.length()) {
+                            val o = items.optJSONObject(i) ?: continue
+                            append("- ${o.optString("path")}\n")
+                        }
+                    }.ifBlank { "No code matches for '$query' in $repoFullName." }
+                }
+            }
+        }
+
+    private fun downloadTaskBinary(
+        repoFullName: String,
+        repoPath: String,
+        cleanDaemon: String,
+        taskId: String,
+        fileName: String
+    ): ByteArray? {
+        if (cleanDaemon.isNotBlank()) {
+            val daemonRes = runCatching {
+                val req = Request.Builder()
+                    .url("$cleanDaemon/tasks/$taskId/screenshot/$fileName")
+                    .header("User-Agent", "AIO-Mobile/3.1")
+                    .build()
+                httpClient.newCall(req).execute().use { if (it.isSuccessful) it.body?.bytes() else null }
+            }.getOrNull()
+            if (daemonRes != null) return daemonRes
+        }
+        val pat = keyVault.getCustomKey(RemoteComputeManager.GITHUB_PAT_ALIAS).trim()
+        if (pat.isBlank()) return null
+        val encodedPath = repoPath.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        val req = githubReq("https://api.github.com/repos/$repoFullName/contents/$encodedPath", pat)
+            .header("Accept", "application/vnd.github.raw+json")
+            .get()
+            .build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { if (it.isSuccessful) it.body?.bytes() else null }
+        }.getOrNull()
+    }
+
+    private fun downloadRawTextFromRepo(pat: String, repoFullName: String, path: String, ref: String = "main"): String? {
+        val cleanPath = path.trimStart('/')
+        val encodedPath = cleanPath.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        val req = githubReq("https://api.github.com/repos/$repoFullName/contents/$encodedPath?ref=$ref", pat)
+            .header("Accept", "application/vnd.github.raw+json")
+            .get()
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) null else resp.body?.string()
+        }
+    }
+
+    private fun fetchPublicKey(pat: String, url: String): Pair<String, String>? = runCatching {
+        httpClient.newCall(githubReq(url, pat).get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val o = JSONObject(resp.body?.string().orEmpty())
+            val keyId = o.optString("key_id")
+            val key = o.optString("key")
+            if (keyId.isBlank() || key.isBlank()) null else keyId to key
+        }
+    }.getOrNull()
+
+    private fun upsertRepoFile(
+        pat: String,
+        repoFullName: String,
+        branch: String,
+        path: String,
+        bytes: ByteArray,
+        commitMessage: String,
+        skipIfUnchanged: Boolean
+    ) {
+        val cleanPath = path.trimStart('/')
+        val encodedPath = cleanPath.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        val apiUrl = "https://api.github.com/repos/$repoFullName/contents/$encodedPath"
+        var existingSha: String? = null
+        var existingBytes: ByteArray? = null
+
+        httpClient.newCall(githubReq("$apiUrl?ref=$branch", pat).get().build()).execute().use { resp ->
+            if (resp.isSuccessful) {
+                val o = JSONObject(resp.body?.string().orEmpty())
+                existingSha = o.optString("sha").takeIf { it.isNotBlank() }
+                if (skipIfUnchanged) {
+                    val contentB64 = o.optString("content")
+                    if (contentB64.isNotBlank()) {
+                        existingBytes = runCatching {
+                            GitHubSealedBoxCrypto.decodeBase64(contentB64)
+                        }.getOrNull()
+                    }
+                }
+            }
+        }
+
+        if (skipIfUnchanged && existingBytes != null && existingBytes.contentEquals(bytes)) {
+            return
+        }
+
+        val body = JSONObject().apply {
+            put("message", commitMessage)
+            put("content", GitHubSealedBoxCrypto.encodeBase64(bytes))
+            put("branch", branch)
+            if (!existingSha.isNullOrBlank()) put("sha", existingSha)
+        }.toString()
+        httpClient.newCall(githubReq(apiUrl, pat).put(body.toRequestBody(JSON_MEDIA)).build()).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val raw = resp.body?.string().orEmpty()
+                throw IllegalStateException("GitHub write $path HTTP ${resp.code}: ${extractMessage(raw)}")
+            }
+        }
+    }
+
+    private fun parseRepoInfo(o: JSONObject, owner: String, repoName: String): PrivateRepoInfo = PrivateRepoInfo(
+        id = o.optLong("id"),
+        fullName = o.optString("full_name", "$owner/$repoName"),
+        owner = o.optJSONObject("owner")?.optString("login").orEmpty().ifBlank { owner },
+        name = o.optString("name", repoName),
+        htmlUrl = o.optString("html_url", "https://github.com/$owner/$repoName"),
+        defaultBranch = o.optString("default_branch", "main").ifBlank { "main" },
+        isPrivate = o.optBoolean("private", true)
+    )
+
+    private fun decodeGitHubContentBase64(encoded: String): String {
+        val decoded = GitHubSealedBoxCrypto.decodeBase64(encoded)
+        return String(decoded, Charsets.UTF_8)
+    }
+
+    private fun extractMessage(raw: String): String =
+        runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty().ifBlank { raw.take(160) }
+
+    companion object {
+        private val JSON_MEDIA = "application/json; charset=UTF-8".toMediaType()
+    }
+}

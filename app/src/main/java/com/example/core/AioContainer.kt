@@ -135,12 +135,19 @@ class AioContainer(context: Context) {
     val workflowEngine = WorkflowExecutionEngine(providerRegistry, database)
     val firestoreSyncRepository = FirestoreSyncRepository(appContext, database)
     val remoteComputeManager = com.example.engine.RemoteComputeManager(keyVault, httpClient)
+    val codespaceWorkspaceManager = com.example.engine.CodespaceWorkspaceManager(appContext, keyVault, httpClient)
+    val offloadTaskCoordinator = com.example.engine.OffloadTaskCoordinator(this)
 
     init {
         initScope.launch {
             runCatching { SeedDataInitializer.ensureSeeded(database) }
             runCatching { keyVault.refreshStatuses() }
             runCatching { restoreEnabledCustomProviders() }
+            runCatching {
+                if (database.offloadedTaskDao().listActive().isNotEmpty()) {
+                    offloadTaskCoordinator.startForegroundWatcherIfNeeded()
+                }
+            }
         }
     }
 

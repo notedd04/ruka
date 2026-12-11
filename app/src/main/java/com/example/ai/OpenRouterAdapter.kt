@@ -207,7 +207,7 @@ class OpenRouterAdapter(
                     }
 
                     // Auto-continue if finish_reason == "length" cut off reasoning or mid-answer
-                    val hitLengthCutoff = attempt.finishReason == "length"
+                    val hitLengthCutoff = attempt.finishReason == "length" && attempt.toolCalls.isEmpty()
                     if (hitLengthCutoff && continuationPasses < 2) {
                         continuationPasses++
                         val partialSoFar = combinedText.toString().ifBlank {
@@ -222,17 +222,17 @@ class OpenRouterAdapter(
                     }
 
                     val finalText = combinedText.toString().ifBlank {
-                        // Last-resort safety if a reasoning-only stream emitted only thoughts before finishing
-                        combinedReason.toString().trim()
+                        if (attempt.toolCalls.isNotEmpty()) "" else combinedReason.toString().trim()
                     }
-                    if (finalText.isBlank()) {
+                    if (finalText.isBlank() && attempt.toolCalls.isEmpty()) {
                         emit(NormalizedStreamEvent.Error("OpenRouter returned an empty response. Please retry or pick another model."))
                     } else {
                         emit(
                             NormalizedStreamEvent.Completed(
                                 fullText = finalText,
                                 reasoningTrace = combinedReason.toString(),
-                                estimatedTokens = (finalText.length / 4).coerceAtLeast(1)
+                                estimatedTokens = (finalText.length / 4).coerceAtLeast(1),
+                                toolCalls = attempt.toolCalls
                             )
                         )
                     }
@@ -264,7 +264,8 @@ class OpenRouterAdapter(
         data class Success(
             val fullText: String,
             val reasoningTrace: String,
-            val finishReason: String
+            val finishReason: String,
+            val toolCalls: List<StructuredToolCall> = emptyList()
         ) : AttemptOutcome
 
         data class ContextOverflowRetryable(val message: String) : AttemptOutcome
@@ -341,8 +342,11 @@ class OpenRouterAdapter(
             estimatedInputTokens = compacted.estimatedInputTokens
         )
 
+        val parsedToolsArray = request.toolsSchemaJson?.takeIf { it.isNotBlank() }?.let {
+            runCatching { JSONArray(it) }.getOrNull()?.takeIf { arr -> arr.length() > 0 }
+        }
         val wantsReasoningEffort = request.enableHighThinking || ModelCapability.REASONING in request.model.capabilities
-        fun buildPayload(includeReasoning: Boolean): JSONObject = JSONObject().apply {
+        fun buildPayload(includeReasoning: Boolean, includeTools: Boolean): JSONObject = JSONObject().apply {
             put("model", request.model.id)
             put("messages", messagesJson)
             put("stream", true)
@@ -358,37 +362,53 @@ class OpenRouterAdapter(
                     put("exclude", false)
                 })
             }
+            if (includeTools && parsedToolsArray != null) {
+                put("tools", parsedToolsArray)
+            }
             request.temperature?.let { put("temperature", it.toDouble()) }
         }
 
         val textAcc = StringBuilder()
         val reasonAcc = StringBuilder()
+        val toolCallIds = mutableMapOf<Int, String>()
+        val toolCallNames = mutableMapOf<Int, StringBuilder>()
+        val toolCallArgs = mutableMapOf<Int, StringBuilder>()
         var finishReason = ""
         var includeReasoning = wantsReasoningEffort
+        var includeTools = parsedToolsArray != null
 
         return try {
-            for (attemptIdx in 0..1) {
+            for (attemptIdx in 0..2) {
                 val httpReq = Request.Builder()
                     .url("https://openrouter.ai/api/v1/chat/completions")
                     .header("Authorization", "Bearer $apiKey")
                     .header("Content-Type", "application/json")
                     .header("HTTP-Referer", "https://aio-mobile.app")
                     .header("X-Title", "AIO Mobile")
-                    .post(buildPayload(includeReasoning).toString().toRequestBody("application/json".toMediaType()))
+                    .post(buildPayload(includeReasoning, includeTools).toString().toRequestBody("application/json".toMediaType()))
                     .build()
 
-                var retryWithoutReasoning = false
+                var retryWithoutOptionalField = false
                 client.newCall(httpReq).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val errText = resp.body?.string().orEmpty()
-                        if (includeReasoning && attemptIdx == 0 && (resp.code == 400 || resp.code == 422) &&
-                            (errText.contains("reasoning", ignoreCase = true) ||
-                                errText.contains("unsupported", ignoreCase = true) ||
-                                errText.contains("unknown field", ignoreCase = true))
-                        ) {
-                            includeReasoning = false
-                            retryWithoutReasoning = true
-                            return@use
+                        if (attemptIdx < 2 && (resp.code == 400 || resp.code == 422 || resp.code == 404)) {
+                            if (includeTools && (errText.contains("tool", ignoreCase = true) ||
+                                    errText.contains("function", ignoreCase = true) ||
+                                    errText.contains("support tool use", ignoreCase = true))
+                            ) {
+                                includeTools = false
+                                retryWithoutOptionalField = true
+                                return@use
+                            }
+                            if (includeReasoning && (errText.contains("reasoning", ignoreCase = true) ||
+                                    errText.contains("unsupported", ignoreCase = true) ||
+                                    errText.contains("unknown field", ignoreCase = true))
+                            ) {
+                                includeReasoning = false
+                                retryWithoutOptionalField = true
+                                return@use
+                            }
                         }
                         if (!ultraCompact && isContextLengthError(resp.code, errText)) {
                             return AttemptOutcome.ContextOverflowRetryable(
@@ -434,6 +454,24 @@ class OpenRouterAdapter(
                                 val delta = firstChoice.optJSONObject("delta") ?: firstChoice.optJSONObject("message") ?: continue
                                 val contentDelta = optStringNonNull(delta, "content")
                                 val reasoningDelta = extractReasoningDelta(delta)
+                                val tcArr = delta.optJSONArray("tool_calls")
+                                if (tcArr != null) {
+                                    for (i in 0 until tcArr.length()) {
+                                        val tc = tcArr.optJSONObject(i) ?: continue
+                                        val idx = tc.optInt("index", i)
+                                        val id = optStringNonNull(tc, "id")
+                                        if (id.isNotBlank()) toolCallIds[idx] = id
+                                        val fn = tc.optJSONObject("function") ?: continue
+                                        val fnName = optStringNonNull(fn, "name")
+                                        if (fnName.isNotEmpty()) {
+                                            toolCallNames.getOrPut(idx) { StringBuilder() }.append(fnName)
+                                        }
+                                        val fnArgs = optStringNonNull(fn, "arguments")
+                                        if (fnArgs.isNotEmpty()) {
+                                            toolCallArgs.getOrPut(idx) { StringBuilder() }.append(fnArgs)
+                                        }
+                                    }
+                                }
                                 if (contentDelta.isNotEmpty() || reasoningDelta.isNotEmpty()) {
                                     textAcc.append(contentDelta)
                                     reasonAcc.append(reasoningDelta)
@@ -445,17 +483,28 @@ class OpenRouterAdapter(
                         }
                     }
                 }
-                if (!retryWithoutReasoning) break
+                if (!retryWithoutOptionalField) break
             }
 
-            if (finishReason == "length" && textAcc.isEmpty() && reasonAcc.isEmpty() && !ultraCompact) {
+            val parsedCalls = toolCallNames.keys.sorted().mapNotNull { idx ->
+                val fnName = toolCallNames[idx]?.toString()?.trim().orEmpty()
+                if (fnName.isBlank()) null
+                else StructuredToolCall(
+                    id = toolCallIds[idx].orEmpty(),
+                    name = fnName,
+                    argumentsJson = toolCallArgs[idx]?.toString().orEmpty().ifBlank { "{}" }
+                )
+            }
+
+            if (finishReason == "length" && textAcc.isEmpty() && reasonAcc.isEmpty() && parsedCalls.isEmpty() && !ultraCompact) {
                 return AttemptOutcome.ContextOverflowRetryable("OpenRouter hit output length limit before replying.")
             }
 
             AttemptOutcome.Success(
                 fullText = textAcc.toString(),
                 reasoningTrace = reasonAcc.toString(),
-                finishReason = finishReason
+                finishReason = finishReason,
+                toolCalls = parsedCalls
             )
         } catch (e: CancellationException) {
             throw e

@@ -75,7 +75,7 @@ class AioUpgradeTest {
         assertTrue(manifest.contains("GoogleAccount=SIGNED_IN"))
         assertTrue(manifest.contains("Drive/Calendar/Gmail=AUTHORIZED"))
         assertTrue(manifest.contains("GitHubCodespaces=CONNECTED"))
-        assertTrue(manifest.contains("ComputeBridge=NOT_CONFIGURED"))
+        assertTrue(manifest.contains("DaemonBridge=NOT_CONFIGURED"))
     }
 
     @Test

@@ -254,3 +254,25 @@ interface ExtensionDao {
     @Query("DELETE FROM proactive_jobs WHERE workspaceId = :workspaceId")
     suspend fun deleteJobsByWorkspace(workspaceId: String)
 }
+
+@Dao
+interface OffloadedTaskDao {
+    @Query("SELECT * FROM offloaded_tasks ORDER BY updatedAtMillis DESC LIMIT 50")
+    fun observeAll(): Flow<List<OffloadedTaskEntity>>
+
+    @Query("SELECT * FROM offloaded_tasks WHERE conversationId = :conversationId ORDER BY createdAtMillis DESC")
+    fun observeByConversation(conversationId: String): Flow<List<OffloadedTaskEntity>>
+
+    @Query("SELECT * FROM offloaded_tasks WHERE phase NOT IN ('VERIFIED', 'FAILED') ORDER BY updatedAtMillis DESC")
+    suspend fun listActive(): List<OffloadedTaskEntity>
+
+    @Query("SELECT * FROM offloaded_tasks WHERE taskId = :taskId LIMIT 1")
+    suspend fun getById(taskId: String): OffloadedTaskEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: OffloadedTaskEntity)
+
+    @Query("DELETE FROM offloaded_tasks WHERE taskId = :taskId")
+    suspend fun deleteById(taskId: String)
+}
+

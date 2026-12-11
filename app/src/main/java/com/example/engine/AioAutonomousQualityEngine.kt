@@ -114,6 +114,11 @@ object AioAutonomousQualityEngine {
             issues += brokenHandlers.first()
             score -= 0.7f
         }
+        val htmlAudit = ArkAuditEngine.auditHtmlGame(htmlContent)
+        htmlAudit.issues.filter { it.severity == AuditSeverity.ERROR }.forEach { err ->
+            issues += err.message
+            score -= 1.1f
+        }
         if (!htmlContent.contains("var(--aio-vh", true) && !htmlContent.contains("100vh", true)) {
             issues += "Missing resilient viewport sizing variables for Android 8.1+ WebViews."
             score -= 0.4f
@@ -123,7 +128,7 @@ object AioAutonomousQualityEngine {
         val passes = finalScore >= 4.0f && issues.isEmpty()
 
         val fixPrompt = if (!passes && issues.isNotEmpty()) {
-            "Refactor this ${category.lowercase()} to resolve quality issues: ${issues.joinToString("; ")}. Replace any emojis with authored inline <svg> vector icons, add cohesive CSS variables and mobile viewport scaling, and remove any cliché or robotic labels."
+            "Refactor this ${category.lowercase()} to resolve quality issues: ${issues.joinToString("; ")}. Use Three.js only via bundled importmap or local vendor URLs, avoid JS reserved identifiers, replace emojis with authored inline <svg> vector icons, add safe-area HUD padding, and wire real handlers."
         } else null
 
         return QualityGateReport(

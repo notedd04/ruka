@@ -135,7 +135,9 @@ import com.example.ai.ProviderId
 import com.example.core.security.attemptAutoSignIn
 import com.example.core.security.safeCurrentFirebaseUser
 import com.example.core.security.safeFirebaseUserFlow
+import com.example.GameWindowActivity
 import com.example.engine.DeviceActionHelper
+import com.example.engine.OffloadedTaskState
 import com.example.engine.PendingCreationFixBus
 import com.example.engine.PendingDevicePermissionBus
 import com.example.engine.PendingPermissionAction
@@ -365,6 +367,27 @@ fun AioAppShell(
     val toolConfirmations by chatViewModel.toolConfirmations.collectAsStateWithLifecycle()
     val activeToolStatus by chatViewModel.activeToolStatus.collectAsStateWithLifecycle()
     val pendingToolConsent by chatViewModel.pendingToolConsent.collectAsStateWithLifecycle()
+    val conversationOffloadTasks by chatViewModel.conversationOffloadTasks.collectAsStateWithLifecycle()
+
+    fun openOffloadedCreation(task: OffloadedTaskState) {
+        val localFile = task.localArtifactPath.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
+        if (localFile != null && localFile.exists()) {
+            val gwIntent = android.content.Intent(context, GameWindowActivity::class.java).apply {
+                data = android.net.Uri.parse("aio://app/${task.localCreationId.ifBlank { task.taskId }}")
+                putExtra("EXTRA_GAME_PATH", localFile.absolutePath)
+                putExtra("EXTRA_GAME_TITLE", task.title.ifBlank { "Cloud Creation" })
+                putExtra("EXTRA_APP_HASH", task.localCreationId.ifBlank { task.taskId })
+                addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
+                        android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                )
+            }
+            runCatching { context.startActivity(gwIntent) }
+        } else {
+            navigateTo("creations")
+        }
+    }
 
     var pendingConsentIsTool by remember { mutableStateOf(false) }
     val workspaceConsentLauncher = rememberLauncherForActivityResult(
@@ -680,7 +703,10 @@ fun AioAppShell(
                                         catalog = catalog,
                                         connectedProviderIds = connectedProviderIds
                                     )
-                                }
+                                },
+                                offloadTasks = conversationOffloadTasks,
+                                onOpenOffloadedCreation = { task -> openOffloadedCreation(task) },
+                                onRefreshOffloadTask = { mainViewModel.refreshOffloadTasksNow() }
                             )
                         }
 
@@ -866,6 +892,11 @@ fun AioAppShell(
                                 onSaveGithubToken = { mainViewModel.saveGithubCodespacesToken(it) },
                                 onDisconnectGithub = { mainViewModel.disconnectGithubCodespaces() },
                                 onControlCodespace = { name, action -> mainViewModel.controlCodespace(name, action) },
+                                onInitializeWorkspaceRepo = { mainViewModel.initializePrivateWorkspaceRepo(true) },
+                                onCreateWorkspaceCodespace = { mainViewModel.createWorkspaceCodespace() },
+                                onSyncSecretsToGithub = { mainViewModel.syncKeysToGitHubSecrets() },
+                                onRefreshOffloadTasks = { mainViewModel.refreshOffloadTasksNow() },
+                                onOpenOffloadedCreation = { task -> openOffloadedCreation(task) },
                                 onPingRemoteBridge = { mainViewModel.pingRemoteBridge(it) },
                                 onRefreshRemoteCompute = { mainViewModel.refreshRemoteComputeState() },
                                 onSetVoiceMode = { mainViewModel.setVoiceNaturalnessMode(it) },

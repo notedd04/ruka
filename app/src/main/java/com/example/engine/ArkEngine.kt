@@ -227,7 +227,7 @@ object ArkEngineBuilder {
                   }
                 }
               }
-              // 3. Protect fixed/absolute top HUD elements from colliding with the status bar / display cutout
+              // 3. Protect top HUD elements (fixed, absolute, or flush static) from colliding with status bar / cutout
               var safeTopPx = 0;
               try {
                 safeTopPx = Number((window.__AIO_VIEWPORT__ && window.__AIO_VIEWPORT__.safeTop) || 0) || 0;
@@ -236,19 +236,22 @@ object ArkEngineBuilder {
                   safeTopPx = parseFloat(cssTop) || 0;
                 }
               } catch (_) {}
-              if (safeTopPx >= 12) {
-                var huds = document.body.querySelectorAll('div, header, span, p');
-                var hLimit = Math.min(huds.length, 160);
-                for (var hi = 0; hi < hLimit; hi++) {
-                  var hel = huds[hi];
-                  var hcs = window.getComputedStyle(hel);
-                  if ((hcs.position === 'fixed' || hcs.position === 'absolute') && hcs.display !== 'none') {
-                    var hr = hel.getBoundingClientRect();
-                    if (hr.height > 4 && hr.height < 96 && hr.top >= -4 && hr.top < safeTopPx + 4 && !(hr.width > vw * 0.92 && hr.height > vh * 0.45)) {
-                      var shift = Math.round(safeTopPx + 6);
-                      hel.style.top = shift + 'px';
-                    }
+              var effectiveSafeTop = safeTopPx >= 12 ? safeTopPx : 0;
+              var huds = document.body.querySelectorAll('div, header, span, p');
+              var hLimit = Math.min(huds.length, 160);
+              for (var hi = 0; hi < hLimit; hi++) {
+                var hel = huds[hi];
+                if (!hel || hel.tagName === 'CANVAS') continue;
+                var hcs = window.getComputedStyle(hel);
+                if (hcs.display === 'none') continue;
+                var hr = hel.getBoundingClientRect();
+                if ((hcs.position === 'fixed' || hcs.position === 'absolute') && effectiveSafeTop >= 12) {
+                  if (hr.height > 4 && hr.height < 96 && hr.top >= -4 && hr.top < effectiveSafeTop + 4 && !(hr.width > vw * 0.92 && hr.height > vh * 0.45)) {
+                    var shift = Math.round(effectiveSafeTop + 8);
+                    hel.style.top = shift + 'px';
                   }
+                } else if (effectiveSafeTop >= 12 && hr.height > 4 && hr.height < 52 && hr.width < vw * 0.85 && hr.top >= -2 && hr.top < effectiveSafeTop && (hel.innerText || '').trim().length > 0 && (hel.innerText || '').trim().length < 64) {
+                  hel.style.paddingTop = Math.round(effectiveSafeTop + 6) + 'px';
                 }
               }
 
@@ -357,6 +360,7 @@ object ArkEngineBuilder {
             notifyViewportIfChanged();
             setTimeout(healLayout, 140);
             setTimeout(healLayout, 480);
+            setTimeout(healLayout, 950);
           });
           window.addEventListener('orientationchange', function() {
             setTimeout(notifyViewportIfChanged, 120);
@@ -620,36 +624,60 @@ object ArkEngineBuilder {
     private val BARE_THREE_ADDONS = Regex("""(\bfrom\s*|import\s*\(\s*|import\s+)(['"])three/(?:addons|examples/jsm)/([^'"]+)\2""")
     private val INLINE_TS_HINT = Regex("""\b(?:interface|enum)\s+[A-Za-z_$]|:\s*THREE\.[A-Za-z0-9_$]+|\bas\s+THREE\.[A-Za-z0-9_$]+|\b(?:private|public|protected|readonly)\s+[A-Za-z_$]""")
 
+    private val THREE_CDN_MAIN_REGEX = Regex(
+        """https?://(?:unpkg\.com|cdn\.jsdelivr\.net/npm|esm\.sh|cdnjs\.cloudflare\.com/ajax/libs)/three(?:@[^/'"\s]+)?/(?:build/)?three\.(?:module\.)?(?:min\.)?js(?:\?[^'"\s]*)?"""
+    )
+    private val THREE_CDN_ADDONS_REGEX = Regex(
+        """https?://(?:unpkg\.com|cdn\.jsdelivr\.net/npm|esm\.sh)/three(?:@[^/'"\s]+)?/(?:examples/jsm|jsm)/([^'"\s?]+)(?:\?[^'"\s]*)?"""
+    )
+    private val THREE_CDN_ROOT_REGEX = Regex(
+        """https?://(?:unpkg\.com|cdn\.jsdelivr\.net/npm|esm\.sh)/three(?:@[^/'"\s]+)?/?(?=["'])"""
+    )
+
     /**
      * Promotes inline classic <script> tags containing ES module `import`/`export` syntax to `<script type="module">`,
-     * strips accidental TypeScript residue, rewrites bare `three` module specifiers to local offline HTTPS URLs,
-     * and injects the `three` + `three/addons/` importmap before the first script when needed.
+     * strips accidental TypeScript residue, rewrites bare `three` module specifiers and CDN Three.js URLs
+     * to local offline bundled HTTPS URLs, and injects or repairs the `three` + `three/addons/` importmap before the first script.
      */
     fun normalizeScriptsAndImports(html: String): String {
-        val hadThreeOrModule = html.contains("from 'three", ignoreCase = true) ||
-            html.contains("from \"three", ignoreCase = true) ||
-            html.contains("from'three", ignoreCase = true) ||
-            html.contains("from\"three", ignoreCase = true) ||
-            html.contains("type=\"module\"", ignoreCase = true) ||
-            html.contains("type='module'", ignoreCase = true)
+        val preRewritten = html
+            .replace(THREE_CDN_MAIN_REGEX, "https://aio.ark.local/vendor/three/three.module.min.js")
+            .replace(THREE_CDN_ADDONS_REGEX, "https://aio.ark.local/vendor/three/jsm/$1")
+            .replace(THREE_CDN_ROOT_REGEX, "https://aio.ark.local/vendor/three/three.module.min.js")
 
-        val normalizedScripts = SCRIPT_OPEN_BODY.replace(html) { match ->
+        val hadThreeOrModule = preRewritten.contains("from 'three", ignoreCase = true) ||
+            preRewritten.contains("from \"three", ignoreCase = true) ||
+            preRewritten.contains("from'three", ignoreCase = true) ||
+            preRewritten.contains("from\"three", ignoreCase = true) ||
+            preRewritten.contains("import('three", ignoreCase = true) ||
+            preRewritten.contains("import(\"three", ignoreCase = true) ||
+            preRewritten.contains("type=\"module\"", ignoreCase = true) ||
+            preRewritten.contains("type='module'", ignoreCase = true)
+
+        val normalizedScripts = SCRIPT_OPEN_BODY.replace(preRewritten) { match ->
             val attrs = match.groupValues[1]
             var body = match.groupValues[2]
             val hasSrc = Regex("""\bsrc\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
             val isImportMap = Regex("""\btype\s*=\s*["']importmap["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
             val isJsonType = Regex("""\btype\s*=\s*["']application/(?:ld\+)?json["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
-            if (hasSrc || isImportMap || isJsonType) {
+            if (isImportMap) {
+                // Ensure any existing importmap containing three maps to local bundled assets
+                if (body.contains("\"three", ignoreCase = true) && !body.contains("https://aio.ark.local/vendor/three/")) {
+                    return@replace THREE_IMPORT_MAP.trimIndent()
+                }
+                return@replace match.value
+            }
+            if (hasSrc || isJsonType) {
                 return@replace match.value
             }
 
-            if (INLINE_TS_HINT.containsMatchIn(body)) {
+            if (INLINE_TS_HINT.containsMatchIn(body) || ArkAuditEngine.looksLikeTypeScriptOrSdk(body)) {
                 body = ArkAuditEngine.transpileTypeScriptToJs(body, preserveModuleBindings = true)
             }
 
             val hasEsm = ESM_SYNTAX.containsMatchIn(body)
             val isModuleAttr = Regex("""\btype\s*=\s*["']module["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
-            if (hasEsm || isModuleAttr) {
+            if (hasEsm || isModuleAttr || body.contains("from 'three") || body.contains("from \"three")) {
                 body = BARE_THREE_ADDONS.replace(body) { m ->
                     val prefix = m.groupValues[1]
                     val quote = m.groupValues[2]
@@ -665,7 +693,7 @@ object ArkEngineBuilder {
 
             val hasType = Regex("""\btype\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
             val isClassicType = Regex("""\btype\s*=\s*["']text/javascript["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
-            if ((!hasType || isClassicType) && hasEsm) {
+            if ((!hasType || isClassicType) && (hasEsm || body.contains("https://aio.ark.local/vendor/three/"))) {
                 val cleanedAttrs = attrs.replace(Regex("""\btype\s*=\s*["']text/javascript["']""", RegexOption.IGNORE_CASE), "").trim()
                 val attrSuffix = if (cleanedAttrs.isNotEmpty()) " $cleanedAttrs" else ""
                 "<script type=\"module\"$attrSuffix>$body</script>"
@@ -698,7 +726,7 @@ object ArkEngineBuilder {
 
     private fun ensureRuntimeInstrumented(fullHtml: String, category: ArkCategory): String {
         val normalized = normalizeScriptsAndImports(fullHtml)
-        if (normalized.contains("__aioDispatchKey")) return normalized
+        if (normalized.contains("__aioDispatchKey")) return ArkProjectBundler.injectSafeAreaCssIfMissing(normalized)
         val layoutMeta = if (shouldLockTouchScroll(normalized, category)) {
             ARK_TOUCH_RESET_STYLE
         } else {
@@ -735,7 +763,7 @@ object ArkEngineBuilder {
                 }
             }
         }
-        return normalizeScriptsAndImports(withShim)
+        return ArkProjectBundler.injectSafeAreaCssIfMissing(normalizeScriptsAndImports(withShim))
     }
 
     private fun wrapSnippetInArkShell(

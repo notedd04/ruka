@@ -36,6 +36,8 @@ data class RemoteComputeState(
     val codespaces: List<CodespaceSummary> = emptyList(),
     val codespacesStatus: String = "Connect GitHub to list or launch cloud dev boxes",
     val bridgeHealth: ComputeBridgeHealth = ComputeBridgeHealth(),
+    val workspaceRepo: WorkspaceRepoStatus = WorkspaceRepoStatus(),
+    val offloadedTasks: List<OffloadedTaskState> = emptyList(),
     val isBusy: Boolean = false,
     val lastTaskOutput: String = ""
 )
@@ -213,7 +215,7 @@ class RemoteComputeManager(
     companion object {
         const val GITHUB_PAT_ALIAS = "github_codespaces_pat"
         const val GITHUB_PAT_CREATE_URL =
-            "https://github.com/settings/tokens/new?scopes=codespace,read:user&description=AIO%20Mobile%20Codespaces"
+            "https://github.com/settings/tokens/new?scopes=repo,workflow,codespace,read:user&description=AIO%20Mobile%20Autonomous%20Workspace"
         const val GITHUB_CODESPACES_WEB_URL = "https://github.com/codespaces"
         const val GOOGLE_COLAB_NEW_URL = "https://colab.research.google.com/#create=true"
         const val GOOGLE_AI_STUDIO_URL = "https://aistudio.google.com/"

@@ -136,18 +136,19 @@ object ArkProjectBundler {
             val merged = if (extraCss.isNotEmpty() && entryHtml.content.contains("</head>", true)) {
                 entryHtml.content.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "$extraCss\n</head>")
             } else entryHtml.content + extraCss
+            val safeMerged = injectSafeAreaCssIfMissing(rewriteBareModuleImportsToLocalVendor(merged))
             val proj = ArkEngineBuilder.buildHtmlBundle(
                 kindRaw = "game",
                 title = projectTitle.ifBlank { entryHtml.path.substringAfterLast('/') },
                 subtitle = "HTML5 Game · ${htmlFiles.size + cssFiles.size} file(s)",
-                rawCode = merged,
+                rawCode = safeMerged,
                 langHint = "html"
             )
             return ArkBundleResult(
                 project = proj,
                 bundledCount = 1 + cssFiles.size,
                 entryPath = entryHtml.path,
-                auditReport = ArkAuditEngine.auditHtmlGame(merged)
+                auditReport = ArkAuditEngine.auditHtmlGame(proj.htmlContent)
             )
         }
 
@@ -429,10 +430,98 @@ $loaderScript
         }
     }
 
+    fun rewriteBareModuleImportsToLocalVendor(html: String): String {
+        if (html.isBlank()) return html
+        var out = html
+            // Rewrite Three.js CDN URLs in <script src> or ESM imports/importmaps to bundled offline vendor assets
+            .replace(
+                Regex("""https?://(?:unpkg\.com|cdn\.jsdelivr\.net/npm|esm\.sh|cdnjs\.cloudflare\.com/ajax/libs)/three(?:@[^/'"\s]+)?/(?:build/)?three\.(?:module\.)?(?:min\.)?js(?:\?[^'"\s]*)?"""),
+                "https://aio.ark.local/vendor/three/three.module.min.js"
+            )
+            .replace(
+                Regex("""https?://(?:unpkg\.com|cdn\.jsdelivr\.net/npm|esm\.sh)/three(?:@[^/'"\s]+)?/(?:examples/jsm|jsm)/([^'"\s?]+)(?:\?[^'"\s]*)?"""),
+                "https://aio.ark.local/vendor/three/jsm/$1"
+            )
+            .replace(
+                Regex("""https?://(?:unpkg\.com|cdn\.jsdelivr\.net/npm|esm\.sh)/three(?:@[^/'"\s]+)?/?(?=["'])"""),
+                "https://aio.ark.local/vendor/three/three.module.min.js"
+            )
+        out = ArkEngineBuilder.normalizeScriptsAndImports(out)
+        return out
+    }
+
+    fun rewriteLocalVendorToCdnForExport(html: String): String {
+        if (html.isBlank()) return html
+        return html
+            .replace(
+                "https://aio.ark.local/vendor/three/three.module.min.js",
+                "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js"
+            )
+            .replace(
+                "https://aio.ark.local/vendor/three/three.min.js",
+                "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.min.js"
+            )
+            .replace(
+                "https://aio.ark.local/vendor/three/jsm/",
+                "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+            )
+            .replace(
+                "https://aio.ark.local/vendor/three/",
+                "https://cdn.jsdelivr.net/npm/three@0.170.0/"
+            )
+    }
+
+    fun injectSafeAreaCssIfMissing(html: String): String {
+        if (html.isBlank()) return html
+        var out = html
+        if (!out.contains("viewport-fit=cover", ignoreCase = true)) {
+            out = if (Regex("""<meta[^>]*name\s*=\s*["']viewport["'][^>]*>""", RegexOption.IGNORE_CASE).containsMatchIn(out)) {
+                val viewportRegex = Regex(
+                    """(<meta[^>]*name\s*=\s*["']viewport["'][^>]*content\s*=\s*["'])([^"']*)(["'][^>]*>)""",
+                    RegexOption.IGNORE_CASE
+                )
+                viewportRegex.find(out)?.let { m ->
+                    val content = m.groupValues[2]
+                    val nextContent = if (content.contains("viewport-fit", true)) content else "$content, viewport-fit=cover"
+                    out.replaceRange(m.range, "${m.groupValues[1]}$nextContent${m.groupValues[3]}")
+                } ?: out
+            } else if (out.contains("</head>", ignoreCase = true)) {
+                out.replaceFirst(
+                    Regex("</head>", RegexOption.IGNORE_CASE),
+                    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, viewport-fit=cover\">\n</head>"
+                )
+            } else {
+                "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, viewport-fit=cover\">\n$out"
+            }
+        }
+        if (out.contains("data-aio-runtime=\"safe-area\"", ignoreCase = true)) {
+            return out
+        }
+        val safeCss = """
+            <style data-aio-runtime="safe-area">
+              :root {
+                --aio-safe-top: env(safe-area-inset-top, 0px);
+                --aio-safe-bottom: env(safe-area-inset-bottom, 0px);
+              }
+              .hud, .hud-bar, .top-bar, header.sticky, nav.sticky {
+                padding-top: max(8px, env(safe-area-inset-top, 0px), var(--aio-safe-top, 0px));
+              }
+            </style>
+        """.trimIndent()
+        return when {
+            out.contains("</head>", ignoreCase = true) ->
+                out.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "$safeCss\n</head>")
+            out.contains("<body", ignoreCase = true) ->
+                out.replaceFirst(Regex("<body", RegexOption.IGNORE_CASE), "<head>$safeCss</head>\n<body")
+            else -> "$safeCss\n$out"
+        }
+    }
+
     fun exportStandaloneHtml(context: Context, title: String, htmlContent: String): Result<Uri> = runCatching {
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val outFile = File(dir, "${slugify(title)}.html")
-        outFile.writeText(htmlContent, Charsets.UTF_8)
+        val portableHtml = rewriteLocalVendorToCdnForExport(htmlContent)
+        outFile.writeText(portableHtml, Charsets.UTF_8)
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
     }
 
@@ -445,6 +534,7 @@ $loaderScript
         val dir = File(context.cacheDir, "exports").apply { mkdirs() }
         val slug = slugify(title)
         val zipFile = File(dir, "$slug-web-release.zip")
+        val portableHtml = rewriteLocalVendorToCdnForExport(bundledHtml)
         val manifestJson = """
 {
   "name": ${jsString(title.ifBlank { "AIO App" })},
@@ -474,7 +564,7 @@ Raw workspace source files are included under `source/` for editing anywhere.
                 zos.write(text.toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
             }
-            putText("index.html", bundledHtml)
+            putText("index.html", portableHtml)
             putText("manifest.webmanifest", manifestJson)
             putText("README.txt", readme)
             files.forEach { f ->

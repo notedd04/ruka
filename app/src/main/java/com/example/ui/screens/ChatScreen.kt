@@ -164,6 +164,7 @@ import com.example.engine.AioStagedCreationEngine
 import com.example.engine.AioToolInvocation
 import com.example.engine.ArkProject
 import com.example.engine.DeviceActionHelper
+import com.example.engine.OffloadedTaskState
 import com.example.engine.ToolConfirmationStatus
 import com.example.ui.components.AioOrbitalEmblem
 import com.example.ui.components.AioStudioIcon
@@ -173,6 +174,7 @@ import com.example.ui.components.ErrorBanner
 import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.MarkdownMessageContent
 import com.example.ui.components.ModelPickerBottomSheet
+import com.example.ui.components.OffloadedTaskCard
 import com.example.ui.components.PaidApprovalDialog
 import com.example.ui.components.ProviderEmblemIcon
 import com.example.ui.components.ReasoningStatusHeader
@@ -392,6 +394,9 @@ fun ChatScreen(
     onOpenSignIn: () -> Unit = {},
     onOpenProviderSetup: (ProviderId) -> Unit = {},
     onRetryCodingEngine: (MessageEntity) -> Unit = {},
+    offloadTasks: List<OffloadedTaskState> = emptyList(),
+    onOpenOffloadedCreation: (OffloadedTaskState) -> Unit = {},
+    onRefreshOffloadTask: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -922,9 +927,9 @@ fun ChatScreen(
                     }
                 }
             }
-            LaunchedEffect(messages.size) {
+            LaunchedEffect(messages.size, offloadTasks.size) {
                 val total = listState.layoutInfo.totalItemsCount
-                if (messages.isNotEmpty() && total > 0 && isNearBottom) {
+                if ((messages.isNotEmpty() || offloadTasks.isNotEmpty()) && total > 0 && isNearBottom) {
                     listState.animateScrollToItem((total - 1).coerceAtLeast(0), Int.MAX_VALUE / 2)
                 }
             }
@@ -1339,6 +1344,20 @@ fun ChatScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    if (offloadTasks.isNotEmpty()) {
+                        items(offloadTasks, key = { "offload_${it.taskId}" }) { task ->
+                            OffloadedTaskCard(
+                                task = task,
+                                onOpenCreation = onOpenOffloadedCreation,
+                                onOpenRepoOrRun = { url ->
+                                    openExternalUrl(context, url)
+                                },
+                                onRefreshNow = onRefreshOffloadTask,
+                                modifier = Modifier.animateItem()
+                            )
                         }
                     }
 

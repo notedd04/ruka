@@ -822,6 +822,7 @@ class GeminiFirebaseAdapter(
             }
         }
 
+        val hasVideoInput = request.attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
         val primaryTimeoutMs = if (useHighThinking) 90_000L else 25_000L
         var firebaseError: Exception? = null
         try {
@@ -829,7 +830,7 @@ class GeminiFirebaseAdapter(
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             firebaseError = e
-            val canFailover = accumulated.isEmpty() && modelId != "gemini-3.5-flash-lite" && modelId != "gemini-4-argon"
+            val canFailover = accumulated.isEmpty() && !hasVideoInput && modelId != "gemini-3.5-flash-lite" && modelId != "gemini-4-argon"
             if (canFailover) {
                 Log.w(TAG, "Primary model $modelId timed out; failing over to gemini-3.5-flash-lite", e)
                 try {
@@ -847,6 +848,7 @@ class GeminiFirebaseAdapter(
             Log.w(TAG, "Firebase Gemini path failed for $modelId: ${e.localizedMessage}")
             firebaseError = e
             val canFailover = accumulated.isEmpty() &&
+                !hasVideoInput &&
                 modelId != "gemini-3.5-flash-lite" &&
                 modelId != "gemini-4-argon" &&
                 isTransientFirebaseFailure(e)
@@ -907,7 +909,7 @@ class GeminiFirebaseAdapter(
         val errMsg = when {
             firebaseError is TimeoutCancellationException -> "Generation timed out. Please retry."
             firebaseError == null -> "Gemini returned an empty response."
-            isTokenOrAppCheckError -> "Firebase token check failed ($rawErr). Sign in with Google, install the signed Release APK, or add a Gemini API key in Settings > Compute & Providers."
+            isTokenOrAppCheckError -> "Firebase App Check token rejected (403). Add a Gemini API key in Settings > Providers or switch to OpenRouter/Pollinations."
             else -> rawErr.ifBlank { "Firebase AI Logic inference failed. Please retry." }
         }
         emit(NormalizedStreamEvent.Error(errMsg))

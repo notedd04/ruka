@@ -463,12 +463,23 @@ export function drawGrandMetroHud(ctx: CanvasRenderingContext2D, s: HudSnapshot)
   ctx.fillStyle = '#34D399';
   ctx.fillText('$' + s.cash.toLocaleString(), w - 14, 30);
 
-  // Wanted stars
-  let stars: string = '';
-  for (let i = 0; i < 5; i++) stars += i < s.wanted ? '★' : '☆';
-  ctx.font = '700 15px sans-serif';
-  ctx.fillStyle = s.wanted > 0 ? '#FACC15' : 'rgba(148, 163, 184, 0.35)';
-  ctx.fillText(stars, w - 14, 50);
+  // Wanted stars (vector polygons — zero Unicode glyphs)
+  for (let i = 0; i < 5; i++) {
+    const cx: number = w - 14 - (4 - i) * 14 - 5;
+    const cy: number = 44;
+    const filled: boolean = i < s.wanted;
+    ctx.beginPath();
+    for (let p = 0; p < 10; p++) {
+      const r: number = p % 2 === 0 ? 5.2 : 2.3;
+      const a: number = -Math.PI * 0.5 + (p * Math.PI) / 5;
+      const px: number = cx + Math.cos(a) * r;
+      const py: number = cy + Math.sin(a) * r;
+      if (p === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = filled ? '#FACC15' : 'rgba(148, 163, 184, 0.28)';
+    ctx.fill();
+  }
 
   ctx.font = '600 11px -apple-system, sans-serif';
   ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';

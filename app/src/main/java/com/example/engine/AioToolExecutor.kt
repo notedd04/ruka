@@ -23,7 +23,8 @@ data class ToolExecResult(
     val outputForModel: String = "",
     val needsConsentSender: IntentSender? = null,
     val needsPermission: String? = null,
-    val mediaPaths: List<String> = emptyList()
+    val mediaPaths: List<String> = emptyList(),
+    val offloadedTask: OffloadedTaskState? = null
 )
 
 class AioToolExecutor(
@@ -48,7 +49,70 @@ class AioToolExecutor(
             isGoogleSignedIn = user != null,
             hasWorkspaceConsent = hasWorkspaceConsent,
             hasCodespaces = container.remoteComputeManager.hasGithubToken(),
-            hasRemoteBridge = !prefs?.remoteCompanionUrl.isNullOrBlank()
+            hasRemoteBridge = !prefs?.remoteCompanionUrl.isNullOrBlank(),
+            workspaceRepoFullName = prefs?.workspaceRepoFullName.orEmpty()
+        )
+    }
+
+    suspend fun executeOffloadTool(
+        invocation: AioToolInvocation,
+        conversationId: String,
+        messageId: String,
+        providerId: String,
+        modelId: String
+    ): ToolExecResult {
+        if (!container.networkMonitor.refresh().isOnline) {
+            return ToolExecResult(
+                success = false,
+                summary = "Offline — connect to internet to offload work to GitHub Codespace.",
+                outputForModel = "[OFFLOAD_CODESPACE OFFLINE]: Cannot dispatch without network."
+            )
+        }
+        if (!container.remoteComputeManager.hasGithubToken()) {
+            return ToolExecResult(
+                success = false,
+                summary = "Connect GitHub (repo, workflow, codespace) in Settings > Compute to enable autonomous offload.",
+                outputForModel = "[OFFLOAD_CODESPACE NOT_CONNECTED]: GitHub token missing."
+            )
+        }
+        val args = runCatching { JSONObject(invocation.rawJson) }.getOrElse { JSONObject() }
+        val title = args.optString("title").trim().ifBlank { "Autonomous Codespace Build" }
+        val targetType = args.optString("target", args.optString("targetType", "app")).trim().ifBlank { "app" }
+        val prompt = args.optString("prompt").trim().ifBlank { args.optString("spec").trim() }.ifBlank { title }
+        val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
+        val daemonUrl = prefs?.remoteCompanionUrl.orEmpty()
+        val taskId = "task_${UUID.randomUUID().toString().take(8)}"
+
+        val dispatchRes = container.codespaceWorkspaceManager.dispatchOffloadTask(
+            taskId = taskId,
+            conversationId = conversationId,
+            messageId = messageId,
+            title = title,
+            prompt = prompt,
+            targetType = targetType,
+            providerId = providerId,
+            modelId = modelId,
+            daemonBridgeUrl = daemonUrl
+        )
+        return dispatchRes.fold(
+            onSuccess = { state ->
+                container.preferencesStore.setWorkspaceRepoState(state.repoFullName, bootstrapped = true)
+                container.offloadTaskCoordinator.saveTask(state)
+                container.offloadTaskCoordinator.startForegroundWatcherIfNeeded()
+                ToolExecResult(
+                    success = true,
+                    summary = "Offloaded \"$title\" to ${state.repoFullName} (${state.runnerMode.label})",
+                    outputForModel = "[OFFLOAD_CODESPACE DISPATCHED taskId=${state.taskId} repo=${state.repoFullName} mode=${state.runnerMode.name}]",
+                    offloadedTask = state
+                )
+            },
+            onFailure = { err ->
+                ToolExecResult(
+                    success = false,
+                    summary = err.localizedMessage ?: "Failed to dispatch to Codespace.",
+                    outputForModel = "[OFFLOAD_CODESPACE ERROR]: ${err.localizedMessage}"
+                )
+            }
         )
     }
 
@@ -362,6 +426,72 @@ class AioToolExecutor(
                         ToolExecResult(false, err.localizedMessage ?: "Codespaces error", "[CODESPACES_LIST ERROR]: ${err.localizedMessage}")
                     }
                 )
+            }
+
+            "codespace_task_status" -> {
+                val taskId = args.optString("taskId").trim()
+                val tasks = runCatching { container.database.offloadedTaskDao().listActive() }.getOrDefault(emptyList())
+                val entity = if (taskId.isNotBlank()) {
+                    container.database.offloadedTaskDao().getById(taskId)
+                } else {
+                    tasks.firstOrNull()
+                }
+                if (entity == null) {
+                    ToolExecResult(false, "No matching offloaded task", "[CODESPACE_TASK_STATUS]: No task found${if (taskId.isNotBlank()) " for id=$taskId" else ""}.")
+                } else {
+                    val daemonUrl = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
+                    val polled = container.codespaceWorkspaceManager.pollTaskDelta(entity.toDomain(), daemonUrl).getOrNull() ?: entity.toDomain()
+                    container.offloadTaskCoordinator.saveTask(polled)
+                    ToolExecResult(
+                        success = true,
+                        summary = "${polled.title}: ${polled.phase.label}",
+                        outputForModel = "[CODESPACE_TASK_STATUS id=${polled.taskId} phase=${polled.phase.name} seq=${polled.seq}]: ${polled.reasoningSummary}\nVerification: ${polled.verification.summary}",
+                        offloadedTask = polled
+                    )
+                }
+            }
+
+            "github_repo_tree" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val branch = args.optString("branch", "main").trim().ifBlank { "main" }
+                if (repo.isBlank()) {
+                    ToolExecResult(false, "Repository missing", "[GITHUB_REPO_TREE ERROR]: Provide owner/repo or initialize aio-workspace first.")
+                } else {
+                    container.codespaceWorkspaceManager.listRepoTree(repo, branch).fold(
+                        onSuccess = { tree -> ToolExecResult(true, "Listed $repo tree", "[GITHUB_REPO_TREE $repo@$branch]:\n$tree") },
+                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "GitHub tree error", "[GITHUB_REPO_TREE ERROR]: ${err.localizedMessage}") }
+                    )
+                }
+            }
+
+            "github_read_file" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val path = args.optString("path").trim()
+                val ref = args.optString("ref", "main").trim().ifBlank { "main" }
+                if (repo.isBlank() || path.isBlank()) {
+                    ToolExecResult(false, "Repo or path missing", "[GITHUB_READ_FILE ERROR]: Missing repo/path.")
+                } else {
+                    container.codespaceWorkspaceManager.readRepoFile(repo, path, ref).fold(
+                        onSuccess = { body -> ToolExecResult(true, "Read $path", "[GITHUB_READ_FILE $repo:$path]:\n${body.take(4_500)}") },
+                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "GitHub read error", "[GITHUB_READ_FILE ERROR]: ${err.localizedMessage}") }
+                    )
+                }
+            }
+
+            "github_search_code" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val query = args.optString("query").trim()
+                if (repo.isBlank() || query.isBlank()) {
+                    ToolExecResult(false, "Repo or query missing", "[GITHUB_SEARCH_CODE ERROR]: Missing repo or query.")
+                } else {
+                    container.codespaceWorkspaceManager.searchRepoCode(repo, query).fold(
+                        onSuccess = { hits -> ToolExecResult(true, "Searched $repo", "[GITHUB_SEARCH_CODE $repo '$query']:\n$hits") },
+                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "GitHub search error", "[GITHUB_SEARCH_CODE ERROR]: ${err.localizedMessage}") }
+                    )
+                }
             }
 
             else -> ToolExecResult(false, "Unknown read tool: ${invocation.toolName}")

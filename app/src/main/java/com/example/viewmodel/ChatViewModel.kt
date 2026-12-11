@@ -16,6 +16,7 @@ import com.example.ai.NormalizedStreamEvent
 import android.graphics.BitmapFactory
 import com.example.ai.ProgressiveContextReader
 import com.example.ai.ProviderId
+import com.example.ai.StructuredToolCall
 import com.example.ai.TextSection
 import com.example.core.AioContainer
 import com.example.data.local.ConversationEntity
@@ -85,6 +86,13 @@ class ChatViewModel(
         .flatMapLatest { id ->
             if (id == null) flowOf(emptyList())
             else container.database.messageDao().observeByConversation(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val conversationOffloadTasks: StateFlow<List<com.example.engine.OffloadedTaskState>> = _activeConversationId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList())
+            else container.offloadTaskCoordinator.observeConversationTasks(id)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -2151,19 +2159,39 @@ class ChatViewModel(
                 }
             }
 
+            val toolsSchemaString = runCatching {
+                com.example.engine.AioToolRegistry.toOpenAiToolsJsonArray(toolCaps).toString()
+            }.getOrNull()
+
+            data class StreamPassResult(
+                val text: String,
+                val reasoning: String,
+                val citations: List<GroundingCitation>,
+                val error: String?,
+                val toolCalls: List<StructuredToolCall> = emptyList()
+            )
+
+            fun isTrivialOrPunctuationOnly(text: String, toolCalls: List<StructuredToolCall>): Boolean {
+                if (toolCalls.isNotEmpty()) return false
+                val t = text.trim()
+                return t.isEmpty() || (t.length <= 3 && t.none { it.isLetterOrDigit() })
+            }
+
             suspend fun runSingleStreamPass(
                 turns: List<ChatTurn>,
                 passAttachments: List<ChatAttachment>,
                 streamToUi: Boolean = true,
                 targetModel: CatalogModel = activeModel,
                 targetAdapter: com.example.ai.ProviderAdapter = activeAdapter,
-                targetSystemPrompt: String = systemPrompt
-            ): Triple<String, String, Pair<List<GroundingCitation>, String?>> {
+                targetSystemPrompt: String = systemPrompt,
+                allowTools: Boolean = true
+            ): StreamPassResult {
                 val passContent = StringBuilder()
                 val passReason = StringBuilder()
                 var doneText = ""
                 var doneReason = ""
                 var doneCites: List<GroundingCitation> = emptyList()
+                var doneToolCalls: List<StructuredToolCall> = emptyList()
                 var errMsg: String? = null
                 targetAdapter.streamChat(
                     NormalizedChatRequest(
@@ -2173,14 +2201,25 @@ class ChatViewModel(
                         attachments = passAttachments,
                         enableSearchGrounding = _searchGroundingEnabled.value,
                         enableHighThinking = effectiveHighThinking,
-                        allowPaidFallback = false
+                        allowPaidFallback = false,
+                        toolsSchemaJson = if (allowTools && !isCreationRequest) toolsSchemaString else if (allowTools && toolCaps.hasCodespaces) toolsSchemaString else null
                     )
                 ).collect { event ->
                     when (event) {
                         is NormalizedStreamEvent.Delta -> {
                             if (event.textDelta.isNotEmpty()) {
                                 passContent.append(event.textDelta)
-                                if (streamToUi) _streamingContent.value = passContent.toString()
+                                if (streamToUi) {
+                                    val rawSoFar = passContent.toString()
+                                    val sanitized = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(rawSoFar)
+                                    _streamingContent.value = sanitized
+                                    val hint = com.example.engine.AioToolRegistry.StreamSanitizer.detectStreamingActivityHint(rawSoFar)
+                                    if (hint != null) _activeToolStatus.value = hint
+                                    if (passReason.isEmpty()) {
+                                        val leaked = com.example.engine.AioToolRegistry.StreamSanitizer.extractLeakedThinking(rawSoFar)
+                                        if (leaked.isNotBlank()) _streamingReasoning.value = leaked
+                                    }
+                                }
                             }
                             if (event.reasoningDelta.isNotEmpty()) {
                                 passReason.append(event.reasoningDelta)
@@ -2194,6 +2233,7 @@ class ChatViewModel(
                             doneText = event.fullText.ifBlank { passContent.toString() }
                             doneReason = event.reasoningTrace.ifBlank { passReason.toString() }.trim()
                             doneCites = event.citations
+                            doneToolCalls = event.toolCalls
                         }
                         is NormalizedStreamEvent.Error -> {
                             errMsg = event.message
@@ -2201,17 +2241,30 @@ class ChatViewModel(
                     }
                 }
                 val resolvedText = doneText.ifBlank { passContent.toString() }
-                val resolvedReason = doneReason.ifBlank { passReason.toString() }.trim()
-                return Triple(resolvedText, resolvedReason, doneCites to errMsg)
+                val leakedThinking = com.example.engine.AioToolRegistry.StreamSanitizer.extractLeakedThinking(resolvedText)
+                val resolvedReason = doneReason.ifBlank { passReason.toString() }.ifBlank { leakedThinking }.trim()
+                val safeText = if (isTrivialOrPunctuationOnly(resolvedText, doneToolCalls)) "" else resolvedText
+                return StreamPassResult(
+                    text = safeText,
+                    reasoning = resolvedReason,
+                    citations = doneCites,
+                    error = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null && resolvedText.isNotBlank()) {
+                        "${targetModel.displayName} returned an incomplete reply. Switching models…"
+                    } else errMsg,
+                    toolCalls = doneToolCalls
+                )
             }
 
-            var (finalContent, passReasoning, citesAndErr) = runSingleStreamPass(requestTurns, requestAttachments, streamToUi = true)
-            var citations: List<GroundingCitation> = mergeCitations(prefetchedCitations, citesAndErr.first)
-            var streamError: String? = citesAndErr.second
+            val firstPass = runSingleStreamPass(requestTurns, requestAttachments, streamToUi = true)
+            var finalContent = firstPass.text
+            var passReasoning = firstPass.reasoning
+            var citations: List<GroundingCitation> = mergeCitations(prefetchedCitations, firstPass.citations)
+            var streamError: String? = firstPass.error
+            var activeToolCalls: List<StructuredToolCall> = firstPass.toolCalls
             var tokenEstimate = (finalContent.length / 4).coerceAtLeast(1)
 
             // 4. Reactive overflow recovery: if any provider rejects due to context length, retry section by section
-            if (finalContent.isBlank() && streamError != null &&
+            if (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null &&
                 ProgressiveContextReader.looksLikeContextOverflow(streamError) &&
                 !usedProgressiveReader
             ) {
@@ -2237,10 +2290,11 @@ class ChatViewModel(
                     }
                     val retryMediaOnly = attachments.filter { it.bitmap != null || (it.bytes != null && it.textSnippet.isNullOrBlank()) }
                     val retryRes = runSingleStreamPass(listOf(ChatTurn("user", retryPrompt)), retryMediaOnly, streamToUi = true)
-                    finalContent = retryRes.first
-                    if (retryRes.second.isNotBlank()) passReasoning = retryRes.second
-                    citations = mergeCitations(citations, retryRes.third.first)
-                    streamError = retryRes.third.second
+                    finalContent = retryRes.text
+                    if (retryRes.reasoning.isNotBlank()) passReasoning = retryRes.reasoning
+                    citations = mergeCitations(citations, retryRes.citations)
+                    streamError = retryRes.error
+                    activeToolCalls = retryRes.toolCalls
                     _compactionNotice.value = "Recovered via section reader (${outcome.sectionsRead} sections)"
                 }
             }
@@ -2249,7 +2303,7 @@ class ChatViewModel(
             val triedModelKeys = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}")
             val excludedProviders = mutableSetOf<ProviderId>()
             var failoverHops = 0
-            while (finalContent.isBlank() && streamError != null && failoverHops < 2) {
+            while (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null && failoverHops < 2) {
                 val errLower = streamError!!.lowercase()
                 val isRateLimitErr = "429" in errLower || "rate limit" in errLower || "quota" in errLower
                 val isAppCheckOrAuthErr = "app check" in errLower ||
@@ -2258,7 +2312,8 @@ class ChatViewModel(
                     ("token" in errLower && ("firebase" in errLower || "403" in errLower || "invalid" in errLower || "error" in errLower)) ||
                     "api key" in errLower ||
                     "unauthenticated" in errLower
-                val isTempUnavailable = "404" in errLower || "503" in errLower || "unavailable" in errLower || "timed out" in errLower || "timeout" in errLower
+                val isTempUnavailable = "404" in errLower || "503" in errLower || "unavailable" in errLower ||
+                    "timed out" in errLower || "timeout" in errLower || "incomplete reply" in errLower
                 if (!isRateLimitErr && !isAppCheckOrAuthErr && !isTempUnavailable) break
 
                 if (isRateLimitErr) {
@@ -2307,14 +2362,15 @@ class ChatViewModel(
                     targetAdapter = nextAdapter,
                     targetSystemPrompt = systemPrompt
                 )
-                finalContent = hopRes.first
-                if (hopRes.second.isNotBlank()) passReasoning = hopRes.second
-                citations = mergeCitations(citations, hopRes.third.first)
-                streamError = hopRes.third.second
+                finalContent = hopRes.text
+                if (hopRes.reasoning.isNotBlank()) passReasoning = hopRes.reasoning
+                citations = mergeCitations(citations, hopRes.citations)
+                streamError = hopRes.error
+                activeToolCalls = hopRes.toolCalls
             }
 
             var finalReasoning = reasoningAcc.toString().ifBlank { passReasoning }.trim()
-            val receivedError = streamError != null && finalContent.isBlank()
+            val receivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
             if (receivedError) {
                 _chatError.value = streamError
             }
@@ -2358,19 +2414,58 @@ class ChatViewModel(
                         targetAdapter = recoveryAdapter,
                         targetSystemPrompt = systemPrompt
                     )
-                    if (recRes.first.isNotBlank()) {
-                        finalContent = recRes.first
-                        finalReasoning = reasoningAcc.toString().ifBlank { recRes.second }.trim()
-                        citations = mergeCitations(citations, recRes.third.first)
+                    if (recRes.text.isNotBlank() || recRes.toolCalls.isNotEmpty()) {
+                        finalContent = recRes.text
+                        finalReasoning = reasoningAcc.toString().ifBlank { recRes.reasoning }.trim()
+                        citations = mergeCitations(citations, recRes.citations)
+                        activeToolCalls = recRes.toolCalls
                     }
                 }
             }
 
-            // 5. Auto-run safe READ tools (Web, Drive, Calendar, Gmail, Codespaces, Creations, Diagnostics, Image Gen) & synthesize
-            if (finalContent.isNotBlank()) {
-                val readCalls = com.example.engine.AioToolRegistry.extractAllToolInvocations(finalContent)
+            // 5. Autonomous Codespace offload + auto-run READ tools (XML, native tool_calls, and ```aio-action) & synthesize
+            val preparedAssistantMsgId = "msg_${UUID.randomUUID().toString().take(10)}"
+            if (finalContent.isNotBlank() || activeToolCalls.isNotEmpty()) {
+                val allInvocations = com.example.engine.AioToolRegistry.extractAllToolInvocations(
+                    markdown = finalContent,
+                    nativeToolCalls = activeToolCalls
+                )
+
+                // 5a. Dispatch <offload_codespace> / offload_codespace immediately when emitted
+                val offloadCall = allInvocations.firstOrNull { it.category == com.example.engine.ToolCategory.OFFLOAD }
+                if (offloadCall != null) {
+                    _activeToolStatus.value = "Dispatching to private GitHub workspace…"
+                    val offloadRes = toolExecutor.executeOffloadTool(
+                        invocation = offloadCall,
+                        conversationId = convId,
+                        messageId = preparedAssistantMsgId,
+                        providerId = activeModel.providerId.id,
+                        modelId = activeModel.id
+                    )
+                    _activeToolStatus.value = null
+                    finalContent = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
+                    if (offloadRes.offloadedTask != null) {
+                        val t = offloadRes.offloadedTask
+                        val notice = "**Autonomous Cloud Workspace Active**\nQueued `${t.title}` in private repo `${t.repoFullName}` via ${t.runnerMode.label}. " +
+                            "Live reasoning status, step progress, Playwright verification screenshots, and the finished artifact sync automatically below — even if your phone locks or loses connection."
+                        finalContent = if (finalContent.isBlank()) notice else "$finalContent\n\n$notice"
+                    } else if (!offloadRes.success) {
+                        finalContent = if (finalContent.isBlank()) {
+                            offloadRes.summary
+                        } else {
+                            "$finalContent\n\n> **Cloud Offload Notice:** ${offloadRes.summary}"
+                        }
+                    }
+                    _streamingContent.value = finalContent
+                }
+
+                // 5b. Auto-run safe READ tools & synthesize final grounded answer
+                val readCalls = com.example.engine.AioToolRegistry.extractAllToolInvocations(
+                    markdown = finalContent,
+                    nativeToolCalls = activeToolCalls
+                )
                     .filter { it.category == com.example.engine.ToolCategory.READ }
-                    .take(3)
+                    .take(4)
                 if (readCalls.isNotEmpty()) {
                     val toolOutputs = mutableListOf<String>()
                     val generatedMediaPaths = mutableListOf<String>()
@@ -2393,22 +2488,22 @@ class ChatViewModel(
                     if (!allImageOnlyTools) {
                         val toolCtx = toolOutputs.joinToString("\n\n").take(6_500)
                         if (toolCtx.isNotBlank()) {
-                            val strippedDraft = com.example.engine.AioToolRegistry.stripReadToolFences(finalContent)
+                            val strippedDraft = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
                             val followTurns = requestTurns.takeLast(2) + listOf(
-                                ChatTurn("assistant", strippedDraft.ifBlank { "Checking live sources…" }.take(800)),
+                                ChatTurn("assistant", strippedDraft.ifBlank { "Inspecting real tool output…" }.take(800)),
                                 ChatTurn(
                                     "user",
-                                    "$toolCtx\n\nUsing the real tool outputs above, write your complete, clear final answer. Do not re-emit the read tool blocks; only emit ```aio-action``` if an external/device action needs user confirmation."
+                                    "$toolCtx\n\nUsing the real tool outputs above, write your complete, clear final answer. Do not re-emit raw `<tool_call>` tags or read tool blocks; only emit an external action if user confirmation is required."
                                 )
                             )
-                            val grounded = runSingleStreamPass(followTurns, emptyList(), streamToUi = true)
-                            if (grounded.first.isNotBlank()) {
-                                finalContent = com.example.engine.AioToolRegistry.stripReadToolFences(grounded.first)
-                                citations = mergeCitations(citations, grounded.third.first)
+                            val grounded = runSingleStreamPass(followTurns, emptyList(), streamToUi = true, allowTools = false)
+                            if (grounded.text.isNotBlank()) {
+                                finalContent = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(grounded.text)
+                                citations = mergeCitations(citations, grounded.citations)
                             }
                         }
                     }
-                    finalContent = com.example.engine.AioToolRegistry.stripReadToolFences(finalContent)
+                    finalContent = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
                     if (generatedMediaPaths.isNotEmpty()) {
                         val mediaMarkdown = generatedMediaPaths.distinct()
                             .filterNot { finalContent.contains("aio-media://$it") }
@@ -2428,9 +2523,11 @@ class ChatViewModel(
                 }
             }
 
-            // 5b. Staged reasoning enforcement, draft harvesting & heavy-reasoner synthesis guard
+            // 5c. Staged reasoning enforcement, draft harvesting & heavy-reasoner synthesis guard
             val combinedReasoningForDrafts = reasoningAcc.toString().ifBlank { finalReasoning }
-            if (detectedCategory != null && finalContent.isNotBlank()) {
+            if (detectedCategory != null && finalContent.isNotBlank() &&
+                !finalContent.contains("Autonomous Cloud Workspace Active")
+            ) {
                 val harvestedDrafts = withContext(Dispatchers.Default) {
                     AioStagedCreationEngine.extractStageDrafts(combinedReasoningForDrafts + "\n" + finalContent)
                 }
@@ -2462,19 +2559,26 @@ class ChatViewModel(
                     val enforced = runSingleStreamPass(
                         turns = listOf(ChatTurn("user", enforcementPrompt)),
                         passAttachments = emptyList(),
-                        streamToUi = true
+                        streamToUi = true,
+                        allowTools = false
                     )
-                    if (enforced.first.isNotBlank()) {
-                        finalContent = enforced.first
-                        citations = mergeCitations(citations, enforced.third.first)
-                        _streamingContent.value = finalContent
+                    if (enforced.text.isNotBlank()) {
+                        finalContent = enforced.text
+                        citations = mergeCitations(citations, enforced.citations)
+                        _streamingContent.value = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
                         finalReasoning = reasoningAcc.toString().trim()
                     }
                 }
             }
-            if (finalContent.contains("[[STAGE_DRAFT", ignoreCase = true)) {
-                finalContent = AioStagedCreationEngine.stripStageDraftMarkers(finalContent)
-                _streamingContent.value = finalContent
+            if (finalContent.isNotBlank()) {
+                val preWriteCleaned = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(
+                    finalContent,
+                    keepWriteConfirmations = true
+                )
+                if (preWriteCleaned != finalContent) {
+                    finalContent = preWriteCleaned
+                    _streamingContent.value = finalContent
+                }
             }
 
             if (finalContent.isNotBlank()) {
@@ -2760,13 +2864,13 @@ class ChatViewModel(
                     }
                 }.toString()
 
-                val assistantMsgId = "msg_${UUID.randomUUID().toString().take(10)}"
+                val assistantMsgId = preparedAssistantMsgId
                 container.database.messageDao().upsert(
                     MessageEntity(
                         id = assistantMsgId,
                         conversationId = convId,
                         role = "assistant",
-                        content = finalContent,
+                        content = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent, keepWriteConfirmations = true),
                         reasoningTrace = finalReasoning,
                         providerId = activeModel.providerId.id,
                         modelId = activeModel.id,
@@ -2939,6 +3043,8 @@ class ChatViewModel(
             ).firstOrNull()
             if (fallbackVision != null && fallbackVision.id != current.id) {
                 return fallbackVision to "${current.displayName} does not support ${if (needsVideo) "video" else "image"} vision input — routed transparently to ${fallbackVision.displayName}."
+            } else {
+                return current to "No other ${if (needsVideo) "video" else "vision"}-capable model available; connect Gemini or a vision model in Library."
             }
         }
         return current to null

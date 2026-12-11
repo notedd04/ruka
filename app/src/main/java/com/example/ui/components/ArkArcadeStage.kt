@@ -53,6 +53,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Gamepad
@@ -906,7 +907,8 @@ fun FullscreenArcadeDialog(
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         ArcadeActionRoundButton(
-                                            label = "⚡",
+                                            label = "",
+                                            icon = Icons.Outlined.Bolt,
                                             subtitle = "NITRO",
                                             sizeDp = (52 * actionScale).toInt().coerceAtLeast(44),
                                             accent = Color(0xFF38BDF8),
@@ -1151,6 +1153,7 @@ private fun ArcadeActionRoundButton(
     subtitle: String,
     accent: Color,
     sizeDp: Int = 56,
+    icon: ImageVector? = null,
     onPressChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1187,13 +1190,22 @@ private fun ArcadeActionRoundButton(
                 }
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text(
-                    text = label,
-                    fontFamily = SpaceGroteskFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = if (sizeDp < 50) 15.sp else 18.sp,
-                    color = Color.White
-                )
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = subtitle,
+                        tint = Color.White,
+                        modifier = Modifier.size(if (sizeDp < 50) 20.dp else 23.dp)
+                    )
+                } else {
+                    Text(
+                        text = label,
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = if (sizeDp < 50) 15.sp else 18.sp,
+                        color = Color.White
+                    )
+                }
             }
         }
         Text(

@@ -167,3 +167,36 @@ data class ProactiveJobEntity(
     val lastRunMillis: Long = 0L,
     val lastSummary: String = "Not executed yet"
 )
+
+@Entity(
+    tableName = "offloaded_tasks",
+    indices = [androidx.room.Index(value = ["conversationId", "updatedAtMillis"])]
+)
+data class OffloadedTaskEntity(
+    @PrimaryKey val taskId: String,
+    val conversationId: String,
+    val messageId: String,
+    val title: String,
+    val prompt: String,
+    val targetType: String,
+    val repoFullName: String,
+    val runnerMode: String,
+    val phase: String,
+    val seq: Long = 1L,
+    val lastEtag: String = "",
+    val reasoningSummary: String = "",
+    val stepsJson: String = "[]",
+    val activityJson: String = "[]",
+    val screenshotPathsJson: String = "[]",
+    val localScreenshotPathsJson: String = "[]",
+    val verificationJson: String = "{}",
+    val artifactRepoPath: String = "",
+    val localArtifactPath: String = "",
+    val localCreationId: String = "",
+    val workflowRunUrl: String = "",
+    val codespaceName: String = "",
+    val errorMessage: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+

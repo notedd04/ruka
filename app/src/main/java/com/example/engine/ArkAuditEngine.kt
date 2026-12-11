@@ -161,18 +161,66 @@ object ArkAuditEngine {
         )
     }
 
+    private val RESERVED_VAR_DECL_REGEX = Regex(
+        """\b(?:const|let|var)\s+(package|interface|implements|private|protected|public|static|yield|enum|class|super|await)\b"""
+    )
+    private val BARE_EXTERNAL_IMPORT_REGEX = Regex(
+        """(?:^|[\n;])\s*import\s+(?:[*{\w$]|['"])[^;\n]*?\bfrom\s*['"]([A-Za-z@][^'"]*)['"]"""
+    )
+    private val NON_ASYNC_FUNC_AWAIT_HINT = Regex(
+        """\bawait\s+[A-Za-z_$(]"""
+    )
+
     fun auditHtmlGame(html: String): ArkAuditReport {
         val issues = mutableListOf<ArkAuditIssue>()
-        val scriptRegex = Regex("""<script(?:\s+[^>]*)?>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
+        val hasImportMap = Regex("""<script\b[^>]*\btype\s*=\s*["']importmap["']""", RegexOption.IGNORE_CASE).containsMatchIn(html)
+        val scriptRegex = Regex("""<script(?:\s+([^>]*))?>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
         scriptRegex.findAll(html).forEach { match ->
-            val body = match.groupValues[1]
+            val attrs = match.groupValues[1]
+            if (Regex("""\btype\s*=\s*["'](?:importmap|application/(?:ld\+)?json)["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)) {
+                return@forEach
+            }
+            val body = match.groupValues[2]
             if (body.isBlank()) return@forEach
             val clean = stripStringsAndCommentsByLine(body)
+            val lines = clean.lines()
             if (EVAL_REGEX.containsMatchIn(clean)) {
                 issues += ArkAuditIssue("no-dynamic-eval", 1, "Avoid eval() or new Function() inside inline scripts.", AuditSeverity.ERROR)
             }
             if (DOC_WRITE_REGEX.containsMatchIn(clean)) {
                 issues += ArkAuditIssue("no-document-write", 1, "Avoid document.write() inside inline scripts.", AuditSeverity.WARNING)
+            }
+            lines.forEachIndexed { idx, ln ->
+                RESERVED_VAR_DECL_REGEX.find(ln)?.let { rm ->
+                    val kw = rm.groupValues[1]
+                    issues += ArkAuditIssue(
+                        "js-reserved-word",
+                        idx + 1,
+                        "Reserved keyword '$kw' cannot be used as a JavaScript identifier.",
+                        AuditSeverity.ERROR
+                    )
+                }
+            }
+            BARE_EXTERNAL_IMPORT_REGEX.findAll(body).forEach { im ->
+                val spec = im.groupValues[1].trim()
+                val mappedThree = spec == "three" || spec.startsWith("three/")
+                if (!spec.startsWith("@aio/") && !(mappedThree && hasImportMap)) {
+                    issues += ArkAuditIssue(
+                        "bare-module-import",
+                        1,
+                        "Bare module specifier '$spec' will fail in standalone WebView without an importmap or local vendor URL.",
+                        AuditSeverity.ERROR
+                    )
+                }
+            }
+            val isModuleScript = Regex("""\btype\s*=\s*["']module["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+            if (!isModuleScript && NON_ASYNC_FUNC_AWAIT_HINT.containsMatchIn(clean) && !clean.contains("async ")) {
+                issues += ArkAuditIssue(
+                    "await-without-async",
+                    1,
+                    "`await` used inside classic non-async script.",
+                    AuditSeverity.ERROR
+                )
             }
             checkDelimiterBalance(body)?.let { issues += it }
         }

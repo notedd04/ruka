@@ -125,6 +125,43 @@ class MainWorkspaceViewModel(
         observeGoogleProfileAndAvatar()
         refreshWorkspaceStatus()
         refreshRemoteComputeState()
+        observeOffloadedTasksAndWorkspace()
+    }
+
+    private fun observeOffloadedTasksAndWorkspace() {
+        viewModelScope.launch {
+            container.offloadTaskCoordinator.observeAllTasks().collect { tasks ->
+                _remoteComputeState.value = _remoteComputeState.value.copy(offloadedTasks = tasks)
+            }
+        }
+        viewModelScope.launch {
+            container.preferencesStore.preferences.collect { prefs ->
+                val syncedList = prefs.syncedSecretNamesCsv
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                val repoConfigured = prefs.workspaceRepoFullName.isNotBlank()
+                _remoteComputeState.value = _remoteComputeState.value.copy(
+                    workspaceRepo = com.example.engine.WorkspaceRepoStatus(
+                        configured = repoConfigured,
+                        repoFullName = prefs.workspaceRepoFullName,
+                        htmlUrl = if (repoConfigured) "https://github.com/${prefs.workspaceRepoFullName}" else "",
+                        isPrivate = true,
+                        bootstrapped = prefs.workspaceBootstrapped,
+                        syncedSecretNames = syncedList,
+                        lastSyncedMillis = prefs.lastSecretSyncMillis,
+                        statusDetail = when {
+                            repoConfigured && prefs.workspaceBootstrapped ->
+                                "Private workspace ${prefs.workspaceRepoFullName} ready (${syncedList.size} secret(s) synced)"
+                            repoConfigured ->
+                                "Private repo ${prefs.workspaceRepoFullName} linked — tap Sync Template to bootstrap runner"
+                            else ->
+                                "Connect GitHub to initialize private aio-workspace repo"
+                        }
+                    )
+                )
+            }
+        }
     }
 
     private fun observeGoogleProfileAndAvatar() {
@@ -604,7 +641,7 @@ class MainWorkspaceViewModel(
                         val stars = obj.optInt("stargazers_count", 0)
                         val issues = obj.optInt("open_issues_count", 0)
                         val pushed = obj.optString("pushed_at", "").take(10)
-                        return@withContext "$fullName · ★$stars · $issues open issues · pushed ${pushed.ifBlank { "n/a" }} ($timeLabel)"
+                        return@withContext "$fullName · $stars stars · $issues open issues · pushed ${pushed.ifBlank { "n/a" }} ($timeLabel)"
                     }
                 }
                 return@withContext "GitHub API returned HTTP $code for $clean at $timeLabel."
@@ -931,6 +968,87 @@ class MainWorkspaceViewModel(
                 bridgeHealth = health,
                 isBusy = false
             )
+        }
+    }
+
+    fun initializePrivateWorkspaceRepo(forceUpdateTemplates: Boolean = true) {
+        viewModelScope.launch {
+            if (!container.networkMonitor.refresh().isOnline) {
+                _workspaceActionMessage.value = "Offline — connect to internet to initialize private aio-workspace."
+                return@launch
+            }
+            _remoteComputeState.value = _remoteComputeState.value.copy(isBusy = true)
+            val res = container.codespaceWorkspaceManager.bootstrapWorkspaceTemplates(forceUpdate = forceUpdateTemplates)
+            res.fold(
+                onSuccess = { repo ->
+                    container.preferencesStore.setWorkspaceRepoState(repo.fullName, bootstrapped = true)
+                    _workspaceActionMessage.value = "Private workspace ${repo.fullName} bootstrapped with autonomous runner & Actions fallback."
+                },
+                onFailure = { err ->
+                    _workspaceActionMessage.value = err.localizedMessage ?: "Failed to initialize private aio-workspace repo."
+                }
+            )
+            _remoteComputeState.value = _remoteComputeState.value.copy(isBusy = false)
+            refreshRemoteComputeState()
+        }
+    }
+
+    fun createWorkspaceCodespace() {
+        viewModelScope.launch {
+            if (!container.networkMonitor.refresh().isOnline) {
+                _workspaceActionMessage.value = "Offline — connect to internet to launch a Codespace."
+                return@launch
+            }
+            _remoteComputeState.value = _remoteComputeState.value.copy(isBusy = true)
+            val res = runCatching {
+                val repo = container.codespaceWorkspaceManager.bootstrapWorkspaceTemplates(forceUpdate = false).getOrThrow()
+                container.preferencesStore.setWorkspaceRepoState(repo.fullName, bootstrapped = true)
+                container.codespaceWorkspaceManager.createOrGetWorkspaceCodespace(repo).getOrThrow()
+            }
+            _workspaceActionMessage.value = res.fold(
+                onSuccess = { cs -> "Workspace Codespace ready: ${cs.displayName} (${cs.state})" },
+                onFailure = { it.localizedMessage ?: "Could not create workspace Codespace." }
+            )
+            _remoteComputeState.value = _remoteComputeState.value.copy(isBusy = false)
+            refreshRemoteComputeState()
+        }
+    }
+
+    fun syncKeysToGitHubSecrets(
+        selectedProviders: Set<SecretProviderKey> = SecretProviderKey.entries.toSet()
+    ) {
+        viewModelScope.launch {
+            if (!container.networkMonitor.refresh().isOnline) {
+                _workspaceActionMessage.value = "Offline — connect to internet to encrypt and sync secrets."
+                return@launch
+            }
+            _remoteComputeState.value = _remoteComputeState.value.copy(isBusy = true)
+            val res = container.codespaceWorkspaceManager.syncKeysToGitHubSecrets(selectedProviders)
+            res.fold(
+                onSuccess = { report ->
+                    val mergedNames = (report.codespaceSynced + report.actionsSynced).distinct()
+                    container.preferencesStore.setWorkspaceRepoState(report.repoFullName, bootstrapped = true)
+                    container.preferencesStore.setSyncedSecretNames(mergedNames, System.currentTimeMillis())
+                    val detail = buildString {
+                        append("Encrypted & synced ${mergedNames.size} key(s) to ${report.repoFullName}")
+                        if (report.codespaceSynced.isNotEmpty()) append(" · Codespaces: ${report.codespaceSynced.size}")
+                        if (report.actionsSynced.isNotEmpty()) append(" · Actions: ${report.actionsSynced.size}")
+                        if (report.skippedReason.isNotBlank()) append(" (${report.skippedReason})")
+                    }
+                    _workspaceActionMessage.value = detail
+                },
+                onFailure = { err ->
+                    _workspaceActionMessage.value = err.localizedMessage ?: "Failed to sync encrypted secrets."
+                }
+            )
+            _remoteComputeState.value = _remoteComputeState.value.copy(isBusy = false)
+        }
+    }
+
+    fun refreshOffloadTasksNow() {
+        viewModelScope.launch {
+            if (!container.networkMonitor.refresh().isOnline) return@launch
+            container.offloadTaskCoordinator.syncAllActiveOnce()
         }
     }
 

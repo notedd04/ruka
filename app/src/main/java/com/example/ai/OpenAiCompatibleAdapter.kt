@@ -175,18 +175,24 @@ class OpenAiCompatibleAdapter(
             })
         }
 
+        val parsedToolsArray = request.toolsSchemaJson?.takeIf { it.isNotBlank() }?.let {
+            runCatching { JSONArray(it) }.getOrNull()?.takeIf { arr -> arr.length() > 0 }
+        }
         val supportsReasoningEffort = request.enableHighThinking &&
             ModelCapability.REASONING in request.model.capabilities &&
             providerId != ProviderId.DEEPSEEK &&
             !request.model.id.contains("deepseek", ignoreCase = true)
 
-        fun buildPayload(includeReasoningEffort: Boolean): JSONObject = JSONObject().apply {
+        fun buildPayload(includeReasoningEffort: Boolean, includeTools: Boolean): JSONObject = JSONObject().apply {
             put("model", request.model.id)
             put("messages", messagesJson)
             put("stream", true)
             put("max_tokens", ConversationContextCompactor.recommendedMaxOutputTokens(request.model, compacted.estimatedInputTokens))
             if (includeReasoningEffort) {
                 put("reasoning_effort", "high")
+            }
+            if (includeTools && parsedToolsArray != null) {
+                put("tools", parsedToolsArray)
             }
             request.temperature?.let { put("temperature", it.toDouble()) }
         }
@@ -203,29 +209,39 @@ class OpenAiCompatibleAdapter(
 
         val textAcc = StringBuilder()
         val reasonAcc = StringBuilder()
+        val toolCallIds = mutableMapOf<Int, String>()
+        val toolCallNames = mutableMapOf<Int, StringBuilder>()
+        val toolCallArgs = mutableMapOf<Int, StringBuilder>()
         var includeReasoningEffort = supportsReasoningEffort
+        var includeTools = parsedToolsArray != null
 
         try {
-            for (attemptIdx in 0..1) {
+            for (attemptIdx in 0..2) {
                 val httpReq = Request.Builder()
                     .url("$resolvedUrl/chat/completions")
                     .header("Authorization", "Bearer $apiKey")
                     .header("Content-Type", "application/json")
-                    .post(buildPayload(includeReasoningEffort).toString().toRequestBody("application/json".toMediaType()))
+                    .post(buildPayload(includeReasoningEffort, includeTools).toString().toRequestBody("application/json".toMediaType()))
                     .build()
 
-                var retryWithoutEffort = false
+                var retryWithoutOptionalField = false
                 client.newCall(httpReq).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val err = resp.body?.string().orEmpty()
-                        if (includeReasoningEffort && attemptIdx == 0 && (resp.code == 400 || resp.code == 422) &&
-                            (err.contains("reasoning_effort", ignoreCase = true) ||
-                                err.contains("unsupported", ignoreCase = true) ||
-                                err.contains("unknown", ignoreCase = true))
-                        ) {
-                            includeReasoningEffort = false
-                            retryWithoutEffort = true
-                            return@use
+                        if (attemptIdx < 2 && (resp.code == 400 || resp.code == 422)) {
+                            if (includeTools && (err.contains("tool", ignoreCase = true) || err.contains("function", ignoreCase = true))) {
+                                includeTools = false
+                                retryWithoutOptionalField = true
+                                return@use
+                            }
+                            if (includeReasoningEffort && (err.contains("reasoning_effort", ignoreCase = true) ||
+                                    err.contains("unsupported", ignoreCase = true) ||
+                                    err.contains("unknown", ignoreCase = true))
+                            ) {
+                                includeReasoningEffort = false
+                                retryWithoutOptionalField = true
+                                return@use
+                            }
                         }
                         emit(
                             NormalizedStreamEvent.Error(
@@ -255,6 +271,20 @@ class OpenAiCompatibleAdapter(
                                 val textDelta = optStringNonNull(delta, "content")
                                 val reasonDelta = optStringNonNull(delta, "reasoning_content")
                                     .ifEmpty { optStringNonNull(delta, "reasoning") }
+                                val tcArr = delta.optJSONArray("tool_calls")
+                                if (tcArr != null) {
+                                    for (i in 0 until tcArr.length()) {
+                                        val tc = tcArr.optJSONObject(i) ?: continue
+                                        val idx = tc.optInt("index", i)
+                                        val id = optStringNonNull(tc, "id")
+                                        if (id.isNotBlank()) toolCallIds[idx] = id
+                                        val fn = tc.optJSONObject("function") ?: continue
+                                        val fnName = optStringNonNull(fn, "name")
+                                        if (fnName.isNotEmpty()) toolCallNames.getOrPut(idx) { StringBuilder() }.append(fnName)
+                                        val fnArgs = optStringNonNull(fn, "arguments")
+                                        if (fnArgs.isNotEmpty()) toolCallArgs.getOrPut(idx) { StringBuilder() }.append(fnArgs)
+                                    }
+                                }
                                 if (textDelta.isNotEmpty() || reasonDelta.isNotEmpty()) {
                                     textAcc.append(textDelta)
                                     reasonAcc.append(reasonDelta)
@@ -265,17 +295,29 @@ class OpenAiCompatibleAdapter(
                         }
                     }
                 }
-                if (!retryWithoutEffort) break
+                if (!retryWithoutOptionalField) break
             }
-            val finalText = textAcc.toString().ifBlank { reasonAcc.toString().trim() }
-            if (finalText.isBlank()) {
+            val parsedCalls = toolCallNames.keys.sorted().mapNotNull { idx ->
+                val fnName = toolCallNames[idx]?.toString()?.trim().orEmpty()
+                if (fnName.isBlank()) null
+                else StructuredToolCall(
+                    id = toolCallIds[idx].orEmpty(),
+                    name = fnName,
+                    argumentsJson = toolCallArgs[idx]?.toString().orEmpty().ifBlank { "{}" }
+                )
+            }
+            val finalText = textAcc.toString().ifBlank {
+                if (parsedCalls.isNotEmpty()) "" else reasonAcc.toString().trim()
+            }
+            if (finalText.isBlank() && parsedCalls.isEmpty()) {
                 emit(NormalizedStreamEvent.Error("${providerId.displayName} returned an empty response. Please retry."))
             } else {
                 emit(
                     NormalizedStreamEvent.Completed(
                         fullText = finalText,
                         reasoningTrace = reasonAcc.toString(),
-                        estimatedTokens = (finalText.length / 4).coerceAtLeast(1)
+                        estimatedTokens = (finalText.length / 4).coerceAtLeast(1),
+                        toolCalls = parsedCalls
                     )
                 )
             }

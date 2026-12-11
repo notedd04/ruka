@@ -105,6 +105,7 @@ import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.data.local.WorkspaceEntity
 import com.example.engine.NaturalVoiceOption
+import com.example.engine.OffloadedTaskState
 import com.example.engine.RemoteComputeState
 import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.ErrorBanner
@@ -165,6 +166,11 @@ fun SettingsScreen(
     onSaveGithubToken: (String) -> Unit = {},
     onDisconnectGithub: () -> Unit = {},
     onControlCodespace: (String, String) -> Unit = { _, _ -> },
+    onInitializeWorkspaceRepo: () -> Unit = {},
+    onCreateWorkspaceCodespace: () -> Unit = {},
+    onSyncSecretsToGithub: () -> Unit = {},
+    onRefreshOffloadTasks: () -> Unit = {},
+    onOpenOffloadedCreation: (OffloadedTaskState) -> Unit = {},
     onPingRemoteBridge: (String) -> Unit = {},
     onRefreshRemoteCompute: () -> Unit = {},
     onSetVoiceMode: (VoiceNaturalnessMode) -> Unit = {},
@@ -745,7 +751,7 @@ fun SettingsScreen(
                         fontFamily = SpaceGroteskFamily
                     )
                     Text(
-                        text = "Star (★) creations and generated media to keep them permanently. Unstarred items wipe permanently after expiry to keep storage lean and cannot be recovered.",
+                        text = "Star creations and generated media to keep them permanently. Unstarred items wipe permanently after expiry to keep storage lean and cannot be recovered.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1267,9 +1273,16 @@ fun SettingsScreen(
                 preferences = preferences,
                 isOnline = isOnline,
                 remoteComputeState = remoteComputeState,
+                actionMessage = workspaceActionMessage,
+                onClearActionMessage = onClearWorkspaceActionMessage,
                 onSaveGithubToken = onSaveGithubToken,
                 onDisconnectGithub = onDisconnectGithub,
                 onControlCodespace = onControlCodespace,
+                onInitializeWorkspaceRepo = onInitializeWorkspaceRepo,
+                onCreateWorkspaceCodespace = onCreateWorkspaceCodespace,
+                onSyncSecretsToGithub = onSyncSecretsToGithub,
+                onRefreshOffloadTasks = onRefreshOffloadTasks,
+                onOpenOffloadedCreation = onOpenOffloadedCreation,
                 onPingRemoteBridge = onPingRemoteBridge,
                 onRefreshRemoteCompute = onRefreshRemoteCompute
             )
@@ -1321,7 +1334,7 @@ fun SettingsScreen(
             onDismissRequest = { confirmWipeUnstarred = false },
             title = { Text("Wipe unstarred creations?") },
             text = {
-                Text("All unstarred creations, cache bundles, and unstarred media files will be permanently deleted and cannot be recovered. Items marked ★ remain protected.")
+                Text("All unstarred creations, cache bundles, and unstarred media files will be permanently deleted and cannot be recovered. Starred items remain protected.")
             },
             confirmButton = {
                 TextButton(

@@ -651,43 +651,43 @@ fun CreationsScreen(
                                 onNewCreationPrompt("")
                             },
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("creations_new_btn")
                         ) {
                             Icon(Icons.Outlined.Add, null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Build", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Build", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                         }
                         OutlinedButton(
                             onClick = {
                                 onNewCreationPrompt("Build a 3D Three.js interactive game with dynamic lighting, procedural PBR materials, responsive mobile touch joystick controls, WebAudio SFX, HUD score, and start/restart flow.")
                             },
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .weight(1f)
+                                .weight(1.12f)
                                 .height(48.dp)
                                 .testTag("creations_3d_btn")
                         ) {
                             Icon(Icons.Outlined.VideogameAsset, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("3D Game", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.width(4.dp))
+                            Text("3D Game", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                         }
                         OutlinedButton(
                             onClick = onOpenMediaForge,
                             shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("creations_media_btn")
                         ) {
                             Icon(Icons.Outlined.Palette, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("Media", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Media", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -717,9 +717,9 @@ fun CreationsScreen(
                                 )
                                 Text(
                                     text = if (unstarredRetentionDays > 0) {
-                                        "Tap ★ to save forever. Unstarred items wipe after ${unstarredRetentionDays}d and cannot be recovered."
+                                        "Tap the star button to save forever. Unstarred items wipe after ${unstarredRetentionDays}d and cannot be recovered."
                                     } else {
-                                        "Tap ★ to protect favourites. Unstarred items wipe permanently when you run cleanup."
+                                        "Tap the star button to protect favourites. Unstarred items wipe permanently when you run cleanup."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -728,7 +728,9 @@ fun CreationsScreen(
                                 TextButton(
                                     onClick = { confirmCleanupAll = true },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("creations_cleanup_btn")
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("creations_cleanup_btn")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.DeleteSweep,
@@ -754,7 +756,7 @@ fun CreationsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = "${pendingRetentionCleanup.totalItems} unstarred item${if (pendingRetentionCleanup.totalItems == 1) "" else "s"} older than ${pendingRetentionCleanup.retentionDays}d (${CreationRetentionManager.formatBytes(pendingRetentionCleanup.estimatedBytes)}) ready for cleanup. Star ★ to keep forever or Export before deleting.",
+                                            text = "${pendingRetentionCleanup.totalItems} unstarred item${if (pendingRetentionCleanup.totalItems == 1) "" else "s"} older than ${pendingRetentionCleanup.retentionDays}d (${CreationRetentionManager.formatBytes(pendingRetentionCleanup.estimatedBytes)}) ready for cleanup. Star to keep forever or Export before deleting.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.weight(1f)
@@ -1249,7 +1251,7 @@ fun CreationsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "These unstarred creations are older than ${pending.retentionDays} days (${CreationRetentionManager.formatBytes(pending.estimatedBytes)}). Deleting is permanent and unrecoverable — ★ Star any item to keep it forever, or Export it before deleting.",
+                        text = "These unstarred creations are older than ${pending.retentionDays} days (${CreationRetentionManager.formatBytes(pending.estimatedBytes)}). Deleting is permanent and unrecoverable — Star any item to keep it forever, or Export it before deleting.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1278,13 +1280,13 @@ fun CreationsScreen(
                                 }
                                 IconButton(
                                     onClick = { shareText(file.path.substringAfterLast('/'), file.content) },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(Icons.Outlined.Share, contentDescription = "Export $title", modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(
                                     onClick = { onToggleStarDevFile(file.id) },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(Icons.Outlined.StarBorder, contentDescription = "Star $title to keep", tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
                                 }
@@ -1312,13 +1314,13 @@ fun CreationsScreen(
                                 }
                                 IconButton(
                                     onClick = { ArtifactFallbackHandler.openExternalOrShare(context, asset.filePath, title) },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(Icons.Outlined.Share, contentDescription = "Export $title", modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(
                                     onClick = { onToggleStarAsset(asset.id) },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(Icons.Outlined.StarBorder, contentDescription = "Star $title to keep", tint = Color(0xFFFBBF24), modifier = Modifier.size(20.dp))
                                 }
@@ -1363,7 +1365,7 @@ fun CreationsScreen(
             onDismissRequest = { confirmCleanupAll = false },
             title = { Text("Wipe unstarred creations?") },
             text = {
-                Text("Unstarred creations and unstarred media files will be permanently deleted and cannot be recovered. Any item marked with ★ stays saved in your library.")
+                Text("Unstarred creations and unstarred media files will be permanently deleted and cannot be recovered. Starred items remain saved in your library.")
             },
             confirmButton = {
                 TextButton(
