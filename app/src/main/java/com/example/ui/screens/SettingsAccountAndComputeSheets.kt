@@ -99,10 +99,21 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.viewmodel.SyncStatusUi
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FileOpen
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.core.content.FileProvider
 import com.google.firebase.auth.FirebaseUser
 import java.io.File
 import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 
 @Composable
 fun GoogleAccountObsidianAvatar(
@@ -168,6 +179,9 @@ fun GoogleWorkspaceHubCard(
     onSetUseGoogleAvatarAccent: (Boolean) -> Unit,
     onRequestWorkspaceConsent: () -> Unit,
     onBackupWorkspacesToDrive: () -> Unit,
+    onExportWorkspacesJson: () -> String = { "{}" },
+    onImportWorkspacesJson: (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
+    onWorkspaceActionFeedback: (String) -> Unit = {},
     onTriggerCloudSync: () -> Unit,
     onSignOutClearCache: () -> Unit
 ) {
@@ -176,6 +190,37 @@ fun GoogleWorkspaceHubCard(
     val credentialManager = remember { CredentialManager.create(context) }
     var authError by remember { mutableStateOf<String?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
+
+    val saveLocalBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val payload = onExportWorkspacesJson()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(payload.toByteArray(Charsets.UTF_8))
+                } ?: error("Cannot write destination file")
+            }.fold(
+                onSuccess = { onWorkspaceActionFeedback("Saved local workspace backup (.json).") },
+                onFailure = { err -> onWorkspaceActionFeedback("Local save failed: ${err.localizedMessage ?: "error"}") }
+            )
+        }
+    }
+
+    val restoreLocalBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    ?: error("Cannot read selected file")
+                onImportWorkspacesJson(raw).getOrThrow()
+            }.fold(
+                onSuccess = { msg -> onWorkspaceActionFeedback(msg) },
+                onFailure = { err -> onWorkspaceActionFeedback("Restore failed: ${err.localizedMessage ?: "invalid JSON"}") }
+            )
+        }
+    }
 
     val effectiveEmail = currentUser?.email?.takeIf { it.isNotBlank() } ?: preferences.cachedGoogleEmail
     val effectiveName = currentUser?.displayName?.takeIf { it.isNotBlank() }
@@ -265,6 +310,7 @@ fun GoogleWorkspaceHubCard(
                 )
                 workspaceSnapshot.statuses.forEach { resource ->
                     val badgeText = when {
+                        resource.apiBlocked -> "Blocked (403)"
                         resource.connected -> "Ready"
                         !isOnline && currentUser != null -> "Offline"
                         resource.requiresConsent -> "Consent"
@@ -273,46 +319,84 @@ fun GoogleWorkspaceHubCard(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        border = BorderStroke(
+                            1.dp,
+                            if (resource.apiBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = when (resource.iconResName) {
-                                    "calendar" -> Icons.Outlined.Event
-                                    "gmail" -> Icons.Outlined.Email
-                                    else -> Icons.Outlined.CloudSync
-                                },
-                                contentDescription = resource.serviceName,
-                                tint = if (resource.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(resource.serviceName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text(
-                                    text = resource.details,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Surface(
-                                color = if (resource.connected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(999.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = badgeText,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
-                                    color = if (resource.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                Icon(
+                                    imageVector = when (resource.iconResName) {
+                                        "calendar" -> Icons.Outlined.Event
+                                        "gmail" -> Icons.Outlined.Email
+                                        else -> Icons.Outlined.CloudSync
+                                    },
+                                    contentDescription = resource.serviceName,
+                                    tint = when {
+                                        resource.apiBlocked -> MaterialTheme.colorScheme.error
+                                        resource.connected -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp)
                                 )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(resource.serviceName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = resource.details,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    color = when {
+                                        resource.apiBlocked -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                                        resource.connected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.sp,
+                                        color = when {
+                                            resource.apiBlocked -> MaterialTheme.colorScheme.onErrorContainer
+                                            resource.connected -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            if (resource.apiBlocked && resource.helpUrl.isNotBlank()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { openExternalUrl(context, resource.helpUrl) },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("enable_api_${resource.iconResName}_btn")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(15.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Enable ${resource.serviceName} API")
+                                    }
+                                }
                             }
                         }
                     }
@@ -450,6 +534,56 @@ fun GoogleWorkspaceHubCard(
                 }
             }
 
+            // Zero-permission local JSON backup / restore / share (always works even if Google APIs return 403 or offline)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                        saveLocalBackupLauncher.launch("aio-workspaces-$stamp.json")
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_local_backup_btn")
+                ) {
+                    Icon(Icons.Outlined.Download, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save Backup (.json)")
+                }
+                OutlinedButton(
+                    onClick = { restoreLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_local_restore_btn")
+                ) {
+                    Icon(Icons.Outlined.FileOpen, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Restore (.json)")
+                }
+                OutlinedButton(
+                    onClick = {
+                        shareWorkspaceJsonBackup(
+                            context = context,
+                            jsonPayload = onExportWorkspacesJson(),
+                            onError = onWorkspaceActionFeedback
+                        )
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_share_backup_btn")
+                ) {
+                    Icon(Icons.Outlined.Share, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share Backup")
+                }
+            }
+
             when (syncStatus) {
                 is SyncStatusUi.Success -> {
                     val report = syncStatus.report
@@ -498,6 +632,7 @@ fun RemoteComputeHubCard(
     onRefreshRemoteCompute: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val tokens = LocalAioVisualTokens.current
     var githubPatDraft by remember { mutableStateOf("") }
     var bridgeUrlDraft by remember(preferences.remoteCompanionUrl) {
@@ -744,6 +879,24 @@ fun RemoteComputeHubCard(
                             Text("New Colab Notebook")
                         }
                         OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(RemoteComputeManager.COLAB_BRIDGE_SNIPPET))
+                                Toast.makeText(
+                                    context,
+                                    "Copied Colab FastAPI + cloudflared cell! Paste & run in Colab.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("copy_colab_bridge_btn")
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Colab Bridge Cell")
+                        }
+                        OutlinedButton(
                             onClick = { openExternalUrl(context, RemoteComputeManager.GOOGLE_AI_STUDIO_URL) },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
@@ -946,6 +1099,29 @@ fun GoogleAccountEcosystemSheet(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+}
+
+internal fun shareWorkspaceJsonBackup(
+    context: Context,
+    jsonPayload: String,
+    onError: (String) -> Unit
+) {
+    runCatching {
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        val outFile = File(dir, "aio-workspaces-$stamp.json")
+        outFile.writeText(jsonPayload, Charsets.UTF_8)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "AIO Mobile Workspace Backup")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share Workspace Backup"))
+    }.onFailure { err ->
+        onError("Share backup failed: ${err.localizedMessage ?: "error"}")
     }
 }
 

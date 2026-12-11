@@ -695,12 +695,17 @@ class MainWorkspaceViewModel(
         }
     }
 
+    fun postWorkspaceMessage(msg: String) {
+        _workspaceActionMessage.value = msg
+    }
+
     fun refreshWorkspaceStatus() {
         viewModelScope.launch {
             val prefs = container.preferencesStore.preferences.first()
             _workspaceSnapshot.value = com.example.core.security.GoogleWorkspaceManager.fetchWorkspaceSnapshot(
                 context = container.appContext,
-                cachedEmail = prefs.cachedGoogleEmail
+                cachedEmail = prefs.cachedGoogleEmail,
+                httpClient = container.httpClient
             )
         }
     }
@@ -788,7 +793,27 @@ class MainWorkspaceViewModel(
                     )
                     _workspaceActionMessage.value = res.fold(
                         onSuccess = { file -> "Saved ${file.name} to Google Drive." },
-                        onFailure = { err -> err.localizedMessage ?: "Google Drive backup failed." }
+                        onFailure = { err ->
+                            val msg = err.localizedMessage ?: "Google Drive backup failed."
+                            if (com.example.core.security.GoogleWorkspaceClient.isApiActivationOrVerification403(msg)) {
+                                val updatedStatuses = _workspaceSnapshot.value.statuses.map { row ->
+                                    if (row.iconResName == "drive") {
+                                        row.copy(
+                                            connected = false,
+                                            apiBlocked = true,
+                                            helpUrl = com.example.core.security.GoogleWorkspaceManager.DRIVE_API_ENABLE_URL,
+                                            details = "Google Drive API blocked (403) · Enable Drive API in Cloud Console or use Local Backup (.json)"
+                                        )
+                                    } else {
+                                        row
+                                    }
+                                }
+                                _workspaceSnapshot.value = _workspaceSnapshot.value.copy(statuses = updatedStatuses)
+                                "Drive API blocked (403) — tap Save Backup (.json), Share Backup, or Enable API below."
+                            } else {
+                                msg
+                            }
+                        }
                     )
                 }
             }

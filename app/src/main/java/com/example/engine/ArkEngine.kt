@@ -227,11 +227,61 @@ object ArkEngineBuilder {
                   }
                 }
               }
+              // 3. Protect fixed/absolute top HUD elements from colliding with the status bar / display cutout
+              var safeTopPx = 0;
+              try {
+                safeTopPx = Number((window.__AIO_VIEWPORT__ && window.__AIO_VIEWPORT__.safeTop) || 0) || 0;
+                if (safeTopPx <= 0) {
+                  var cssTop = window.getComputedStyle(document.documentElement).getPropertyValue('--aio-safe-top');
+                  safeTopPx = parseFloat(cssTop) || 0;
+                }
+              } catch (_) {}
+              if (safeTopPx >= 12) {
+                var huds = document.body.querySelectorAll('div, header, span, p');
+                var hLimit = Math.min(huds.length, 160);
+                for (var hi = 0; hi < hLimit; hi++) {
+                  var hel = huds[hi];
+                  var hcs = window.getComputedStyle(hel);
+                  if ((hcs.position === 'fixed' || hcs.position === 'absolute') && hcs.display !== 'none') {
+                    var hr = hel.getBoundingClientRect();
+                    if (hr.height > 4 && hr.height < 96 && hr.top >= -4 && hr.top < safeTopPx + 4 && !(hr.width > vw * 0.92 && hr.height > vh * 0.45)) {
+                      var shift = Math.round(safeTopPx + 6);
+                      hel.style.top = shift + 'px';
+                    }
+                  }
+                }
+              }
+
+              // 4. Adapt desktop-only "Press any key to start" prompts cleanly for touchscreens
+              var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null, false);
+              var tn;
+              var foundKeyPrompt = false;
+              while ((tn = walker.nextNode())) {
+                var val = tn.nodeValue || '';
+                if (/press\s+(?:any\s+)?key\s+to\s+(?:start|begin|play|continue)/i.test(val)) {
+                  tn.nodeValue = val.replace(/press\s+(?:any\s+)?key\s+to\s+(start|begin|play|continue)/ig, 'Tap anywhere to $1');
+                  foundKeyPrompt = true;
+                }
+              }
+              if (foundKeyPrompt && !window.__aioTouchStartWired) {
+                window.__aioTouchStartWired = true;
+                var fireTouchStart = function() {
+                  window.__aioDispatchKey('keydown', ' ', 'Space', 32);
+                  window.__aioDispatchKey('keydown', 'Enter', 'Enter', 13);
+                  window.__aioDispatchKey('keyup', ' ', 'Space', 32);
+                  var btn = document.querySelector('[data-aio-start], #startBtn, .start-btn');
+                  if (btn && typeof btn.click === 'function') btn.click();
+                };
+                window.addEventListener('pointerdown', fireTouchStart, { once: true, passive: true });
+              }
             } catch (_) {
             } finally {
               healingLayout = false;
             }
           }
+          window.addEventListener('webglcontextlost', function(e) {
+            try { if (e && typeof e.preventDefault === 'function') e.preventDefault(); } catch (_) {}
+          }, true);
           window.__aioHealLayout = healLayout;
           function notifyViewportIfChanged() {
             var vp = syncViewportVars();
@@ -515,29 +565,104 @@ object ArkEngineBuilder {
         }
     }
 
+    private const val THREE_IMPORT_MAP = """
+        <script type="importmap">
+        {
+          "imports": {
+            "three": "https://aio.ark.local/vendor/three/three.module.min.js",
+            "three/": "https://aio.ark.local/vendor/three/",
+            "three/addons/": "https://aio.ark.local/vendor/three/jsm/",
+            "three/examples/jsm/": "https://aio.ark.local/vendor/three/jsm/"
+          }
+        }
+        </script>
+    """
+
+    private val SCRIPT_OPEN_BODY = Regex("""<script\b([^>]*)>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
+    private val ESM_SYNTAX = Regex("""(?:^|\n)\s*(?:import\s+(?:[\w*{}\s,]+\s+from\s+|["'])|export\s+(?:default|const|let|var|function|class|\{))""")
+
+    /**
+     * Promotes inline classic <script> tags containing ES module `import`/`export` syntax to `<script type="module">`,
+     * and injects the offline-backed `three` + `three/addons/` importmap before the first module/external script when needed.
+     */
+    fun normalizeScriptsAndImports(html: String): String {
+        val normalizedScripts = SCRIPT_OPEN_BODY.replace(html) { match ->
+            val attrs = match.groupValues[1]
+            val body = match.groupValues[2]
+            val hasSrc = Regex("""\bsrc\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+            val hasType = Regex("""\btype\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+            val isClassicType = Regex("""\btype\s*=\s*["']text/javascript["']""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+            if (!hasSrc && (!hasType || isClassicType) && ESM_SYNTAX.containsMatchIn(body)) {
+                val cleanedAttrs = attrs.replace(Regex("""\btype\s*=\s*["']text/javascript["']""", RegexOption.IGNORE_CASE), "").trim()
+                val attrSuffix = if (cleanedAttrs.isNotEmpty()) " $cleanedAttrs" else ""
+                "<script type=\"module\"$attrSuffix>$body</script>"
+            } else {
+                match.value
+            }
+        }
+
+        val needsImportMap = (normalizedScripts.contains("from 'three", ignoreCase = true) ||
+            normalizedScripts.contains("from \"three", ignoreCase = true) ||
+            normalizedScripts.contains("type=\"module\"", ignoreCase = true) ||
+            normalizedScripts.contains("type='module'", ignoreCase = true)) &&
+            !normalizedScripts.contains("type=\"importmap\"", ignoreCase = true) &&
+            !normalizedScripts.contains("type='importmap'", ignoreCase = true)
+
+        if (!needsImportMap) return normalizedScripts
+
+        val firstScriptIdx = normalizedScripts.indexOf("<script", ignoreCase = true)
+        return if (firstScriptIdx >= 0) {
+            normalizedScripts.substring(0, firstScriptIdx) + THREE_IMPORT_MAP.trimIndent() + "\n" + normalizedScripts.substring(firstScriptIdx)
+        } else {
+            val headClose = normalizedScripts.indexOf("</head>", ignoreCase = true)
+            if (headClose >= 0) {
+                normalizedScripts.substring(0, headClose) + "\n" + THREE_IMPORT_MAP.trimIndent() + "\n" + normalizedScripts.substring(headClose)
+            } else {
+                THREE_IMPORT_MAP.trimIndent() + "\n" + normalizedScripts
+            }
+        }
+    }
+
     private fun ensureRuntimeInstrumented(fullHtml: String, category: ArkCategory): String {
-        if (fullHtml.contains("__aioDispatchKey")) return fullHtml
-        val layoutMeta = if (shouldLockTouchScroll(fullHtml, category)) {
+        val normalized = normalizeScriptsAndImports(fullHtml)
+        if (normalized.contains("__aioDispatchKey")) return normalized
+        val layoutMeta = if (shouldLockTouchScroll(normalized, category)) {
             ARK_TOUCH_RESET_STYLE
         } else {
             ARK_RESPONSIVE_BASE_STYLE
         }
-        val viewportMeta = if (!fullHtml.contains("name=\"viewport\"", ignoreCase = true) &&
-            !fullHtml.contains("name='viewport'", ignoreCase = true)
+        val viewportMeta = if (!normalized.contains("name=\"viewport\"", ignoreCase = true) &&
+            !normalized.contains("name='viewport'", ignoreCase = true)
         ) {
             """<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">"""
         } else ""
-        val shim = runtimeShimFor(fullHtml)
+        val shim = runtimeShimFor(normalized)
         val injection = "$viewportMeta\n$layoutMeta\n$shim"
-        val headCloseIdx = fullHtml.indexOf("</head>", ignoreCase = true)
-        if (headCloseIdx >= 0) {
-            return fullHtml.substring(0, headCloseIdx) + "\n$injection\n" + fullHtml.substring(headCloseIdx)
+        val headOpenIdx = normalized.indexOf("<head>", ignoreCase = true)
+        val headCloseIdx = normalized.indexOf("</head>", ignoreCase = true)
+        val withShim = when {
+            headOpenIdx >= 0 && (headCloseIdx < 0 || !normalized.contains("type=\"importmap\"", ignoreCase = true)) -> {
+                if (headCloseIdx >= 0) {
+                    normalized.substring(0, headCloseIdx) + "\n$injection\n" + normalized.substring(headCloseIdx)
+                } else {
+                    "$injection\n$normalized"
+                }
+            }
+            headOpenIdx >= 0 -> {
+                // Keep importmap intact before any module scripts, insert shim right after <head>
+                val insertPos = headOpenIdx + "<head>".length
+                normalized.substring(0, insertPos) + "\n$injection\n" + normalized.substring(insertPos)
+            }
+            else -> {
+                val bodyOpenIdx = normalized.indexOf("<body", ignoreCase = true)
+                if (bodyOpenIdx >= 0) {
+                    normalized.substring(0, bodyOpenIdx) + "\n<head>$injection</head>\n" + normalized.substring(bodyOpenIdx)
+                } else {
+                    "$injection\n$normalized"
+                }
+            }
         }
-        val bodyOpenIdx = fullHtml.indexOf("<body", ignoreCase = true)
-        if (bodyOpenIdx >= 0) {
-            return fullHtml.substring(0, bodyOpenIdx) + "\n<head>$injection</head>\n" + fullHtml.substring(bodyOpenIdx)
-        }
-        return "$injection\n$fullHtml"
+        return normalizeScriptsAndImports(withShim)
     }
 
     private fun wrapSnippetInArkShell(
@@ -553,10 +678,12 @@ object ArkEngineBuilder {
         } else {
             "min-height: 100%; min-height: var(--aio-vh, 100dvh); overflow-x: hidden; overflow-y: auto; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);"
         }
+        val isEsmJs = isPureJs && ESM_SYNTAX.containsMatchIn(snippet)
         val bodyPayload = if (isPureJs) {
+            val openScript = if (isEsmJs) "<script type=\"module\">" else "<script>"
             """
             <canvas id="gameCanvas" width="360" height="400"></canvas>
-            <script>
+            $openScript
               window.canvas = document.getElementById('gameCanvas');
               window.ctx = window.canvas.getContext('2d');
               $snippet
@@ -566,7 +693,7 @@ object ArkEngineBuilder {
             snippet
         }
         val shim = runtimeShimFor(snippet, forceLegacySdk = forceLegacySdk)
-        return """
+        val rawDoc = """
             <!DOCTYPE html>
             <html>
             <head>
@@ -607,6 +734,7 @@ object ArkEngineBuilder {
             </body>
             </html>
         """.trimIndent()
+        return normalizeScriptsAndImports(rawDoc)
     }
 
     fun generateDefaultProject(category: ArkCategory, title: String): ArkProject {

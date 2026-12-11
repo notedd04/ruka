@@ -48,6 +48,9 @@ object AioToolRegistry {
         "read_url",
         "device_diagnostics",
         "creations_list",
+        "generate_image",
+        "create_image",
+        "image_generation",
         "drive_list",
         "drive_read",
         "calendar_list",
@@ -88,6 +91,7 @@ object AioToolRegistry {
         append("\n• READ tools auto-run silently and feed real data back to you before your final reply:")
         append("\n  - {\"type\":\"web_search\",\"query\":\"...\"} (live web lookup)")
         append("\n  - {\"type\":\"read_url\",\"url\":\"https://...\"} (read webpage text)")
+        append("\n  - {\"type\":\"generate_image\",\"prompt\":\"detailed visual description\",\"aspectRatio\":\"1:1\"} (render an image inline in chat)")
         append("\n  - {\"type\":\"device_diagnostics\"} (live RAM, storage, battery, thermal telemetry)")
         append("\n  - {\"type\":\"creations_list\",\"query\":\"optional\"} (list saved apps/games in Creations library)")
         if (!compactForVoice) {
@@ -170,6 +174,11 @@ object AioToolRegistry {
                     "Creations Library",
                     "Inspect saved AIO apps and games",
                     false
+                )
+                "generate_image", "create_image", "image_generation" -> Triple(
+                    "Generate Artwork",
+                    obj.optString("prompt").ifBlank { obj.optString("description") }.ifBlank { "Inline image synthesis" }.take(64),
+                    true
                 )
                 "drive_list" -> Triple(
                     "Google Drive",
@@ -261,6 +270,9 @@ object AioToolRegistry {
 
         return null
     }
+
+    fun isToolFenceLanguage(lang: String): Boolean =
+        lang.lowercase().trim() in setOf("aio-action", "device-action", "aio-tool", "action", "tool")
 
     fun stripReadToolFences(markdown: String): String {
         var cleaned = WebResearchClient.stripAgentToolCalls(markdown)

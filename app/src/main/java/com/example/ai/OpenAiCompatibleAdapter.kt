@@ -138,8 +138,10 @@ class OpenAiCompatibleAdapter(
             systemPrompt = request.systemPrompt,
             model = request.model
         )
+        val imageAttachments = request.attachments.filter { it.bitmap != null }
+        val lastUserIdx = compacted.turns.indexOfLast { it.role == "user" }
         compacted.turns.forEachIndexed { idx, turn ->
-            val isLast = idx == compacted.turns.lastIndex && turn.role == "user"
+            val isLast = idx == lastUserIdx && turn.role == "user"
             val bodyText = if (isLast && request.attachments.any { !it.textSnippet.isNullOrBlank() }) {
                 buildString {
                     append(turn.content)
@@ -152,7 +154,24 @@ class OpenAiCompatibleAdapter(
             }
             messagesJson.put(JSONObject().apply {
                 put("role", turn.role)
-                put("content", bodyText)
+                if (isLast && imageAttachments.isNotEmpty()) {
+                    val parts = JSONArray()
+                    parts.put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", bodyText.ifBlank { "Inspect and analyze the attached image(s)." })
+                    })
+                    imageAttachments.forEach { att ->
+                        val bmp = att.bitmap ?: return@forEach
+                        val dataUrl = AttachmentMediaEncoder.toDataUrl(bmp)
+                        parts.put(JSONObject().apply {
+                            put("type", "image_url")
+                            put("image_url", JSONObject().put("url", dataUrl))
+                        })
+                    }
+                    put("content", parts)
+                } else {
+                    put("content", bodyText)
+                }
             })
         }
 
@@ -428,10 +447,41 @@ class AnthropicAdapter(
         }
 
         val msgs = JSONArray()
-        request.messages.forEach { turn ->
+        val imageAtts = request.attachments.filter { it.bitmap != null }
+        val textAtts = request.attachments.filter { !it.textSnippet.isNullOrBlank() }
+        val lastUserIdx = request.messages.indexOfLast { it.role != "assistant" }
+        request.messages.forEachIndexed { idx, turn ->
+            val isLastUser = idx == lastUserIdx && turn.role != "assistant"
+            val fullText = if (isLastUser && textAtts.isNotEmpty()) {
+                buildString {
+                    append(turn.content)
+                    textAtts.forEach { append("\n\n[Attached: ${it.name}]\n${it.textSnippet}") }
+                }
+            } else turn.content
             msgs.put(JSONObject().apply {
                 put("role", if (turn.role == "assistant") "assistant" else "user")
-                put("content", turn.content)
+                if (isLastUser && imageAtts.isNotEmpty()) {
+                    val contentArr = JSONArray()
+                    imageAtts.forEach { att ->
+                        val bmp = att.bitmap ?: return@forEach
+                        val b64 = AttachmentMediaEncoder.encodeBitmapToJpegBase64(bmp)
+                        contentArr.put(JSONObject().apply {
+                            put("type", "image")
+                            put("source", JSONObject().apply {
+                                put("type", "base64")
+                                put("media_type", "image/jpeg")
+                                put("data", b64)
+                            })
+                        })
+                    }
+                    contentArr.put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", fullText.ifBlank { "Inspect and analyze the attached image(s)." })
+                    })
+                    put("content", contentArr)
+                } else {
+                    put("content", fullText)
+                }
             })
         }
 

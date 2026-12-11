@@ -2,21 +2,28 @@ package com.example
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Base64
 import android.view.HapticFeedbackConstants
 import android.view.PixelCopy
 import android.view.View
@@ -26,7 +33,10 @@ import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -34,10 +44,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -57,6 +69,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -65,10 +78,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -76,8 +90,11 @@ import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -110,6 +127,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -124,6 +143,8 @@ import com.example.ui.theme.AioMobileTheme
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -131,13 +152,10 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-import androidx.compose.foundation.layout.height
-import org.json.JSONArray
-import org.json.JSONObject
-
 class GameWindowActivity : ComponentActivity() {
 
     private var activeWebView: WebView? = null
+    private var defaultUserAgent: String? = null
     private var immersiveEnabled: Boolean = true
     private var currentTitle: String = "App"
     private var currentThumbPath: String = ""
@@ -146,6 +164,114 @@ class GameWindowActivity : ComponentActivity() {
     private var lastLoadedKey: String? = null
     private var toastSink: ((String) -> Unit)? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
+
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingDownloadDataUrl: String? = null
+    private var customVideoView by mutableStateOf<View?>(null)
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = filePathCallback
+        filePathCallback = null
+        if (callback == null) return@registerForActivityResult
+        val data = result.data
+        val uris: Array<Uri>? = when {
+            result.resultCode != RESULT_OK -> null
+            data?.clipData != null -> Array(data.clipData!!.itemCount) { i ->
+                data.clipData!!.getItemAt(i).uri
+            }
+            data?.data != null -> arrayOf(data.data!!)
+            else -> null
+        }
+        callback.onReceiveValue(uris)
+    }
+
+    private val createDownloadDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val dataUrl = pendingDownloadDataUrl
+        pendingDownloadDataUrl = null
+        if (uri == null || dataUrl.isNullOrBlank()) return@registerForActivityResult
+        ioExecutor.execute {
+            val saved = runCatching {
+                val bytes = decodeDataUrlBytes(dataUrl) ?: return@runCatching false
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                } != null
+            }.getOrDefault(false)
+            runOnUiThread {
+                toastSink?.invoke(if (saved) "Saved file" else "Could not save file")
+            }
+        }
+    }
+
+    companion object {
+        private const val DESKTOP_CHROME_UA =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+        private val CORS_HEADERS = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers" to "*"
+        )
+
+        private fun decodeDataUrlBytes(dataUrl: String): ByteArray? {
+            val commaIdx = dataUrl.indexOf(',')
+            if (commaIdx <= 0) return null
+            val meta = dataUrl.substring(0, commaIdx)
+            val payload = dataUrl.substring(commaIdx + 1)
+            return if (meta.contains(";base64", ignoreCase = true)) {
+                Base64.decode(payload, Base64.DEFAULT)
+            } else {
+                Uri.decode(payload).toByteArray(Charsets.UTF_8)
+            }
+        }
+
+        internal fun resolveBundledVendorAssetPath(uri: Uri): String? {
+            val host = uri.host?.lowercase().orEmpty()
+            val path = uri.path.orEmpty()
+            if (host == "aio.ark.local" && path.startsWith("/vendor/three/")) {
+                return path.removePrefix("/")
+            }
+            val isThreeCdn = host.contains("cdn.jsdelivr.net") ||
+                host.contains("unpkg.com") ||
+                host.contains("cdnjs.cloudflare.com") ||
+                host.contains("esm.sh")
+            if (!isThreeCdn || !path.contains("three", ignoreCase = true)) return null
+            val clean = path.substringBefore('?')
+            return when {
+                clean.endsWith("/three.module.min.js") || clean.endsWith("/three.module.js") ->
+                    "vendor/three/three.module.min.js"
+                clean.endsWith("/three.min.js") || clean.endsWith("/three.js") ->
+                    "vendor/three/three.min.js"
+                clean.endsWith("/OrbitControls.js") ->
+                    "vendor/three/jsm/controls/OrbitControls.js"
+                clean.endsWith("/GLTFLoader.js") ->
+                    "vendor/three/jsm/loaders/GLTFLoader.js"
+                clean.endsWith("/BufferGeometryUtils.js") ->
+                    "vendor/three/jsm/utils/BufferGeometryUtils.js"
+                clean.endsWith("/EffectComposer.js") ->
+                    "vendor/three/jsm/postprocessing/EffectComposer.js"
+                clean.endsWith("/RenderPass.js") ->
+                    "vendor/three/jsm/postprocessing/RenderPass.js"
+                clean.endsWith("/Pass.js") ->
+                    "vendor/three/jsm/postprocessing/Pass.js"
+                clean.endsWith("/ShaderPass.js") ->
+                    "vendor/three/jsm/postprocessing/ShaderPass.js"
+                clean.endsWith("/MaskPass.js") ->
+                    "vendor/three/jsm/postprocessing/MaskPass.js"
+                clean.endsWith("/UnrealBloomPass.js") ->
+                    "vendor/three/jsm/postprocessing/UnrealBloomPass.js"
+                clean.endsWith("/CopyShader.js") ->
+                    "vendor/three/jsm/shaders/CopyShader.js"
+                clean.endsWith("/LuminosityHighPassShader.js") ->
+                    "vendor/three/jsm/shaders/LuminosityHighPassShader.js"
+                else -> null
+            }
+        }
+    }
 
     private inner class AioNativeRuntimeBridge(
         private val onError: (String) -> Unit
@@ -255,6 +381,21 @@ class GameWindowActivity : ComponentActivity() {
         }
 
         @JavascriptInterface
+        fun receiveBlobDownload(filename: String?, dataUrl: String?) {
+            val data = dataUrl?.trim().orEmpty()
+            if (!data.startsWith("data:", ignoreCase = true)) return
+            val safeName = filename?.trim().orEmpty().ifBlank { "aio_export.bin" }
+            runOnUiThread {
+                pendingDownloadDataUrl = data
+                runCatching { createDownloadDocumentLauncher.launch(safeName) }
+                    .onFailure {
+                        pendingDownloadDataUrl = null
+                        toastSink?.invoke("Download unavailable")
+                    }
+            }
+        }
+
+        @JavascriptInterface
         fun close() {
             runOnUiThread { finish() }
         }
@@ -339,13 +480,24 @@ class GameWindowActivity : ComponentActivity() {
         val orientation = if (cssW >= cssH) "landscape" else "portrait"
         var safeTop = 0
         var safeBottom = 0
-        if (!immersiveEnabled && webView != null) {
-            val insets = androidx.core.view.ViewCompat.getRootWindowInsets(webView)
-                ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            if (insets != null) {
-                safeTop = (insets.top / dpr).roundToInt()
-                safeBottom = (insets.bottom / dpr).roundToInt()
-            }
+        if (webView != null) {
+            val rootInsets = ViewCompat.getRootWindowInsets(webView)
+            val cutoutInsets = rootInsets?.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val systemInsets = rootInsets?.getInsets(WindowInsetsCompat.Type.systemBars())
+            val statusVisible = !immersiveEnabled ||
+                (rootInsets?.isVisible(WindowInsetsCompat.Type.statusBars()) == true)
+            val navVisible = !immersiveEnabled ||
+                (rootInsets?.isVisible(WindowInsetsCompat.Type.navigationBars()) == true)
+            val topPx = maxOf(
+                cutoutInsets?.top ?: 0,
+                if (statusVisible) (systemInsets?.top ?: 0) else 0
+            )
+            val bottomPx = maxOf(
+                cutoutInsets?.bottom ?: 0,
+                if (navVisible) (systemInsets?.bottom ?: 0) else 0
+            )
+            safeTop = (topPx / dpr).roundToInt().coerceAtLeast(0)
+            safeBottom = (bottomPx / dpr).roundToInt().coerceAtLeast(0)
         }
         return JSONObject()
             .put("width", cssW)
@@ -518,6 +670,9 @@ class GameWindowActivity : ComponentActivity() {
                 var isExpandedControl by remember { mutableStateOf(false) }
                 var showContextualBar by remember(loadKey) { mutableStateOf(isContextualBarMedium) }
                 var desktopWidePreview by remember(loadKey) { mutableStateOf(false) }
+                var isDesktopUserAgent by remember(loadKey) { mutableStateOf(false) }
+                var canGoBackState by remember(loadKey) { mutableStateOf(false) }
+                var canGoForwardState by remember(loadKey) { mutableStateOf(false) }
                 var isImmersive by remember(loadKey) { mutableStateOf(!isContextualBarMedium) }
                 LaunchedEffect(isContextualBarMedium, showContextualBar) {
                     val hideBars = !isContextualBarMedium || !showContextualBar
@@ -590,9 +745,38 @@ class GameWindowActivity : ComponentActivity() {
                     }
                 }
 
+                fun applyDesktopUserAgent(useDesktop: Boolean) {
+                    val wv = activeWebView ?: return
+                    isDesktopUserAgent = useDesktop
+                    desktopWidePreview = useDesktop
+                    wv.settings.userAgentString = if (useDesktop) {
+                        DESKTOP_CHROME_UA
+                    } else {
+                        defaultUserAgent ?: WebSettings.getDefaultUserAgent(this@GameWindowActivity)
+                    }
+                    wv.settings.loadWithOverviewMode = useDesktop
+                    if (isRemoteUrl) {
+                        wv.reload()
+                    } else {
+                        wv.evaluateJavascript(
+                            if (useDesktop) {
+                                "document.querySelector('meta[name=viewport]')?.setAttribute('content','width=1024');document.documentElement.style.zoom='0.52';window.dispatchEvent(new Event('resize'));"
+                            } else {
+                                "document.querySelector('meta[name=viewport]')?.setAttribute('content','width=device-width,initial-scale=1,viewport-fit=cover');document.documentElement.style.zoom='1';window.dispatchEvent(new Event('resize'));"
+                            },
+                            null
+                        )
+                    }
+                    snapshotToast = if (useDesktop) "Desktop Chrome mode" else "Mobile view"
+                }
+
                 BackHandler {
                     val wv = activeWebView
-                    if (isExpandedControl) {
+                    if (customVideoView != null) {
+                        customViewCallback?.onCustomViewHidden()
+                        customViewCallback = null
+                        customVideoView = null
+                    } else if (isExpandedControl) {
                         isExpandedControl = false
                     } else if (wv?.canGoBack() == true) {
                         wv.goBack()
@@ -621,11 +805,11 @@ class GameWindowActivity : ComponentActivity() {
                                     .fillMaxWidth()
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 IconButton(
                                     onClick = { finish() },
-                                    modifier = Modifier.size(38.dp)
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.Close,
@@ -633,6 +817,32 @@ class GameWindowActivity : ComponentActivity() {
                                         tint = Color.White.copy(alpha = 0.88f),
                                         modifier = Modifier.size(18.dp)
                                     )
+                                }
+                                if (isRemoteUrl || canGoBackState || canGoForwardState) {
+                                    IconButton(
+                                        onClick = { activeWebView?.goBack() },
+                                        enabled = canGoBackState,
+                                        modifier = Modifier.size(34.dp).testTag("webview_nav_back_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.ArrowBack,
+                                            contentDescription = "Back",
+                                            tint = Color.White.copy(alpha = if (canGoBackState) 0.90f else 0.30f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { activeWebView?.goForward() },
+                                        enabled = canGoForwardState,
+                                        modifier = Modifier.size(34.dp).testTag("webview_nav_forward_btn")
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Outlined.ArrowForward,
+                                            contentDescription = "Forward",
+                                            tint = Color.White.copy(alpha = if (canGoForwardState) 0.90f else 0.30f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
                                 }
                                 Surface(
                                     color = if (artifactCategory == ArtifactCategory.WEBSITE) Color(0xFF1E3A8A) else Color(0xFF1F2937),
@@ -662,22 +872,11 @@ class GameWindowActivity : ComponentActivity() {
                                 )
                                 if (artifactCategory == ArtifactCategory.WEBSITE) {
                                     TextButton(
-                                        onClick = {
-                                            val nextWide = !desktopWidePreview
-                                            desktopWidePreview = nextWide
-                                            activeWebView?.evaluateJavascript(
-                                                if (nextWide) {
-                                                    "document.querySelector('meta[name=viewport]')?.setAttribute('content','width=1024');document.documentElement.style.zoom='0.52';window.dispatchEvent(new Event('resize'));"
-                                                } else {
-                                                    "document.querySelector('meta[name=viewport]')?.setAttribute('content','width=device-width,initial-scale=1,viewport-fit=cover');document.documentElement.style.zoom='1';window.dispatchEvent(new Event('resize'));"
-                                                },
-                                                null
-                                            )
-                                        },
+                                        onClick = { applyDesktopUserAgent(!isDesktopUserAgent) },
                                         modifier = Modifier.testTag("website_width_toggle_btn")
                                     ) {
                                         Text(
-                                            text = if (desktopWidePreview) "Wide" else "Mobile",
+                                            text = if (isDesktopUserAgent || desktopWidePreview) "Desktop" else "Mobile",
                                             fontFamily = JetBrainsMonoFamily,
                                             fontSize = 11.sp,
                                             color = Color(0xFF38BDF8)
@@ -695,7 +894,7 @@ class GameWindowActivity : ComponentActivity() {
                                                 null
                                             )
                                         },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
                                     }
@@ -709,13 +908,13 @@ class GameWindowActivity : ComponentActivity() {
                                             }
                                             runCatching { startActivity(Intent.createChooser(sendIntent, "Share $gameTitle")) }
                                         },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(Icons.Default.Share, contentDescription = "Share document", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
                                     }
                                     IconButton(
                                         onClick = { showContextualBar = false },
-                                        modifier = Modifier.size(38.dp).testTag("doc_focus_fullscreen_btn")
+                                        modifier = Modifier.size(36.dp).testTag("doc_focus_fullscreen_btn")
                                     ) {
                                         Icon(Icons.Outlined.Fullscreen, contentDescription = "Hide bar", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
                                     }
@@ -745,8 +944,13 @@ class GameWindowActivity : ComponentActivity() {
                                     isFocusableInTouchMode = true
                                     overScrollMode = View.OVER_SCROLL_NEVER
 
+                                    if (defaultUserAgent == null) {
+                                        defaultUserAgent = settings.userAgentString
+                                    }
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
+                                    settings.javaScriptCanOpenWindowsAutomatically = true
+                                    settings.setSupportMultipleWindows(false)
                                     // Keep true 1:1 device-width CSS pixels instead of Chromium's 980px desktop overview zoom-out
                                     settings.loadWithOverviewMode = false
                                     settings.useWideViewPort = true
@@ -759,15 +963,64 @@ class GameWindowActivity : ComponentActivity() {
                                     settings.displayZoomControls = false
                                     settings.mediaPlaybackRequiresUserGesture = false
                                     settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                    settings.allowFileAccess = false
-                                    settings.allowContentAccess = false
-                                    settings.mixedContentMode = if (isRemoteUrl) {
-                                        WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                    } else {
-                                        WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                    }
+                                    settings.allowFileAccess = true
+                                    settings.allowContentAccess = true
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                     @Suppress("DEPRECATION")
-                                    settings.databaseEnabled = !isRemoteUrl
+                                    settings.databaseEnabled = true
+
+                                    setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+                                        val cleanName = URLUtil.guessFileName(url, contentDisposition, mimetype)
+                                            .ifBlank { "aio_download" }
+                                        when {
+                                            url.startsWith("data:", ignoreCase = true) -> {
+                                                pendingDownloadDataUrl = url
+                                                runCatching { createDownloadDocumentLauncher.launch(cleanName) }
+                                                    .onFailure {
+                                                        pendingDownloadDataUrl = null
+                                                        snapshotToast = "Unable to export file"
+                                                    }
+                                            }
+                                            url.startsWith("blob:", ignoreCase = true) -> {
+                                                val safeJsUrl = JSONObject.quote(url)
+                                                val safeJsName = JSONObject.quote(cleanName)
+                                                evaluateJavascript(
+                                                    """
+                                                    (function(){
+                                                      fetch($safeJsUrl).then(function(r){return r.blob();}).then(function(b){
+                                                        var fr = new FileReader();
+                                                        fr.onloadend = function(){
+                                                          if (window.__aioNativeBridge && window.__aioNativeBridge.receiveBlobDownload) {
+                                                            window.__aioNativeBridge.receiveBlobDownload($safeJsName, String(fr.result || ''));
+                                                          }
+                                                        };
+                                                        fr.readAsDataURL(b);
+                                                      }).catch(function(){});
+                                                    })();
+                                                    """.trimIndent(),
+                                                    null
+                                                )
+                                            }
+                                            url.startsWith("http://", ignoreCase = true) ||
+                                                url.startsWith("https://", ignoreCase = true) -> {
+                                                runCatching {
+                                                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                                                    val req = DownloadManager.Request(Uri.parse(url)).apply {
+                                                        if (!mimetype.isNullOrBlank()) setMimeType(mimetype)
+                                                        if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
+                                                        setTitle(cleanName)
+                                                        setDescription("Downloading from $currentTitle")
+                                                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, cleanName)
+                                                    }
+                                                    dm.enqueue(req)
+                                                    snapshotToast = "Downloading $cleanName"
+                                                }.onFailure {
+                                                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                                }
+                                            }
+                                        }
+                                    }
 
                                     // Sync real native CSS viewport whenever immersive system bars toggle or device rotates
                                     addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
@@ -800,6 +1053,79 @@ class GameWindowActivity : ComponentActivity() {
                                     }
 
                                     webChromeClient = object : WebChromeClient() {
+                                        override fun onShowFileChooser(
+                                            webView: WebView?,
+                                            callback: ValueCallback<Array<Uri>>?,
+                                            fileChooserParams: FileChooserParams?
+                                        ): Boolean {
+                                            filePathCallback?.onReceiveValue(null)
+                                            filePathCallback = callback
+                                            val chooserIntent = runCatching {
+                                                fileChooserParams?.createIntent()
+                                            }.getOrNull() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                                                addCategory(Intent.CATEGORY_OPENABLE)
+                                                type = "*/*"
+                                            }
+                                            return runCatching {
+                                                fileChooserLauncher.launch(chooserIntent)
+                                                true
+                                            }.getOrElse {
+                                                filePathCallback?.onReceiveValue(null)
+                                                filePathCallback = null
+                                                false
+                                            }
+                                        }
+
+                                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                            if (view == null) return
+                                            if (customVideoView != null) {
+                                                callback?.onCustomViewHidden()
+                                                return
+                                            }
+                                            customVideoView = view
+                                            customViewCallback = callback
+                                        }
+
+                                        override fun onHideCustomView() {
+                                            customVideoView = null
+                                            customViewCallback?.onCustomViewHidden()
+                                            customViewCallback = null
+                                        }
+
+                                        override fun onPermissionRequest(request: PermissionRequest?) {
+                                            if (request == null) return
+                                            val grantedResources = mutableListOf<String>()
+                                            request.resources?.forEach { res ->
+                                                when (res) {
+                                                    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                                                        if (ContextCompat.checkSelfPermission(
+                                                                this@GameWindowActivity,
+                                                                android.Manifest.permission.RECORD_AUDIO
+                                                            ) == PackageManager.PERMISSION_GRANTED
+                                                        ) {
+                                                            grantedResources.add(res)
+                                                        }
+                                                    }
+                                                    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                                                        if (ContextCompat.checkSelfPermission(
+                                                                this@GameWindowActivity,
+                                                                android.Manifest.permission.CAMERA
+                                                            ) == PackageManager.PERMISSION_GRANTED
+                                                        ) {
+                                                            grantedResources.add(res)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            runOnUiThread {
+                                                if (grantedResources.isNotEmpty()) {
+                                                    request.grant(grantedResources.toTypedArray())
+                                                } else {
+                                                    request.deny()
+                                                }
+                                            }
+                                        }
+
                                         override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                                             val cm = consoleMessage ?: return super.onConsoleMessage(consoleMessage)
                                             val rawText = cm.message().orEmpty()
@@ -869,7 +1195,15 @@ class GameWindowActivity : ComponentActivity() {
                                             if (scheme == "file" || scheme == "content") {
                                                 return true
                                             }
-                                            if (!isRemoteUrl && request.isForMainFrame) {
+                                            if (isRemoteUrl) {
+                                                return if (scheme == "http" || scheme == "https" || scheme == "about") {
+                                                    false
+                                                } else {
+                                                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, targetUri)) }
+                                                    true
+                                                }
+                                            }
+                                            if (request.isForMainFrame) {
                                                 val urlStr = targetUri.toString()
                                                 val isLocalSandbox = urlStr.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) ||
                                                     scheme == "about" || scheme == "data" || scheme == "blob"
@@ -889,15 +1223,65 @@ class GameWindowActivity : ComponentActivity() {
                                             view: WebView?,
                                             request: WebResourceRequest?
                                         ): WebResourceResponse? {
-                                            val path = request?.url?.path?.lowercase().orEmpty()
+                                            val reqUri = request?.url
+                                            if (request?.method.equals("OPTIONS", ignoreCase = true)) {
+                                                return WebResourceResponse(
+                                                    "text/plain",
+                                                    "UTF-8",
+                                                    204,
+                                                    "No Content",
+                                                    CORS_HEADERS,
+                                                    ByteArrayInputStream(ByteArray(0))
+                                                )
+                                            }
+                                            val path = reqUri?.path?.lowercase().orEmpty()
                                             if (path.endsWith("/favicon.ico") || path.endsWith("/favicon.png")) {
                                                 return WebResourceResponse(
                                                     "image/x-icon",
                                                     "UTF-8",
+                                                    200,
+                                                    "OK",
+                                                    CORS_HEADERS,
                                                     ByteArrayInputStream(ByteArray(0))
                                                 )
                                             }
+                                            val bundledPath = reqUri?.let(::resolveBundledVendorAssetPath)
+                                            if (bundledPath != null) {
+                                                val mime = when {
+                                                    bundledPath.endsWith(".js") || bundledPath.endsWith(".mjs") ->
+                                                        "application/javascript"
+                                                    bundledPath.endsWith(".json") -> "application/json"
+                                                    else -> "application/octet-stream"
+                                                }
+                                                val stream = runCatching { assets.open(bundledPath) }.getOrNull()
+                                                if (stream != null) {
+                                                    return WebResourceResponse(
+                                                        mime,
+                                                        "UTF-8",
+                                                        200,
+                                                        "OK",
+                                                        CORS_HEADERS,
+                                                        stream
+                                                    )
+                                                }
+                                            }
                                             return super.shouldInterceptRequest(view, request)
+                                        }
+
+                                        override fun doUpdateVisitedHistory(
+                                            view: WebView?,
+                                            url: String?,
+                                            isReload: Boolean
+                                        ) {
+                                            super.doUpdateVisitedHistory(view, url, isReload)
+                                            canGoBackState = view?.canGoBack() == true
+                                            canGoForwardState = view?.canGoForward() == true
+                                        }
+
+                                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                            super.onPageStarted(view, url, favicon)
+                                            canGoBackState = view?.canGoBack() == true
+                                            canGoForwardState = view?.canGoForward() == true
                                         }
 
                                         override fun onPageCommitVisible(view: WebView?, url: String?) {
@@ -908,6 +1292,8 @@ class GameWindowActivity : ComponentActivity() {
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             super.onPageFinished(view, url)
                                             isLoading = false
+                                            canGoBackState = view?.canGoBack() == true
+                                            canGoForwardState = view?.canGoForward() == true
                                             // Inject real native WebView bounds + heal collapsed canvases/overflow
                                             pushNativeViewportToWebView(view)
                                             view?.postDelayed({ pushNativeViewportToWebView(view) }, 160L)
@@ -1213,6 +1599,42 @@ class GameWindowActivity : ComponentActivity() {
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
                                 ) {
+                                    if (canGoBackState) {
+                                        IconButton(
+                                            onClick = {
+                                                activeWebView?.goBack()
+                                                isExpandedControl = false
+                                            },
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .testTag("app_window_back_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Outlined.ArrowBack,
+                                                contentDescription = "Navigate back",
+                                                tint = Color.White.copy(alpha = 0.92f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            applyDesktopUserAgent(!isDesktopUserAgent)
+                                            isExpandedControl = false
+                                        },
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .testTag("app_window_ua_toggle_btn")
+                                    ) {
+                                        Icon(
+                                            if (isDesktopUserAgent) Icons.Outlined.PhoneAndroid else Icons.Outlined.DesktopWindows,
+                                            contentDescription = if (isDesktopUserAgent) "Switch to Mobile View" else "Switch to Desktop Chrome UA",
+                                            tint = if (isDesktopUserAgent) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.92f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+
                                     IconButton(
                                         onClick = {
                                             val nextLandscape = !isLandscapeLocked
@@ -1429,6 +1851,27 @@ class GameWindowActivity : ComponentActivity() {
                         }
                     }
 
+                    // Native fullscreen host for HTML5 <video> custom view
+                    if (customVideoView != null) {
+                        val videoHostView = customVideoView!!
+                        AndroidView(
+                            factory = { ctx ->
+                                FrameLayout(ctx).apply {
+                                    setBackgroundColor(android.graphics.Color.BLACK)
+                                    (videoHostView.parent as? ViewGroup)?.removeView(videoHostView)
+                                    addView(
+                                        videoHostView,
+                                        ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
                     if (showConsoleDialog) {
                         AlertDialog(
                             onDismissRequest = { showConsoleDialog = false },
@@ -1483,10 +1926,29 @@ class GameWindowActivity : ComponentActivity() {
                             },
                             dismissButton = {
                                 if (runtimeLogs.isNotEmpty()) {
-                                    TextButton(onClick = {
-                                        runtimeLogs.clear()
-                                        runtimeErrors.clear()
-                                    }) { Text("Clear") }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(
+                                            onClick = {
+                                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(
+                                                    ClipData.newPlainText(
+                                                        "$gameTitle Runtime Console",
+                                                        runtimeLogs.joinToString("\n")
+                                                    )
+                                                )
+                                                snapshotToast = "Logs copied"
+                                            },
+                                            modifier = Modifier.testTag("app_console_copy_btn")
+                                        ) {
+                                            Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Copy")
+                                        }
+                                        TextButton(onClick = {
+                                            runtimeLogs.clear()
+                                            runtimeErrors.clear()
+                                        }) { Text("Clear") }
+                                    }
                                 }
                             }
                         )
@@ -1604,6 +2066,11 @@ class GameWindowActivity : ComponentActivity() {
 
     override fun onDestroy() {
         toastSink = null
+        filePathCallback?.onReceiveValue(null)
+        filePathCallback = null
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+        customVideoView = null
         activeWebView?.apply {
             stopLoading()
             removeJavascriptInterface("__aioNativeBridge")

@@ -41,6 +41,73 @@ data class GmailMessageSummary(
 
 object GoogleWorkspaceClient {
 
+    fun isApiActivationOrVerification403(errorMessage: String?): Boolean {
+        if (errorMessage.isNullOrBlank()) return false
+        val lower = errorMessage.lowercase()
+        return "403" in lower ||
+            "accessnotconfigured" in lower ||
+            "has not been used in project" in lower ||
+            "api is not enabled" in lower ||
+            "access_denied" in lower ||
+            "insufficient" in lower ||
+            "unverified" in lower ||
+            "verification" in lower
+    }
+
+    suspend fun probeDriveService(
+        accessToken: String,
+        httpClient: OkHttpClient
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/files?pageSize=1&fields=files(id)")
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Drive API HTTP ${resp.code}: ${extractGoogleError(raw)}")
+                }
+            }
+        }
+    }
+
+    suspend fun probeCalendarService(
+        accessToken: String,
+        httpClient: OkHttpClient
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1")
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Calendar API HTTP ${resp.code}: ${extractGoogleError(raw)}")
+                }
+            }
+        }
+    }
+
+    suspend fun probeGmailService(
+        accessToken: String,
+        httpClient: OkHttpClient
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=1")
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Gmail API HTTP ${resp.code}: ${extractGoogleError(raw)}")
+                }
+            }
+        }
+    }
+
     suspend fun listDriveFiles(
         accessToken: String,
         httpClient: OkHttpClient,

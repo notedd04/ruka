@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,7 +115,32 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-private sealed interface MarkdownBlock {
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.Toast
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
+import com.example.engine.AioToolRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+internal sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
     data class Paragraph(val text: String) : MarkdownBlock
     data class Bullet(val text: String) : MarkdownBlock
@@ -122,6 +148,7 @@ private sealed interface MarkdownBlock {
     data class CodeFence(val language: String, val code: String) : MarkdownBlock
     data class MathBlock(val latex: String) : MarkdownBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
+    data class ImageBlock(val alt: String, val source: String) : MarkdownBlock
     data class DeviceActionBlock(val action: ParsedDeviceAction) : MarkdownBlock
     data class ChecklistBlock(val title: String, val items: List<String>) : MarkdownBlock
     data class FlashcardsBlock(val title: String, val cards: List<FlashcardPair>) : MarkdownBlock
@@ -130,7 +157,7 @@ private sealed interface MarkdownBlock {
     data class StreamingActionBlock(val label: String) : MarkdownBlock
 }
 
-private sealed interface ParsedDeviceAction {
+internal sealed interface ParsedDeviceAction {
     data class CalendarEvent(
         val title: String,
         val startIso: String?,
@@ -156,7 +183,7 @@ private sealed interface ParsedDeviceAction {
     ) : ParsedDeviceAction
 }
 
-private data class FlashcardPair(
+internal data class FlashcardPair(
     val front: String,
     val back: String
 )
@@ -265,6 +292,9 @@ fun MarkdownMessageContent(
                 is MarkdownBlock.TableBlock -> {
                     MarkdownTableCard(headers = block.headers, rows = block.rows)
                 }
+                is MarkdownBlock.ImageBlock -> {
+                    InlineArtworkCard(alt = block.alt, source = block.source)
+                }
                 is MarkdownBlock.DeviceActionBlock -> {
                     if (!hideInlineDeviceActionCards) {
                         DeviceActionCard(action = block.action)
@@ -327,6 +357,239 @@ fun MarkdownMessageContent(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InlineArtworkCard(
+    alt: String,
+    source: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    var showLightbox by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    var savedOnce by remember { mutableStateOf(false) }
+
+    val localPath = remember(source) {
+        when {
+            source.startsWith("aio-media://") -> source.removePrefix("aio-media://")
+            source.startsWith("file://") -> Uri.parse(source).path
+            source.startsWith("/") -> source
+            else -> null
+        }
+    }
+    val localFile = remember(localPath) { localPath?.let { File(it) } }
+    val modelForCoil: Any = remember(source, localFile) {
+        if (localFile != null && localFile.exists()) localFile else source
+    }
+
+    StudioCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("inline_artwork_card")
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 190.dp, max = 320.dp)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .clickable { showLightbox = true }
+                    .testTag("artwork_preview_tap")
+            ) {
+                AsyncImage(
+                    model = modelForCoil,
+                    contentDescription = alt.ifBlank { "Generated artwork" },
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 190.dp, max = 320.dp)
+                )
+                Surface(
+                    color = Color.Black.copy(alpha = 0.56f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ZoomIn,
+                            contentDescription = "Expand image",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Tap to zoom",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (isSaving) return@OutlinedButton
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        isSaving = true
+                        scope.launch {
+                            val ok = saveImageToMediaStoreZeroPerm(context, localFile, source)
+                            isSaving = false
+                            if (ok) {
+                                savedOnce = true
+                                Toast.makeText(context, "Saved to Pictures/AIO", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Unable to save image", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("artwork_save_btn")
+                ) {
+                    Icon(
+                        imageVector = if (savedOnce) Icons.Outlined.Check else Icons.Outlined.Download,
+                        contentDescription = "Save image to Photos",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (savedOnce) "Saved" else if (isSaving) "Saving…" else "Save")
+                }
+
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        shareArtwork(context, localFile, source)
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("artwork_share_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "Share image",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share")
+                }
+            }
+        }
+    }
+
+    if (showLightbox) {
+        Dialog(
+            onDismissRequest = { showLightbox = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.94f))
+                    .clickable { showLightbox = false }
+                    .padding(16.dp)
+            ) {
+                AsyncImage(
+                    model = modelForCoil,
+                    contentDescription = alt.ifBlank { "Generated artwork fullscreen" },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                IconButton(
+                    onClick = { showLightbox = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close preview",
+                        tint = Color.White
+                    )
+                }
+            }
+        }
+    }
+}
+
+private suspend fun saveImageToMediaStoreZeroPerm(
+    context: Context,
+    localFile: File?,
+    sourceUrl: String
+): Boolean = withContext(Dispatchers.IO) {
+    runCatching {
+        val bitmap: Bitmap = when {
+            localFile != null && localFile.exists() -> BitmapFactory.decodeFile(localFile.absolutePath)
+            sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://") -> {
+                java.net.URL(sourceUrl).openStream().use { BitmapFactory.decodeStream(it) }
+            }
+            else -> null
+        } ?: return@withContext false
+
+        val filename = "AIO_${System.currentTimeMillis()}.png"
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/AIO")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return@withContext false
+        resolver.openOutputStream(uri)?.use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        } ?: return@withContext false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+        true
+    }.getOrDefault(false)
+}
+
+private fun shareArtwork(context: Context, localFile: File?, sourceUrl: String) {
+    runCatching {
+        if (localFile != null && localFile.exists()) {
+            val exportFile = if (localFile.absolutePath.contains("creative_assets")) {
+                localFile
+            } else {
+                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                File(dir, localFile.name).also { dst -> localFile.copyTo(dst, overwrite = true) }
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", exportFile)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share Artwork"))
+        } else if (sourceUrl.startsWith("http")) {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, sourceUrl)
+            }
+            context.startActivity(Intent.createChooser(intent, "Share Artwork"))
         }
     }
 }
@@ -904,40 +1167,122 @@ fun CodeBlockCard(
 
 @Composable
 private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800L)
+            copied = false
+        }
+    }
+
+    val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+    val colMinWidth = if (colCount <= 2) 128.dp else 96.dp
+    val colMaxWidth = if (colCount <= 2) 240.dp else 196.dp
+
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+            .testTag("markdown_table_card")
     ) {
-        Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+        Column {
             Row(
                 modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                headers.forEach { cell ->
-                    Text(
-                        text = cell,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.width(120.dp)
-                    )
+                Text(
+                    text = "TABLE · ${rows.size} rows",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val tsv = buildString {
+                            if (headers.isNotEmpty()) appendLine(headers.joinToString("\t"))
+                            rows.forEach { appendLine(it.joinToString("\t")) }
+                        }.trim()
+                        clipboard.setText(AnnotatedString(tsv))
+                        copied = true
+                    },
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.testTag("copy_table_btn")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                            contentDescription = stringResource(R.string.cd_copy_content),
+                            tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (copied) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
-            rows.forEach { row ->
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    headers.indices.forEach { idx ->
-                        Text(
-                            text = row.getOrElse(idx) { "" },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.width(120.dp)
+            androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                if (headers.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        headers.forEach { cell ->
+                            Text(
+                                text = cell,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.widthIn(min = colMinWidth, max = colMaxWidth)
+                            )
+                        }
+                    }
+                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+                rows.forEachIndexed { rowIdx, row ->
+                    val rowBg = if (rowIdx % 2 == 1) {
+                        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f)
+                    } else {
+                        Color.Transparent
+                    }
+                    Row(
+                        modifier = Modifier
+                            .background(rowBg)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        for (idx in 0 until colCount) {
+                            Text(
+                                text = row.getOrElse(idx) { "" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.widthIn(min = colMinWidth, max = colMaxWidth)
+                            )
+                        }
+                    }
+                    if (rowIdx < rows.lastIndex) {
+                        androidx.compose.material3.HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                         )
                     }
                 }
@@ -1225,13 +1570,14 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
 }
 
 
-private fun parseMarkdownBlocks(
+internal fun parseMarkdownBlocks(
     raw: String,
     isStreaming: Boolean = false,
     isVerifying: Boolean = false
 ): List<MarkdownBlock> {
     val lines = raw.replace("\r\n", "\n").lines()
     val result = mutableListOf<MarkdownBlock>()
+    val imageLineRegex = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
     var i = 0
     while (i < lines.size) {
         val line = lines[i]
@@ -1253,10 +1599,26 @@ private fun parseMarkdownBlocks(
                 }
                 val body = sb.toString()
                 val cleanLang = lang.lowercase().trim()
+                val bodyTrim = body.trim()
+                val isToolJsonFence = AioToolRegistry.isToolFenceLanguage(cleanLang) ||
+                    ((cleanLang == "json" || cleanLang.isBlank()) &&
+                        bodyTrim.startsWith("{") &&
+                        (AioToolRegistry.parseInvocation(bodyTrim) != null ||
+                            bodyTrim.contains("\"generate_image\"") ||
+                            bodyTrim.contains("\"create_image\"") ||
+                            bodyTrim.contains("\"web_search\"")))
                 if (!hasClosingFence && isStreaming) {
-                    val isActionFence = cleanLang in setOf("aio-action", "action", "tool", "device-action")
-                    if (isActionFence) {
-                        result.add(MarkdownBlock.StreamingActionBlock("Running device command…"))
+                    val isStreamingToolJson = AioToolRegistry.isToolFenceLanguage(cleanLang) ||
+                        ((cleanLang == "json" || cleanLang.isBlank()) &&
+                            bodyTrim.startsWith("{") &&
+                            (bodyTrim.contains("\"type\"") || bodyTrim.contains("\"action\"")))
+                    if (isStreamingToolJson) {
+                        val label = if (bodyTrim.contains("generate_image") || bodyTrim.contains("create_image")) {
+                            "Generating artwork…"
+                        } else {
+                            "Running tool…"
+                        }
+                        result.add(MarkdownBlock.StreamingActionBlock(label))
                     } else {
                         val draft = detectStreamingDraftInfo(lang, body)
                         if (draft != null) {
@@ -1282,12 +1644,18 @@ private fun parseMarkdownBlocks(
                                 )
                             )
                         )
-                    } else {
-                        result.add(special ?: MarkdownBlock.CodeFence(lang, body))
+                    } else if (special != null) {
+                        result.add(special)
+                    } else if (!isToolJsonFence) {
+                        result.add(MarkdownBlock.CodeFence(lang, body))
                     }
                 } else {
                     val special = tryParseSpecialFence(lang, body)
-                    result.add(special ?: MarkdownBlock.CodeFence(lang, body))
+                    if (special != null) {
+                        result.add(special)
+                    } else if (!isToolJsonFence) {
+                        result.add(MarkdownBlock.CodeFence(lang, body))
+                    }
                 }
                 i++
             }
@@ -1306,6 +1674,16 @@ private fun parseMarkdownBlocks(
                     }
                 }
                 result.add(MarkdownBlock.MathBlock(sb.toString().trim()))
+                i++
+            }
+            imageLineRegex.matches(trimmed) -> {
+                val m = imageLineRegex.find(trimmed)!!
+                result.add(
+                    MarkdownBlock.ImageBlock(
+                        alt = m.groupValues[1].trim(),
+                        source = m.groupValues[2].trim()
+                    )
+                )
                 i++
             }
             trimmed.startsWith("|") && i + 1 < lines.size && lines[i + 1].trim().startsWith("|") && lines[i + 1].contains("---") -> {
@@ -1346,12 +1724,18 @@ private fun parseMarkdownBlocks(
                     val next = lines[i].trim()
                     if (next.isEmpty() || next.startsWith("#") || next.startsWith("```") ||
                         next.startsWith("- ") || next.startsWith("* ") || next.startsWith("> ") ||
-                        next.startsWith("$$") || next.startsWith("|")
+                        next.startsWith("$$") || next.startsWith("|") || imageLineRegex.matches(next)
                     ) break
                     para.append('\n').append(lines[i])
                     i++
                 }
-                result.add(MarkdownBlock.Paragraph(para.toString()))
+                val paraText = para.toString()
+                val paraTrim = paraText.trim()
+                val isRawToolJsonPara = paraTrim.startsWith("{") && paraTrim.endsWith("}") &&
+                    AioToolRegistry.parseInvocation(paraTrim) != null
+                if (!isRawToolJsonPara) {
+                    result.add(MarkdownBlock.Paragraph(paraText))
+                }
             }
         }
     }

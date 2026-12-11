@@ -300,13 +300,42 @@ fun ArkWebStageView(
                             view: WebView?,
                             request: WebResourceRequest?
                         ): android.webkit.WebResourceResponse? {
-                            val url = request?.url?.toString().orEmpty().lowercase()
+                            val reqUri = request?.url
+                            val url = reqUri?.toString().orEmpty().lowercase()
+                            val corsHeaders = mapOf(
+                                "Access-Control-Allow-Origin" to "*",
+                                "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
+                                "Access-Control-Allow-Headers" to "*"
+                            )
                             if (url.endsWith("/favicon.ico") || url.endsWith("favicon.png")) {
                                 return android.webkit.WebResourceResponse(
                                     "image/x-icon",
                                     "UTF-8",
+                                    200,
+                                    "OK",
+                                    corsHeaders,
                                     java.io.ByteArrayInputStream(ByteArray(0))
                                 )
+                            }
+                            val bundledPath = reqUri?.let { com.example.GameWindowActivity.resolveBundledVendorAssetPath(it) }
+                            if (bundledPath != null) {
+                                val mime = when {
+                                    bundledPath.endsWith(".js") || bundledPath.endsWith(".mjs") ->
+                                        "application/javascript"
+                                    bundledPath.endsWith(".json") -> "application/json"
+                                    else -> "application/octet-stream"
+                                }
+                                val stream = runCatching { ctx.assets.open(bundledPath) }.getOrNull()
+                                if (stream != null) {
+                                    return android.webkit.WebResourceResponse(
+                                        mime,
+                                        "UTF-8",
+                                        200,
+                                        "OK",
+                                        corsHeaders,
+                                        stream
+                                    )
+                                }
                             }
                             return super.shouldInterceptRequest(view, request)
                         }

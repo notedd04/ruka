@@ -196,12 +196,12 @@ fun ProviderSetupSheet(
                 when (providerId) {
                     ProviderId.GEMINI -> {
                         Text(
-                            text = "Google Sign-In & Firebase AI",
+                            text = "Google Sign-In, Firebase AI & Free AI Studio Key",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Sign in with your Google account to access all free Gemini models via Firebase AI Logic. Alternatively, you can paste a personal AIza… or AQ… key below.",
+                            text = "Use Firebase AI with Google Sign-In, OR paste a free Google AI Studio key (AIza…) below so Gemini 4 Vision, Chat & Creations never depend on device Play Integrity tokens.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -212,6 +212,25 @@ fun ProviderSetupSheet(
                         val currentUser = remember { safeCurrentFirebaseUser(context) }
                         var signInError by remember { mutableStateOf<String?>(null) }
                         var isSigningIn by remember { mutableStateOf(false) }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse("https://aistudio.google.com/apikey")
+                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    runCatching { context.startActivity(intent) }
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("provider_gemini_get_free_key_btn")
+                            ) {
+                                Text("Get Free AI Studio Key")
+                            }
+                        }
 
                         if (currentUser == null) {
                             Spacer(Modifier.height(4.dp))

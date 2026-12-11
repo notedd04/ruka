@@ -199,7 +199,7 @@ class PollinationsAdapter(
             promptPricePerMillion = 0.0,
             completionPricePerMillion = 0.0,
             isFree = true,
-            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.REASONING),
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING, ModelCapability.CODING, ModelCapability.REASONING, ModelCapability.VISION),
             providerBadge = "Pollinations",
             notes = "Public anonymous tier via Pollinations (optional token supported in Settings)."
         ),
@@ -398,9 +398,11 @@ class PollinationsAdapter(
             model = request.model
         )
         val textAttachments = request.attachments.filter { !it.textSnippet.isNullOrBlank() }
+        val imageAttachments = request.attachments.filter { it.bitmap != null }
         val lastUserIdx = compacted.turns.indexOfLast { it.role == "user" }
         compacted.turns.forEachIndexed { idx, turn ->
-            val contentText = if (idx == lastUserIdx && textAttachments.isNotEmpty()) {
+            val isLast = idx == lastUserIdx && turn.role == "user"
+            val contentText = if (isLast && textAttachments.isNotEmpty()) {
                 buildString {
                     append(turn.content)
                     textAttachments.forEach { att ->
@@ -413,7 +415,24 @@ class PollinationsAdapter(
             }
             messagesJson.put(JSONObject().apply {
                 put("role", turn.role)
-                put("content", contentText)
+                if (isLast && imageAttachments.isNotEmpty()) {
+                    val parts = JSONArray()
+                    parts.put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", contentText.ifBlank { "Inspect and describe the attached image(s)." })
+                    })
+                    imageAttachments.forEach { att ->
+                        val bmp = att.bitmap ?: return@forEach
+                        val dataUrl = AttachmentMediaEncoder.toDataUrl(bmp)
+                        parts.put(JSONObject().apply {
+                            put("type", "image_url")
+                            put("image_url", JSONObject().put("url", dataUrl))
+                        })
+                    }
+                    put("content", parts)
+                } else {
+                    put("content", contentText)
+                }
             })
         }
 

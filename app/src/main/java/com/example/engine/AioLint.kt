@@ -27,6 +27,8 @@ object AioLint {
     private val UNCLOSED_SCRIPT = Regex("""<script\b(?![^>]*\bsrc\s*=)[^>]*>(?![\s\S]*</script>)([\s\S]*)$""", RegexOption.IGNORE_CASE)
     private val STRIP_NON_UI = Regex("""<script\b[\s\S]*?</script>|<style\b[\s\S]*?</style>|<!--[\s\S]*?-->""", RegexOption.IGNORE_CASE)
 
+    private val STRAY_TS_ANNOTATION = Regex("""\b(?:interface\s+[A-Z]\w*\s*\{|type\s+[A-Z]\w*\s*=|as\s+(?:THREE\.\w+|HTMLElement|HTMLCanvasElement|WebGLRenderingContext|any|unknown)|:\s*(?:THREE\.\w+|HTMLCanvasElement|CanvasRenderingContext2D|number|string|boolean)\s*(?=[=,;)\{]))""")
+
     fun checkHtml(html: String): List<AioLintFinding> {
         val out = mutableListOf<AioLintFinding>()
         val scripts = mutableListOf<String>()
@@ -37,6 +39,9 @@ object AioLint {
             val body = match.groupValues[2]
             if (body.isNotBlank()) {
                 balance(body)?.let { out += AioLintFinding(LintSeverity.ERROR, "Code problem: $it") }
+                if (!attrs.contains("ts", ignoreCase = true) && STRAY_TS_ANNOTATION.containsMatchIn(body)) {
+                    out += AioLintFinding(LintSeverity.ERROR, "Code problem: Stray TypeScript annotation inside <script> tag; strip TS types to valid JavaScript.")
+                }
                 scripts += body
             }
         }

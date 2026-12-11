@@ -440,7 +440,8 @@ class StudiosViewModel(
                     .buildStageReasoningPrompt(prompt, intendedCategory)
 
                 val systemPrompt = buildString {
-                    append("You are a senior software and creation engineer inside AIO Mobile. ")
+                    append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
+                    append("\n\nYou are a senior software and creation engineer inside AIO Mobile. ")
                     append("Hold every creation to shipped Studio Bar quality — original art direction, complete screens/states, responsive touch controls, offline Web Audio/storage, and zero placeholder stubs.\n\n")
                     val dm = container.appContext.resources.displayMetrics
                     val dpr = dm.density.coerceAtLeast(1f)
@@ -805,6 +806,7 @@ class StudiosViewModel(
                     NormalizedChatRequest(
                         model = model,
                         messages = listOf(ChatTurn("user", prompt)),
+                        systemPrompt = com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE,
                         enableSearchGrounding = true,
                         enableHighThinking = enableReasoning
                     )

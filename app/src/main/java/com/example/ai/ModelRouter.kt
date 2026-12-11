@@ -36,9 +36,10 @@ class ModelRouter {
         }
         val candidates = pool.ifEmpty { connectedPool }.ifEmpty { accessibleCatalog }
 
-        // Sort: Connected -> Gemini -> Pollinations -> OpenRouter :free -> Fast Free Connected (Groq/Cerebras/Cloudflare) -> Other Free
+        // Sort: Connected -> Non-nano -> Gemini -> Pollinations -> OpenRouter :free -> Fast Free Connected -> Other Free
         val prioritized = candidates.sortedWith(
             compareByDescending<CatalogModel> { it.providerId in connectedProviderIds }
+                .thenByDescending { !RefusalDetector.isOverRefusalNanoModel(it) }
                 .thenByDescending { it.providerId == ProviderId.GEMINI }
                 .thenByDescending { it.providerId == ProviderId.POLLINATIONS }
                 .thenByDescending { it.providerId == ProviderId.OPENROUTER && it.isFree }

@@ -109,17 +109,25 @@ class OpenRouterAdapter(
                             (0 until arr.length()).map { arr.optString(it).lowercase() }
                         } ?: emptyList()
 
+                        val lowerId = id.lowercase()
                         val caps = mutableSetOf(ModelCapability.TEXT, ModelCapability.STREAMING)
-                        if ("image" in modality || "image" in inputModalities) caps.add(ModelCapability.VISION)
-                        if ("coder" in id.lowercase() || "code" in id.lowercase() || "deepseek" in id.lowercase()) {
+                        if ("image" in modality || "image" in inputModalities ||
+                            "-vl" in lowerId || "vision" in lowerId || "pixtral" in lowerId ||
+                            "gemma-3" in lowerId || "gemini" in lowerId
+                        ) {
+                            caps.add(ModelCapability.VISION)
+                        }
+                        if ("coder" in lowerId || "code" in lowerId || "deepseek" in lowerId ||
+                            "qwen" in lowerId || "llama-3.3" in lowerId || "mistral" in lowerId
+                        ) {
                             caps.add(ModelCapability.CODING)
                         }
-                        if ("r1" in id.lowercase() || "reason" in id.lowercase() || "think" in id.lowercase() ||
-                            "flint" in id.lowercase() || "o3" in id.lowercase()
+                        if ("r1" in lowerId || "reason" in lowerId || "think" in lowerId ||
+                            "flint" in lowerId || "o3" in lowerId
                         ) {
                             caps.add(ModelCapability.REASONING)
                         }
-                        if ("flash" in id.lowercase() || "mini" in id.lowercase() || "lite" in id.lowercase() || "8b" in id.lowercase()) {
+                        if ("flash" in lowerId || "mini" in lowerId || "lite" in lowerId || "8b" in lowerId) {
                             caps.add(ModelCapability.FAST)
                         }
 
@@ -144,6 +152,7 @@ class OpenRouterAdapter(
                     val sorted = parsed.distinctBy { it.id }.sortedWith(
                         compareByDescending<CatalogModel> { it.id == "openrouter/free" }
                             .thenByDescending { it.isFree }
+                            .thenByDescending { !RefusalDetector.isOverRefusalNanoModel(it) }
                             .thenBy { it.displayName }
                     )
                     cachedModels = sorted
@@ -289,8 +298,10 @@ class OpenRouterAdapter(
             })
         }
 
+        val imageAttachments = request.attachments.filter { it.bitmap != null }
+        val lastUserIdx = compacted.turns.indexOfLast { it.role == "user" }
         compacted.turns.forEachIndexed { idx, turn ->
-            val isLastUser = idx == compacted.turns.lastIndex && turn.role == "user"
+            val isLastUser = idx == lastUserIdx && turn.role == "user"
             val textBody = if (isLastUser && request.attachments.any { !it.textSnippet.isNullOrBlank() }) {
                 buildString {
                     append(turn.content)
@@ -304,7 +315,24 @@ class OpenRouterAdapter(
             }
             messagesJson.put(JSONObject().apply {
                 put("role", turn.role)
-                put("content", textBody)
+                if (isLastUser && imageAttachments.isNotEmpty()) {
+                    val parts = JSONArray()
+                    parts.put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", textBody.ifBlank { "Inspect and answer questions about the attached image(s)." })
+                    })
+                    imageAttachments.forEach { att ->
+                        val bmp = att.bitmap ?: return@forEach
+                        val dataUrl = AttachmentMediaEncoder.toDataUrl(bmp)
+                        parts.put(JSONObject().apply {
+                            put("type", "image_url")
+                            put("image_url", JSONObject().put("url", dataUrl))
+                        })
+                    }
+                    put("content", parts)
+                } else {
+                    put("content", textBody)
+                }
             })
         }
 

@@ -385,8 +385,8 @@ fun AioAmbientBackdrop(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width.coerceAtLeast(1f)
                 val h = size.height.coerceAtLeast(1f)
-                val primaryAlpha = if (tokens.isDark) 0.18f else 0.12f
-                val secondaryAlpha = if (tokens.isDark) 0.15f else 0.09f
+                val primaryAlpha = if (tokens.isDark) 0.18f else 0.05f
+                val secondaryAlpha = if (tokens.isDark) 0.15f else 0.04f
 
                 val c1 = Offset(x = w * 0.82f, y = h * 0.14f)
                 val r1 = size.minDimension.coerceAtLeast(1f) * 0.88f

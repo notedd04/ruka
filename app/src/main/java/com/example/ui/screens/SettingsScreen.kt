@@ -158,6 +158,9 @@ fun SettingsScreen(
     onClearWorkspaceActionMessage: () -> Unit = {},
     onRequestWorkspaceConsent: () -> Unit = {},
     onBackupWorkspacesToDrive: () -> Unit = {},
+    onExportWorkspacesJson: () -> String = { "{}" },
+    onImportWorkspacesJson: (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
+    onWorkspaceActionFeedback: (String) -> Unit = {},
     onSignOutClearCache: () -> Unit = {},
     onSaveGithubToken: (String) -> Unit = {},
     onDisconnectGithub: () -> Unit = {},
@@ -392,15 +395,24 @@ fun SettingsScreen(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemePreference.entries.forEach { pref ->
-                            FilterChip(
-                                selected = preferences.themePreference == pref,
-                                onClick = { onSetTheme(pref) },
-                                label = { Text(pref.name.lowercase().replaceFirstChar { it.uppercase() }) },
-                                modifier = Modifier.testTag("theme_chip_${pref.name.lowercase()}")
-                            )
-                        }
+                    val themeModes = listOf(
+                        ThemePreference.DARK to "Dark",
+                        ThemePreference.LIGHT to "Light",
+                        ThemePreference.SYSTEM to "System"
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "APPEARANCE MODE (USER CONTROLLED)",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            color = tokens.highlightRim
+                        )
+                        SegmentedPillRow(
+                            items = themeModes.map { it.first.name.lowercase() to it.second },
+                            selectedIndex = themeModes.indexOfFirst { it.first == preferences.themePreference }.coerceAtLeast(0),
+                            onSelect = { idx -> onSetTheme(themeModes[idx].first) },
+                            testTagPrefix = "theme_chip"
+                        )
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -644,7 +656,7 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Adaptive Wallpaper Colors", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                text = "Extract colors from system wallpaper (Android 8.1+) or a chosen photo",
+                                text = "Extract accents from system wallpaper (Android 8.1+) or a chosen photo",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -653,6 +665,25 @@ fun SettingsScreen(
                             checked = preferences.dynamicColor,
                             onCheckedChange = onSetDynamicColor,
                             modifier = Modifier.testTag("settings_dynamic_color_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Google Avatar Accent Tint", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "Blend your profile avatar accent cleanly without tinting Light backgrounds",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.useGoogleAvatarAccent,
+                            onCheckedChange = onSetUseGoogleAvatarAccent,
+                            modifier = Modifier.testTag("settings_avatar_accent_switch")
                         )
                     }
                     Row(
@@ -1059,6 +1090,9 @@ fun SettingsScreen(
                 onSetUseGoogleAvatarAccent = onSetUseGoogleAvatarAccent,
                 onRequestWorkspaceConsent = onRequestWorkspaceConsent,
                 onBackupWorkspacesToDrive = onBackupWorkspacesToDrive,
+                onExportWorkspacesJson = onExportWorkspacesJson,
+                onImportWorkspacesJson = onImportWorkspacesJson,
+                onWorkspaceActionFeedback = onWorkspaceActionFeedback,
                 onTriggerCloudSync = onTriggerCloudSync,
                 onSignOutClearCache = onSignOutClearCache
             )

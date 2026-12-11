@@ -221,7 +221,12 @@ object AioFormat {
             append("</head>\n<body>\n").append(uiHtml).append('\n')
             if (kit.isNotEmpty()) append("<script>\n").append(kit.replace("</script", "<\\/script")).append("\n</script>\n")
             val all = (if (dataDecls.isEmpty()) emptyList() else listOf(dataDecls.joinToString("\n"))) + scripts
-            all.forEach { append("<script>\n").append(it.replace("</script", "<\\/script")).append("\n</script>\n") }
+            val esmDetector = Regex("""(?:^|\n)\s*(?:import\s+(?:[\w*{}\s,]+\s+from\s+)?["']|export\s+(?:default|const|let|var|function|class|\{))""")
+            all.forEach { scriptBody ->
+                val isModule = esmDetector.containsMatchIn(scriptBody)
+                val openTag = if (isModule) "<script type=\"module\">\n" else "<script>\n"
+                append(openTag).append(scriptBody.replace("</script", "<\\/script")).append("\n</script>\n")
+            }
             append("</body>\n</html>\n")
         }
         return AioCompiled(meta["kind"], title, meta["subtitle"], html, natives, lint.map { it.message }, lint, declaredOrientation)

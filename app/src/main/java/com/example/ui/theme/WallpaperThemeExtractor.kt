@@ -102,15 +102,34 @@ object WallpaperThemeExtractor {
         isDark: Boolean
     ): ColorScheme {
         val tonal = buildTonalColorScheme(primarySeedArgb, secondarySeedArgb, isDark)
-        if (!isDark) return tonal
-        // Enforce Clean Obsidian Dark base canvases (#05070D / #0B101B / #111827) with subtle avatar tint
         val baseHsl = argbToHsl(primarySeedArgb)
         val hue = baseHsl[0]
+        if (!isDark) {
+            // Crisp neutral porcelain/alabaster surfaces paired with balanced avatar accents (never pink wash)
+            return tonal.copy(
+                background = Color(0xFFF8FAFC),
+                onBackground = Color(0xFF0F172A),
+                surface = Color(0xFFFFFFFF),
+                onSurface = Color(0xFF0F172A),
+                surfaceVariant = Color(0xFFF1F5F9),
+                onSurfaceVariant = Color(0xFF475569),
+                surfaceContainerLowest = Color(0xFFFFFFFF),
+                surfaceContainerLow = Color(0xFFF1F5F9),
+                surfaceContainer = Color(0xFFE2E8F0),
+                surfaceContainerHigh = Color(0xFFD8E0EC),
+                surfaceContainerHighest = Color(0xFFCBD5E1),
+                primaryContainer = hslColor(hue, 0.36f, 0.93f),
+                onPrimaryContainer = ensureWcagForeground(hslColor(hue, 0.36f, 0.93f), 4.5f),
+                outline = Color(0xFFCBD5E1),
+                outlineVariant = Color(0xFFE2E8F0)
+            )
+        }
+        // Enforce Clean Obsidian Dark base canvases (#05070D / #0A0E17) with subtle avatar tint
         val obsidianBg = Color(0xFF05070D)
         val obsidianSurface = Color(0xFF0A0E17)
-        val obsidianLow = hslColor(hue, 0.16f, 0.095f)
-        val obsidianMid = hslColor(hue, 0.18f, 0.125f)
-        val obsidianHigh = hslColor(hue, 0.20f, 0.165f)
+        val obsidianLow = hslColor(hue, 0.14f, 0.095f)
+        val obsidianMid = hslColor(hue, 0.16f, 0.125f)
+        val obsidianHigh = hslColor(hue, 0.18f, 0.165f)
         return tonal.copy(
             background = obsidianBg,
             onBackground = Color(0xFFF3F6FC),
@@ -306,20 +325,20 @@ object WallpaperThemeExtractor {
                 outlineVariant = hslColor(hue, (sat * 0.30f).coerceAtMost(0.24f), 0.22f)
             )
         } else {
-            val primary = hslColor(hue, sat, 0.42f)
+            val primary = hslColor(hue, sat.coerceAtMost(0.76f), 0.42f)
             val onPrimary = ensureWcagForeground(primary, 4.5f)
-            val primaryContainer = hslColor(hue, (sat * 0.80f).coerceIn(0.30f, 0.85f), 0.89f)
+            val primaryContainer = hslColor(hue, (sat * 0.45f).coerceIn(0.18f, 0.44f), 0.92f)
             val onPrimaryContainer = ensureWcagForeground(primaryContainer, 4.5f)
-            val secondary = hslColor(secHue, secSat, 0.44f)
+            val secondary = hslColor(secHue, secSat.coerceAtMost(0.70f), 0.44f)
             val onSecondary = ensureWcagForeground(secondary, 4.5f)
-            val secondaryContainer = hslColor(secHue, (secSat * 0.72f).coerceIn(0.25f, 0.78f), 0.88f)
+            val secondaryContainer = hslColor(secHue, (secSat * 0.42f).coerceIn(0.16f, 0.42f), 0.91f)
             val onSecondaryContainer = ensureWcagForeground(secondaryContainer, 4.5f)
-            val tertiary = hslColor(terHue, (secSat * 0.78f).coerceIn(0.30f, 0.75f), 0.45f)
+            val tertiary = hslColor(terHue, (secSat * 0.65f).coerceIn(0.24f, 0.62f), 0.44f)
             val onTertiary = ensureWcagForeground(tertiary, 4.5f)
-            val tertiaryContainer = hslColor(terHue, 0.65f, 0.89f)
+            val tertiaryContainer = hslColor(terHue, 0.36f, 0.92f)
             val onTertiaryContainer = ensureWcagForeground(tertiaryContainer, 4.5f)
-            val background = hslColor(hue, (sat * 0.22f).coerceAtMost(0.18f), 0.97f)
-            val surface = hslColor(hue, (sat * 0.20f).coerceAtMost(0.16f), 0.985f)
+            val background = hslColor(hue, (sat * 0.05f).coerceAtMost(0.05f), 0.98f)
+            val surface = Color(0xFFFFFFFF)
             val onBackground = ensureWcagForeground(background, 7.0f)
             val onSurface = ensureWcagForeground(surface, 7.0f)
 
@@ -340,15 +359,15 @@ object WallpaperThemeExtractor {
                 onBackground = onBackground,
                 surface = surface,
                 onSurface = onSurface,
-                surfaceVariant = hslColor(hue, (sat * 0.24f).coerceAtMost(0.20f), 0.90f),
-                onSurfaceVariant = Color(0xFF425066),
+                surfaceVariant = hslColor(hue, (sat * 0.06f).coerceAtMost(0.06f), 0.94f),
+                onSurfaceVariant = Color(0xFF475569),
                 surfaceContainerLowest = Color(0xFFFFFFFF),
-                surfaceContainerLow = hslColor(hue, (sat * 0.20f).coerceAtMost(0.18f), 0.955f),
-                surfaceContainer = hslColor(hue, (sat * 0.22f).coerceAtMost(0.20f), 0.925f),
-                surfaceContainerHigh = hslColor(hue, (sat * 0.25f).coerceAtMost(0.22f), 0.895f),
-                surfaceContainerHighest = hslColor(hue, (sat * 0.28f).coerceAtMost(0.24f), 0.865f),
-                outline = hslColor(hue, (sat * 0.26f).coerceAtMost(0.22f), 0.56f),
-                outlineVariant = hslColor(hue, (sat * 0.22f).coerceAtMost(0.20f), 0.80f)
+                surfaceContainerLow = hslColor(hue, (sat * 0.05f).coerceAtMost(0.05f), 0.96f),
+                surfaceContainer = hslColor(hue, (sat * 0.06f).coerceAtMost(0.06f), 0.93f),
+                surfaceContainerHigh = hslColor(hue, (sat * 0.07f).coerceAtMost(0.07f), 0.90f),
+                surfaceContainerHighest = hslColor(hue, (sat * 0.08f).coerceAtMost(0.08f), 0.87f),
+                outline = hslColor(hue, (sat * 0.12f).coerceAtMost(0.12f), 0.72f),
+                outlineVariant = hslColor(hue, (sat * 0.08f).coerceAtMost(0.08f), 0.88f)
             )
         }
     }
@@ -389,19 +408,19 @@ object WallpaperThemeExtractor {
         } else {
             base.copy(
                 isDark = false,
-                backdropTop = scheme.background,
-                backdropBottom = blend(scheme.surfaceContainerLow, p, 0.07f),
+                backdropTop = blend(Color(0xFFF8FAFC), p, 0.025f),
+                backdropBottom = blend(Color(0xFFF1F5F9), s, 0.03f),
                 ambientOrbPrimary = p,
                 ambientOrbSecondary = if (colorDistance(p, s) > 0.16f) s else t,
                 glowPrimary = p,
                 glowSecondary = s,
                 highlightRim = p,
-                glassSurface = Color.White.copy(alpha = 0.84f),
-                glassSurfaceElevated = scheme.surfaceContainerLowest.copy(alpha = 0.94f),
-                glassBorderTop = Color.White.copy(alpha = 0.92f),
-                glassBorderBottom = scheme.outlineVariant.copy(alpha = 0.65f),
-                neuShadowDark = blend(scheme.outline, p, 0.20f).copy(alpha = 0.36f),
-                neuHighlightLight = Color.White.copy(alpha = 0.95f),
+                glassSurface = Color.White.copy(alpha = 0.88f),
+                glassSurfaceElevated = Color(0xFFFFFFFF).copy(alpha = 0.96f),
+                glassBorderTop = Color.White.copy(alpha = 0.95f),
+                glassBorderBottom = scheme.outlineVariant.copy(alpha = 0.72f),
+                neuShadowDark = Color(0xFF94A3B8).copy(alpha = 0.28f),
+                neuHighlightLight = Color.White.copy(alpha = 0.96f),
                 orbCoreInner = blend(p, Color.White, 0.72f),
                 orbCoreMid = p,
                 orbCoreOuter = Color(0xFF0F172A),

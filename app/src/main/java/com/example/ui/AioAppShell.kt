@@ -269,6 +269,9 @@ fun AioAppShell(
     val catalog by mainViewModel.catalog.collectAsStateWithLifecycle()
     val providerHealth by mainViewModel.providerHealth.collectAsStateWithLifecycle()
     val connectedProviderIds by mainViewModel.connectedProviderIds.collectAsStateWithLifecycle()
+    LaunchedEffect(catalog, connectedProviderIds) {
+        chatViewModel.updateProviderContext(catalog, connectedProviderIds)
+    }
     val syncStatus by mainViewModel.syncStatus.collectAsStateWithLifecycle()
     val availableDeviceVoices by mainViewModel.availableDeviceVoices.collectAsStateWithLifecycle()
     val activeVoiceLabel by mainViewModel.activeVoiceLabel.collectAsStateWithLifecycle()
@@ -667,6 +670,16 @@ fun AioAppShell(
                                     } else {
                                         showSignInSheet = true
                                     }
+                                },
+                                onOpenProviderSetup = { pid -> setupProviderTarget = pid },
+                                onRetryCodingEngine = { msg ->
+                                    chatViewModel.retryWithCodingEngine(
+                                        assistantMessage = msg,
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog,
+                                        connectedProviderIds = connectedProviderIds
+                                    )
                                 }
                             )
                         }
@@ -846,6 +859,9 @@ fun AioAppShell(
                                 onClearWorkspaceActionMessage = { mainViewModel.clearWorkspaceActionMessage() },
                                 onRequestWorkspaceConsent = { mainViewModel.requestWorkspaceConsent() },
                                 onBackupWorkspacesToDrive = { mainViewModel.backupWorkspacesToDrive() },
+                                onExportWorkspacesJson = { mainViewModel.exportAllWorkspacesJson() },
+                                onImportWorkspacesJson = { raw -> mainViewModel.importWorkspaceFromJson(raw) },
+                                onWorkspaceActionFeedback = { msg -> mainViewModel.postWorkspaceMessage(msg) },
                                 onSignOutClearCache = { mainViewModel.clearCachedGoogleProfileOnSignOut() },
                                 onSaveGithubToken = { mainViewModel.saveGithubCodespacesToken(it) },
                                 onDisconnectGithub = { mainViewModel.disconnectGithubCodespaces() },

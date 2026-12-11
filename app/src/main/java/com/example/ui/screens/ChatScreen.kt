@@ -390,6 +390,8 @@ fun ChatScreen(
     cachedAvatarPath: String = "",
     cachedUserName: String = "",
     onOpenSignIn: () -> Unit = {},
+    onOpenProviderSetup: (ProviderId) -> Unit = {},
+    onRetryCodingEngine: (MessageEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -541,7 +543,7 @@ fun ChatScreen(
 
     val bloomIntensity by animateFloatAsState(
         targetValue = when {
-            !tokens.isDark -> if (isGenerating) 0.30f else if (hasConversationActivity) 0.20f else 0.14f
+            !tokens.isDark -> if (isGenerating) 0.14f else if (hasConversationActivity) 0.08f else 0.06f
             isGenerating -> 1.0f
             hasConversationActivity -> 0.12f
             else -> 0.0f
@@ -618,8 +620,8 @@ fun ChatScreen(
                     val r1 = size.maxDimension * 0.54f * auroraPulse
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to tokens.glowPrimary.copy(alpha = bloomIntensity),
-                            0.42f to tokens.glowSecondary.copy(alpha = bloomIntensity * 0.55f),
+                            0.0f to tokens.glowPrimary.copy(alpha = bloomIntensity * 0.65f),
+                            0.42f to tokens.glowSecondary.copy(alpha = bloomIntensity * 0.35f),
                             1.0f to Color.Transparent,
                             center = c1,
                             radius = r1
@@ -628,11 +630,11 @@ fun ChatScreen(
                         radius = r1
                     )
                     val topSpot = Offset(w * 0.18f, h * 0.12f)
-                    val topR = size.maxDimension * 0.52f
+                    val topR = size.maxDimension * 0.48f
                     drawCircle(
                         brush = Brush.radialGradient(
-                            0.0f to Color(0xFFE0C3FC).copy(alpha = 0.22f),
-                            0.55f to tokens.glowSecondary.copy(alpha = 0.08f),
+                            0.0f to tokens.glowSecondary.copy(alpha = 0.07f),
+                            0.55f to tokens.glowPrimary.copy(alpha = 0.03f),
                             1.0f to Color.Transparent,
                             center = topSpot,
                             radius = topR
@@ -882,9 +884,26 @@ fun ChatScreen(
             }
 
             if (chatError != null) {
+                val isAppCheckOrTokenError = remember(chatError) {
+                    val lower = chatError.lowercase()
+                    "app check" in lower ||
+                        "appcheck" in lower ||
+                        "attestation" in lower ||
+                        "token" in lower ||
+                        "api key" in lower ||
+                        "firebase" in lower ||
+                        "403" in lower
+                }
                 ErrorBanner(
                     message = chatError,
                     onDismiss = onDismissError,
+                    actionLabel = if (isAppCheckOrTokenError) "Setup Free Gemini Key" else null,
+                    onAction = if (isAppCheckOrTokenError) {
+                        {
+                            onDismissError()
+                            onOpenProviderSetup(ProviderId.GEMINI)
+                        }
+                    } else null,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
             }
@@ -906,13 +925,13 @@ fun ChatScreen(
             LaunchedEffect(messages.size) {
                 val total = listState.layoutInfo.totalItemsCount
                 if (messages.isNotEmpty() && total > 0 && isNearBottom) {
-                    listState.animateScrollToItem((total - 1).coerceAtLeast(0))
+                    listState.animateScrollToItem((total - 1).coerceAtLeast(0), Int.MAX_VALUE / 2)
                 }
             }
             LaunchedEffect(streamingContent.length / 48) {
                 val total = listState.layoutInfo.totalItemsCount
                 if (isGenerating && total > 0 && isNearBottom) {
-                    listState.scrollToItem((total - 1).coerceAtLeast(0))
+                    listState.scrollToItem((total - 1).coerceAtLeast(0), Int.MAX_VALUE / 2)
                 }
             }
 
@@ -929,8 +948,10 @@ fun ChatScreen(
                         .fillMaxSize()
                         .widthIn(max = 760.dp),
                     contentPadding = PaddingValues(
-                        horizontal = if (maxWidth < 360.dp) 12.dp else 18.dp,
-                        vertical = if (viewportHeight < 430.dp) 8.dp else 14.dp
+                        start = if (maxWidth < 360.dp) 12.dp else 18.dp,
+                        end = if (maxWidth < 360.dp) 12.dp else 18.dp,
+                        top = if (viewportHeight < 430.dp) 8.dp else 14.dp,
+                        bottom = 28.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(if (viewportHeight < 430.dp) 14.dp else 20.dp)
                 ) {
@@ -960,12 +981,12 @@ fun ChatScreen(
                             val userBubbleBg = if (tokens.isDark) {
                                 Color(0xFF181A24)
                             } else {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+                                MaterialTheme.colorScheme.surfaceContainerLow
                             }
                             val userBubbleText = if (tokens.isDark) {
                                 Color(0xFFF3F5FB)
                             } else {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                                MaterialTheme.colorScheme.onSurface
                             }
                             Column(
                                 modifier = Modifier
@@ -1119,6 +1140,44 @@ fun ChatScreen(
                                             onApprove = { onApproveTool(msg.id, invocation.id) },
                                             onSkip = { onSkipTool(msg.id, invocation.id) }
                                         )
+                                    }
+
+                                    val msgIndex = remember(messages.size, msg.id) {
+                                        messages.indexOfFirst { it.id == msg.id }
+                                    }
+                                    val precedingUserPrompt = remember(messages, msgIndex) {
+                                        if (msgIndex > 0) {
+                                            messages.subList(0, msgIndex)
+                                                .lastOrNull { it.role == "user" }
+                                                ?.content
+                                                .orEmpty()
+                                        } else {
+                                            ""
+                                        }
+                                    }
+                                    val showCodingEngineRetry = remember(msg.content, msg.reasoningTrace, precedingUserPrompt, isGenerating) {
+                                        !isGenerating && com.example.ai.RefusalDetector.isFalseRefusal(
+                                            content = msg.content,
+                                            reasoningTrace = msg.reasoningTrace,
+                                            userPrompt = precedingUserPrompt
+                                        )
+                                    }
+                                    if (showCodingEngineRetry) {
+                                        OutlinedButton(
+                                            onClick = { onRetryCodingEngine(msg) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("retry_coding_engine_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Psychology,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Switch to Coding Engine & Retry")
+                                        }
                                     }
 
                                     Row(
@@ -1281,6 +1340,10 @@ fun ChatScreen(
                                 }
                             }
                         }
+                    }
+
+                    item(key = "chat_bottom_clearance") {
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
                 }
 
@@ -2057,9 +2120,15 @@ private fun GlowingNebulaOrb(
             center = c
         )
 
-        // Sphere core (vibrant primary in light mode, dark obsidian in dark mode)
+        // Sphere core: sculpted obsidian pupil with inner volumetric shimmer so Light mode never looks like a flat red dot
         drawCircle(
-            color = if (tokens.isDark) Color(0xFF060812) else tokens.glowPrimary,
+            brush = Brush.radialGradient(
+                0.0f to if (tokens.isDark) Color(0xFF0E1426) else Color(0xFF1E293B),
+                0.68f to Color(0xFF060812),
+                1.0f to tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.55f else 0.75f),
+                center = c,
+                radius = r
+            ),
             radius = r,
             center = c
         )
@@ -2068,16 +2137,16 @@ private fun GlowingNebulaOrb(
         rotate(degrees = spin, pivot = c) {
             drawCircle(
                 brush = Brush.sweepGradient(
-                    0.0f to tokens.glowPrimary.copy(alpha = 0.22f),
-                    0.28f to tokens.highlightRim.copy(alpha = 0.95f),
-                    0.55f to tokens.glowSecondary.copy(alpha = 0.85f),
-                    0.82f to tokens.glowPrimary.copy(alpha = 0.30f),
-                    1.0f to tokens.glowPrimary.copy(alpha = 0.22f),
+                    0.0f to tokens.glowPrimary.copy(alpha = 0.28f),
+                    0.28f to tokens.highlightRim.copy(alpha = 0.96f),
+                    0.55f to tokens.glowSecondary.copy(alpha = 0.90f),
+                    0.82f to tokens.glowPrimary.copy(alpha = 0.34f),
+                    1.0f to tokens.glowPrimary.copy(alpha = 0.28f),
                     center = c
                 ),
                 radius = r,
                 center = c,
-                style = Stroke(width = 2.0.dp.toPx())
+                style = Stroke(width = 2.2.dp.toPx())
             )
         }
     }

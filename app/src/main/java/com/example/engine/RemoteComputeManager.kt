@@ -218,6 +218,46 @@ class RemoteComputeManager(
         const val GOOGLE_COLAB_NEW_URL = "https://colab.research.google.com/#create=true"
         const val GOOGLE_AI_STUDIO_URL = "https://aistudio.google.com/"
 
+        val COLAB_BRIDGE_SNIPPET: String = """
+            # Paste into a Google Colab cell and run -> copy the trycloudflare.com URL into AIO Settings
+            !pip -q install fastapi uvicorn pyyaml
+            !wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -O /tmp/cloudflared && chmod +x /tmp/cloudflared
+            import subprocess, threading, time, io, contextlib, re, uvicorn
+            from fastapi import FastAPI
+            from fastapi.middleware.cors import CORSMiddleware
+            from pydantic import BaseModel
+
+            app = FastAPI()
+            app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+            class RunReq(BaseModel):
+                task: str = "python"
+                payload: str = ""
+                source: str = "aio-mobile"
+
+            @app.get("/health")
+            def health():
+                return {"status": "ok", "runtime": "colab"}
+
+            @app.post("/run")
+            def run_task(req: RunReq):
+                buf = io.StringIO()
+                if req.task == "shell":
+                    out = subprocess.check_output(req.payload, shell=True, stderr=subprocess.STDOUT, text=True, timeout=60)
+                    return {"output": out}
+                with contextlib.redirect_stdout(buf):
+                    exec(req.payload, {"__name__": "__main__"})
+                return {"output": buf.getvalue() or "OK"}
+
+            threading.Thread(target=lambda: uvicorn.run(app, host="0.0.0.0", port=8765, log_level="warning"), daemon=True).start()
+            proc = subprocess.Popen(["/tmp/cloudflared", "tunnel", "--url", "http://127.0.0.1:8765"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for line in proc.stdout:
+                m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+                if m:
+                    print("AIO COLAB BRIDGE URL:", m.group(0))
+                    break
+        """.trimIndent()
+
         fun normalizeHttpUrl(raw: String): String {
             val trimmed = raw.trim()
             if (trimmed.isBlank()) return ""

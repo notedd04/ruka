@@ -157,6 +157,37 @@ class ChatViewModel(
     private var lastVoiceCatalog: List<CatalogModel> = emptyList()
     private var hasRestoredPersistedModel: Boolean = false
 
+    @Volatile
+    private var latestCatalogSnapshot: List<CatalogModel> = emptyList()
+
+    @Volatile
+    private var latestConnectedProviders: Set<ProviderId> = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS)
+
+    private val modelCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private val attachmentsByUserMsgId = object : LinkedHashMap<String, List<ChatAttachment>>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ChatAttachment>>?): Boolean = size > 24
+    }
+
+    fun updateProviderContext(catalog: List<CatalogModel>, connectedProviderIds: Set<ProviderId>) {
+        if (catalog.isNotEmpty()) latestCatalogSnapshot = catalog
+        if (connectedProviderIds.isNotEmpty()) latestConnectedProviders = connectedProviderIds
+    }
+
+    private fun isModelInCooldown(model: CatalogModel): Boolean {
+        val key = "${model.providerId.id}:${model.id}"
+        val until = modelCooldownUntilMs[key] ?: return false
+        if (System.currentTimeMillis() >= until) {
+            modelCooldownUntilMs.remove(key)
+            return false
+        }
+        return true
+    }
+
+    private fun markModelRateLimited(model: CatalogModel, cooldownMs: Long = 45_000L) {
+        modelCooldownUntilMs["${model.providerId.id}:${model.id}"] = System.currentTimeMillis() + cooldownMs
+    }
+
     init {
         viewModelScope.launch {
             container.voiceSessionCoordinator.endCallRequests.collect {
@@ -495,7 +526,13 @@ class ChatViewModel(
                 createdAtMillis = now
             )
             container.database.messageDao().upsert(userMsg)
+            if (attachments.isNotEmpty()) {
+                synchronized(attachmentsByUserMsgId) {
+                    attachmentsByUserMsgId[userMsg.id] = attachments
+                }
+            }
             _pendingAttachments.value = emptyList()
+            if (catalog.isNotEmpty()) latestCatalogSnapshot = catalog
 
             // Instant local fast-path for explicit stop/cancel prompts without triggering any model call
             if (attachments.isEmpty() && CreationSourceTracker.isStopOrCancelPrompt(trimmed)) {
@@ -550,7 +587,8 @@ class ChatViewModel(
                 attachments = attachments,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
-                routingNote = routingNote
+                routingNote = routingNote,
+                catalog = catalog.ifEmpty { latestCatalogSnapshot }
             )
         }
     }
@@ -599,7 +637,11 @@ class ChatViewModel(
         val convId = _activeConversationId.value ?: return
         val msgs = activeMessages.value
         val lastUser = msgs.lastOrNull { it.role == "user" } ?: return
-        val model = resolveEffectiveModel(catalog, emptyList())
+        val preservedAttachments = synchronized(attachmentsByUserMsgId) {
+            attachmentsByUserMsgId[lastUser.id].orEmpty()
+        }
+        val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
+        val (model, routingNote) = resolveEffectiveModelWithNote(effectiveCatalog, preservedAttachments)
 
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
@@ -612,9 +654,11 @@ class ChatViewModel(
             executeStreamingCompletion(
                 convId = convId,
                 model = model,
-                attachments = emptyList(),
+                attachments = preservedAttachments,
                 workspaceSystemPrompt = workspaceSystemPrompt,
-                knowledgeContextSummary = knowledgeContextSummary
+                knowledgeContextSummary = knowledgeContextSummary,
+                routingNote = routingNote,
+                catalog = effectiveCatalog
             )
         }
     }
@@ -627,7 +671,11 @@ class ChatViewModel(
         catalog: List<CatalogModel>
     ) {
         val convId = _activeConversationId.value ?: return
-        val model = resolveEffectiveModel(catalog, emptyList())
+        val preservedAttachments = synchronized(attachmentsByUserMsgId) {
+            attachmentsByUserMsgId[message.id].orEmpty()
+        }
+        val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
+        val (model, routingNote) = resolveEffectiveModelWithNote(effectiveCatalog, preservedAttachments)
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
             container.database.messageDao().deleteAfter(convId, message.createdAtMillis)
@@ -639,9 +687,66 @@ class ChatViewModel(
             executeStreamingCompletion(
                 convId = convId,
                 model = model,
-                attachments = emptyList(),
+                attachments = preservedAttachments,
                 workspaceSystemPrompt = workspaceSystemPrompt,
-                knowledgeContextSummary = knowledgeContextSummary
+                knowledgeContextSummary = knowledgeContextSummary,
+                routingNote = routingNote,
+                catalog = effectiveCatalog
+            )
+        }
+    }
+
+    fun retryWithCodingEngine(
+        assistantMessage: MessageEntity,
+        workspaceSystemPrompt: String,
+        knowledgeContextSummary: String,
+        catalog: List<CatalogModel>,
+        connectedProviderIds: Set<ProviderId> = latestConnectedProviders
+    ) {
+        val convId = _activeConversationId.value ?: return
+        val msgs = activeMessages.value
+        val assistantIdx = msgs.indexOfFirst { it.id == assistantMessage.id }
+        val targetUserMsg = if (assistantIdx > 0) {
+            msgs.take(assistantIdx).lastOrNull { it.role == "user" }
+        } else {
+            msgs.lastOrNull { it.role == "user" }
+        } ?: return
+
+        val preservedAttachments = synchronized(attachmentsByUserMsgId) {
+            attachmentsByUserMsgId[targetUserMsg.id].orEmpty()
+        }
+        val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
+        val needsVideo = preservedAttachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
+        val needsVision = !needsVideo && preservedAttachments.any { it.bitmap != null }
+        val currentModel = resolveEffectiveModel(effectiveCatalog, preservedAttachments)
+        val codingModel = AioModelCapabilityRouter.selectCodingEngineFallback(
+            currentModel = currentModel,
+            catalog = effectiveCatalog,
+            connectedProviderIds = connectedProviderIds.ifEmpty { latestConnectedProviders },
+            needsVision = needsVision,
+            needsVideo = needsVideo,
+            allowPaidFallback = false
+        ) ?: currentModel
+
+        if (codingModel.id != currentModel.id || codingModel.providerId != currentModel.providerId) {
+            selectModel(codingModel)
+        }
+
+        activeGenerationJob?.cancel()
+        activeGenerationJob = viewModelScope.launch {
+            container.database.messageDao().deleteAfter(convId, targetUserMsg.createdAtMillis)
+            _isGenerating.value = true
+            _streamingContent.value = ""
+            _streamingReasoning.value = ""
+            _chatError.value = null
+            executeStreamingCompletion(
+                convId = convId,
+                model = codingModel,
+                attachments = preservedAttachments,
+                workspaceSystemPrompt = workspaceSystemPrompt,
+                knowledgeContextSummary = knowledgeContextSummary,
+                routingNote = "Switched to Coding Engine: ${codingModel.displayName}",
+                catalog = effectiveCatalog
             )
         }
     }
@@ -1780,9 +1885,11 @@ class ChatViewModel(
         attachments: List<ChatAttachment>,
         workspaceSystemPrompt: String,
         knowledgeContextSummary: String,
-        routingNote: String? = null
+        routingNote: String? = null,
+        catalog: List<CatalogModel> = latestCatalogSnapshot
     ) {
         try {
+            var activeModel = model
             val rawHistory = container.database.messageDao().listByConversation(convId)
                 .map { ChatTurn(if (it.role == "assistant") "assistant" else "user", it.content) }
 
@@ -1837,9 +1944,11 @@ class ChatViewModel(
             } else null
 
             val toolCaps = toolExecutor.currentCapabilities()
-            val systemPrompt = buildString {
+            fun buildSystemPromptFor(targetModel: CatalogModel): String = buildString {
+                append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
+                append("\n\n")
                 if (isCreationRequest) {
-                    append("You are AIO, an expert interactive software, 3D WebGL/Three.js, and 2D creation engineer living on the user's Android phone (running on ${model.displayName}).")
+                    append("You are AIO, an expert interactive software, 3D WebGL/Three.js, and 2D creation engineer living on the user's Android phone (running on ${targetModel.displayName}).")
                     append("\nOnly emit ```aio-action {...}``` blocks if the user explicitly asks to control the phone or connected services.")
                     if (stagedWorkflowInstruction.isNotBlank()) {
                         append(stagedWorkflowInstruction)
@@ -1847,7 +1956,7 @@ class ChatViewModel(
                     append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(toolCaps, compactForVoice = false, includeDeviceActions = promptIntent == PromptIntent.DEVICE_ACTION))
                     append(toolSchemaPromptSuffix(compactForVoice = false, includeCreationCatalog = true, includeDeviceActions = false))
                 } else if (promptIntent == PromptIntent.DEVICE_ACTION || liveDiagLine != null) {
-                    append("You are AIO, a sharp, warm personal AI assistant on Android (running on ${model.displayName}).")
+                    append("You are AIO, a sharp, warm personal AI assistant on Android (running on ${targetModel.displayName}).")
                     append("\nEmit the matching ```aio-action {...}``` block when helpful; external or device actions will show a user confirmation card.")
                     if (!liveDiagLine.isNullOrBlank()) {
                         append("\n\nLive Device Diagnostics Snapshot:\n$liveDiagLine")
@@ -1855,7 +1964,7 @@ class ChatViewModel(
                     }
                     append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(toolCaps, compactForVoice = false, includeDeviceActions = true))
                 } else {
-                    append("You are AIO, a warm, concise, intelligent personal assistant (running on ${model.displayName}). Answer naturally and directly in plain conversation. Only generate games or apps if the user explicitly asks you to build one.")
+                    append("You are AIO, a warm, concise, intelligent personal engineering & creative assistant (running on ${targetModel.displayName}). Answer technical, coding, ML, API, and design questions directly in plain conversation or clean code. Only build standalone playable HTML/3D apps when asked.")
                     append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(toolCaps, compactForVoice = false, includeDeviceActions = true))
                 }
                 if (workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n$workspaceSystemPrompt")
@@ -1864,6 +1973,7 @@ class ChatViewModel(
                     append("\n\nPinned Workspace Knowledge:\n$knowledgeContextSummary")
                 }
             }
+            var systemPrompt = buildSystemPromptFor(activeModel)
 
             val contentAcc = StringBuilder()
             val reasoningAcc = StringBuilder()
@@ -1909,8 +2019,8 @@ class ChatViewModel(
             )
             prefetchedCitations = webCites
 
-            val adapter = container.providerRegistry.get(model.providerId)
-                ?: throw IllegalStateException("Adapter not registered for ${model.providerId.displayName}")
+            var activeAdapter = container.providerRegistry.get(activeModel.providerId)
+                ?: throw IllegalStateException("Adapter not registered for ${activeModel.providerId.displayName}")
 
             // Helper to split large pasted text / attachments / active creation into logical sections
             fun buildReadingSections(targetModel: CatalogModel): List<TextSection> {
@@ -1936,21 +2046,27 @@ class ChatViewModel(
             val textAttachmentChars = attachments.sumOf { it.textSnippet?.length ?: 0 }
             val activeSourceChars = activeCreation?.rawSource?.length ?: 0
             val combinedChars = latestUserMsg.length + textAttachmentChars + activeSourceChars + webContextBlock.length
-            val needsVisionInput = attachments.any { it.bitmap != null || it.mimeType.startsWith("video/") }
-            val capabilityAssessment = AioModelCapabilityRouter.assess(model, combinedChars, needsVisionInput)
+            val needsVideoInput = attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
+            val needsVisionInput = !needsVideoInput && attachments.any { it.bitmap != null }
+            val capabilityAssessment = AioModelCapabilityRouter.assess(
+                model = activeModel,
+                inputChars = combinedChars,
+                needsVision = needsVisionInput,
+                needsVideo = needsVideoInput
+            )
 
             var usedProgressiveReader = false
             var requestTurns: List<ChatTurn>
             var requestAttachments: List<ChatAttachment> = attachments
 
             if (capabilityAssessment.requiresProgressiveReading) {
-                val sections = buildReadingSections(model)
+                val sections = buildReadingSections(activeModel)
                 if (sections.size >= 2) {
                     usedProgressiveReader = true
-                    _compactionNotice.value = "Reading ${sections.size} sections slowly for ${model.displayName}…"
+                    _compactionNotice.value = "Reading ${sections.size} sections slowly for ${activeModel.displayName}…"
                     val outcome = ProgressiveContextReader.readSectionsProgressively(
-                        adapter = adapter,
-                        model = model,
+                        adapter = activeAdapter,
+                        model = activeModel,
                         userGoal = latestUserMsg.take(600),
                         sections = sections,
                         maxSectionsToRead = 8
@@ -2038,7 +2154,10 @@ class ChatViewModel(
             suspend fun runSingleStreamPass(
                 turns: List<ChatTurn>,
                 passAttachments: List<ChatAttachment>,
-                streamToUi: Boolean = true
+                streamToUi: Boolean = true,
+                targetModel: CatalogModel = activeModel,
+                targetAdapter: com.example.ai.ProviderAdapter = activeAdapter,
+                targetSystemPrompt: String = systemPrompt
             ): Triple<String, String, Pair<List<GroundingCitation>, String?>> {
                 val passContent = StringBuilder()
                 val passReason = StringBuilder()
@@ -2046,11 +2165,11 @@ class ChatViewModel(
                 var doneReason = ""
                 var doneCites: List<GroundingCitation> = emptyList()
                 var errMsg: String? = null
-                adapter.streamChat(
+                targetAdapter.streamChat(
                     NormalizedChatRequest(
-                        model = model,
+                        model = targetModel,
                         messages = turns,
-                        systemPrompt = systemPrompt,
+                        systemPrompt = targetSystemPrompt,
                         attachments = passAttachments,
                         enableSearchGrounding = _searchGroundingEnabled.value,
                         enableHighThinking = effectiveHighThinking,
@@ -2096,12 +2215,12 @@ class ChatViewModel(
                 ProgressiveContextReader.looksLikeContextOverflow(streamError) &&
                 !usedProgressiveReader
             ) {
-                val sections = buildReadingSections(model)
+                val sections = buildReadingSections(activeModel)
                 if (sections.isNotEmpty()) {
                     _compactionNotice.value = "Context limit detected — reading in ${sections.size} sections…"
                     val outcome = ProgressiveContextReader.readSectionsProgressively(
-                        adapter = adapter,
-                        model = model,
+                        adapter = activeAdapter,
+                        model = activeModel,
                         userGoal = latestUserMsg.take(500),
                         sections = sections,
                         maxSectionsToRead = 6
@@ -2126,48 +2245,138 @@ class ChatViewModel(
                 }
             }
 
+            // 4b. Automatic strict-capability cross-provider/model failover on App Check, 429, or 503/404 before output
+            val triedModelKeys = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}")
+            val excludedProviders = mutableSetOf<ProviderId>()
+            var failoverHops = 0
+            while (finalContent.isBlank() && streamError != null && failoverHops < 2) {
+                val errLower = streamError!!.lowercase()
+                val isRateLimitErr = "429" in errLower || "rate limit" in errLower || "quota" in errLower
+                val isAppCheckOrAuthErr = "app check" in errLower ||
+                    "appcheck" in errLower ||
+                    "attestation" in errLower ||
+                    ("token" in errLower && ("firebase" in errLower || "403" in errLower || "invalid" in errLower || "error" in errLower)) ||
+                    "api key" in errLower ||
+                    "unauthenticated" in errLower
+                val isTempUnavailable = "404" in errLower || "503" in errLower || "unavailable" in errLower || "timed out" in errLower || "timeout" in errLower
+                if (!isRateLimitErr && !isAppCheckOrAuthErr && !isTempUnavailable) break
+
+                if (isRateLimitErr) {
+                    markModelRateLimited(activeModel)
+                }
+                if (isAppCheckOrAuthErr) {
+                    excludedProviders.add(activeModel.providerId)
+                }
+
+                val nextModel = AioModelCapabilityRouter.selectFailoverCandidates(
+                    failedModel = activeModel,
+                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
+                    connectedProviderIds = latestConnectedProviders,
+                    needsVision = needsVisionInput,
+                    needsVideo = needsVideoInput,
+                    allowPaidFallback = false,
+                    excludeProviders = excludedProviders,
+                    excludeModelKeys = triedModelKeys,
+                    isCooldownActive = ::isModelInCooldown,
+                    limit = 1
+                ).firstOrNull() ?: break
+
+                val nextAdapter = container.providerRegistry.get(nextModel.providerId) ?: break
+                failoverHops++
+                triedModelKeys.add("${nextModel.providerId.id}:${nextModel.id}")
+                activeModel = nextModel
+                activeAdapter = nextAdapter
+                systemPrompt = buildSystemPromptFor(nextModel)
+                _compactionNotice.value = "Switched to ${nextModel.displayName} (${nextModel.providerId.displayName})"
+                _streamingContent.value = ""
+                reasoningAcc.clear()
+                _streamingReasoning.value = ""
+
+                val failoverCompacted = ConversationContextCompactor.compactForRequest(
+                    messages = rawHistory,
+                    systemPrompt = systemPrompt,
+                    model = nextModel,
+                    maxRecentTurns = if (ProgressiveContextReader.isLowContextModel(nextModel)) 4 else 8
+                )
+                val failoverTurns = appendSupplementalTurn(failoverCompacted.turns, activeCreation, webContextBlock)
+                val hopRes = runSingleStreamPass(
+                    turns = failoverTurns,
+                    passAttachments = attachments,
+                    streamToUi = true,
+                    targetModel = nextModel,
+                    targetAdapter = nextAdapter,
+                    targetSystemPrompt = systemPrompt
+                )
+                finalContent = hopRes.first
+                if (hopRes.second.isNotBlank()) passReasoning = hopRes.second
+                citations = mergeCitations(citations, hopRes.third.first)
+                streamError = hopRes.third.second
+            }
+
             var finalReasoning = reasoningAcc.toString().ifBlank { passReasoning }.trim()
             val receivedError = streamError != null && finalContent.isBlank()
             if (receivedError) {
                 _chatError.value = streamError
             }
 
-            // 5. Auto-run safe READ tools (Web, Drive, Calendar, Gmail, Codespaces, Creations, Diagnostics) & synthesize
+            // 5. Auto-run safe READ tools (Web, Drive, Calendar, Gmail, Codespaces, Creations, Diagnostics, Image Gen) & synthesize
             if (finalContent.isNotBlank()) {
                 val readCalls = com.example.engine.AioToolRegistry.extractAllToolInvocations(finalContent)
                     .filter { it.category == com.example.engine.ToolCategory.READ }
                     .take(3)
                 if (readCalls.isNotEmpty()) {
                     val toolOutputs = mutableListOf<String>()
+                    val generatedMediaPaths = mutableListOf<String>()
+                    val imageOnlyToolNames = setOf("generate_image", "create_image", "image_generation")
+                    val allImageOnlyTools = readCalls.all { it.toolName in imageOnlyToolNames }
                     for (call in readCalls) {
                         _activeToolStatus.value = "Running ${call.title}…"
                         val result = toolExecutor.executeReadTool(call)
                         if (result.needsConsentSender != null && _pendingToolConsent.value == null) {
                             _pendingToolConsent.value = result.needsConsentSender
                         }
+                        if (result.mediaPaths.isNotEmpty()) {
+                            generatedMediaPaths.addAll(result.mediaPaths)
+                        }
                         if (result.outputForModel.isNotBlank()) {
                             toolOutputs += result.outputForModel
                         }
                     }
                     _activeToolStatus.value = null
-                    val toolCtx = toolOutputs.joinToString("\n\n").take(6_500)
-                    if (toolCtx.isNotBlank()) {
-                        val strippedDraft = com.example.engine.AioToolRegistry.stripReadToolFences(finalContent)
-                        val followTurns = requestTurns.takeLast(2) + listOf(
-                            ChatTurn("assistant", strippedDraft.ifBlank { "Checking live sources…" }.take(800)),
-                            ChatTurn(
-                                "user",
-                                "$toolCtx\n\nUsing the real tool outputs above, write your complete, clear final answer. Do not re-emit the read tool blocks; only emit ```aio-action``` if an external/device action needs user confirmation."
+                    if (!allImageOnlyTools) {
+                        val toolCtx = toolOutputs.joinToString("\n\n").take(6_500)
+                        if (toolCtx.isNotBlank()) {
+                            val strippedDraft = com.example.engine.AioToolRegistry.stripReadToolFences(finalContent)
+                            val followTurns = requestTurns.takeLast(2) + listOf(
+                                ChatTurn("assistant", strippedDraft.ifBlank { "Checking live sources…" }.take(800)),
+                                ChatTurn(
+                                    "user",
+                                    "$toolCtx\n\nUsing the real tool outputs above, write your complete, clear final answer. Do not re-emit the read tool blocks; only emit ```aio-action``` if an external/device action needs user confirmation."
+                                )
                             )
-                        )
-                        val grounded = runSingleStreamPass(followTurns, emptyList(), streamToUi = true)
-                        if (grounded.first.isNotBlank()) {
-                            finalContent = com.example.engine.AioToolRegistry.stripReadToolFences(grounded.first)
-                            citations = mergeCitations(citations, grounded.third.first)
-                            _streamingContent.value = finalContent
+                            val grounded = runSingleStreamPass(followTurns, emptyList(), streamToUi = true)
+                            if (grounded.first.isNotBlank()) {
+                                finalContent = com.example.engine.AioToolRegistry.stripReadToolFences(grounded.first)
+                                citations = mergeCitations(citations, grounded.third.first)
+                            }
                         }
                     }
                     finalContent = com.example.engine.AioToolRegistry.stripReadToolFences(finalContent)
+                    if (generatedMediaPaths.isNotEmpty()) {
+                        val mediaMarkdown = generatedMediaPaths.distinct()
+                            .filterNot { finalContent.contains("aio-media://$it") }
+                            .joinToString("\n\n") { "![Generated Artwork](aio-media://$it)" }
+                        if (mediaMarkdown.isNotBlank()) {
+                            finalContent = if (finalContent.isBlank()) {
+                                "$mediaMarkdown\n\nGenerated artwork ready."
+                            } else {
+                                "$mediaMarkdown\n\n$finalContent"
+                            }
+                        }
+                    } else if (allImageOnlyTools && finalContent.isBlank() && toolOutputs.isNotEmpty()) {
+                        finalContent = toolOutputs.joinToString("\n")
+                    }
+                    _streamingContent.value = finalContent
                     finalReasoning = reasoningAcc.toString().trim()
                 }
             }
@@ -2245,9 +2454,9 @@ class ChatViewModel(
                         val repairAcc = StringBuilder()
                         var repairFull = ""
                         runCatching {
-                            adapter.streamChat(
+                            activeAdapter.streamChat(
                                 NormalizedChatRequest(
-                                    model = model,
+                                    model = activeModel,
                                     messages = listOf(ChatTurn("user", healPrompt)),
                                     systemPrompt = "You are a precise code repair engineer. Fix every syntax, bracket, truncation, and missing DOM ID error. Return one complete runnable creation fence.",
                                     enableSearchGrounding = false,
@@ -2319,58 +2528,58 @@ class ChatViewModel(
                         !studioReport.rubric.meetsReleaseGate &&
                         (studioReport.tier == com.example.engine.StudioTier.PROTOTYPE || mustQualityGaps.isNotEmpty())
 
-                    val canAffordVisualRepair = !ProgressiveContextReader.isLowContextModel(model) ||
-                        primaryCreation.rawSource.length <= (ProgressiveContextReader.effectiveSafeInputChars(model) * 1.35).toInt()
+                        val canAffordVisualRepair = !ProgressiveContextReader.isLowContextModel(activeModel) ||
+                            primaryCreation.rawSource.length <= (ProgressiveContextReader.effectiveSafeInputChars(activeModel) * 1.35).toInt()
 
-                    if (((report != null && report.hasIssues) || failsQualityGate) && canAffordVisualRepair) {
-                        val combinedDiag = buildString {
-                            val renderDiag = report?.diagnosticSummary().orEmpty()
-                            if (renderDiag.isNotBlank()) append(renderDiag).append("\n")
-                            if (failsQualityGate && mustQualityGaps.isNotEmpty()) {
-                                append("Universal Quality Gate (${studioReport.tier.label}, rubric ${"%.1f".format(studioReport.rubric.averageScore)}/5.0):\n")
-                                mustQualityGaps.take(4).forEach { gap ->
-                                    append("- ${gap.title}: ${gap.fix}\n")
+                        if (((report != null && report.hasIssues) || failsQualityGate) && canAffordVisualRepair) {
+                            val combinedDiag = buildString {
+                                val renderDiag = report?.diagnosticSummary().orEmpty()
+                                if (renderDiag.isNotBlank()) append(renderDiag).append("\n")
+                                if (failsQualityGate && mustQualityGaps.isNotEmpty()) {
+                                    append("Universal Quality Gate (${studioReport.tier.label}, rubric ${"%.1f".format(studioReport.rubric.averageScore)}/5.0):\n")
+                                    mustQualityGaps.take(4).forEach { gap ->
+                                        append("- ${gap.title}: ${gap.fix}\n")
+                                    }
+                                }
+                            }.trim()
+                            _compactionNotice.value = "Polishing render layout for \"${primaryCreation.project.title}\"…"
+                            val fence = if (primaryCreation.isAioScript) "aio" else "html"
+                            val visualAttachments = buildList {
+                                val bytes = report?.screenshotPngBytes
+                                if (bytes != null && ModelCapability.VISION in activeModel.capabilities) {
+                                    val bmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+                                    if (bmp != null) {
+                                        add(ChatAttachment(name = "preview_screenshot.png", mimeType = "image/png", bytes = bytes, bitmap = bmp))
+                                    }
                                 }
                             }
-                        }.trim()
-                        _compactionNotice.value = "Polishing render layout for \"${primaryCreation.project.title}\"…"
-                        val fence = if (primaryCreation.isAioScript) "aio" else "html"
-                        val visualAttachments = buildList {
-                            val bytes = report?.screenshotPngBytes
-                            if (bytes != null && ModelCapability.VISION in model.capabilities) {
-                                val bmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-                                if (bmp != null) {
-                                    add(ChatAttachment(name = "preview_screenshot.png", mimeType = "image/png", bytes = bytes, bitmap = bmp))
-                                }
+                            val visualRepairPrompt = buildString {
+                                append("I just rendered \"${primaryCreation.project.title}\" in Android WebView and audited its layout & quality")
+                                if (visualAttachments.isNotEmpty()) append(" (screenshot attached)")
+                                append(". The automated inspection caught these real issues:\n")
+                                append(combinedDiag).append("\n\n")
+                                append("Fix every issue above while keeping all existing features, art direction, CSS, controls, and audio. ")
+                                append("Use Android 8.1 safe CSS (`height: 100%; height: 100vh;` alongside `var(--aio-vh, 100vh)`), keep active controls & bottom sheet accents vivid against the canvas (no stark white defaults or overlapping HUDs), and paint a rich animated first frame immediately behind any modal. ")
+                                append("CRITICAL: Return ONLY the COMPLETE updated file inside a single ```$fence fence with ZERO prose or commentary inside the fence.\n\n")
+                                append("CURRENT COMPLETE SOURCE:\n```$fence\n")
+                                append(primaryCreation.rawSource.trim())
+                                append("\n```")
                             }
-                        }
-                        val visualRepairPrompt = buildString {
-                            append("I just rendered \"${primaryCreation.project.title}\" in Android WebView and audited its layout & quality")
-                            if (visualAttachments.isNotEmpty()) append(" (screenshot attached)")
-                            append(". The automated inspection caught these real issues:\n")
-                            append(combinedDiag).append("\n\n")
-                            append("Fix every issue above while keeping all existing features, art direction, CSS, controls, and audio. ")
-                            append("Use Android 8.1 safe CSS (`height: 100%; height: 100vh;` alongside `var(--aio-vh, 100vh)`), keep active controls & bottom sheet accents vivid against the canvas (no stark white defaults or overlapping HUDs), and paint a rich animated first frame immediately behind any modal. ")
-                            append("CRITICAL: Return ONLY the COMPLETE updated file inside a single ```$fence fence with ZERO prose or commentary inside the fence.\n\n")
-                            append("CURRENT COMPLETE SOURCE:\n```$fence\n")
-                            append(primaryCreation.rawSource.trim())
-                            append("\n```")
-                        }
 
-                        val visAcc = StringBuilder()
-                        var visFull = ""
-                        runCatching {
-                            adapter.streamChat(
-                                NormalizedChatRequest(
-                                    model = model,
-                                    messages = listOf(ChatTurn("user", visualRepairPrompt)),
-                                    systemPrompt = "You are a senior frontend & game rendering engineer reviewing your own live Android WebView screenshot. Return one complete, polished, error-free runnable file inside the code fence with zero commentary.",
-                                    attachments = visualAttachments,
-                                    enableSearchGrounding = false,
-                                    enableHighThinking = false,
-                                    allowPaidFallback = false
-                                )
-                            ).collect { ev ->
+                            val visAcc = StringBuilder()
+                            var visFull = ""
+                            runCatching {
+                                activeAdapter.streamChat(
+                                    NormalizedChatRequest(
+                                        model = activeModel,
+                                        messages = listOf(ChatTurn("user", visualRepairPrompt)),
+                                        systemPrompt = "You are a senior frontend & game rendering engineer reviewing your own live Android WebView screenshot. Return one complete, polished, error-free runnable file inside the code fence with zero commentary.",
+                                        attachments = visualAttachments,
+                                        enableSearchGrounding = false,
+                                        enableHighThinking = false,
+                                        allowPaidFallback = false
+                                    )
+                                ).collect { ev ->
                                 when (ev) {
                                     is NormalizedStreamEvent.Delta -> if (ev.textDelta.isNotEmpty()) visAcc.append(ev.textDelta)
                                     is NormalizedStreamEvent.Completed -> visFull = ev.fullText.ifBlank { visAcc.toString() }
@@ -2512,8 +2721,8 @@ class ChatViewModel(
                         role = "assistant",
                         content = finalContent,
                         reasoningTrace = finalReasoning,
-                        providerId = model.providerId.id,
-                        modelId = model.id,
+                        providerId = activeModel.providerId.id,
+                        modelId = activeModel.id,
                         citationsJson = citationsJson,
                         tokenCount = tokenEstimate.coerceAtLeast((finalContent.length / 4).coerceAtLeast(1)),
                         createdAtMillis = savedNow
@@ -2525,14 +2734,14 @@ class ChatViewModel(
                 if (conv != null) {
                     container.database.conversationDao().upsert(
                         conv.copy(
-                            providerId = model.providerId.id,
-                            modelId = model.id,
+                            providerId = activeModel.providerId.id,
+                            modelId = activeModel.id,
                             updatedAtMillis = savedNow
                         )
                     )
                 }
             } else if (!receivedError) {
-                _chatError.value = "${model.displayName} returned an empty response. Please retry or switch models."
+                _chatError.value = "${activeModel.displayName} returned an empty response. Please retry or switch models."
             }
         } catch (e: CancellationException) {
             throw e
@@ -2665,13 +2874,24 @@ class ChatViewModel(
             )
         }
 
-        val hasMedia = attachments.any { it.bitmap != null || (it.bytes != null && it.mimeType.startsWith("video/")) }
-        if (hasMedia && ModelCapability.VISION !in current.capabilities) {
-            val fallbackVision = catalog.firstOrNull {
-                it.providerId == ProviderId.GEMINI && it.isAvailable && ModelCapability.VISION in it.capabilities
-            }
+        val needsVideo = attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
+        val needsVision = !needsVideo && attachments.any { it.bitmap != null }
+        if ((needsVision || needsVideo) &&
+            !AioModelCapabilityRouter.supportsMedia(current, needsVision = needsVision, needsVideo = needsVideo)
+        ) {
+            val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
+            val fallbackVision = AioModelCapabilityRouter.selectFailoverCandidates(
+                failedModel = current,
+                catalog = effectiveCatalog,
+                connectedProviderIds = latestConnectedProviders,
+                needsVision = needsVision,
+                needsVideo = needsVideo,
+                allowPaidFallback = !current.isFree,
+                isCooldownActive = ::isModelInCooldown,
+                limit = 1
+            ).firstOrNull()
             if (fallbackVision != null && fallbackVision.id != current.id) {
-                return fallbackVision to "${current.displayName} does not support image/video vision input — routed transparently to ${fallbackVision.displayName}."
+                return fallbackVision to "${current.displayName} does not support ${if (needsVideo) "video" else "image"} vision input — routed transparently to ${fallbackVision.displayName}."
             }
         }
         return current to null

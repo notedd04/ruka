@@ -14,12 +14,16 @@ import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
 
+import com.example.data.local.CreativeAssetEntity
+import java.util.UUID
+
 data class ToolExecResult(
     val success: Boolean,
     val summary: String,
     val outputForModel: String = "",
     val needsConsentSender: IntentSender? = null,
-    val needsPermission: String? = null
+    val needsPermission: String? = null,
+    val mediaPaths: List<String> = emptyList()
 )
 
 class AioToolExecutor(
@@ -125,6 +129,71 @@ class AioToolExecutor(
                     }
                 }
                 ToolExecResult(true, "Listed ${filtered.size} Creation(s)", formatted)
+            }
+
+            "generate_image", "create_image", "image_generation" -> {
+                val prompt = args.optString("prompt")
+                    .ifBlank { args.optString("description") }
+                    .ifBlank { args.optString("query") }
+                    .trim()
+                if (prompt.isBlank()) {
+                    ToolExecResult(
+                        success = false,
+                        summary = "Missing image prompt",
+                        outputForModel = "[GENERATE_IMAGE ERROR]: Image prompt was empty."
+                    )
+                } else {
+                    val aspectRatio = args.optString("aspectRatio", "1:1").ifBlank { "1:1" }
+                    var usedModel = "gemini-nano-banana-2.1"
+                    var bitmapRes = container.geminiAdapter.generateOrEditImage(
+                        prompt = prompt,
+                        modelName = usedModel,
+                        resolution = "1K",
+                        aspectRatioLabel = aspectRatio
+                    )
+                    if (bitmapRes.isFailure) {
+                        usedModel = "pollinations-flux"
+                        bitmapRes = container.pollinationsAdapter.generateImage(prompt = prompt, model = "flux")
+                    }
+                    bitmapRes.fold(
+                        onSuccess = { bmp ->
+                            val id = "img_${UUID.randomUUID().toString().take(8)}"
+                            val file = withContext(Dispatchers.IO) {
+                                container.audioMediaHelper.saveBitmapAsset(bmp, id)
+                            }
+                            val workspaceId = runCatching {
+                                container.preferencesStore.preferences.first().activeWorkspaceId
+                            }.getOrDefault("ws_default")
+                            runCatching {
+                                container.database.creativeAssetDao().upsert(
+                                    CreativeAssetEntity(
+                                        id = id,
+                                        workspaceId = workspaceId,
+                                        mediaType = "IMAGE",
+                                        title = prompt.take(40),
+                                        prompt = prompt,
+                                        modelId = usedModel,
+                                        filePath = file.absolutePath,
+                                        metadataJson = """{"resolution":"1K","aspectRatio":"$aspectRatio"}"""
+                                    )
+                                )
+                            }
+                            ToolExecResult(
+                                success = true,
+                                summary = "Generated image via $usedModel",
+                                outputForModel = "[GENERATE_IMAGE SUCCESS path=${file.absolutePath} model=$usedModel]: Rendered inline artwork for \"$prompt\".",
+                                mediaPaths = listOf(file.absolutePath)
+                            )
+                        },
+                        onFailure = { err ->
+                            ToolExecResult(
+                                success = false,
+                                summary = err.localizedMessage ?: "Image generation failed",
+                                outputForModel = "[GENERATE_IMAGE ERROR]: ${err.localizedMessage ?: "Failed to generate image."}"
+                            )
+                        }
+                    )
+                }
             }
 
             "drive_list" -> {
@@ -328,13 +397,41 @@ class AioToolExecutor(
                             jsonPayload = payload
                         ).fold(
                             onSuccess = { f -> ToolExecResult(true, "Saved ${f.name} to Google Drive") },
-                            onFailure = { e -> ToolExecResult(false, e.localizedMessage ?: "Drive backup failed") }
+                            onFailure = { e ->
+                                val msg = e.localizedMessage ?: "Drive backup failed"
+                                if (GoogleWorkspaceClient.isApiActivationOrVerification403(msg)) {
+                                    ToolExecResult(
+                                        false,
+                                        "Drive API blocked (403) — open Settings > Google Account to Save/Share Local Backup (.json) or enable Drive API."
+                                    )
+                                } else {
+                                    ToolExecResult(false, msg)
+                                }
+                            }
                         )
                     }
                 }
             }
 
             "calendar_create" -> {
+                val summary = args.optString("summary", "AIO Event")
+                val startIso = args.optString("startIso")
+                val endIso = args.optString("endIso")
+                val description = args.optString("description")
+                suspend fun launchNativeCalendarFallback(reasonPrefix: String): ToolExecResult {
+                    val outcome = withContext(Dispatchers.Main) {
+                        DeviceActionHelper.launchCalendarEvent(
+                            context = container.appContext,
+                            title = summary,
+                            startIso = startIso.ifBlank { null },
+                            durationMinutes = 60,
+                            location = null,
+                            description = description.ifBlank { null }
+                        )
+                    }
+                    return ToolExecResult(outcome.launched, "$reasonPrefix — ${outcome.summary}")
+                }
+
                 val tokenOutcome = acquireToken(listOf(GoogleWorkspaceScopes.CALENDAR_EVENTS))
                 when (tokenOutcome) {
                     is WorkspaceAuthOutcome.NeedsConsent -> ToolExecResult(
@@ -342,24 +439,47 @@ class AioToolExecutor(
                         summary = "Grant Google Calendar permission to create event",
                         needsConsentSender = tokenOutcome.intentSender
                     )
-                    is WorkspaceAuthOutcome.Unavailable -> ToolExecResult(false, tokenOutcome.reason)
+                    is WorkspaceAuthOutcome.Unavailable -> launchNativeCalendarFallback("Opened Calendar app")
                     is WorkspaceAuthOutcome.Authorized -> {
                         GoogleWorkspaceClient.createCalendarEvent(
                             accessToken = tokenOutcome.accessToken,
                             httpClient = container.httpClient,
-                            summary = args.optString("summary", "AIO Event"),
-                            startIso = args.optString("startIso"),
-                            endIso = args.optString("endIso"),
-                            description = args.optString("description")
+                            summary = summary,
+                            startIso = startIso,
+                            endIso = endIso,
+                            description = description
                         ).fold(
                             onSuccess = { ev -> ToolExecResult(true, "Added \"${ev.summary}\" to Google Calendar") },
-                            onFailure = { e -> ToolExecResult(false, e.localizedMessage ?: "Calendar create failed") }
+                            onFailure = { e ->
+                                val msg = e.localizedMessage ?: "Calendar create failed"
+                                if (GoogleWorkspaceClient.isApiActivationOrVerification403(msg)) {
+                                    launchNativeCalendarFallback("Calendar API blocked (403)")
+                                } else {
+                                    ToolExecResult(false, msg)
+                                }
+                            }
                         )
                     }
                 }
             }
 
             "gmail_draft" -> {
+                val to = args.optString("to")
+                val subject = args.optString("subject")
+                val body = args.optString("body")
+                suspend fun launchNativeMailFallback(reasonPrefix: String): ToolExecResult {
+                    val mailJson = JSONObject().apply {
+                        put("type", "send_email")
+                        put("to", to)
+                        put("subject", subject)
+                        put("body", body)
+                    }.toString()
+                    val outcome = withContext(Dispatchers.Main) {
+                        DeviceActionHelper.executeActionJson(container.appContext, mailJson)
+                    }
+                    return ToolExecResult(outcome.launched, "$reasonPrefix — ${outcome.summary}")
+                }
+
                 val tokenOutcome = acquireToken(listOf(GoogleWorkspaceScopes.GMAIL_COMPOSE))
                 when (tokenOutcome) {
                     is WorkspaceAuthOutcome.NeedsConsent -> ToolExecResult(
@@ -367,23 +487,46 @@ class AioToolExecutor(
                         summary = "Grant Gmail compose permission",
                         needsConsentSender = tokenOutcome.intentSender
                     )
-                    is WorkspaceAuthOutcome.Unavailable -> ToolExecResult(false, tokenOutcome.reason)
+                    is WorkspaceAuthOutcome.Unavailable -> launchNativeMailFallback("Opened device Email composer")
                     is WorkspaceAuthOutcome.Authorized -> {
                         GoogleWorkspaceClient.createGmailDraft(
                             accessToken = tokenOutcome.accessToken,
                             httpClient = container.httpClient,
-                            to = args.optString("to"),
-                            subject = args.optString("subject"),
-                            body = args.optString("body")
+                            to = to,
+                            subject = subject,
+                            body = body
                         ).fold(
                             onSuccess = { ToolExecResult(true, "Saved draft in Gmail") },
-                            onFailure = { e -> ToolExecResult(false, e.localizedMessage ?: "Gmail draft failed") }
+                            onFailure = { e ->
+                                val msg = e.localizedMessage ?: "Gmail draft failed"
+                                if (GoogleWorkspaceClient.isApiActivationOrVerification403(msg)) {
+                                    launchNativeMailFallback("Gmail API blocked (403)")
+                                } else {
+                                    ToolExecResult(false, msg)
+                                }
+                            }
                         )
                     }
                 }
             }
 
             "gmail_send" -> {
+                val to = args.optString("to")
+                val subject = args.optString("subject")
+                val body = args.optString("body")
+                suspend fun launchNativeMailFallback(reasonPrefix: String): ToolExecResult {
+                    val mailJson = JSONObject().apply {
+                        put("type", "send_email")
+                        put("to", to)
+                        put("subject", subject)
+                        put("body", body)
+                    }.toString()
+                    val outcome = withContext(Dispatchers.Main) {
+                        DeviceActionHelper.executeActionJson(container.appContext, mailJson)
+                    }
+                    return ToolExecResult(outcome.launched, "$reasonPrefix — ${outcome.summary}")
+                }
+
                 val tokenOutcome = acquireToken(listOf(GoogleWorkspaceScopes.GMAIL_COMPOSE))
                 when (tokenOutcome) {
                     is WorkspaceAuthOutcome.NeedsConsent -> ToolExecResult(
@@ -391,17 +534,24 @@ class AioToolExecutor(
                         summary = "Grant Gmail send permission",
                         needsConsentSender = tokenOutcome.intentSender
                     )
-                    is WorkspaceAuthOutcome.Unavailable -> ToolExecResult(false, tokenOutcome.reason)
+                    is WorkspaceAuthOutcome.Unavailable -> launchNativeMailFallback("Opened device Email composer")
                     is WorkspaceAuthOutcome.Authorized -> {
                         GoogleWorkspaceClient.sendGmailMessage(
                             accessToken = tokenOutcome.accessToken,
                             httpClient = container.httpClient,
-                            to = args.optString("to"),
-                            subject = args.optString("subject"),
-                            body = args.optString("body")
+                            to = to,
+                            subject = subject,
+                            body = body
                         ).fold(
                             onSuccess = { ToolExecResult(true, "Email sent via Gmail") },
-                            onFailure = { e -> ToolExecResult(false, e.localizedMessage ?: "Gmail send failed") }
+                            onFailure = { e ->
+                                val msg = e.localizedMessage ?: "Gmail send failed"
+                                if (GoogleWorkspaceClient.isApiActivationOrVerification403(msg)) {
+                                    launchNativeMailFallback("Gmail API blocked (403)")
+                                } else {
+                                    ToolExecResult(false, msg)
+                                }
+                            }
                         )
                     }
                 }

@@ -1099,15 +1099,13 @@ object PointscapeEngine {
         return """
             You are a senior mobile game engine engineer inside AIO Mobile.
             $modeNote Use ${engineType.label}.
-            CRITICAL RENDERING & PERFORMANCE RULES:
-            - Zero Three.js, zero heavy external CDN libraries, zero texture image downloads. Use pure hardware-accelerated 2D HTML5 Canvas (`getContext('2d', { alpha: false })`).
-            - Translate camera coordinates BEFORE rotating (`dx = x - cam.x; dz = z - cam.z; rx = dx*cosY - dz*sinY; rz = dx*sinY + dz*cosY;`) so turning never spins the world behind the camera.
-            - ALWAYS clip 3D quads and line segments against a near plane (`zNear = 0.14`) so walls, floors, and ceilings never vanish into a black screen when close.
-            - Sync canvas size dynamically with `ResizeObserver` + non-zero `getBoundingClientRect()` fallback, and cap `devicePixelRatio` at `1.5` (auto-dropping to `1.0` if FPS < 40).
-            - For PointFlow / Pointscape scenes: build 3D geometry from corner points, connected quads/wireframes, typed-array `start + momentum` velocity point fields, pluggable math surface layers, and dynamic proximity child points.
-            - Batch repeated canvas strokes/points, avoid per-frame allocations (`map`/`filter`/`createLinearGradient`), and avoid touching DOM `.textContent` every frame.
-            - Support dual-zone touch (left drag move, right drag look), `window.__aioStickX`/`__aioStickY`, and WASD/Arrow keys. Emit `console.debug('__AIO_FPS__:' + fps)` every ~700ms.
-            - Return ONLY clean, self-contained HTML wrapped in ```aio-ark ... ``` markdown fences.
+            CHROME-GRADE RENDERING & PERFORMANCE GUIDELINES:
+            - Full WebGL2, Three.js (UMD `<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js">` OR ES module `import * as THREE from 'three'; import { OrbitControls } from 'three/addons/controls/OrbitControls.js';` bundled offline in our importmap), external CDN textures/models/APIs, Web Audio, AND pure 2D Canvas (`getContext('2d', { alpha: false })`) are all enabled!
+            - For PointFlow / Pointscape or pure 2D Canvas engines: translate camera coordinates BEFORE rotating (`dx = x - cam.x; dz = z - cam.z; rx = dx*cosY - dz*sinY; rz = dx*sinY + dz*cosY;`) and ALWAYS clip 3D quads/line segments against a near plane (`zNear = 0.14`).
+            - Sync canvas size dynamically with `ResizeObserver` + non-zero `getBoundingClientRect()` fallback, and cap `devicePixelRatio` at `Math.min(window.devicePixelRatio || 1, 2)`.
+            - Pad top HUD elements cleanly (`top: calc(max(12px, var(--aio-safe-top, env(safe-area-inset-top, 16px))))`) so status bar clocks/cutouts never overlap HUD counters.
+            - Always build touch-first start controls ("Tap to Start", never desktop-only "Press any key to start"), dual-zone touch (left drag move, right drag look), `window.__aioStickX`/`__aioStickY`, and WASD/Arrow keys. Emit `console.debug('__AIO_FPS__:' + fps)` every ~700ms.
+            - Return ONLY clean HTML wrapped in ```aio-ark ... ``` markdown fences.
         """.trimIndent()
     }
 }
