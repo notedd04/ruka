@@ -77,11 +77,14 @@ val LocalThemeProvider = compositionLocalOf { ThemeProviderController() }
  */
 @Composable
 fun ThemeProvider(
-    themePreference: ThemePreference = ThemePreference.SYSTEM,
+    themePreference: ThemePreference = ThemePreference.DARK,
     themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
     iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     moreVisualsEnabled: Boolean = true,
     dynamicColor: Boolean = false,
+    useGoogleAvatarAccent: Boolean = true,
+    avatarAccentPrimaryArgb: Long = 0L,
+    avatarAccentSecondaryArgb: Long = 0L,
     customWallpaperPrimaryArgb: Long = 0L,
     customWallpaperSecondaryArgb: Long = 0L,
     renderAmbientBackdrop: Boolean = true,
@@ -104,17 +107,28 @@ fun ThemeProvider(
         null to null
     }
 
-    val (rawScheme, rawTokens) = if (dynamicColor) {
-        WallpaperThemeExtractor.resolveAdaptiveTheme(
-            context = context,
-            isDark = darkTheme,
-            fallbackProfile = themeProfile,
-            systemSeeds = wallpaperSeeds,
-            customPrimaryArgb = customWallpaperPrimaryArgb,
-            customSecondaryArgb = customWallpaperSecondaryArgb
-        )
-    } else {
-        resolveColorScheme(themeProfile, darkTheme) to resolveAioVisualTokens(themeProfile, darkTheme)
+    val (rawScheme, rawTokens) = when {
+        dynamicColor -> {
+            WallpaperThemeExtractor.resolveAdaptiveTheme(
+                context = context,
+                isDark = darkTheme,
+                fallbackProfile = themeProfile,
+                systemSeeds = wallpaperSeeds,
+                customPrimaryArgb = customWallpaperPrimaryArgb,
+                customSecondaryArgb = customWallpaperSecondaryArgb
+            )
+        }
+        useGoogleAvatarAccent && avatarAccentPrimaryArgb != 0L -> {
+            WallpaperThemeExtractor.resolveAvatarObsidianTheme(
+                isDark = darkTheme,
+                fallbackProfile = themeProfile,
+                avatarPrimaryArgb = avatarAccentPrimaryArgb,
+                avatarSecondaryArgb = avatarAccentSecondaryArgb
+            )
+        }
+        else -> {
+            resolveColorScheme(themeProfile, darkTheme) to resolveAioVisualTokens(themeProfile, darkTheme)
+        }
     }
 
     val animatedScheme = animateColorSchemeSmoothly(rawScheme)

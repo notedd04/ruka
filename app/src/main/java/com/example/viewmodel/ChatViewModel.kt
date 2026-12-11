@@ -135,6 +135,17 @@ class ChatViewModel(
     private val _compareResults = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val compareResults: StateFlow<List<Pair<String, String>>> = _compareResults.asStateFlow()
 
+    private val toolExecutor = com.example.engine.AioToolExecutor(container)
+
+    private val _toolConfirmations = MutableStateFlow<Map<String, List<com.example.engine.AioToolInvocation>>>(emptyMap())
+    val toolConfirmations: StateFlow<Map<String, List<com.example.engine.AioToolInvocation>>> = _toolConfirmations.asStateFlow()
+
+    private val _activeToolStatus = MutableStateFlow<String?>(null)
+    val activeToolStatus: StateFlow<String?> = _activeToolStatus.asStateFlow()
+
+    private val _pendingToolConsent = MutableStateFlow<android.content.IntentSender?>(null)
+    val pendingToolConsent: StateFlow<android.content.IntentSender?> = _pendingToolConsent.asStateFlow()
+
     private var activeGenerationJob: Job? = null
     private var activeLiveSession: LiveSession? = null
     private var activeVoiceCallJob: Job? = null
@@ -260,6 +271,103 @@ class ChatViewModel(
         _transcribedDraft.value = null
     }
 
+    fun clearPendingToolConsent() {
+        _pendingToolConsent.value = null
+    }
+
+    fun approveToolConfirmation(messageId: String, toolId: String) {
+        val currentList = _toolConfirmations.value[messageId].orEmpty()
+        val target = currentList.firstOrNull { it.id == toolId } ?: return
+        if (target.status == com.example.engine.ToolConfirmationStatus.RUNNING ||
+            target.status == com.example.engine.ToolConfirmationStatus.APPROVED_DONE
+        ) return
+
+        updateToolInvocationStatus(
+            messageId = messageId,
+            toolId = toolId,
+            status = com.example.engine.ToolConfirmationStatus.RUNNING,
+            detail = "Running…"
+        )
+        viewModelScope.launch {
+            val result = toolExecutor.executeWriteOrExternalTool(
+                invocation = target,
+                workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() }
+            )
+            if (result.needsConsentSender != null) {
+                _pendingToolConsent.value = result.needsConsentSender
+                updateToolInvocationStatus(
+                    messageId = messageId,
+                    toolId = toolId,
+                    status = com.example.engine.ToolConfirmationStatus.PENDING,
+                    detail = result.summary
+                )
+                return@launch
+            }
+            if (!result.success && result.needsPermission != null) {
+                com.example.engine.PendingDevicePermissionBus.request(
+                    permission = result.needsPermission,
+                    rawJson = target.rawJson,
+                    rationale = result.summary
+                )
+            }
+            updateToolInvocationStatus(
+                messageId = messageId,
+                toolId = toolId,
+                status = if (result.success) {
+                    com.example.engine.ToolConfirmationStatus.APPROVED_DONE
+                } else {
+                    com.example.engine.ToolConfirmationStatus.FAILED
+                },
+                detail = result.summary
+            )
+        }
+    }
+
+    fun skipToolConfirmation(messageId: String, toolId: String) {
+        updateToolInvocationStatus(
+            messageId = messageId,
+            toolId = toolId,
+            status = com.example.engine.ToolConfirmationStatus.SKIPPED,
+            detail = "Skipped by user"
+        )
+    }
+
+    private fun updateToolInvocationStatus(
+        messageId: String,
+        toolId: String,
+        status: com.example.engine.ToolConfirmationStatus,
+        detail: String
+    ) {
+        val map = _toolConfirmations.value.toMutableMap()
+        val list = map[messageId].orEmpty().map { inv ->
+            if (inv.id == toolId) inv.copy(status = status, resultDetail = detail) else inv
+        }
+        if (list.isNotEmpty()) {
+            map[messageId] = list
+            _toolConfirmations.value = map
+        }
+    }
+
+    private suspend fun exportWorkspacesSnapshotJson(): String {
+        val list = runCatching { container.database.workspaceDao().observeAll().first() }.getOrDefault(emptyList())
+        val arr = JSONArray()
+        list.forEach { ws ->
+            arr.put(JSONObject().apply {
+                put("id", ws.id)
+                put("name", ws.name)
+                put("description", ws.description)
+                put("systemInstructions", ws.systemInstructions)
+                put("projectTarget", ws.projectTarget)
+                put("remoteEndpoint", ws.remoteEndpoint)
+            })
+        }
+        return JSONObject().apply {
+            put("app", "AIO Mobile")
+            put("exportedAt", System.currentTimeMillis())
+            put("workspaces", arr)
+        }.toString(2)
+    }
+
     fun pinConversation(conv: ConversationEntity) {
         viewModelScope.launch {
             container.database.conversationDao().upsert(conv.copy(pinned = !conv.pinned))
@@ -293,7 +401,7 @@ class ChatViewModel(
         val outcome: com.example.engine.DeviceActionOutcome
     )
 
-    private fun interceptDirectDeviceCommand(text: String): DirectCommandMatch? {
+    private fun matchDirectDeviceCommandJson(text: String): String? {
         val trimmed = text.trim()
         // Never intercept long messages or requests asking to build/code/explain something
         if (trimmed.length > 72 || trimmed.contains('?')) return null
@@ -302,7 +410,7 @@ class ChatViewModel(
             .containsMatchIn(lower)
         if (isBuildOrQuestion) return null
 
-        val rawJson: String = when {
+        return when {
             Regex("\\b(turn on|switch on|enable|start)\\b.*\\b(flashlight|torch)\\b|\\b(flashlight|torch)\\b.*\\b(on)\\b").containsMatchIn(lower) ->
                 """{"type":"flashlight","state":"on"}"""
             Regex("\\b(turn off|switch off|disable|stop)\\b.*\\b(flashlight|torch)\\b|\\b(flashlight|torch)\\b.*\\b(off)\\b").containsMatchIn(lower) ->
@@ -331,9 +439,12 @@ class ChatViewModel(
                 """{"type":"open_settings","section":"bluetooth"}"""
             Regex("\\b(open settings|phone settings|device settings)\\b").containsMatchIn(lower) ->
                 """{"type":"open_settings","section":"main"}"""
-            else -> return null
+            else -> null
         }
+    }
 
+    private fun interceptDirectDeviceCommand(text: String): DirectCommandMatch? {
+        val rawJson = matchDirectDeviceCommandJson(text) ?: return null
         val outcome = com.example.engine.DeviceActionHelper.executeActionJson(container.appContext, rawJson)
         val neededPerm = outcome.requiredPermission
         if (!outcome.launched && neededPerm != null) {
@@ -406,21 +517,17 @@ class ChatViewModel(
                 return@launch
             }
 
-            // Instant local fast-path for unambiguous hardware/device commands (no network roundtrip)
+            // Local device command match in text chat: present a Confirm Card (Approve / Skip) without network roundtrip
             if (attachments.isEmpty() && trimmed.isNotEmpty()) {
-                val direct = withContext(Dispatchers.Main) { interceptDirectDeviceCommand(trimmed) }
-                if (direct != null) {
-                    val replyLine = when {
-                        direct.outcome.launched -> "Done — ${direct.outcome.summary}."
-                        direct.outcome.requiredPermission != null ->
-                            "${direct.outcome.summary}. Approve the permission prompt and I'll run it automatically."
-                        else -> direct.outcome.summary
-                    }
-                    val assistantContent = "$replyLine\n\n```aio-action\n${direct.rawJson}\n```"
+                val directJson = matchDirectDeviceCommandJson(trimmed)
+                val directInvocation = directJson?.let { com.example.engine.AioToolRegistry.parseInvocation(it) }
+                if (directInvocation != null) {
+                    val assistantMsgId = "msg_${UUID.randomUUID().toString().take(10)}"
+                    val assistantContent = "Ready to run **${directInvocation.title}**. Tap **Approve** below to execute on your device."
                     val doneAt = System.currentTimeMillis()
                     container.database.messageDao().upsert(
                         MessageEntity(
-                            id = "msg_${UUID.randomUUID().toString().take(10)}",
+                            id = assistantMsgId,
                             conversationId = convId,
                             role = "assistant",
                             content = assistantContent,
@@ -429,6 +536,7 @@ class ChatViewModel(
                             createdAtMillis = doneAt
                         )
                     )
+                    _toolConfirmations.value = _toolConfirmations.value + (assistantMsgId to listOf(directInvocation))
                     _isGenerating.value = false
                     _streamingContent.value = ""
                     _streamingReasoning.value = ""
@@ -1392,6 +1500,7 @@ class ChatViewModel(
             runCatching { DeviceActionHelper.collectDeviceDiagnostics(container.appContext).toCompactPromptLine() }.getOrNull()
         } else null
 
+        val voiceToolCaps = toolExecutor.currentCapabilities()
         val voicePrompt = buildString {
             append("You are AIO, a warm, attentive, sharp personal AI assistant living right on the user's Android phone (powered by ${model.displayName}).")
             append("\nYou are in a live spoken voice call. Sound genuinely human, natural, direct, and present — like a capable friend sitting beside them. Never sound robotic or say boilerplate disclaimers.")
@@ -1400,7 +1509,7 @@ class ChatViewModel(
             if (!voiceDiagLine.isNullOrBlank()) {
                 append("\n\nLive Phone Telemetry:\n$voiceDiagLine")
             }
-            append(toolSchemaPromptSuffix(compactForVoice = true))
+            append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(voiceToolCaps, compactForVoice = true, includeDeviceActions = true))
             if (workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n$workspaceSystemPrompt")
             if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
             if (_includeWorkspaceKnowledge.value && knowledgeContextSummary.isNotBlank()) {
@@ -1727,24 +1836,27 @@ class ChatViewModel(
                 runCatching { DeviceActionHelper.collectDeviceDiagnostics(container.appContext).toCompactPromptLine() }.getOrNull()
             } else null
 
+            val toolCaps = toolExecutor.currentCapabilities()
             val systemPrompt = buildString {
                 if (isCreationRequest) {
                     append("You are AIO, an expert interactive software, 3D WebGL/Three.js, and 2D creation engineer living on the user's Android phone (running on ${model.displayName}).")
-                    append("\nOnly emit ```aio-action {...}``` blocks if the user explicitly asks to control the phone.")
+                    append("\nOnly emit ```aio-action {...}``` blocks if the user explicitly asks to control the phone or connected services.")
                     if (stagedWorkflowInstruction.isNotBlank()) {
                         append(stagedWorkflowInstruction)
                     }
-                    append(toolSchemaPromptSuffix(compactForVoice = false, includeCreationCatalog = true, includeDeviceActions = promptIntent == PromptIntent.DEVICE_ACTION))
+                    append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(toolCaps, compactForVoice = false, includeDeviceActions = promptIntent == PromptIntent.DEVICE_ACTION))
+                    append(toolSchemaPromptSuffix(compactForVoice = false, includeCreationCatalog = true, includeDeviceActions = false))
                 } else if (promptIntent == PromptIntent.DEVICE_ACTION || liveDiagLine != null) {
                     append("You are AIO, a sharp, warm personal AI assistant on Android (running on ${model.displayName}).")
-                    append("\nEmit the matching ```aio-action {...}``` block so you immediately control the phone when helpful.")
+                    append("\nEmit the matching ```aio-action {...}``` block when helpful; external or device actions will show a user confirmation card.")
                     if (!liveDiagLine.isNullOrBlank()) {
                         append("\n\nLive Device Diagnostics Snapshot:\n$liveDiagLine")
                         append("\nDiagnose root causes accurately and suggest `open_app_settings` or `open_play_store` when relevant.")
                     }
-                    append(toolSchemaPromptSuffix(compactForVoice = true, includeCreationCatalog = false, includeDeviceActions = true))
+                    append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(toolCaps, compactForVoice = false, includeDeviceActions = true))
                 } else {
                     append("You are AIO, a warm, concise, intelligent personal assistant (running on ${model.displayName}). Answer naturally and directly in plain conversation. Only generate games or apps if the user explicitly asks you to build one.")
+                    append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(toolCaps, compactForVoice = false, includeDeviceActions = true))
                 }
                 if (workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n$workspaceSystemPrompt")
                 if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
@@ -1760,10 +1872,11 @@ class ChatViewModel(
                 _compactionNotice.value = routingNote
             }
 
-            // 2. Universal live web search + URL reader (skipped on casual greetings/approvals)
+            // 2. Universal live web search + URL reader (skipped offline or on casual greetings/approvals)
             var prefetchedCitations: List<GroundingCitation> = emptyList()
             val explicitUrls = WebResearchClient.extractUrlsFromPrompt(latestUserMsg)
-            val allowAutoSearch = !CreationSourceTracker.isCasualChatOrApproval(latestUserMsg) &&
+            val allowAutoSearch = toolCaps.isOnline &&
+                !CreationSourceTracker.isCasualChatOrApproval(latestUserMsg) &&
                 !CreationSourceTracker.isStopOrCancelPrompt(latestUserMsg)
             val runClientSearch = allowAutoSearch && (
                 (model.providerId != ProviderId.GEMINI &&
@@ -1775,15 +1888,20 @@ class ChatViewModel(
             val searchResults = mutableListOf<WebSearchResult>()
             val fetchedPages = mutableListOf<WebPageExtract>()
             if (runClientSearch) {
+                _activeToolStatus.value = "Searching live web…"
                 searchResults += WebResearchClient.searchWeb(latestUserMsg, maxResults = 5)
             }
-            for (url in explicitUrls.take(2)) {
-                WebResearchClient.fetchAndReadUrl(url, maxChars = 4_000)?.let { fetchedPages += it }
+            if (toolCaps.isOnline) {
+                for (url in explicitUrls.take(2)) {
+                    _activeToolStatus.value = "Reading link…"
+                    WebResearchClient.fetchAndReadUrl(url, maxChars = 4_000)?.let { fetchedPages += it }
+                }
+                if (explicitUrls.isEmpty() && searchResults.isNotEmpty() && !ProgressiveContextReader.isLowContextModel(model)) {
+                    val top = searchResults.first()
+                    WebResearchClient.fetchAndReadUrl(top.url, maxChars = 2_800)?.let { fetchedPages += it }
+                }
             }
-            if (explicitUrls.isEmpty() && searchResults.isNotEmpty() && !ProgressiveContextReader.isLowContextModel(model)) {
-                val top = searchResults.first()
-                WebResearchClient.fetchAndReadUrl(top.url, maxChars = 2_800)?.let { fetchedPages += it }
-            }
+            _activeToolStatus.value = null
             val (webContextBlock, webCites) = WebResearchClient.formatResearchContext(
                 searchResults = searchResults,
                 pages = fetchedPages,
@@ -2014,37 +2132,42 @@ class ChatViewModel(
                 _chatError.value = streamError
             }
 
-            // 5. Optional 1-turn agentic web lookup if model emitted [[WEB_SEARCH: ...]] or [[READ_URL: ...]]
+            // 5. Auto-run safe READ tools (Web, Drive, Calendar, Gmail, Codespaces, Creations, Diagnostics) & synthesize
             if (finalContent.isNotBlank()) {
-                val toolCalls = WebResearchClient.extractAgentToolCalls(finalContent)
-                if (toolCalls.isNotEmpty()) {
-                    val extraResults = mutableListOf<WebSearchResult>()
-                    val extraPages = mutableListOf<WebPageExtract>()
-                    for (call in toolCalls.take(3)) {
-                        when (call) {
-                            is WebToolCall.Search -> {
-                                extraResults += WebResearchClient.searchWeb(call.query, maxResults = 4)
-                            }
-                            is WebToolCall.ReadUrl -> {
-                                WebResearchClient.fetchAndReadUrl(call.url, maxChars = 3_200)?.let { extraPages += it }
-                            }
+                val readCalls = com.example.engine.AioToolRegistry.extractAllToolInvocations(finalContent)
+                    .filter { it.category == com.example.engine.ToolCategory.READ }
+                    .take(3)
+                if (readCalls.isNotEmpty()) {
+                    val toolOutputs = mutableListOf<String>()
+                    for (call in readCalls) {
+                        _activeToolStatus.value = "Running ${call.title}…"
+                        val result = toolExecutor.executeReadTool(call)
+                        if (result.needsConsentSender != null && _pendingToolConsent.value == null) {
+                            _pendingToolConsent.value = result.needsConsentSender
+                        }
+                        if (result.outputForModel.isNotBlank()) {
+                            toolOutputs += result.outputForModel
                         }
                     }
-                    val (toolCtx, toolCites) = WebResearchClient.formatResearchContext(extraResults, extraPages, maxTotalChars = 4_000)
-                    citations = mergeCitations(citations, toolCites)
+                    _activeToolStatus.value = null
+                    val toolCtx = toolOutputs.joinToString("\n\n").take(6_500)
                     if (toolCtx.isNotBlank()) {
+                        val strippedDraft = com.example.engine.AioToolRegistry.stripReadToolFences(finalContent)
                         val followTurns = requestTurns.takeLast(2) + listOf(
-                            ChatTurn("assistant", WebResearchClient.stripAgentToolCalls(finalContent).ifBlank { "Checking live sources…" }.take(800)),
-                            ChatTurn("user", "$toolCtx\n\nNow write the complete, grounded final response without emitting tool markers.")
+                            ChatTurn("assistant", strippedDraft.ifBlank { "Checking live sources…" }.take(800)),
+                            ChatTurn(
+                                "user",
+                                "$toolCtx\n\nUsing the real tool outputs above, write your complete, clear final answer. Do not re-emit the read tool blocks; only emit ```aio-action``` if an external/device action needs user confirmation."
+                            )
                         )
                         val grounded = runSingleStreamPass(followTurns, emptyList(), streamToUi = true)
                         if (grounded.first.isNotBlank()) {
-                            finalContent = WebResearchClient.stripAgentToolCalls(grounded.first)
+                            finalContent = com.example.engine.AioToolRegistry.stripReadToolFences(grounded.first)
                             citations = mergeCitations(citations, grounded.third.first)
                             _streamingContent.value = finalContent
                         }
                     }
-                    finalContent = WebResearchClient.stripAgentToolCalls(finalContent)
+                    finalContent = com.example.engine.AioToolRegistry.stripReadToolFences(finalContent)
                     finalReasoning = reasoningAcc.toString().trim()
                 }
             }
@@ -2287,24 +2410,9 @@ class ChatViewModel(
                     finalReasoning = reasoningAcc.toString().trim()
                 }
 
-                // Auto-execute safe aio-action blocks directly in chat as well, prompting for permission if required
-                val chatActionBlocks = com.example.engine.DeviceActionHelper.extractActionBlocks(finalContent)
-                for (rawJson in chatActionBlocks) {
-                    val spec = com.example.engine.DeviceActionHelper.parseActionSpec(rawJson) ?: continue
-                    if (com.example.engine.DeviceActionHelper.isSafeForVoiceAutoRun(spec.type)) {
-                        val outcome = withContext(Dispatchers.Main) {
-                            com.example.engine.DeviceActionHelper.executeActionJson(container.appContext, rawJson)
-                        }
-                        val neededPerm = outcome.requiredPermission
-                        if (!outcome.launched && neededPerm != null) {
-                            com.example.engine.PendingDevicePermissionBus.request(
-                                permission = neededPerm,
-                                rawJson = rawJson,
-                                rationale = outcome.summary
-                            )
-                        }
-                    }
-                }
+                // Extract external/device write tools to attach interactive Approve/Skip Confirmation Cards to the saved message
+                val writeConfirmations = com.example.engine.AioToolRegistry.extractAllToolInvocations(finalContent)
+                    .filter { it.category == com.example.engine.ToolCategory.WRITE_OR_EXTERNAL }
 
                 // Automatically save every creation generated in chat to the unified Creations library (preserving isStarred + checkpoint history!)
                 val conv = conversations.value.firstOrNull { it.id == convId }
@@ -2396,9 +2504,10 @@ class ChatViewModel(
                     }
                 }.toString()
 
+                val assistantMsgId = "msg_${UUID.randomUUID().toString().take(10)}"
                 container.database.messageDao().upsert(
                     MessageEntity(
-                        id = "msg_${UUID.randomUUID().toString().take(10)}",
+                        id = assistantMsgId,
                         conversationId = convId,
                         role = "assistant",
                         content = finalContent,
@@ -2410,6 +2519,9 @@ class ChatViewModel(
                         createdAtMillis = savedNow
                     )
                 )
+                if (writeConfirmations.isNotEmpty()) {
+                    _toolConfirmations.value = _toolConfirmations.value + (assistantMsgId to writeConfirmations)
+                }
                 if (conv != null) {
                     container.database.conversationDao().upsert(
                         conv.copy(
@@ -2427,6 +2539,7 @@ class ChatViewModel(
         } catch (e: Exception) {
             _chatError.value = e.localizedMessage ?: "Failed to generate response."
         } finally {
+            _activeToolStatus.value = null
             _isGenerating.value = false
             _streamingContent.value = ""
             _streamingReasoning.value = ""

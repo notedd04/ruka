@@ -1,11 +1,13 @@
 package com.example.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
@@ -110,12 +113,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -124,14 +129,17 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.R
 import com.example.ai.ChatAttachment
 import com.example.ai.ProviderId
+import com.example.core.security.attemptAutoSignIn
 import com.example.core.security.safeCurrentFirebaseUser
 import com.example.core.security.safeFirebaseUserFlow
 import com.example.engine.DeviceActionHelper
 import com.example.engine.PendingCreationFixBus
 import com.example.engine.PendingDevicePermissionBus
 import com.example.engine.PendingPermissionAction
+import com.example.ui.components.GoogleSignInOnboardingSheet
 import com.example.ui.components.KineticIntroOverlay
 import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.ProviderSetupSheet
@@ -176,12 +184,18 @@ fun AioAppShell(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var showIntro by rememberSaveable { mutableStateOf(true) }
+    var showSignInSheet by rememberSaveable { mutableStateOf(false) }
+    var hasAttemptedLaunchAuth by rememberSaveable { mutableStateOf(false) }
     var setupProviderTarget by remember { mutableStateOf<ProviderId?>(null) }
     var canDrawOverlay by remember { mutableStateOf(voiceCoordinator.canDrawSystemOverlay()) }
     var showOverlayPromptDialog by remember { mutableStateOf(false) }
     var dismissedOverlayPrompt by rememberSaveable { mutableStateOf(false) }
 
     val preferences by mainViewModel.preferences.collectAsStateWithLifecycle()
+    val launchScope = rememberCoroutineScope()
+    val launchCredentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
 
     DisposableEffect(lifecycleOwner, preferences.systemOverlayEnabled) {
         val observer = LifecycleEventObserver { _, event ->
@@ -259,6 +273,11 @@ fun AioAppShell(
     val availableDeviceVoices by mainViewModel.availableDeviceVoices.collectAsStateWithLifecycle()
     val activeVoiceLabel by mainViewModel.activeVoiceLabel.collectAsStateWithLifecycle()
     val voiceTestStatus by mainViewModel.voiceTestStatus.collectAsStateWithLifecycle()
+    val networkStatus by mainViewModel.networkStatus.collectAsStateWithLifecycle()
+    val workspaceSnapshot by mainViewModel.workspaceSnapshot.collectAsStateWithLifecycle()
+    val pendingWorkspaceConsent by mainViewModel.pendingWorkspaceConsent.collectAsStateWithLifecycle()
+    val workspaceActionMessage by mainViewModel.workspaceActionMessage.collectAsStateWithLifecycle()
+    val remoteComputeState by mainViewModel.remoteComputeState.collectAsStateWithLifecycle()
 
     val currentUser by remember { safeFirebaseUserFlow(context) }
         .collectAsStateWithLifecycle(safeCurrentFirebaseUser(context))
@@ -270,6 +289,28 @@ fun AioAppShell(
             mainViewModel.triggerCloudSync()
         } else if (uid == null) {
             lastAutoSyncedUid = null
+        }
+    }
+    val latestHasSeenSignInPrompt by rememberUpdatedState(preferences.hasSeenSignInPrompt)
+    LaunchedEffect(showIntro, currentUser?.uid) {
+        if (!showIntro && !hasAttemptedLaunchAuth) {
+            hasAttemptedLaunchAuth = true
+            if (currentUser == null) {
+                attemptAutoSignIn(
+                    context = context,
+                    credentialManager = launchCredentialManager,
+                    scope = launchScope,
+                    onAuthSuccess = {
+                        mainViewModel.markSignInPromptSeen()
+                        mainViewModel.triggerCloudSync()
+                    },
+                    onUnauthenticated = {
+                        if (!latestHasSeenSignInPrompt) {
+                            showSignInSheet = true
+                        }
+                    }
+                )
+            }
         }
     }
 
@@ -318,6 +359,43 @@ fun AioAppShell(
     val transcribedDraft by chatViewModel.transcribedDraft.collectAsStateWithLifecycle()
     val voiceCallState by chatViewModel.voiceCallState.collectAsStateWithLifecycle()
     val compareResults by chatViewModel.compareResults.collectAsStateWithLifecycle()
+    val toolConfirmations by chatViewModel.toolConfirmations.collectAsStateWithLifecycle()
+    val activeToolStatus by chatViewModel.activeToolStatus.collectAsStateWithLifecycle()
+    val pendingToolConsent by chatViewModel.pendingToolConsent.collectAsStateWithLifecycle()
+
+    var pendingConsentIsTool by remember { mutableStateOf(false) }
+    val workspaceConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val wasTool = pendingConsentIsTool
+        pendingConsentIsTool = false
+        if (wasTool) {
+            chatViewModel.clearPendingToolConsent()
+        }
+        if (result.resultCode == Activity.RESULT_OK) {
+            mainViewModel.onWorkspaceConsentResult(result.data)
+        } else {
+            mainViewModel.onWorkspaceConsentResult(null)
+        }
+    }
+    LaunchedEffect(pendingWorkspaceConsent) {
+        val sender = pendingWorkspaceConsent ?: return@LaunchedEffect
+        pendingConsentIsTool = false
+        runCatching {
+            workspaceConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        }.onFailure {
+            mainViewModel.onWorkspaceConsentResult(null)
+        }
+    }
+    LaunchedEffect(pendingToolConsent) {
+        val sender = pendingToolConsent ?: return@LaunchedEffect
+        pendingConsentIsTool = true
+        runCatching {
+            workspaceConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        }.onFailure {
+            chatViewModel.clearPendingToolConsent()
+        }
+    }
 
     val creativeOpState by creativeViewModel.opState.collectAsStateWithLifecycle()
     val creativeAssets by creativeViewModel.assets.collectAsStateWithLifecycle()
@@ -409,7 +487,11 @@ fun AioAppShell(
 
     val tokens = LocalAioVisualTokens.current
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isWideScreen = maxWidth >= 600.dp
             val showBottomNav = !isWideScreen
@@ -422,8 +504,7 @@ fun AioAppShell(
                 ) {
                     if (isWideScreen) {
                         NavigationRail(
-                            containerColor = if (tokens.isDark) Color(0xFF070A12)
-                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                            containerColor = MaterialTheme.colorScheme.surface,
                             modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
                         ) {
                             Spacer(Modifier.size(8.dp))
@@ -479,6 +560,9 @@ fun AioAppShell(
                                 isGenerating = isGenerating,
                                 chatError = chatError,
                                 compactionNotice = compactionNotice,
+                                isOnline = networkStatus.isOnline,
+                                toolConfirmations = toolConfirmations,
+                                activeToolStatus = activeToolStatus,
                                 pendingAttachments = pendingAttachments,
                                 customInstructions = customInstructions,
                                 includeWorkspaceKnowledge = includeKnowledge,
@@ -549,6 +633,8 @@ fun AioAppShell(
                                 },
                                 onExportMarkdown = { c, msgs -> chatViewModel.exportConversationMarkdown(c, msgs) },
                                 onDismissError = { chatViewModel.clearError() },
+                                onApproveTool = { msgId, invId -> chatViewModel.approveToolConfirmation(msgId, invId) },
+                                onSkipTool = { msgId, invId -> chatViewModel.skipToolConfirmation(msgId, invId) },
                                 starredCreationIds = starredCreationIds,
                                 onToggleStarCreation = { hash, title, rawSource ->
                                     studiosViewModel.toggleStarCreation(
@@ -571,6 +657,16 @@ fun AioAppShell(
                                         openInEditor = false
                                     )
                                     navigateTo("creations")
+                                },
+                                currentUser = currentUser,
+                                cachedAvatarPath = preferences.cachedGoogleAvatarPath,
+                                cachedUserName = preferences.cachedGoogleName,
+                                onOpenSignIn = {
+                                    if (currentUser != null) {
+                                        navigateTo("settings")
+                                    } else {
+                                        showSignInSheet = true
+                                    }
                                 }
                             )
                         }
@@ -581,6 +677,9 @@ fun AioAppShell(
                                 creationMessages = creationCandidateMessages,
                                 creativeAssets = creativeAssets,
                                 starredCreationIds = starredCreationIds,
+                                isOnline = networkStatus.isOnline,
+                                isSignedIn = currentUser != null,
+                                onBackupToDrive = { mainViewModel.backupWorkspacesToDrive() },
                                 unstarredRetentionDays = preferences.unstarredRetentionDays,
                                 lastCleanupNotice = lastCleanupNotice,
                                 pendingRetentionCleanup = pendingRetentionCleanup,
@@ -666,6 +765,7 @@ fun AioAppShell(
                                 assets = creativeAssets,
                                 isRecordingMic = isRecordingCreativeMic,
                                 playingFilePath = creativePlayingPath,
+                                isOnline = networkStatus.isOnline,
                                 onGenerateOrEditImage = { prompt, engine, res, ar, src ->
                                     creativeViewModel.generateOrEditImage(
                                         workspaceId = preferences.activeWorkspaceId,
@@ -715,95 +815,109 @@ fun AioAppShell(
                         }
 
                         composable("settings") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(if (tokens.isDark) Color(0xFF000000) else MaterialTheme.colorScheme.background)
-                                    .windowInsetsPadding(WindowInsets.statusBars)
-                                    .testTag("settings_screen")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column {
-                                        Text(
-                                            text = "Settings",
-                                            fontFamily = SpaceGroteskFamily,
-                                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "Models, theme, voice, privacy & providers",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                SettingsScreen(
-                                    preferences = preferences,
-                                    keyStatuses = keyStatuses,
-                                    currentUser = currentUser,
-                                    syncStatus = syncStatus,
-                                    voiceLabel = activeVoiceLabel,
-                                    availableVoices = availableDeviceVoices,
-                                    canDrawSystemOverlay = canDrawOverlay,
-                                    onSetTheme = { mainViewModel.setTheme(it) },
-                                    onSetThemeProfile = { mainViewModel.setThemeProfile(it) },
-                                    onSetIconCostume = { mainViewModel.setIconCostume(it) },
-                                    onSetDynamicColor = { mainViewModel.setDynamicColor(it) },
-                                    onSetCustomWallpaperColors = { p, s -> mainViewModel.setCustomWallpaperColors(p, s) },
-                                    onSetUnstarredRetentionDays = { mainViewModel.setUnstarredRetentionDays(it) },
-                                    onCleanUnstarredNow = { studiosViewModel.cleanAllUnstarredNow() },
-                                    lastCleanupNotice = lastCleanupNotice,
-                                    onDismissCleanupNotice = { studiosViewModel.dismissCleanupNotice() },
-                                    onSetExtendedVisuals = { mainViewModel.setExtendedVisuals(it) },
-                                    onOpenProviderSetup = { pid -> setupProviderTarget = pid },
-                                    onSetPaidApproval = { mainViewModel.setRequirePaidApproval(it) },
-                                    onSetRemoteUrl = { mainViewModel.setRemoteCompanionUrl(it) },
-                                    onSaveApiKey = { k, v -> mainViewModel.saveApiKey(k, v) },
-                                    onClearApiKey = { k -> mainViewModel.clearApiKey(k) },
-                                    onTriggerCloudSync = { mainViewModel.triggerCloudSync() },
-                                    onSetVoiceMode = { mainViewModel.setVoiceNaturalnessMode(it) },
-                                    onSetGeminiVoice = { mainViewModel.setGeminiVoiceName(it) },
-                                    onSetVoiceInputEngine = { mainViewModel.setVoiceInputEngine(it) },
-                                    onSelectDeviceVoice = { mainViewModel.selectDeviceVoice(it) },
-                                    onSetVoiceTuning = { r, p -> mainViewModel.setVoiceTuning(r, p) },
-                                    onAuditionVoice = { mainViewModel.auditionSelectedVoice() },
-                                    voiceTestStatus = voiceTestStatus,
-                                    onSetSystemOverlayEnabled = { mainViewModel.setSystemOverlayEnabled(it) },
-                                    onOpenOverlayPermission = {
-                                        context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
-                                    },
-                                    onLoadDeviceVoices = { mainViewModel.loadAvailableDeviceVoices() },
-                                    onReplayIntro = { showIntro = true },
-                                    selectedModelId = selectedModelId,
-                                    selectedProviderId = selectedProviderId,
-                                    catalog = catalog,
-                                    connectedProviderIds = connectedProviderIds,
-                                    onSelectModel = { model ->
-                                        chatViewModel.selectModel(model)
-                                        mainViewModel.recordRecentModel(model)
-                                    },
-                                    workspaces = workspaces,
-                                    onSelectWorkspace = { mainViewModel.setActiveWorkspace(it) },
-                                    onCreateWorkspace = { name, instructions ->
-                                        mainViewModel.createOrUpdateWorkspace(
-                                            id = null,
-                                            name = name,
-                                            description = "",
-                                            systemInstructions = instructions,
-                                            projectTarget = "",
-                                            remoteEndpoint = ""
-                                        )
-                                    },
-                                    onDeleteWorkspace = { mainViewModel.deleteWorkspace(it) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
+                            SettingsScreen(
+                                preferences = preferences,
+                                keyStatuses = keyStatuses,
+                                currentUser = currentUser,
+                                syncStatus = syncStatus,
+                                isOnline = networkStatus.isOnline,
+                                workspaceSnapshot = workspaceSnapshot,
+                                workspaceActionMessage = workspaceActionMessage,
+                                remoteComputeState = remoteComputeState,
+                                voiceLabel = activeVoiceLabel,
+                                availableVoices = availableDeviceVoices,
+                                canDrawSystemOverlay = canDrawOverlay,
+                                onSetTheme = { mainViewModel.setTheme(it) },
+                                onSetThemeProfile = { mainViewModel.setThemeProfile(it) },
+                                onSetIconCostume = { mainViewModel.setIconCostume(it) },
+                                onSetDynamicColor = { mainViewModel.setDynamicColor(it) },
+                                onSetUseGoogleAvatarAccent = { mainViewModel.setUseGoogleAvatarAccent(it) },
+                                onSetCustomWallpaperColors = { p, s -> mainViewModel.setCustomWallpaperColors(p, s) },
+                                onSetUnstarredRetentionDays = { mainViewModel.setUnstarredRetentionDays(it) },
+                                onCleanUnstarredNow = { studiosViewModel.cleanAllUnstarredNow() },
+                                lastCleanupNotice = lastCleanupNotice,
+                                onDismissCleanupNotice = { studiosViewModel.dismissCleanupNotice() },
+                                onSetExtendedVisuals = { mainViewModel.setExtendedVisuals(it) },
+                                onOpenProviderSetup = { pid -> setupProviderTarget = pid },
+                                onSetPaidApproval = { mainViewModel.setRequirePaidApproval(it) },
+                                onSaveApiKey = { k, v -> mainViewModel.saveApiKey(k, v) },
+                                onClearApiKey = { k -> mainViewModel.clearApiKey(k) },
+                                onTriggerCloudSync = { mainViewModel.triggerCloudSync() },
+                                onClearWorkspaceActionMessage = { mainViewModel.clearWorkspaceActionMessage() },
+                                onRequestWorkspaceConsent = { mainViewModel.requestWorkspaceConsent() },
+                                onBackupWorkspacesToDrive = { mainViewModel.backupWorkspacesToDrive() },
+                                onSignOutClearCache = { mainViewModel.clearCachedGoogleProfileOnSignOut() },
+                                onSaveGithubToken = { mainViewModel.saveGithubCodespacesToken(it) },
+                                onDisconnectGithub = { mainViewModel.disconnectGithubCodespaces() },
+                                onControlCodespace = { name, action -> mainViewModel.controlCodespace(name, action) },
+                                onPingRemoteBridge = { mainViewModel.pingRemoteBridge(it) },
+                                onRefreshRemoteCompute = { mainViewModel.refreshRemoteComputeState() },
+                                onSetVoiceMode = { mainViewModel.setVoiceNaturalnessMode(it) },
+                                onSetGeminiVoice = { mainViewModel.setGeminiVoiceName(it) },
+                                onSetVoiceInputEngine = { mainViewModel.setVoiceInputEngine(it) },
+                                onSelectDeviceVoice = { mainViewModel.selectDeviceVoice(it) },
+                                onSetVoiceTuning = { r, p -> mainViewModel.setVoiceTuning(r, p) },
+                                onAuditionVoice = { mainViewModel.auditionSelectedVoice() },
+                                voiceTestStatus = voiceTestStatus,
+                                onSetSystemOverlayEnabled = { mainViewModel.setSystemOverlayEnabled(it) },
+                                onOpenOverlayPermission = {
+                                    context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
+                                },
+                                onLoadDeviceVoices = { mainViewModel.loadAvailableDeviceVoices() },
+                                onReplayIntro = { showIntro = true },
+                                selectedModelId = selectedModelId,
+                                selectedProviderId = selectedProviderId,
+                                catalog = catalog,
+                                connectedProviderIds = connectedProviderIds,
+                                onSelectModel = { model ->
+                                    chatViewModel.selectModel(model)
+                                    mainViewModel.recordRecentModel(model)
+                                },
+                                workspaces = workspaces,
+                                onSelectWorkspace = { mainViewModel.setActiveWorkspace(it) },
+                                onCreateWorkspace = { name, instructions ->
+                                    mainViewModel.createOrUpdateWorkspace(
+                                        id = null,
+                                        name = name,
+                                        description = "",
+                                        systemInstructions = instructions,
+                                        projectTarget = "",
+                                        remoteEndpoint = ""
+                                    )
+                                },
+                                onDeleteWorkspace = { mainViewModel.deleteWorkspace(it) },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = !networkStatus.isOnline) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("global_offline_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CloudOff,
+                                contentDescription = stringResource(R.string.cd_offline_status),
+                                tint = Color(0xFFFCA5A5),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.offline_banner_message),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -813,7 +927,7 @@ fun AioAppShell(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.4f else 0.7f)
                     )
                     NavigationBar(
-                        containerColor = if (tokens.isDark) Color(0xFF06080F) else MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surface,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         tonalElevation = 0.dp,
                         windowInsets = WindowInsets.navigationBars,
@@ -940,6 +1054,25 @@ fun AioAppShell(
                 onClearApiKey = { key -> mainViewModel.clearApiKey(key) },
                 onRefreshCatalog = { mainViewModel.refreshCatalog(true) },
                 onDismiss = { setupProviderTarget = null }
+            )
+        }
+
+        if (showSignInSheet && !showIntro) {
+            GoogleSignInOnboardingSheet(
+                isOnline = networkStatus.isOnline,
+                onSignedIn = {
+                    showSignInSheet = false
+                    mainViewModel.markSignInPromptSeen()
+                    mainViewModel.triggerCloudSync()
+                },
+                onContinueLocal = {
+                    showSignInSheet = false
+                    mainViewModel.markSignInPromptSeen()
+                },
+                onDismiss = {
+                    showSignInSheet = false
+                    mainViewModel.markSignInPromptSeen()
+                }
             )
         }
 

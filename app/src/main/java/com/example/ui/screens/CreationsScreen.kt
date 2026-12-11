@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -91,6 +92,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -99,6 +101,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -113,6 +116,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.GameWindowActivity
+import com.example.R
 import com.example.data.local.CreationCheckpointEntity
 import com.example.data.local.CreativeAssetEntity
 import com.example.data.local.DevFileEntity
@@ -134,9 +138,12 @@ import com.example.ui.components.ArtifactViewerResolver
 import com.example.ui.components.CreationThumbnailStore
 import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.ProceduralCoverArt
+import com.example.ui.components.StudioGradientStyle
+import com.example.ui.components.StudioIconKind
 import com.example.ui.components.ThumbnailLifecycleState
 import com.example.ui.components.ThumbnailRenderer
 import com.example.ui.components.TwinklingSparkleOverlay
+import com.example.ui.components.VibrantStudioHeroBanner
 import com.example.ui.components.extractPaletteFromHtml
 import com.example.ui.components.subtleCardShine
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -252,6 +259,9 @@ fun CreationsScreen(
     creationMessages: List<MessageEntity>,
     creativeAssets: List<CreativeAssetEntity>,
     starredCreationIds: Set<String> = emptySet(),
+    isOnline: Boolean = true,
+    isSignedIn: Boolean = false,
+    onBackupToDrive: (() -> Unit)? = null,
     unstarredRetentionDays: Int = 14,
     lastCleanupNotice: String? = null,
     pendingRetentionCleanup: PendingRetentionCleanup? = null,
@@ -484,7 +494,7 @@ fun CreationsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(if (tokens.isDark) Color(0xFF000000) else MaterialTheme.colorScheme.background)
+            .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.statusBars)
             .testTag("creations_screen")
     ) {
@@ -516,20 +526,37 @@ fun CreationsScreen(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(
-                onClick = {
-                    searchOpen = !searchOpen
-                    if (!searchOpen) searchQuery = ""
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("creations_search_toggle")
-            ) {
-                Icon(
-                    imageVector = if (searchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
-                    contentDescription = if (searchOpen) "Close search" else "Search creations",
-                    tint = MaterialTheme.colorScheme.onSurface
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isSignedIn && onBackupToDrive != null) {
+                    IconButton(
+                        onClick = onBackupToDrive,
+                        enabled = isOnline,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("creations_drive_backup_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudUpload,
+                            contentDescription = "Back up creations to Google Drive",
+                            tint = if (isOnline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        searchOpen = !searchOpen
+                        if (!searchOpen) searchQuery = ""
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("creations_search_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (searchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
+                        contentDescription = if (searchOpen) "Close search" else "Search creations",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         }
 
@@ -601,6 +628,18 @@ fun CreationsScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Studio Obsidian Showcase Header
+                item(key = "creations_hero_showcase") {
+                    VibrantStudioHeroBanner(
+                        title = "Ark & App Studio",
+                        subtitle = "Launchable 3D games, web apps, presentations & media builds",
+                        badge = if (allItems.isEmpty()) "READY" else "${allItems.size} SAVED",
+                        studioIconKind = StudioIconKind.ARK,
+                        style = StudioGradientStyle.AURORA,
+                        backgroundImageRes = R.drawable.img_creations_hero_1796963100869
+                    )
+                }
+
                 // Compact quick-action bar
                 item(key = "quick_actions") {
                     Row(
@@ -1994,44 +2033,81 @@ private fun CreationsEmptyState(
     onStartApp: () -> Unit,
     onOpenMedia: () -> Unit
 ) {
+    val tokens = LocalAioVisualTokens.current
+    val surfaceBg = if (tokens.isDark) Color(0xFF0A0E18) else MaterialTheme.colorScheme.surfaceContainerLow
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        shape = RoundedCornerShape(22.dp),
+        color = surfaceBg,
+        border = BorderStroke(
+            1.dp,
+            if (tokens.isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp)
+            .padding(top = 8.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 22.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = if (hasSearchOrFilter) Icons.Outlined.Search else Icons.Outlined.AutoAwesome,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(30.dp)
-            )
-            Text(
-                text = if (hasSearchOrFilter) "No matching creations" else "Nothing saved yet",
-                fontFamily = SpaceGroteskFamily,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = if (hasSearchOrFilter) {
-                    "Try a different filter or search term."
-                } else {
-                    "Everything AIO builds in Chat or Studio — games, apps, websites, decks, images & audio — appears here automatically."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-            Spacer(Modifier.height(4.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (!hasSearchOrFilter) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.img_creations_hero_1796963100869),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.55f to surfaceBg.copy(alpha = 0.60f),
+                                    1.0f to surfaceBg
+                                )
+                            )
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = 22.dp,
+                        end = 22.dp,
+                        top = if (hasSearchOrFilter) 28.dp else 10.dp,
+                        bottom = 26.dp
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = if (hasSearchOrFilter) Icons.Outlined.Search else Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(30.dp)
+                )
+                Text(
+                    text = if (hasSearchOrFilter) "No matching creations" else "Nothing saved yet",
+                    fontFamily = SpaceGroteskFamily,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = if (hasSearchOrFilter) {
+                        "Try a different filter or search term."
+                    } else {
+                        "Everything AIO builds in Chat or Studio — games, apps, websites, decks, images & audio — appears here automatically."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
             if (hasSearchOrFilter) {
                 OutlinedButton(onClick = onResetFilter, shape = RoundedCornerShape(12.dp)) {
                     Text("Show All")
@@ -2079,6 +2155,7 @@ private fun CreationsEmptyState(
                     }
                 }
             }
+        }
         }
     }
 }

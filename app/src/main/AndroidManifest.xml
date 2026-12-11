@@ -62,6 +62,7 @@
     </queries>
 
     <application
+        android:name=".AioApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -71,26 +72,14 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MyApplication">
-        <meta-data
-            android:name="android.max_aspect"
-            android:value="4.0" />
-        <meta-data
-            android:name="android.notch_support"
-            android:value="true" />
-        <meta-data
-            android:name="notch.config"
-            android:value="portrait|landscape" />
-        <meta-data
-            android:name="android.vendor.full_screen"
-            android:value="true" />
+        android:theme="@style/Theme.AioMobile">
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
             android:resizeableActivity="true"
             android:label="@string/app_name"
-            android:theme="@style/Theme.MyApplication"
+            android:theme="@style/Theme.AioMobile"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -106,7 +95,7 @@
             android:hardwareAccelerated="true"
             android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
-            android:theme="@style/Theme.MyApplication" />
+            android:theme="@style/Theme.AioMobile" />
 
         <service
             android:name=".voice.FloatingVoiceOverlayService"

@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.ai.CatalogModel
+import com.example.ai.GeminiFirebaseAdapter
 import com.example.ai.ProviderId
 import coil.compose.AsyncImage
 import androidx.compose.material.icons.outlined.Event
@@ -96,20 +97,16 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import com.example.ui.components.SyncSheetSystemBars
-import com.example.core.security.GoogleWorkspaceManager
-import com.example.core.security.GoogleResourceStatus
 import com.example.core.security.KeySourceStatus
 import com.example.core.security.SecretProviderKey
-import com.example.core.security.onGoogleSignInClicked
-import com.example.core.security.signOutGoogle
-import com.example.ai.GeminiFirebaseAdapter
+import com.example.core.security.WorkspaceAuthSnapshot
 import com.example.data.local.AppPreferences
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.data.local.WorkspaceEntity
 import com.example.engine.NaturalVoiceOption
+import com.example.engine.RemoteComputeState
 import com.example.ui.components.AioStudioIcon
-import com.example.ui.components.EmptyStudioState
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.ModelPickerBottomSheet
 import com.example.ui.components.NeumorphicGlassIconBadge
@@ -127,8 +124,6 @@ import com.example.ui.theme.ThemeProfile
 import com.example.ui.theme.WallpaperThemeExtractor
 import com.example.viewmodel.SyncStatusUi
 import com.google.firebase.auth.FirebaseUser
-import java.text.DateFormat
-import java.util.Date
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -137,6 +132,10 @@ fun SettingsScreen(
     keyStatuses: List<KeySourceStatus>,
     currentUser: FirebaseUser?,
     syncStatus: SyncStatusUi,
+    isOnline: Boolean = true,
+    workspaceSnapshot: WorkspaceAuthSnapshot = WorkspaceAuthSnapshot(),
+    workspaceActionMessage: String? = null,
+    remoteComputeState: RemoteComputeState = RemoteComputeState(),
     voiceLabel: String = "Device Neural",
     availableVoices: List<NaturalVoiceOption> = emptyList(),
     canDrawSystemOverlay: Boolean = false,
@@ -144,6 +143,7 @@ fun SettingsScreen(
     onSetThemeProfile: (ThemeProfile) -> Unit,
     onSetIconCostume: (IconCostume) -> Unit = {},
     onSetDynamicColor: (Boolean) -> Unit,
+    onSetUseGoogleAvatarAccent: (Boolean) -> Unit = {},
     onSetCustomWallpaperColors: (Long, Long) -> Unit = { _, _ -> },
     onSetUnstarredRetentionDays: (Int) -> Unit = {},
     onCleanUnstarredNow: () -> Unit = {},
@@ -152,10 +152,18 @@ fun SettingsScreen(
     onSetExtendedVisuals: (Boolean) -> Unit = {},
     onOpenProviderSetup: (ProviderId) -> Unit = {},
     onSetPaidApproval: (Boolean) -> Unit,
-    onSetRemoteUrl: (String) -> Unit,
     onSaveApiKey: (SecretProviderKey, String) -> Unit,
     onClearApiKey: (SecretProviderKey) -> Unit,
     onTriggerCloudSync: () -> Unit,
+    onClearWorkspaceActionMessage: () -> Unit = {},
+    onRequestWorkspaceConsent: () -> Unit = {},
+    onBackupWorkspacesToDrive: () -> Unit = {},
+    onSignOutClearCache: () -> Unit = {},
+    onSaveGithubToken: (String) -> Unit = {},
+    onDisconnectGithub: () -> Unit = {},
+    onControlCodespace: (String, String) -> Unit = { _, _ -> },
+    onPingRemoteBridge: (String) -> Unit = {},
+    onRefreshRemoteCompute: () -> Unit = {},
     onSetVoiceMode: (VoiceNaturalnessMode) -> Unit = {},
     onSetGeminiVoice: (String) -> Unit = {},
     onSetVoiceInputEngine: (VoiceInputEngine) -> Unit = {},
@@ -179,14 +187,10 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember { CredentialManager.create(context) }
 
-    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0: General, 1: Voice, 2: Providers
-    var authError by remember { mutableStateOf<String?>(null) }
+    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0: General, 1: Voice, 2: Providers & Compute
     var editingKey by remember { mutableStateOf<SecretProviderKey?>(null) }
     var keyDraft by remember { mutableStateOf("") }
-    var remoteUrlDraft by remember(preferences.remoteCompanionUrl) { mutableStateOf(preferences.remoteCompanionUrl) }
     var confirmWipeUnstarred by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showWorkspacesDialog by remember { mutableStateOf(false) }
@@ -228,51 +232,66 @@ fun SettingsScreen(
         onLoadDeviceVoices()
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .testTag("settings_screen")
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Studio Settings",
-                style = MaterialTheme.typography.titleLarge,
-                fontFamily = SpaceGroteskFamily,
-                fontWeight = FontWeight.Bold
-            )
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable { showGoogleAccountSheet = true }
-                    .testTag("settings_profile_avatar_btn")
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Settings",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    fontFamily = SpaceGroteskFamily,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Models, Google ecosystem, compute & privacy",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (currentUser?.photoUrl != null) {
-                        AsyncImage(
-                            model = currentUser.photoUrl.toString(),
-                            contentDescription = "Google Account Profile",
-                            modifier = Modifier.fillMaxSize().clip(CircleShape)
-                        )
-                    } else if (currentUser?.displayName != null) {
+                if (!isOnline) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
                         Text(
-                            text = currentUser.displayName!!.take(1).uppercase(),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Login,
-                            contentDescription = "Sign in with Google",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp)
+                            text = "Offline",
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable { showGoogleAccountSheet = true }
+                        .testTag("settings_profile_avatar_btn")
+                ) {
+                    GoogleAccountObsidianAvatar(
+                        currentUser = currentUser,
+                        preferences = preferences,
+                        size = 40.dp
+                    )
                 }
             }
         }
@@ -281,7 +300,7 @@ fun SettingsScreen(
             items = listOf(
                 "general" to "General",
                 "voice" to "Voice",
-                "providers" to "Providers"
+                "providers" to "Compute"
             ),
             selectedIndex = activeTab,
             onSelect = { activeTab = it },
@@ -1028,256 +1047,21 @@ fun SettingsScreen(
         } // end Voice tab
 
         if (activeTab == 0) {
-        // Optional Google Sign-In & Backup
         item {
-            StudioCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Google Account & Workspace", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = if (currentUser != null) "Connected as ${currentUser.displayName ?: currentUser.email ?: "Google User"}"
-                                else "Sign in with Google to sync projects and access Google Workspace resources.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (currentUser?.photoUrl != null) {
-                            AsyncImage(
-                                model = currentUser.photoUrl.toString(),
-                                contentDescription = "Profile picture",
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                            )
-                        } else if (currentUser != null) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = CircleShape,
-                                modifier = Modifier.size(46.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = (currentUser.displayName?.take(1) ?: currentUser.email?.take(1) ?: "G").uppercase(),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    currentUser?.email?.let { email ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Outlined.CheckCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                                Text(email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                    }
-
-                    // Google Workspace Resources Hub
-                    var workspaceStatuses by remember { mutableStateOf<List<GoogleResourceStatus>>(emptyList()) }
-                    LaunchedEffect(currentUser) {
-                        workspaceStatuses = GoogleWorkspaceManager.fetchWorkspaceStatuses(context)
-                    }
-
-                    if (workspaceStatuses.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Google Workspace & Labs Resources", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                            workspaceStatuses.forEach { resource ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Surface(
-                                            color = if (resource.connected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = when {
-                                                        resource.serviceName.contains("Calendar", true) -> Icons.Outlined.Event
-                                                        resource.serviceName.contains("Drive", true) -> Icons.Outlined.CloudSync
-                                                        resource.serviceName.contains("Gmail", true) -> Icons.Outlined.Email
-                                                        resource.serviceName.contains("Labs", true) -> Icons.Outlined.Psychology
-                                                        else -> Icons.Outlined.Description
-                                                    },
-                                                    contentDescription = null,
-                                                    tint = if (resource.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(resource.serviceName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                            Text(resource.details, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    authError?.let { ErrorBanner(message = it, onDismiss = { authError = null }) }
-
-                    var isSigningIn by remember { mutableStateOf(false) }
-                    if (currentUser == null) {
-                        Button(
-                            onClick = {
-                                authError = null
-                                isSigningIn = true
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onAuthSuccess = {
-                                        isSigningIn = false
-                                        onTriggerCloudSync()
-                                    },
-                                    onAuthError = { msg ->
-                                        isSigningIn = false
-                                        authError = msg
-                                    },
-                                    onAuthCancelled = {
-                                        isSigningIn = false
-                                    }
-                                )
-                            },
-                            enabled = !isSigningIn,
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("settings_google_signin_btn").fillMaxWidth()
-                        ) {
-                            if (isSigningIn) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.AutoMirrored.Outlined.Login, stringResource(R.string.cd_google_sign_in), Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isSigningIn) "Signing in…" else "Sign in with Google")
-                        }
-                    } else {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = onTriggerCloudSync,
-                                enabled = syncStatus !is SyncStatusUi.Syncing,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("settings_sync_now_btn").weight(1f)
-                            ) {
-                                if (syncStatus is SyncStatusUi.Syncing) {
-                                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Outlined.CloudSync, null, Modifier.size(18.dp))
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text("Sync Now")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    isSigningIn = false
-                                    signOutGoogle(credentialManager, scope)
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("settings_signout_btn").weight(1f)
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Sign Out")
-                            }
-                        }
-                    }
-
-                    when (syncStatus) {
-                        is SyncStatusUi.Success -> {
-                            val report = syncStatus.report
-                            val timeLabel = remember(report.timestampMillis) {
-                                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                                    .format(Date(report.timestampMillis))
-                            }
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("settings_sync_dashboard")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Last synced: $timeLabel",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = "Rule: Newest edit wins",
-                                            fontFamily = JetBrainsMonoFamily,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Text(
-                                        text = "Pushed ${report.uploadedCount} new · Pulled ${report.downloadedCount} remote · Updated ${report.updatedCount} existing",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    if (report.breakdown.isNotEmpty()) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            report.breakdown.forEach { cat ->
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                    shape = RoundedCornerShape(999.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "${cat.category}: ↑${cat.pushed} ↓${cat.pulled} ↻${cat.updated}",
-                                                        fontFamily = JetBrainsMonoFamily,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        is SyncStatusUi.Error -> ErrorBanner(message = syncStatus.message)
-                        else -> {}
-                    }
-                }
-            }
+            GoogleWorkspaceHubCard(
+                currentUser = currentUser,
+                preferences = preferences,
+                isOnline = isOnline,
+                syncStatus = syncStatus,
+                workspaceSnapshot = workspaceSnapshot,
+                workspaceActionMessage = workspaceActionMessage,
+                onClearActionMessage = onClearWorkspaceActionMessage,
+                onSetUseGoogleAvatarAccent = onSetUseGoogleAvatarAccent,
+                onRequestWorkspaceConsent = onRequestWorkspaceConsent,
+                onBackupWorkspacesToDrive = onBackupWorkspacesToDrive,
+                onTriggerCloudSync = onTriggerCloudSync,
+                onSignOutClearCache = onSignOutClearCache
+            )
         }
 
         // Compact pointer to Projects/Workspaces (single source of truth; saved creations live in Creations tab)
@@ -1416,48 +1200,47 @@ fun SettingsScreen(
             }
         }
 
-        // Spending Safety & Remote Companion
+        // Spending Safety
         item {
             StudioCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Paid Model Confirmation", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "Always ask before using a paid model.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = preferences.requirePaidApproval,
-                            onCheckedChange = onSetPaidApproval,
-                            modifier = Modifier.testTag("settings_paid_guardrail_switch")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Paid Model Confirmation", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Always ask before using a paid model.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-
-                    OutlinedTextField(
-                        value = remoteUrlDraft,
-                        onValueChange = { remoteUrlDraft = it },
-                        label = { Text("Optional Desktop Companion URL") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Switch(
+                        checked = preferences.requirePaidApproval,
+                        onCheckedChange = onSetPaidApproval,
+                        modifier = Modifier.testTag("settings_paid_guardrail_switch")
                     )
-                    Button(
-                        onClick = { onSetRemoteUrl(remoteUrlDraft) },
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Text("Save URL")
-                    }
                 }
             }
         }
-        } // end Providers tab
+
+        // Friendly Remote Compute Hub (GitHub Codespaces + Google Colab / Bridge)
+        item {
+            RemoteComputeHubCard(
+                preferences = preferences,
+                isOnline = isOnline,
+                remoteComputeState = remoteComputeState,
+                onSaveGithubToken = onSaveGithubToken,
+                onDisconnectGithub = onDisconnectGithub,
+                onControlCodespace = onControlCodespace,
+                onPingRemoteBridge = onPingRemoteBridge,
+                onRefreshRemoteCompute = onRefreshRemoteCompute
+            )
+        }
+        } // end Compute tab
             }
         }
     }
@@ -1640,193 +1423,17 @@ fun SettingsScreen(
     }
 
     if (showGoogleAccountSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showGoogleAccountSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ) {
-            SyncSheetSystemBars(isDark = androidx.compose.foundation.isSystemInDarkTheme())
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .navigationBarsPadding()
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "Google Account & Labs",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontFamily = SpaceGroteskFamily
-                        )
-                        Text(
-                            text = currentUser?.email ?: "Sign in to access cloud sync, Google Labs & free resources",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = { showGoogleAccountSheet = false }) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close sheet")
-                    }
-                }
-
-                if (currentUser != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = (currentUser.displayName ?: currentUser.email ?: "U").take(1).uppercase(),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = currentUser.displayName ?: "Google User",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = currentUser.email ?: "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    signOutGoogle(credentialManager, scope) {
-                                        Toast.makeText(context, "Signed out of Google account", Toast.LENGTH_SHORT).show()
-                                        showGoogleAccountSheet = false
-                                    }
-                                },
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.Logout, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Sign Out")
-                            }
-                        }
-                    }
-                } else {
-                    Button(
-                        onClick = {
-                            onGoogleSignInClicked(
-                                context = context,
-                                credentialManager = credentialManager,
-                                scope = scope,
-                                onAuthSuccess = {
-                                    Toast.makeText(context, "Google Sign-In successful!", Toast.LENGTH_SHORT).show()
-                                    authError = null
-                                },
-                                onAuthError = { err -> authError = err }
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.Login, null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Sign In with Google Account")
-                    }
-                }
-
-                if (!authError.isNullOrBlank()) {
-                    ErrorBanner(message = authError!!, onDismiss = { authError = null })
-                }
-
-                // Google Labs & Free Resources Hub
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "GOOGLE LABS & FREE RESOURCES",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "Access Gemini Flash, Google Workspace (Drive, Sheets, Docs, Gmail), and experimental Labs endpoints with zero quotas on your personal developer account.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { Toast.makeText(context, "Google Labs sandbox connected", Toast.LENGTH_SHORT).show() },
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text("Open Labs Sandbox")
-                            }
-                            OutlinedButton(
-                                onClick = { Toast.makeText(context, "Workspace Drive sync active", Toast.LENGTH_SHORT).show() },
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text("Google Workspace")
-                            }
-                        }
-                    }
-                }
-
-                // GitHub Codespaces & Dropbox Sync
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "GITHUB CODESPACES & CLOUD BACKUP",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "Offload heavy build compilation, 3D asset rendering, and Python pipelines to GitHub Codespaces. Backup local Room creations to Dropbox and Google Drive.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { Toast.makeText(context, "GitHub Codespaces remote relay connected", Toast.LENGTH_SHORT).show() },
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text("Codespaces")
-                            }
-                            OutlinedButton(
-                                onClick = { Toast.makeText(context, "Dropbox backup synchronized", Toast.LENGTH_SHORT).show() },
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text("Dropbox Sync")
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-            }
-        }
+        GoogleAccountEcosystemSheet(
+            currentUser = currentUser,
+            preferences = preferences,
+            isOnline = isOnline,
+            workspaceSnapshot = workspaceSnapshot,
+            onRequestWorkspaceConsent = onRequestWorkspaceConsent,
+            onBackupWorkspacesToDrive = onBackupWorkspacesToDrive,
+            onOpenComputeTab = { activeTab = 2 },
+            onSignOutClearCache = onSignOutClearCache,
+            onDismiss = { showGoogleAccountSheet = false }
+        )
     }
 }
 

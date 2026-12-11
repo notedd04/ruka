@@ -103,8 +103,66 @@ class MainWorkspaceViewModel(
     private val _lastRoutingDecision = MutableStateFlow<RoutingDecision?>(null)
     val lastRoutingDecision: StateFlow<RoutingDecision?> = _lastRoutingDecision.asStateFlow()
 
+    val networkStatus: StateFlow<com.example.core.NetworkStatus> = container.networkMonitor.status
+
+    private val _workspaceSnapshot = MutableStateFlow(com.example.core.security.WorkspaceAuthSnapshot())
+    val workspaceSnapshot: StateFlow<com.example.core.security.WorkspaceAuthSnapshot> =
+        _workspaceSnapshot.asStateFlow()
+
+    private val _pendingWorkspaceConsent = MutableStateFlow<android.content.IntentSender?>(null)
+    val pendingWorkspaceConsent: StateFlow<android.content.IntentSender?> =
+        _pendingWorkspaceConsent.asStateFlow()
+
+    private val _workspaceActionMessage = MutableStateFlow<String?>(null)
+    val workspaceActionMessage: StateFlow<String?> = _workspaceActionMessage.asStateFlow()
+
+    private val _remoteComputeState = MutableStateFlow(com.example.engine.RemoteComputeState())
+    val remoteComputeState: StateFlow<com.example.engine.RemoteComputeState> =
+        _remoteComputeState.asStateFlow()
+
     init {
         refreshCatalog(forceRefresh = false)
+        observeGoogleProfileAndAvatar()
+        refreshWorkspaceStatus()
+        refreshRemoteComputeState()
+    }
+
+    private fun observeGoogleProfileAndAvatar() {
+        viewModelScope.launch {
+            com.example.core.security.safeFirebaseUserFlow(container.appContext).collect { user ->
+                if (user != null) {
+                    val name = user.displayName.orEmpty().ifBlank { "Google User" }
+                    val email = user.email.orEmpty()
+                    container.preferencesStore.setCachedGoogleProfile(
+                        uid = user.uid,
+                        name = name,
+                        email = email
+                    )
+                    val photoUrl = user.photoUrl?.toString()
+                    val avatarResult = com.example.core.security.syncGoogleAvatarAndAccent(
+                        context = container.appContext,
+                        photoUrl = photoUrl,
+                        uid = user.uid,
+                        httpClient = container.httpClient
+                    )
+                    if (avatarResult != null) {
+                        container.preferencesStore.setCachedGoogleProfile(
+                            uid = user.uid,
+                            name = name,
+                            email = email,
+                            avatarPath = avatarResult.localPath
+                        )
+                        container.preferencesStore.setAvatarAccentColors(
+                            primaryArgb = avatarResult.primaryArgb,
+                            secondaryArgb = avatarResult.secondaryArgb
+                        )
+                    }
+                    refreshWorkspaceStatus()
+                } else {
+                    refreshWorkspaceStatus()
+                }
+            }
+        }
     }
 
     fun refreshCatalog(forceRefresh: Boolean = true) {
@@ -616,8 +674,247 @@ class MainWorkspaceViewModel(
         }
     }
 
+    fun clearWorkspaceActionMessage() {
+        _workspaceActionMessage.value = null
+    }
+
+    fun setUseGoogleAvatarAccent(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesStore.setUseGoogleAvatarAccent(enabled) }
+    }
+
+    fun clearCachedGoogleProfileOnSignOut() {
+        viewModelScope.launch {
+            container.preferencesStore.clearCachedGoogleProfile()
+            refreshWorkspaceStatus()
+        }
+    }
+
+    fun markSignInPromptSeen() {
+        viewModelScope.launch {
+            container.preferencesStore.setHasSeenSignInPrompt(true)
+        }
+    }
+
+    fun refreshWorkspaceStatus() {
+        viewModelScope.launch {
+            val prefs = container.preferencesStore.preferences.first()
+            _workspaceSnapshot.value = com.example.core.security.GoogleWorkspaceManager.fetchWorkspaceSnapshot(
+                context = container.appContext,
+                cachedEmail = prefs.cachedGoogleEmail
+            )
+        }
+    }
+
+    fun requestWorkspaceConsent() {
+        viewModelScope.launch {
+            val prefs = container.preferencesStore.preferences.first()
+            val user = com.example.core.security.safeCurrentFirebaseUser(container.appContext)
+            if (user == null) {
+                _workspaceActionMessage.value = "Sign in with Google first to connect Drive, Calendar, and Gmail."
+                return@launch
+            }
+            val email = user.email?.takeIf { it.isNotBlank() } ?: prefs.cachedGoogleEmail
+            when (
+                val outcome = com.example.core.security.authorizeWorkspaceScopes(
+                    context = container.appContext,
+                    scopes = com.example.core.security.GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES,
+                    accountEmail = email
+                )
+            ) {
+                is com.example.core.security.WorkspaceAuthOutcome.Authorized -> {
+                    _workspaceActionMessage.value = "Google Drive, Calendar, and Gmail access verified."
+                    refreshWorkspaceStatus()
+                }
+                is com.example.core.security.WorkspaceAuthOutcome.NeedsConsent -> {
+                    _pendingWorkspaceConsent.value = outcome.intentSender
+                }
+                is com.example.core.security.WorkspaceAuthOutcome.Unavailable -> {
+                    _workspaceActionMessage.value = outcome.reason
+                    refreshWorkspaceStatus()
+                }
+            }
+        }
+    }
+
+    fun onWorkspaceConsentResult(data: android.content.Intent?) {
+        _pendingWorkspaceConsent.value = null
+        val outcome = com.example.core.security.parseWorkspaceAuthorizationResult(container.appContext, data)
+        when (outcome) {
+            is com.example.core.security.WorkspaceAuthOutcome.Authorized -> {
+                _workspaceActionMessage.value = "Google Workspace connected (Drive, Calendar, Gmail)."
+                refreshWorkspaceStatus()
+            }
+            is com.example.core.security.WorkspaceAuthOutcome.Unavailable -> {
+                _workspaceActionMessage.value = outcome.reason
+                refreshWorkspaceStatus()
+            }
+            is com.example.core.security.WorkspaceAuthOutcome.NeedsConsent -> Unit
+        }
+    }
+
+    fun backupWorkspacesToDrive() {
+        viewModelScope.launch {
+            if (!container.networkMonitor.refresh().isOnline) {
+                _workspaceActionMessage.value = "Offline — connect to internet to back up workspaces to Drive."
+                return@launch
+            }
+            val user = com.example.core.security.safeCurrentFirebaseUser(container.appContext)
+            if (user == null) {
+                _workspaceActionMessage.value = "Sign in with Google to save a backup to Google Drive."
+                return@launch
+            }
+            val outcome = com.example.core.security.authorizeWorkspaceScopes(
+                context = container.appContext,
+                scopes = listOf(com.example.core.security.GoogleWorkspaceScopes.DRIVE_FILE),
+                accountEmail = user.email
+            )
+            when (outcome) {
+                is com.example.core.security.WorkspaceAuthOutcome.NeedsConsent -> {
+                    _pendingWorkspaceConsent.value = outcome.intentSender
+                }
+                is com.example.core.security.WorkspaceAuthOutcome.Unavailable -> {
+                    _workspaceActionMessage.value = outcome.reason
+                }
+                is com.example.core.security.WorkspaceAuthOutcome.Authorized -> {
+                    _workspaceActionMessage.value = "Backing up workspaces to Google Drive..."
+                    val payload = exportAllWorkspacesJson()
+                    val dateStamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+                        .format(java.util.Date())
+                    val res = com.example.core.security.GoogleWorkspaceClient.uploadDriveJsonBackup(
+                        accessToken = outcome.accessToken,
+                        httpClient = container.httpClient,
+                        fileName = "aio-workspaces-$dateStamp.json",
+                        jsonPayload = payload
+                    )
+                    _workspaceActionMessage.value = res.fold(
+                        onSuccess = { file -> "Saved ${file.name} to Google Drive." },
+                        onFailure = { err -> err.localizedMessage ?: "Google Drive backup failed." }
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshRemoteComputeState() {
+        viewModelScope.launch {
+            val prefs = container.preferencesStore.preferences.first()
+            val hasPat = container.remoteComputeManager.hasGithubToken()
+            val online = container.networkMonitor.refresh().isOnline
+            val bridgeHealth = if (online && prefs.remoteCompanionUrl.isNotBlank()) {
+                container.remoteComputeManager.checkBridgeHealth(prefs.remoteCompanionUrl)
+            } else if (prefs.remoteCompanionUrl.isBlank()) {
+                com.example.engine.ComputeBridgeHealth()
+            } else {
+                com.example.engine.ComputeBridgeHealth(
+                    configured = true,
+                    reachable = false,
+                    statusLabel = "Offline",
+                    detail = "Bridge saved (${prefs.remoteCompanionUrl}); offline right now."
+                )
+            }
+
+            if (!hasPat) {
+                _remoteComputeState.value = _remoteComputeState.value.copy(
+                    githubConnected = false,
+                    githubUsername = "",
+                    codespaces = emptyList(),
+                    codespacesStatus = "Add a GitHub Codespaces token to view or wake cloud workspaces",
+                    bridgeHealth = bridgeHealth,
+                    isBusy = false
+                )
+                return@launch
+            }
+
+            if (!online) {
+                _remoteComputeState.value = _remoteComputeState.value.copy(
+                    githubConnected = true,
+                    githubUsername = prefs.githubCodespacesUser,
+                    codespacesStatus = "Offline — GitHub token stored safely on device",
+                    bridgeHealth = bridgeHealth,
+                    isBusy = false
+                )
+                return@launch
+            }
+
+            _remoteComputeState.value = _remoteComputeState.value.copy(
+                isBusy = true,
+                bridgeHealth = bridgeHealth
+            )
+            val csRes = container.remoteComputeManager.refreshCodespaces()
+            csRes.fold(
+                onSuccess = { (user, list) ->
+                    container.preferencesStore.setGithubCodespacesUser(user)
+                    _remoteComputeState.value = _remoteComputeState.value.copy(
+                        githubConnected = true,
+                        githubUsername = user,
+                        codespaces = list,
+                        codespacesStatus = if (list.isEmpty()) {
+                            "Signed in as @$user · No Codespaces yet"
+                        } else {
+                            "@$user · ${list.size} Codespace${if (list.size == 1) "" else "s"}"
+                        },
+                        bridgeHealth = bridgeHealth,
+                        isBusy = false
+                    )
+                },
+                onFailure = { err ->
+                    _remoteComputeState.value = _remoteComputeState.value.copy(
+                        githubConnected = false,
+                        codespacesStatus = err.localizedMessage ?: "Could not load GitHub Codespaces",
+                        bridgeHealth = bridgeHealth,
+                        isBusy = false
+                    )
+                }
+            )
+        }
+    }
+
+    fun saveGithubCodespacesToken(token: String) {
+        val clean = token.trim()
+        if (clean.isBlank()) return
+        container.remoteComputeManager.saveGithubToken(clean)
+        refreshRemoteComputeState()
+    }
+
+    fun disconnectGithubCodespaces() {
+        container.remoteComputeManager.clearGithubToken()
+        viewModelScope.launch { container.preferencesStore.setGithubCodespacesUser("") }
+        refreshRemoteComputeState()
+    }
+
+    fun controlCodespace(codespaceName: String, action: String) {
+        viewModelScope.launch {
+            _remoteComputeState.value = _remoteComputeState.value.copy(isBusy = true)
+            val res = container.remoteComputeManager.controlCodespace(codespaceName, action)
+            _workspaceActionMessage.value = res.fold(
+                onSuccess = { it },
+                onFailure = { it.localizedMessage ?: "Codespace command failed" }
+            )
+            refreshRemoteComputeState()
+        }
+    }
+
+    fun pingRemoteBridge(urlOverride: String? = null) {
+        viewModelScope.launch {
+            val targetUrl = urlOverride?.trim() ?: container.preferencesStore.preferences.first().remoteCompanionUrl
+            if (urlOverride != null) {
+                container.preferencesStore.setRemoteCompanionUrl(targetUrl)
+            }
+            _remoteComputeState.value = _remoteComputeState.value.copy(isBusy = true)
+            val health = container.remoteComputeManager.checkBridgeHealth(targetUrl)
+            _remoteComputeState.value = _remoteComputeState.value.copy(
+                bridgeHealth = health,
+                isBusy = false
+            )
+        }
+    }
+
     fun triggerCloudSync() {
         viewModelScope.launch {
+            if (!container.networkMonitor.refresh().isOnline) {
+                _syncStatus.value = SyncStatusUi.Error("Offline — changes stay queued locally until internet returns.")
+                return@launch
+            }
             _syncStatus.value = SyncStatusUi.Syncing
             val res = container.firestoreSyncRepository.syncAll()
             _syncStatus.value = res.fold(

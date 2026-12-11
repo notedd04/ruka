@@ -1,0 +1,961 @@
+package com.example.ui.screens
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Login
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.credentials.CredentialManager
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.core.security.WorkspaceAuthSnapshot
+import com.example.core.security.onGoogleSignInClicked
+import com.example.core.security.signOutGoogle
+import com.example.data.local.AppPreferences
+import com.example.engine.RemoteComputeManager
+import com.example.engine.RemoteComputeState
+import com.example.ui.components.ErrorBanner
+import com.example.ui.components.StudioCard
+import com.example.ui.components.SyncSheetSystemBars
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalAioVisualTokens
+import com.example.ui.theme.SpaceGroteskFamily
+import com.example.viewmodel.SyncStatusUi
+import com.google.firebase.auth.FirebaseUser
+import java.io.File
+import java.text.DateFormat
+import java.util.Date
+
+@Composable
+fun GoogleAccountObsidianAvatar(
+    currentUser: FirebaseUser?,
+    preferences: AppPreferences,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier
+) {
+    val cachedFile = remember(preferences.cachedGoogleAvatarPath) {
+        preferences.cachedGoogleAvatarPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    }
+    val displayName = currentUser?.displayName?.takeIf { it.isNotBlank() } ?: preferences.cachedGoogleName
+    val email = currentUser?.email?.takeIf { it.isNotBlank() } ?: preferences.cachedGoogleEmail
+    val initial = (displayName.take(1).ifBlank { email.take(1) }).uppercase()
+
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        border = BorderStroke(1.4.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)),
+        modifier = modifier.size(size)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            when {
+                cachedFile != null -> AsyncImage(
+                    model = cachedFile,
+                    contentDescription = stringResource(R.string.cd_google_avatar),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                )
+                currentUser?.photoUrl != null -> AsyncImage(
+                    model = currentUser.photoUrl.toString(),
+                    contentDescription = stringResource(R.string.cd_google_avatar),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                )
+                initial.isNotBlank() -> Text(
+                    text = initial,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                else -> Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.Login,
+                    contentDescription = stringResource(R.string.cd_google_sign_in),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(size * 0.48f)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GoogleWorkspaceHubCard(
+    currentUser: FirebaseUser?,
+    preferences: AppPreferences,
+    isOnline: Boolean,
+    syncStatus: SyncStatusUi,
+    workspaceSnapshot: WorkspaceAuthSnapshot,
+    workspaceActionMessage: String?,
+    onClearActionMessage: () -> Unit,
+    onSetUseGoogleAvatarAccent: (Boolean) -> Unit,
+    onRequestWorkspaceConsent: () -> Unit,
+    onBackupWorkspacesToDrive: () -> Unit,
+    onTriggerCloudSync: () -> Unit,
+    onSignOutClearCache: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember { CredentialManager.create(context) }
+    var authError by remember { mutableStateOf<String?>(null) }
+    var isSigningIn by remember { mutableStateOf(false) }
+
+    val effectiveEmail = currentUser?.email?.takeIf { it.isNotBlank() } ?: preferences.cachedGoogleEmail
+    val effectiveName = currentUser?.displayName?.takeIf { it.isNotBlank() }
+        ?: preferences.cachedGoogleName.ifBlank { "Google Account" }
+
+    StudioCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GoogleAccountObsidianAvatar(
+                    currentUser = currentUser,
+                    preferences = preferences,
+                    size = 46.dp
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (currentUser != null) effectiveName else "Google Account & Workspace",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when {
+                            currentUser != null && !isOnline -> "$effectiveEmail · Offline cache active"
+                            currentUser != null -> effectiveEmail.ifBlank { "Signed in with Google" }
+                            !isOnline -> "Offline — sign in once internet returns for Drive, Calendar & Gmail"
+                            else -> "Sign in for cloud sync, avatar accent, Drive, Calendar & Gmail"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (currentUser != null || preferences.avatarAccentPrimaryArgb != 0L) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (preferences.avatarAccentPrimaryArgb != 0L) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(preferences.avatarAccentPrimaryArgb.toInt()))
+                            )
+                        } else {
+                            Icon(Icons.Outlined.Palette, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Adapt Obsidian Accent from Google Photo", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "Tints accents from your Google avatar over clean obsidian dark",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.useGoogleAvatarAccent,
+                            onCheckedChange = onSetUseGoogleAvatarAccent,
+                            modifier = Modifier.testTag("settings_avatar_accent_switch")
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "GOOGLE ECOSYSTEM",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                workspaceSnapshot.statuses.forEach { resource ->
+                    val badgeText = when {
+                        resource.connected -> "Ready"
+                        !isOnline && currentUser != null -> "Offline"
+                        resource.requiresConsent -> "Consent"
+                        else -> "Signed out"
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = when (resource.iconResName) {
+                                    "calendar" -> Icons.Outlined.Event
+                                    "gmail" -> Icons.Outlined.Email
+                                    else -> Icons.Outlined.CloudSync
+                                },
+                                contentDescription = resource.serviceName,
+                                tint = if (resource.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(resource.serviceName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = resource.details,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                color = if (resource.connected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.sp,
+                                    color = if (resource.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!workspaceActionMessage.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = workspaceActionMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onClearActionMessage, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Dismiss message", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            authError?.let { ErrorBanner(message = it, onDismiss = { authError = null }) }
+
+            if (currentUser == null) {
+                Button(
+                    onClick = {
+                        if (!isOnline) {
+                            authError = "Internet connection required to sign in with Google."
+                            return@Button
+                        }
+                        authError = null
+                        isSigningIn = true
+                        onGoogleSignInClicked(
+                            context = context,
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            onAuthSuccess = {
+                                isSigningIn = false
+                                onTriggerCloudSync()
+                                onRequestWorkspaceConsent()
+                            },
+                            onAuthError = { msg ->
+                                isSigningIn = false
+                                authError = msg
+                            },
+                            onAuthCancelled = { isSigningIn = false }
+                        )
+                    },
+                    enabled = !isSigningIn,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_google_signin_btn")
+                ) {
+                    if (isSigningIn) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.AutoMirrored.Outlined.Login, null, Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isSigningIn) "Signing in…" else "Sign in with Google")
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (!workspaceSnapshot.hasWorkspaceConsent) {
+                        Button(
+                            onClick = onRequestWorkspaceConsent,
+                            enabled = isOnline,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("settings_grant_workspace_btn")
+                        ) {
+                            Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Grant Workspace Access")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onBackupWorkspacesToDrive,
+                        enabled = isOnline,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_drive_backup_btn")
+                    ) {
+                        Icon(Icons.Outlined.Backup, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Back up to Drive")
+                    }
+                    Button(
+                        onClick = onTriggerCloudSync,
+                        enabled = isOnline && syncStatus !is SyncStatusUi.Syncing,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_sync_now_btn")
+                    ) {
+                        if (syncStatus is SyncStatusUi.Syncing) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Outlined.CloudSync, null, Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sync Now")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            signOutGoogle(credentialManager, scope) {
+                                onSignOutClearCache()
+                            }
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_signout_btn")
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sign Out")
+                    }
+                }
+            }
+
+            when (syncStatus) {
+                is SyncStatusUi.Success -> {
+                    val report = syncStatus.report
+                    val timeLabel = remember(report.timestampMillis) {
+                        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                            .format(Date(report.timestampMillis))
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_sync_dashboard")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Last synced: $timeLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Pushed ${report.uploadedCount} new · Pulled ${report.downloadedCount} remote · Updated ${report.updatedCount} existing",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+                is SyncStatusUi.Error -> ErrorBanner(message = syncStatus.message)
+                else -> {}
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun RemoteComputeHubCard(
+    preferences: AppPreferences,
+    isOnline: Boolean,
+    remoteComputeState: RemoteComputeState,
+    onSaveGithubToken: (String) -> Unit,
+    onDisconnectGithub: () -> Unit,
+    onControlCodespace: (name: String, action: String) -> Unit,
+    onPingRemoteBridge: (String) -> Unit,
+    onRefreshRemoteCompute: () -> Unit
+) {
+    val context = LocalContext.current
+    val tokens = LocalAioVisualTokens.current
+    var githubPatDraft by remember { mutableStateOf("") }
+    var bridgeUrlDraft by remember(preferences.remoteCompanionUrl) {
+        mutableStateOf(preferences.remoteCompanionUrl)
+    }
+
+    StudioCard {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Terminal,
+                        contentDescription = stringResource(R.string.cd_remote_compute),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.remote_compute_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontFamily = SpaceGroteskFamily
+                    )
+                }
+                IconButton(
+                    onClick = onRefreshRemoteCompute,
+                    enabled = isOnline && !remoteComputeState.isBusy,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("settings_refresh_compute_btn")
+                ) {
+                    if (remoteComputeState.isBusy) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Outlined.Refresh, contentDescription = "Refresh remote compute")
+                    }
+                }
+            }
+
+            // Friendly GitHub Codespaces section
+            Surface(
+                color = tokens.glassSurfaceElevated,
+                border = BorderStroke(1.dp, tokens.glassBorderTop),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("GitHub Codespaces", style = MaterialTheme.typography.titleSmall)
+                        Surface(
+                            color = if (remoteComputeState.githubConnected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = if (remoteComputeState.githubConnected && remoteComputeState.githubUsername.isNotBlank()) {
+                                    "@${remoteComputeState.githubUsername}"
+                                } else if (remoteComputeState.githubConnected) "Connected" else "Setup needed",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = if (remoteComputeState.githubConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = remoteComputeState.codespacesStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (!remoteComputeState.githubConnected) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { openExternalUrl(context, RemoteComputeManager.GITHUB_PAT_CREATE_URL) },
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("codespaces_get_token_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("1-Tap GitHub Token")
+                            }
+                        }
+                        OutlinedTextField(
+                            value = githubPatDraft,
+                            onValueChange = { githubPatDraft = it },
+                            label = { Text("Paste GitHub Token (codespace scope)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("codespaces_token_input")
+                        )
+                        Button(
+                            onClick = {
+                                onSaveGithubToken(githubPatDraft)
+                                githubPatDraft = ""
+                            },
+                            enabled = githubPatDraft.isNotBlank(),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("codespaces_connect_btn")
+                        ) {
+                            Icon(Icons.Outlined.Key, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Encrypt & Connect Codespaces")
+                        }
+                    } else {
+                        remoteComputeState.codespaces.forEach { cs ->
+                            val isActive = cs.state.equals("Available", ignoreCase = true)
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(cs.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                text = listOf(cs.repository, cs.branch, cs.machineName).filter { it.isNotBlank() }.joinToString(" · "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = cs.state,
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 10.sp,
+                                            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { onControlCodespace(cs.name, if (isActive) "stop" else "start") },
+                                            enabled = isOnline && !remoteComputeState.isBusy,
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isActive) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (isActive) "Stop" else "Start")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { openExternalUrl(context, cs.webUrl) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Open")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { openExternalUrl(context, RemoteComputeManager.GITHUB_CODESPACES_WEB_URL) },
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Outlined.Code, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Codespaces Web")
+                            }
+                            TextButton(
+                                onClick = onDisconnectGithub,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Disconnect")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Google Colab, AI Studio Labs & Remote Bridge Ping
+            Surface(
+                color = tokens.glassSurfaceElevated,
+                border = BorderStroke(1.dp, tokens.glassBorderTop),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Google Colab & Compute Bridge", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = remoteComputeState.bridgeHealth.statusLabel,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            color = if (remoteComputeState.bridgeHealth.reachable) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = remoteComputeState.bridgeHealth.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { openExternalUrl(context, RemoteComputeManager.GOOGLE_COLAB_NEW_URL) },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_google_colab_btn")
+                        ) {
+                            Icon(Icons.Outlined.Psychology, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New Colab Notebook")
+                        }
+                        OutlinedButton(
+                            onClick = { openExternalUrl(context, RemoteComputeManager.GOOGLE_AI_STUDIO_URL) },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_ai_studio_labs_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("AI Studio Labs")
+                        }
+                    }
+                    OutlinedTextField(
+                        value = bridgeUrlDraft,
+                        onValueChange = { bridgeUrlDraft = it },
+                        label = { Text("Colab Tunnel or Companion Runner URL") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("remote_bridge_url_input")
+                    )
+                    Button(
+                        onClick = { onPingRemoteBridge(bridgeUrlDraft) },
+                        enabled = !remoteComputeState.isBusy,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("remote_bridge_ping_btn")
+                    ) {
+                        Text("Save & Test Bridge Ping")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun GoogleAccountEcosystemSheet(
+    currentUser: FirebaseUser?,
+    preferences: AppPreferences,
+    isOnline: Boolean,
+    workspaceSnapshot: WorkspaceAuthSnapshot,
+    onRequestWorkspaceConsent: () -> Unit,
+    onBackupWorkspacesToDrive: () -> Unit,
+    onOpenComputeTab: () -> Unit,
+    onSignOutClearCache: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember { CredentialManager.create(context) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        SyncSheetSystemBars(isDark = LocalAioVisualTokens.current.isDark)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Google Ecosystem & Compute", style = MaterialTheme.typography.titleLarge, fontFamily = SpaceGroteskFamily)
+                    Text(
+                        text = currentUser?.email ?: preferences.cachedGoogleEmail.ifBlank { "Sign in to unlock Drive, Calendar & Gmail" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close account sheet")
+                }
+            }
+
+            if (currentUser != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GoogleAccountObsidianAvatar(currentUser = currentUser, preferences = preferences, size = 48.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(currentUser.displayName ?: "Google User", style = MaterialTheme.typography.titleMedium)
+                            Text(currentUser.email ?: "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                signOutGoogle(credentialManager, scope) {
+                                    onSignOutClearCache()
+                                    onDismiss()
+                                }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Sign Out")
+                        }
+                    }
+                }
+            } else {
+                Button(
+                    onClick = {
+                        if (!isOnline) {
+                            authError = "Internet connection required to sign in."
+                            return@Button
+                        }
+                        onGoogleSignInClicked(
+                            context = context,
+                            credentialManager = credentialManager,
+                            scope = scope,
+                            onAuthSuccess = {
+                                authError = null
+                                onRequestWorkspaceConsent()
+                            },
+                            onAuthError = { authError = it }
+                        )
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.Login, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sign In with Google Account")
+                }
+            }
+
+            authError?.let { ErrorBanner(message = it, onDismiss = { authError = null }) }
+
+            if (!isOnline) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.CloudOff, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Offline mode — cached profile active; cloud actions resume when online.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (currentUser != null && !workspaceSnapshot.hasWorkspaceConsent) {
+                    Button(
+                        onClick = onRequestWorkspaceConsent,
+                        enabled = isOnline,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Grant Drive, Calendar & Gmail")
+                    }
+                }
+                if (currentUser != null) {
+                    OutlinedButton(
+                        onClick = onBackupWorkspacesToDrive,
+                        enabled = isOnline,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Back up to Drive")
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenComputeTab()
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Open Remote Compute Hub")
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+internal fun openExternalUrl(context: Context, url: String) {
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }.onFailure {
+        Toast.makeText(context, "Unable to open browser link.", Toast.LENGTH_SHORT).show()
+    }
+}

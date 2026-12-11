@@ -1,14 +1,26 @@
 package com.example.core.security
 
+import android.accounts.Account
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.IntentSender
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
+import com.example.ui.theme.WallpaperThemeExtractor
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -19,6 +31,7 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -27,8 +40,39 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
 
 private const val TAG = "Auth"
+
+object GoogleWorkspaceScopes {
+    const val DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
+    const val DRIVE_METADATA_READONLY = "https://www.googleapis.com/auth/drive.metadata.readonly"
+    const val CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events"
+    const val GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
+    const val GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
+
+    val ALL_WORKSPACE_SCOPES = listOf(
+        DRIVE_FILE,
+        DRIVE_METADATA_READONLY,
+        CALENDAR_EVENTS,
+        GMAIL_READONLY,
+        GMAIL_COMPOSE
+    )
+}
+
+sealed interface WorkspaceAuthOutcome {
+    data class Authorized(val accessToken: String, val grantedScopes: Set<String>) : WorkspaceAuthOutcome
+    data class NeedsConsent(val intentSender: IntentSender) : WorkspaceAuthOutcome
+    data class Unavailable(val reason: String) : WorkspaceAuthOutcome
+}
+
+data class GoogleAvatarSyncResult(
+    val localPath: String,
+    val primaryArgb: Long,
+    val secondaryArgb: Long
+)
 
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -46,6 +90,23 @@ fun safeFirebaseUserFlow(context: Context): Flow<FirebaseUser?> {
     if (!isFirebaseAvailable(context)) return flowOf(null)
     val auth = runCatching { Firebase.auth }.getOrNull() ?: return flowOf(null)
     return auth.authStateFlow()
+}
+
+fun isNetworkOnline(context: Context): Boolean {
+    val cm = runCatching {
+        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }.getOrNull() ?: return true
+    return runCatching {
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val validated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        } else {
+            true
+        }
+        hasInternet && validated
+    }.getOrDefault(true)
 }
 
 private fun resolveDefaultWebClientId(context: Context): String? =
@@ -69,6 +130,10 @@ fun attemptAutoSignIn(
     }
     if (auth.currentUser != null) {
         onAuthSuccess()
+        return
+    }
+    if (!isNetworkOnline(context)) {
+        onUnauthenticated()
         return
     }
     val clientId = resolveDefaultWebClientId(context)
@@ -112,6 +177,10 @@ fun onGoogleSignInClicked(
         onAuthError("Google Cloud Sync is disabled in this build (Firebase config absent). All chats and keys remain saved locally.")
         return
     }
+    if (!isNetworkOnline(context)) {
+        onAuthError("You appear to be offline. Connect to Wi-Fi or mobile data to sign in with Google.")
+        return
+    }
     val auth = runCatching { Firebase.auth }.getOrNull()
     if (auth == null || credentialManager == null) {
         onAuthError("Google Sign-In service is unavailable on this device.")
@@ -119,31 +188,51 @@ fun onGoogleSignInClicked(
     }
     val clientId = resolveDefaultWebClientId(context)
     if (clientId == null) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
         return
     }
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(signInOption)
-        .build()
+    val activity = context as? Activity
+    if (activity == null) {
+        onAuthError("Activity context required for interactive Google Sign-In.")
+        return
+    }
+
     scope.launch {
         try {
-            val activity = context as? Activity
-                ?: throw IllegalStateException("Activity context required for interactive Google Sign-In")
-            val cred = credentialManager.getCredential(activity, request).credential
+            val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+            val primaryRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(signInOption)
+                .build()
+            val cred = try {
+                credentialManager.getCredential(activity, primaryRequest).credential
+            } catch (e: NoCredentialException) {
+                // Fallback for devices/Play Services where GetSignInWithGoogleOption yields NoCredentialException
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(clientId)
+                    .setAutoSelectEnabled(false)
+                    .build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                credentialManager.getCredential(activity, fallbackRequest).credential
+            }
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type returned.")
+                onAuthError("Unexpected credential type returned by Google.")
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
+        } catch (e: NoCredentialException) {
+            Log.w(TAG, "No Google account available on device: ${e.message}", e)
+            onAuthError("No Google account found on this device. Add a Google account in system Settings and try again.")
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            onAuthError(e.localizedMessage ?: "Google Sign-In failed. Check Google Play Services and network.")
         }
     }
 }
@@ -167,4 +256,121 @@ fun signOutGoogle(
             }
         }
     }
+}
+
+/**
+ * Requests OAuth access tokens for Google Drive, Calendar, and Gmail using Google Identity AuthorizationClient.
+ * Returns [WorkspaceAuthOutcome.Authorized] silently if already consented, or [WorkspaceAuthOutcome.NeedsConsent]
+ * with an [IntentSender] that the UI can launch via ActivityResultContracts.StartIntentSenderForResult.
+ */
+suspend fun authorizeWorkspaceScopes(
+    context: Context,
+    scopes: List<String>,
+    accountEmail: String? = null
+): WorkspaceAuthOutcome = withContext(Dispatchers.IO) {
+    if (!isNetworkOnline(context)) {
+        return@withContext WorkspaceAuthOutcome.Unavailable("Offline — connect to internet to authorize Google Workspace.")
+    }
+    if (scopes.isEmpty()) {
+        return@withContext WorkspaceAuthOutcome.Unavailable("No Google Workspace scopes requested.")
+    }
+    try {
+        val builder = AuthorizationRequest.builder()
+            .setRequestedScopes(scopes.map { Scope(it) })
+        val cleanEmail = accountEmail?.trim().orEmpty()
+        if (cleanEmail.isNotBlank()) {
+            builder.setAccount(Account(cleanEmail, "com.google"))
+        }
+        val result = Identity.getAuthorizationClient(context)
+            .authorize(builder.build())
+            .await()
+        if (result.hasResolution()) {
+            val sender = result.pendingIntent?.intentSender
+            if (sender != null) {
+                return@withContext WorkspaceAuthOutcome.NeedsConsent(sender)
+            }
+        }
+        val token = result.accessToken
+        if (!token.isNullOrBlank()) {
+            return@withContext WorkspaceAuthOutcome.Authorized(
+                accessToken = token,
+                grantedScopes = result.grantedScopes.toSet()
+            )
+        }
+        WorkspaceAuthOutcome.Unavailable("Google Workspace access token was empty. Try granting permissions in Settings.")
+    } catch (e: Exception) {
+        Log.w(TAG, "Workspace scope authorization failed: ${e.message}")
+        WorkspaceAuthOutcome.Unavailable(e.localizedMessage ?: "Google Workspace authorization unavailable.")
+    }
+}
+
+fun parseWorkspaceAuthorizationResult(
+    context: Context,
+    data: Intent?
+): WorkspaceAuthOutcome {
+    if (data == null) {
+        return WorkspaceAuthOutcome.Unavailable("Google Workspace permission request was cancelled.")
+    }
+    return try {
+        val result = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data)
+        val token = result.accessToken
+        if (!token.isNullOrBlank()) {
+            WorkspaceAuthOutcome.Authorized(
+                accessToken = token,
+                grantedScopes = result.grantedScopes.toSet()
+            )
+        } else {
+            WorkspaceAuthOutcome.Unavailable("Google did not return a Workspace access token.")
+        }
+    } catch (e: Exception) {
+        WorkspaceAuthOutcome.Unavailable(e.localizedMessage ?: "Workspace consent failed.")
+    }
+}
+
+/**
+ * Downloads the user's Google profile photo to internal storage so avatar display + Obsidian adaptive accent
+ * persist reliably offline, then extracts rich tonal accent seeds from the image.
+ */
+suspend fun syncGoogleAvatarAndAccent(
+    context: Context,
+    photoUrl: String?,
+    uid: String,
+    httpClient: OkHttpClient
+): GoogleAvatarSyncResult? = withContext(Dispatchers.IO) {
+    if (uid.isBlank()) return@withContext null
+    val destFile = File(context.applicationContext.filesDir, "google_avatar_${uid.take(32)}.jpg")
+
+    val resolvedUrl = photoUrl?.trim().orEmpty().let { raw ->
+        if (raw.contains("lh3.googleusercontent.com") && raw.contains("=s96-c")) {
+            raw.replace("=s96-c", "=s256-c")
+        } else raw
+    }
+
+    if (resolvedUrl.isNotBlank() && isNetworkOnline(context)) {
+        runCatching {
+            val req = Request.Builder().url(resolvedUrl).build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val bytes = resp.body?.bytes()
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        destFile.writeBytes(bytes)
+                    }
+                }
+            }
+        }
+    }
+
+    if (!destFile.exists() || destFile.length() == 0L) return@withContext null
+
+    val bitmap = runCatching {
+        BitmapFactory.decodeFile(destFile.absolutePath)
+    }.getOrNull() ?: return@withContext null
+
+    val (primaryArgb, secondaryArgb) = WallpaperThemeExtractor.extractSeedColorsFromBitmap(bitmap)
+    runCatching { bitmap.recycle() }
+    GoogleAvatarSyncResult(
+        localPath = destFile.absolutePath,
+        primaryArgb = primaryArgb,
+        secondaryArgb = secondaryArgb
+    )
 }

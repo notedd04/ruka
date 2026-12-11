@@ -8,7 +8,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const DATABASE_ID = "ai-studio-android-ruka-34ee6b6e-5648-4378-99e5-1115786067c6";
+const DATABASE_ID = "ai-studio-android-ruka-8429a0ac-ef8a-4b7c-8779-63fdba331f57";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
 

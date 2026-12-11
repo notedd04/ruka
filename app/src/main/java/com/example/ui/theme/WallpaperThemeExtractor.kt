@@ -79,6 +79,55 @@ object WallpaperThemeExtractor {
     }
 
     /**
+     * Resolves Clean Obsidian Dark surfaces paired with WCAG-verified accent colors extracted
+     * from the user's Google profile avatar.
+     */
+    fun resolveAvatarObsidianTheme(
+        isDark: Boolean,
+        fallbackProfile: ThemeProfile,
+        avatarPrimaryArgb: Long,
+        avatarSecondaryArgb: Long
+    ): Pair<ColorScheme, AioVisualTokens> {
+        val p = avatarPrimaryArgb.takeIf { it != 0L }?.toInt()
+            ?: return resolveColorScheme(fallbackProfile, isDark) to resolveAioVisualTokens(fallbackProfile, isDark)
+        val s = avatarSecondaryArgb.takeIf { it != 0L }?.toInt()
+        val scheme = buildObsidianAvatarColorScheme(p, s, isDark)
+        val tokens = deriveVisualTokensForScheme(scheme, fallbackProfile, isDark)
+        return scheme to tokens
+    }
+
+    private fun buildObsidianAvatarColorScheme(
+        primarySeedArgb: Int,
+        secondarySeedArgb: Int?,
+        isDark: Boolean
+    ): ColorScheme {
+        val tonal = buildTonalColorScheme(primarySeedArgb, secondarySeedArgb, isDark)
+        if (!isDark) return tonal
+        // Enforce Clean Obsidian Dark base canvases (#05070D / #0B101B / #111827) with subtle avatar tint
+        val baseHsl = argbToHsl(primarySeedArgb)
+        val hue = baseHsl[0]
+        val obsidianBg = Color(0xFF05070D)
+        val obsidianSurface = Color(0xFF0A0E17)
+        val obsidianLow = hslColor(hue, 0.16f, 0.095f)
+        val obsidianMid = hslColor(hue, 0.18f, 0.125f)
+        val obsidianHigh = hslColor(hue, 0.20f, 0.165f)
+        return tonal.copy(
+            background = obsidianBg,
+            onBackground = Color(0xFFF3F6FC),
+            surface = obsidianSurface,
+            onSurface = Color(0xFFF3F6FC),
+            surfaceVariant = obsidianLow,
+            onSurfaceVariant = Color(0xFF9AA8C4),
+            surfaceContainerLowest = obsidianBg,
+            surfaceContainerLow = obsidianLow,
+            surfaceContainer = obsidianMid,
+            surfaceContainerHigh = obsidianHigh,
+            outline = hslColor(hue, 0.22f, 0.28f),
+            outlineVariant = hslColor(hue, 0.18f, 0.18f)
+        )
+    }
+
+    /**
      * Resolves both M3 [ColorScheme] and [AioVisualTokens] when Adaptive Wallpaper Colors is enabled.
      * Falls back cleanly to [fallbackProfile] if neither system colors nor a picked photo exist.
      */

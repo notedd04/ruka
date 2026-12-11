@@ -30,6 +30,7 @@ class AioContainer(context: Context) {
     val appContext: Context = context.applicationContext
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(appContext)
     val database: AioDatabase = AioDatabase.getInstance(appContext)
     val preferencesStore: UserPreferencesStore = UserPreferencesStore(appContext)
     val keyVault: EncryptedKeyVault = EncryptedKeyVault(appContext)
@@ -133,6 +134,7 @@ class AioContainer(context: Context) {
     val modelRouter = ModelRouter()
     val workflowEngine = WorkflowExecutionEngine(providerRegistry, database)
     val firestoreSyncRepository = FirestoreSyncRepository(appContext, database)
+    val remoteComputeManager = com.example.engine.RemoteComputeManager(keyVault, httpClient)
 
     init {
         initScope.launch {

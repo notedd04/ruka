@@ -16,8 +16,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -68,7 +70,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -194,6 +198,7 @@ fun VibrantStudioHeroBanner(
     icon: ImageVector = Icons.Outlined.GridView,
     studioIconKind: StudioIconKind? = null,
     style: StudioGradientStyle = StudioGradientStyle.AURORA,
+    @DrawableRes backgroundImageRes: Int? = null,
     modifier: Modifier = Modifier,
     leadingBadgeContent: (@Composable () -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null
@@ -204,63 +209,107 @@ fun VibrantStudioHeroBanner(
 
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.55f else 0.85f)),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            1.dp,
+            if (backgroundImageRes != null) {
+                accentColor.copy(alpha = if (tokens.isDark) 0.42f else 0.32f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.55f else 0.85f)
+            }
+        ),
         modifier = modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                color = if (style == StudioGradientStyle.AURORA) {
-                    accentColor.copy(alpha = if (tokens.isDark) 0.18f else 0.12f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                shape = RoundedCornerShape(11.dp),
-                modifier = Modifier.size(38.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    when {
-                        leadingBadgeContent != null -> leadingBadgeContent()
-                        studioIconKind != null -> AioStudioIcon(
-                            kind = studioIconKind,
-                            tint = accentColor,
-                            accent = accentColor,
-                            modifier = Modifier.size(19.dp)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (backgroundImageRes != null) {
+                Image(
+                    painter = painterResource(backgroundImageRes),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0.0f to containerColor.copy(alpha = if (tokens.isDark) 0.94f else 0.96f),
+                                0.58f to containerColor.copy(alpha = if (tokens.isDark) 0.78f else 0.86f),
+                                1.0f to containerColor.copy(alpha = if (tokens.isDark) 0.42f else 0.58f)
+                            )
                         )
-                        else -> Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(19.dp)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    color = if (style == StudioGradientStyle.AURORA) {
+                        accentColor.copy(alpha = if (tokens.isDark) 0.22f else 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.30f)),
+                    shape = RoundedCornerShape(11.dp),
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        when {
+                            leadingBadgeContent != null -> leadingBadgeContent()
+                            studioIconKind != null -> AioStudioIcon(
+                                kind = studioIconKind,
+                                tint = accentColor,
+                                accent = accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            else -> Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        fontFamily = SpaceGroteskFamily,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (trailingAction != null) {
+                    trailingAction()
+                } else if (badge.isNotBlank()) {
+                    Surface(
+                        color = accentColor.copy(alpha = if (tokens.isDark) 0.20f else 0.12f),
+                        border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.35f)),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = badge,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    fontFamily = SpaceGroteskFamily,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (trailingAction != null) {
-                trailingAction()
             }
         }
     }

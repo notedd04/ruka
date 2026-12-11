@@ -52,11 +52,6 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
                 Log.d(TAG, "App Check debug secret configured successfully from intent.")
-            } else if (!prefs.contains(DEBUG_SECRET_KEY) || prefs.getString(DEBUG_SECRET_KEY, "").isNullOrEmpty()) {
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, "aio-debug-appcheck-token-2026")
-                    .commit()
-                Log.d(TAG, "Default App Check debug secret initialized.")
             }
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(

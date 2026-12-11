@@ -167,6 +167,7 @@ fun MarkdownMessageContent(
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
     isVerifying: Boolean = false,
+    hideInlineDeviceActionCards: Boolean = false,
     starredCreationIds: Set<String> = emptySet(),
     onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
     onOpenArkInStudio: (ArkProject) -> Unit = {},
@@ -265,7 +266,9 @@ fun MarkdownMessageContent(
                     MarkdownTableCard(headers = block.headers, rows = block.rows)
                 }
                 is MarkdownBlock.DeviceActionBlock -> {
-                    DeviceActionCard(action = block.action)
+                    if (!hideInlineDeviceActionCards) {
+                        DeviceActionCard(action = block.action)
+                    }
                 }
                 is MarkdownBlock.ChecklistBlock -> {
                     InteractiveChecklistCard(title = block.title, items = block.items)

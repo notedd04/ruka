@@ -16,5 +16,25 @@
     <string name="cd_copy_content">Copy content to clipboard</string>
     <string name="cd_refresh_catalog">Refresh live model catalog</string>
     <string name="cd_google_sign_in">Sign in with Google for cloud sync</string>
-    <string name="default_web_client_id">953406505314-placeholder.apps.googleusercontent.com</string>
+    <string name="cd_google_avatar">Google account profile photo</string>
+    <string name="cd_offline_status">Offline mode active</string>
+    <string name="cd_workspace_drive">Google Drive integration</string>
+    <string name="cd_workspace_calendar">Google Calendar integration</string>
+    <string name="cd_workspace_gmail">Gmail integration</string>
+    <string name="cd_remote_compute">Remote compute studio</string>
+    <string name="offline_banner_message">Offline — cloud sync and live web tools paused; local workspace stays ready</string>
+    <string name="tool_confirm_approve">Approve</string>
+    <string name="tool_confirm_skip">Skip</string>
+    <string name="tool_status_pending">Pending</string>
+    <string name="tool_status_running">Running…</string>
+    <string name="tool_status_done">Done</string>
+    <string name="tool_status_skipped">Skipped</string>
+    <string name="tool_status_failed">Failed</string>
+    <string name="offline_tool_blocked">Reconnect to internet to run this cloud action.</string>
+    <string name="remote_compute_title">Remote Compute &amp; Cloud Bridge</string>
+    <string name="onboarding_signin_headline">Unlock your Google AI Workspace</string>
+    <string name="onboarding_signin_subtitle">Sign in once to sync chats and projects across devices, connect Drive, Calendar &amp; Gmail, and tint AIO from your Google avatar.</string>
+    <string name="onboarding_signin_cta">Continue with Google</string>
+    <string name="onboarding_signin_local">Continue in Local Mode</string>
+    <string name="chat_signin_pill">Sign in</string>
 </resources>

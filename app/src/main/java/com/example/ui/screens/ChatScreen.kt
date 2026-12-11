@@ -70,12 +70,15 @@ import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.CompareArrows
+import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -100,12 +103,14 @@ import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -136,6 +141,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -145,15 +151,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
 import com.example.R
+import com.google.firebase.auth.FirebaseUser
+import java.io.File
 import com.example.ai.CatalogModel
 import com.example.ai.ChatAttachment
 import com.example.ai.ProviderId
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageEntity
 import com.example.engine.AioStagedCreationEngine
+import com.example.engine.AioToolInvocation
 import com.example.engine.ArkProject
 import com.example.engine.DeviceActionHelper
+import com.example.engine.ToolConfirmationStatus
 import com.example.ui.components.AioOrbitalEmblem
 import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.CitationsChipRow
@@ -174,6 +185,143 @@ import com.example.ui.theme.aioFluidCardAura
 import com.example.ui.theme.aioGlow
 import com.example.voice.VoiceCallUiState
 
+@Composable
+private fun AioToolConfirmationCard(
+    invocation: AioToolInvocation,
+    isOnline: Boolean,
+    onApprove: () -> Unit,
+    onSkip: () -> Unit
+) {
+    val blockedOffline = invocation.requiresNetwork && !isOnline && invocation.status == ToolConfirmationStatus.PENDING
+    val statusColor = when (invocation.status) {
+        ToolConfirmationStatus.APPROVED_DONE -> Color(0xFF34D399)
+        ToolConfirmationStatus.FAILED -> Color(0xFFF87171)
+        ToolConfirmationStatus.SKIPPED -> MaterialTheme.colorScheme.onSurfaceVariant
+        ToolConfirmationStatus.RUNNING -> MaterialTheme.colorScheme.primary
+        ToolConfirmationStatus.PENDING -> MaterialTheme.colorScheme.primary
+    }
+    val statusLabel = when (invocation.status) {
+        ToolConfirmationStatus.PENDING -> stringResource(R.string.tool_status_pending)
+        ToolConfirmationStatus.RUNNING -> stringResource(R.string.tool_status_running)
+        ToolConfirmationStatus.APPROVED_DONE -> stringResource(R.string.tool_status_done)
+        ToolConfirmationStatus.SKIPPED -> stringResource(R.string.tool_status_skipped)
+        ToolConfirmationStatus.FAILED -> stringResource(R.string.tool_status_failed)
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("tool_confirmation_card_${invocation.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = invocation.title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    color = statusColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = statusLabel,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = statusColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (invocation.subtitle.isNotBlank()) {
+                Text(
+                    text = invocation.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (invocation.resultDetail.isNotBlank()) {
+                Text(
+                    text = invocation.resultDetail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (invocation.status == ToolConfirmationStatus.FAILED) {
+                        Color(0xFFFCA5A5)
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+            }
+
+            if (blockedOffline) {
+                Text(
+                    text = stringResource(R.string.offline_tool_blocked),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFFCA5A5)
+                )
+            }
+
+            if (invocation.status == ToolConfirmationStatus.PENDING || invocation.status == ToolConfirmationStatus.FAILED) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onSkip,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("tool_skip_${invocation.id}")
+                    ) {
+                        Icon(Icons.Outlined.Close, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.tool_confirm_skip))
+                    }
+                    Button(
+                        onClick = onApprove,
+                        enabled = !blockedOffline,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("tool_approve_${invocation.id}")
+                    ) {
+                        Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.tool_confirm_approve))
+                    }
+                }
+            } else if (invocation.status == ToolConfirmationStatus.RUNNING) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = stringResource(R.string.tool_status_running),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
@@ -191,6 +339,9 @@ fun ChatScreen(
     isGenerating: Boolean,
     chatError: String?,
     compactionNotice: String? = null,
+    isOnline: Boolean = true,
+    toolConfirmations: Map<String, List<AioToolInvocation>> = emptyMap(),
+    activeToolStatus: String? = null,
     pendingAttachments: List<ChatAttachment>,
     customInstructions: String,
     includeWorkspaceKnowledge: Boolean,
@@ -230,9 +381,15 @@ fun ChatScreen(
     onRunCompare: (String, List<CatalogModel>) -> Unit,
     onExportMarkdown: (ConversationEntity, List<MessageEntity>) -> String,
     onDismissError: () -> Unit,
+    onApproveTool: (messageId: String, invocationId: String) -> Unit = { _, _ -> },
+    onSkipTool: (messageId: String, invocationId: String) -> Unit = { _, _ -> },
     starredCreationIds: Set<String> = emptySet(),
     onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
     onOpenArkInStudio: (ArkProject) -> Unit = {},
+    currentUser: FirebaseUser? = null,
+    cachedAvatarPath: String = "",
+    cachedUserName: String = "",
+    onOpenSignIn: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -396,11 +553,7 @@ fun ChatScreen(
         label = "chat_bloom_intensity"
     )
 
-    val canvasBaseColor = if (tokens.isDark) {
-        Color(0xFF000000)
-    } else {
-        MaterialTheme.colorScheme.background
-    }
+    val canvasBaseColor = MaterialTheme.colorScheme.background
 
     Box(
         modifier = modifier
@@ -588,6 +741,82 @@ fun ChatScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    if (currentUser != null) {
+                        val avatarModel: Any? = remember(cachedAvatarPath, currentUser.photoUrl) {
+                            val localFile = cachedAvatarPath.takeIf { it.isNotBlank() }?.let(::File)
+                            if (localFile != null && localFile.exists()) localFile else currentUser.photoUrl
+                        }
+                        val initial = remember(cachedUserName, currentUser.displayName, currentUser.email) {
+                            (currentUser.displayName?.takeIf { it.isNotBlank() }
+                                ?: cachedUserName.takeIf { it.isNotBlank() }
+                                ?: currentUser.email
+                                ?: "A").first().uppercaseChar().toString()
+                        }
+                        IconButton(
+                            onClick = onOpenSignIn,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("chat_account_btn")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (avatarModel != null) {
+                                        AsyncImage(
+                                            model = avatarModel,
+                                            contentDescription = stringResource(R.string.cd_google_avatar),
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(CircleShape)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = initial,
+                                            fontFamily = SpaceGroteskFamily,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = if (tokens.isDark) Color(0xFF101624) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onOpenSignIn)
+                                .testTag("chat_account_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Login,
+                                    contentDescription = stringResource(R.string.cd_google_sign_in),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.chat_signin_pill),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.primary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                     Box {
                         IconButton(
                             onClick = { showOverflowMenu = true },
@@ -872,15 +1101,25 @@ fun ChatScreen(
                                         )
                                     }
 
+                                    val messageTools = toolConfirmations[msg.id].orEmpty()
                                     MarkdownMessageContent(
                                         markdown = msg.content,
                                         isStreaming = false,
                                         starredCreationIds = starredCreationIds,
                                         onToggleStarCreation = onToggleStarCreation,
                                         onOpenArkInStudio = onOpenArkInStudio,
-                                        onSendFollowUp = onSendMessage
+                                        onSendFollowUp = onSendMessage,
+                                        hideInlineDeviceActionCards = messageTools.isNotEmpty()
                                     )
                                     CitationsChipRow(citations = citations)
+                                    messageTools.forEach { invocation ->
+                                        AioToolConfirmationCard(
+                                            invocation = invocation,
+                                            isOnline = isOnline,
+                                            onApprove = { onApproveTool(msg.id, invocation.id) },
+                                            onSkip = { onSkipTool(msg.id, invocation.id) }
+                                        )
+                                    }
 
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -965,6 +1204,34 @@ fun ChatScreen(
                                         isStreaming = true,
                                         messageKey = "active_stream_${messages.size}"
                                     )
+
+                                    if (!activeToolStatus.isNullOrBlank()) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.testTag("chat_active_tool_status")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(13.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                Text(
+                                                    text = activeToolStatus,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
 
                                     val latestPromptForDraft = remember(messages) {
                                         messages.lastOrNull { it.role == "user" }?.content.orEmpty()
@@ -1248,6 +1515,38 @@ fun ChatScreen(
                 isGenerating -> Color.White.copy(alpha = 0.10f)
                 isComposerHighlighted -> tokens.glowPrimary.copy(alpha = 0.68f)
                 else -> tokens.glowPrimary.copy(alpha = 0.30f)
+            }
+
+            if (!isOnline) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.38f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .padding(horizontal = 14.dp, vertical = 2.dp)
+                        .testTag("chat_offline_notice")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudOff,
+                            contentDescription = stringResource(R.string.cd_offline_status),
+                            tint = Color(0xFFFCA5A5),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.offline_banner_message),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
             }
 
             Surface(
@@ -1833,16 +2132,52 @@ private fun ChatWelcomeStage(
             .fillMaxWidth()
             .padding(
                 top = when {
-                    isCompact -> 12.dp
-                    isSpacious -> (viewportHeight * 0.16f).coerceAtMost(108.dp)
-                    else -> 36.dp
+                    isCompact -> 10.dp
+                    isSpacious -> (viewportHeight * 0.10f).coerceAtMost(72.dp)
+                    else -> 24.dp
                 },
                 bottom = if (isCompact) 12.dp else 20.dp
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (isCompact) 12.dp else 18.dp)
     ) {
-        GlowingNebulaOrb(size = if (isCompact) 42.dp else 54.dp, isActive = true)
+        if (!isCompact) {
+            Surface(
+                color = if (tokens.isDark) Color(0xFF0A0E18) else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.primary.copy(alpha = if (tokens.isDark) 0.34f else 0.24f)
+                ),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier
+                    .widthIn(max = 320.dp)
+                    .fillMaxWidth(0.84f)
+                    .height(112.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Image(
+                        painter = painterResource(R.drawable.img_welcome_obsidian_1796963101122),
+                        contentDescription = stringResource(R.string.cd_aio_banner),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.radialGradient(
+                                    0.0f to Color.Black.copy(alpha = 0.22f),
+                                    0.72f to Color(0xFF060912).copy(alpha = if (tokens.isDark) 0.54f else 0.45f),
+                                    1.0f to Color(0xFF060912).copy(alpha = 0.78f)
+                                )
+                            )
+                    )
+                    GlowingNebulaOrb(size = 54.dp, isActive = true)
+                }
+            }
+        } else {
+            GlowingNebulaOrb(size = 42.dp, isActive = true)
+        }
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

@@ -897,10 +897,18 @@ class GeminiFirebaseAdapter(
             return@flow
         }
 
-        val errMsg = when (firebaseError) {
-            is TimeoutCancellationException -> "Generation timed out. Please retry."
-            null -> "Gemini returned an empty response."
-            else -> firebaseError.localizedMessage ?: "Firebase AI Logic inference failed. Please retry."
+        val rawErr = firebaseError?.localizedMessage.orEmpty()
+        val lowerErr = rawErr.lowercase()
+        val isTokenOrAppCheckError = lowerErr.contains("app check") ||
+            lowerErr.contains("appcheck") ||
+            lowerErr.contains("attestation") ||
+            lowerErr.contains("token") ||
+            lowerErr.contains("403")
+        val errMsg = when {
+            firebaseError is TimeoutCancellationException -> "Generation timed out. Please retry."
+            firebaseError == null -> "Gemini returned an empty response."
+            isTokenOrAppCheckError -> "Firebase token check failed ($rawErr). Sign in with Google, install the signed Release APK, or add a Gemini API key in Settings > Compute & Providers."
+            else -> rawErr.ifBlank { "Firebase AI Logic inference failed. Please retry." }
         }
         emit(NormalizedStreamEvent.Error(errMsg))
     }.flowOn(Dispatchers.IO)

@@ -91,6 +91,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.core.security.SecretProviderKey
 import com.example.data.local.CreativeAssetEntity
 import com.example.ui.components.EmptyStudioState
@@ -118,6 +119,7 @@ fun CreativeStudioScreen(
     assets: List<CreativeAssetEntity>,
     isRecordingMic: Boolean,
     playingFilePath: String? = null,
+    isOnline: Boolean = true,
     onGenerateOrEditImage: (prompt: String, engine: CreativeImageEngine, resolution: String, aspectRatio: String, source: Bitmap?) -> Unit,
     onSynthesizeTts: (text: String, styleLabel: String, voiceEngine: CreativeVoiceEngine) -> Unit,
     onTogglePlayAudio: (filePath: String) -> Unit = {},
@@ -191,7 +193,7 @@ fun CreativeStudioScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(if (headerTokens.isDark) Color(0xFF000000) else MaterialTheme.colorScheme.background)
+            .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.statusBars)
             .testTag("media_screen")
     ) {
@@ -210,9 +212,13 @@ fun CreativeStudioScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "2D concepts, textures, neural voice & asset vault",
+                    text = if (isOnline) {
+                        "2D concepts, textures, neural voice & asset vault"
+                    } else {
+                        "Offline mode — local Vault & Device TTS remain active"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isOnline) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFFCA5A5),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -270,7 +276,8 @@ fun CreativeStudioScreen(
                                 },
                                 badge = effectiveEngine.badge,
                                 studioIconKind = StudioIconKind.CREATIVE,
-                                style = StudioGradientStyle.AURORA
+                                style = StudioGradientStyle.AURORA,
+                                backgroundImageRes = R.drawable.img_media_forge_hero_1796963103693
                             )
 
                             StudioCard {
@@ -413,7 +420,7 @@ fun CreativeStudioScreen(
                                                 sourceImageBitmap
                                             )
                                         },
-                                        enabled = imagePrompt.isNotBlank() && opState !is CreativeOpState.Loading,
+                                        enabled = imagePrompt.isNotBlank() && opState !is CreativeOpState.Loading && isOnline,
                                         shape = RoundedCornerShape(999.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -422,7 +429,13 @@ fun CreativeStudioScreen(
                                     ) {
                                         Icon(Icons.Outlined.Brush, null, Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
-                                        Text(if (sourceImageBitmap != null) "Edit Image" else "Generate Image")
+                                        Text(
+                                            when {
+                                                !isOnline -> "Offline — Requires Internet"
+                                                sourceImageBitmap != null -> "Edit Image"
+                                                else -> "Generate Image"
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -561,8 +574,17 @@ fun CreativeStudioScreen(
 
                 1 -> {
                     val ttsCard: @Composable () -> Unit = {
-                        StudioCard {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            VibrantStudioHeroBanner(
+                                title = "Voice & Acoustic Lab",
+                                subtitle = "Gemini Flash TTS voices, OpenAI TTS-1, and instant offline Device Neural narration",
+                                badge = selectedVoiceEngine.label.uppercase(),
+                                icon = Icons.Outlined.GraphicEq,
+                                style = StudioGradientStyle.PRISM,
+                                backgroundImageRes = R.drawable.img_media_forge_hero_1796963103693
+                            )
+                            StudioCard {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("Neural Text-to-Speech", style = MaterialTheme.typography.titleMedium)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     CreativeVoiceEngine.entries.forEach { engineOption ->
@@ -599,6 +621,7 @@ fun CreativeStudioScreen(
                                         .fillMaxWidth()
                                         .testTag("creative_tts_input")
                                 )
+                                val ttsNeedsNetwork = selectedVoiceEngine != CreativeVoiceEngine.DEVICE_NEURAL
                                 Button(
                                     onClick = {
                                         onSynthesizeTts(
@@ -607,7 +630,9 @@ fun CreativeStudioScreen(
                                             selectedVoiceEngine
                                         )
                                     },
-                                    enabled = ttsInput.isNotBlank() && opState !is CreativeOpState.Loading,
+                                    enabled = ttsInput.isNotBlank() &&
+                                        opState !is CreativeOpState.Loading &&
+                                        (!ttsNeedsNetwork || isOnline),
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -616,7 +641,13 @@ fun CreativeStudioScreen(
                                 ) {
                                     Icon(Icons.AutoMirrored.Outlined.VolumeUp, null, Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Synthesize Speech")
+                                    Text(
+                                        if (ttsNeedsNetwork && !isOnline) {
+                                            "Offline — Switch to Device TTS"
+                                        } else {
+                                            "Synthesize Speech"
+                                        }
+                                    )
                                 }
 
                                 if (opState is CreativeOpState.AudioReady) {
@@ -671,6 +702,7 @@ fun CreativeStudioScreen(
                                     }
                                 }
                             }
+                        }
                         }
                     }
 

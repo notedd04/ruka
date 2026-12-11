@@ -49,10 +49,19 @@ enum class VoiceInputEngine(val label: String, val description: String) {
 }
 
 data class AppPreferences(
-    val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val themePreference: ThemePreference = ThemePreference.DARK,
     val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
     val iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     val dynamicColor: Boolean = false,
+    val useGoogleAvatarAccent: Boolean = true,
+    val avatarAccentPrimaryArgb: Long = 0L,
+    val avatarAccentSecondaryArgb: Long = 0L,
+    val cachedGoogleUid: String = "",
+    val cachedGoogleName: String = "",
+    val cachedGoogleEmail: String = "",
+    val cachedGoogleAvatarPath: String = "",
+    val githubCodespacesUser: String = "",
+    val hasSeenSignInPrompt: Boolean = false,
     val requirePaidApproval: Boolean = true,
     val activeWorkspaceId: String = "ws_aio_dev",
     val remoteCompanionUrl: String = "",
@@ -74,8 +83,8 @@ class UserPreferencesStore(context: Context) {
     private val store = context.applicationContext.dataStore
 
     val preferences: Flow<AppPreferences> = store.data.map { prefs ->
-        val themeStr = prefs[KEY_THEME] ?: ThemePreference.SYSTEM.name
-        val theme = ThemePreference.entries.firstOrNull { it.name == themeStr } ?: ThemePreference.SYSTEM
+        val themeStr = prefs[KEY_THEME] ?: ThemePreference.DARK.name
+        val theme = ThemePreference.entries.firstOrNull { it.name == themeStr } ?: ThemePreference.DARK
 
         val profileStr = prefs[KEY_THEME_PROFILE] ?: ThemeProfile.COBALT_OBSIDIAN.name
         val themeProfile = ThemeProfile.entries.firstOrNull { it.name == profileStr }
@@ -105,6 +114,15 @@ class UserPreferencesStore(context: Context) {
             themeProfile = themeProfile,
             iconCostume = iconCostume,
             dynamicColor = prefs[KEY_DYNAMIC_COLOR] ?: false,
+            useGoogleAvatarAccent = prefs[KEY_USE_GOOGLE_AVATAR_ACCENT] ?: true,
+            avatarAccentPrimaryArgb = prefs[KEY_AVATAR_PRIMARY_ARGB] ?: 0L,
+            avatarAccentSecondaryArgb = prefs[KEY_AVATAR_SECONDARY_ARGB] ?: 0L,
+            cachedGoogleUid = prefs[KEY_CACHED_GOOGLE_UID] ?: "",
+            cachedGoogleName = prefs[KEY_CACHED_GOOGLE_NAME] ?: "",
+            cachedGoogleEmail = prefs[KEY_CACHED_GOOGLE_EMAIL] ?: "",
+            cachedGoogleAvatarPath = prefs[KEY_CACHED_GOOGLE_AVATAR_PATH] ?: "",
+            githubCodespacesUser = prefs[KEY_GITHUB_CODESPACES_USER] ?: "",
+            hasSeenSignInPrompt = prefs[KEY_HAS_SEEN_SIGN_IN_PROMPT] ?: false,
             requirePaidApproval = prefs[KEY_PAID_APPROVAL] ?: true,
             activeWorkspaceId = prefs[KEY_ACTIVE_WORKSPACE] ?: "ws_aio_dev",
             remoteCompanionUrl = prefs[KEY_REMOTE_URL] ?: "",
@@ -137,6 +155,52 @@ class UserPreferencesStore(context: Context) {
 
     suspend fun setDynamicColor(enabled: Boolean) {
         store.edit { it[KEY_DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setUseGoogleAvatarAccent(enabled: Boolean) {
+        store.edit { it[KEY_USE_GOOGLE_AVATAR_ACCENT] = enabled }
+    }
+
+    suspend fun setAvatarAccentColors(primaryArgb: Long, secondaryArgb: Long) {
+        store.edit {
+            it[KEY_AVATAR_PRIMARY_ARGB] = primaryArgb
+            it[KEY_AVATAR_SECONDARY_ARGB] = secondaryArgb
+        }
+    }
+
+    suspend fun setCachedGoogleProfile(
+        uid: String,
+        name: String,
+        email: String,
+        avatarPath: String? = null
+    ) {
+        store.edit {
+            it[KEY_CACHED_GOOGLE_UID] = uid
+            it[KEY_CACHED_GOOGLE_NAME] = name
+            it[KEY_CACHED_GOOGLE_EMAIL] = email
+            if (avatarPath != null) {
+                it[KEY_CACHED_GOOGLE_AVATAR_PATH] = avatarPath
+            }
+        }
+    }
+
+    suspend fun clearCachedGoogleProfile() {
+        store.edit {
+            it.remove(KEY_CACHED_GOOGLE_UID)
+            it.remove(KEY_CACHED_GOOGLE_NAME)
+            it.remove(KEY_CACHED_GOOGLE_EMAIL)
+            it.remove(KEY_CACHED_GOOGLE_AVATAR_PATH)
+            it.remove(KEY_AVATAR_PRIMARY_ARGB)
+            it.remove(KEY_AVATAR_SECONDARY_ARGB)
+        }
+    }
+
+    suspend fun setGithubCodespacesUser(username: String) {
+        store.edit { it[KEY_GITHUB_CODESPACES_USER] = username.trim() }
+    }
+
+    suspend fun setHasSeenSignInPrompt(seen: Boolean) {
+        store.edit { it[KEY_HAS_SEEN_SIGN_IN_PROMPT] = seen }
     }
 
     suspend fun setRequirePaidApproval(enabled: Boolean) {
@@ -208,6 +272,15 @@ class UserPreferencesStore(context: Context) {
         val KEY_THEME_PROFILE = stringPreferencesKey("theme_profile")
         val KEY_ICON_COSTUME = stringPreferencesKey("icon_costume")
         val KEY_DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val KEY_USE_GOOGLE_AVATAR_ACCENT = booleanPreferencesKey("use_google_avatar_accent")
+        val KEY_AVATAR_PRIMARY_ARGB = longPreferencesKey("avatar_accent_primary_argb")
+        val KEY_AVATAR_SECONDARY_ARGB = longPreferencesKey("avatar_accent_secondary_argb")
+        val KEY_CACHED_GOOGLE_UID = stringPreferencesKey("cached_google_uid")
+        val KEY_CACHED_GOOGLE_NAME = stringPreferencesKey("cached_google_name")
+        val KEY_CACHED_GOOGLE_EMAIL = stringPreferencesKey("cached_google_email")
+        val KEY_CACHED_GOOGLE_AVATAR_PATH = stringPreferencesKey("cached_google_avatar_path")
+        val KEY_GITHUB_CODESPACES_USER = stringPreferencesKey("github_codespaces_user")
+        val KEY_HAS_SEEN_SIGN_IN_PROMPT = booleanPreferencesKey("has_seen_sign_in_prompt")
         val KEY_PAID_APPROVAL = booleanPreferencesKey("require_paid_approval")
         val KEY_ACTIVE_WORKSPACE = stringPreferencesKey("active_workspace_id")
         val KEY_REMOTE_URL = stringPreferencesKey("remote_companion_url")
