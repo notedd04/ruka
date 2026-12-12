@@ -565,6 +565,7 @@ fun UniversalVoiceCallOverlay(
     onAuditionVoice: () -> Unit = {},
     onInstallSystemVoices: () -> Unit = {},
     onRequestSystemOverlay: () -> Unit = {},
+    developerMode: Boolean = false,
     onEndCall: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -761,7 +762,7 @@ fun UniversalVoiceCallOverlay(
                                     .background(phaseAccent)
                             )
                             Text(
-                                text = state.activeVoiceBadge.ifBlank { "AIO VOICE" }.uppercase(),
+                                text = state.displayBadge(developerMode).uppercase(),
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
                                 letterSpacing = 0.7.sp,
@@ -1254,7 +1255,7 @@ fun UniversalVoiceCallOverlay(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Text(
-                                text = "VOICE ENGINE · ${state.activeVoiceBadge}",
+                                text = "VOICE ENGINE · ${state.displayBadge(developerMode)}",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
                                 color = tokens.highlightRim
@@ -1263,14 +1264,16 @@ fun UniversalVoiceCallOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                VoiceNaturalnessMode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = state.voiceNaturalnessMode == mode,
-                                        onClick = { onSelectVoiceMode(mode) },
-                                        label = { Text(mode.label, fontSize = 11.sp) },
-                                        modifier = Modifier.testTag("vc_sheet_mode_${mode.name.lowercase()}")
-                                    )
-                                }
+                                VoiceNaturalnessMode.entries
+                                    .filter { developerMode || it != VoiceNaturalnessMode.OPENAI_TTS }
+                                    .forEach { mode ->
+                                        FilterChip(
+                                            selected = state.voiceNaturalnessMode == mode,
+                                            onClick = { onSelectVoiceMode(mode) },
+                                            label = { Text(VoiceCallUiState.displayModeLabel(mode, developerMode), fontSize = 11.sp) },
+                                            modifier = Modifier.testTag("vc_sheet_mode_${mode.name.lowercase()}")
+                                        )
+                                    }
                             }
 
                             if (state.voiceNaturalnessMode == VoiceNaturalnessMode.GEMINI_NATURAL) {

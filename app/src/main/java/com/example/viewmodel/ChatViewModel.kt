@@ -70,6 +70,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+data class HighDemandPauseState(
+    val tier: com.example.data.local.AioTier,
+    val message: String = "The model powering AIO is under high demand right now — request paused.",
+    val promptText: String,
+    val attachments: List<ChatAttachment> = emptyList(),
+    val workspaceId: String = "ws_aio_dev"
+)
+
 @OptIn(ExperimentalCoroutinesApi::class, PublicPreviewAPI::class)
 class ChatViewModel(
     private val container: AioContainer
@@ -120,6 +128,15 @@ class ChatViewModel(
     private val _chatError = MutableStateFlow<String?>(null)
     val chatError: StateFlow<String?> = _chatError.asStateFlow()
 
+    private val _highDemandPause = MutableStateFlow<HighDemandPauseState?>(null)
+    val highDemandPause: StateFlow<HighDemandPauseState?> = _highDemandPause.asStateFlow()
+
+    @Volatile
+    private var currentDeveloperMode: Boolean = false
+
+    @Volatile
+    private var currentAioTier: com.example.data.local.AioTier = com.example.data.local.AioTier.HIGH
+
     private val _compactionNotice = MutableStateFlow<String?>(null)
     val compactionNotice: StateFlow<String?> = _compactionNotice.asStateFlow()
 
@@ -139,6 +156,23 @@ class ChatViewModel(
     val transcribedDraft: StateFlow<String?> = _transcribedDraft.asStateFlow()
 
     val voiceCallState: StateFlow<VoiceCallUiState> = container.voiceSessionCoordinator.state
+
+    val audioPlaybackState: StateFlow<com.example.engine.AudioPlaybackState> =
+        container.audioMediaHelper.playbackState
+
+    fun togglePlayAudioFile(filePath: String) {
+        if (container.audioMediaHelper.playingFilePath.value == filePath) {
+            container.audioMediaHelper.stopPlayback()
+            return
+        }
+        viewModelScope.launch {
+            container.audioMediaHelper.playAudioFile(java.io.File(filePath))
+        }
+    }
+
+    fun seekAudio(positionMs: Int) {
+        container.audioMediaHelper.seekTo(positionMs)
+    }
 
     private val _compareResults = MutableStateFlow<List<Pair<String, String>>>(emptyList())
     val compareResults: StateFlow<List<Pair<String, String>>> = _compareResults.asStateFlow()
@@ -216,6 +250,8 @@ class ChatViewModel(
         }
         viewModelScope.launch {
             container.preferencesStore.preferences.collect { prefs ->
+                currentDeveloperMode = prefs.developerMode
+                currentAioTier = prefs.aioTier
                 if (!hasRestoredPersistedModel) {
                     hasRestoredPersistedModel = true
                     if (_activeConversationId.value == null) {
@@ -304,6 +340,61 @@ class ChatViewModel(
 
     fun clearError() {
         _chatError.value = null
+    }
+
+    fun dismissHighDemandPause() {
+        _highDemandPause.value = null
+    }
+
+    fun retryPausedRequest(
+        workspaceId: String,
+        workspaceSystemPrompt: String,
+        knowledgeContextSummary: String,
+        catalog: List<CatalogModel>
+    ) {
+        val paused = _highDemandPause.value ?: return
+        _highDemandPause.value = null
+        val convId = _activeConversationId.value
+        if (convId != null) {
+            val lastUser = activeMessages.value.lastOrNull { it.role == "user" }
+            if (lastUser != null && lastUser.content == paused.promptText) {
+                regenerateLastResponse(
+                    workspaceSystemPrompt = workspaceSystemPrompt,
+                    knowledgeContextSummary = knowledgeContextSummary,
+                    catalog = catalog
+                )
+                return
+            }
+        }
+        if (paused.attachments.isNotEmpty()) {
+            _pendingAttachments.value = paused.attachments
+        }
+        sendMessage(
+            userText = paused.promptText,
+            workspaceId = paused.workspaceId.ifBlank { workspaceId },
+            workspaceSystemPrompt = workspaceSystemPrompt,
+            knowledgeContextSummary = knowledgeContextSummary,
+            catalog = catalog
+        )
+    }
+
+    fun switchTierAndRetry(
+        tier: com.example.data.local.AioTier,
+        workspaceId: String,
+        workspaceSystemPrompt: String,
+        knowledgeContextSummary: String,
+        catalog: List<CatalogModel>
+    ) {
+        currentAioTier = tier
+        viewModelScope.launch {
+            container.preferencesStore.setAioTier(tier)
+        }
+        retryPausedRequest(
+            workspaceId = workspaceId,
+            workspaceSystemPrompt = workspaceSystemPrompt,
+            knowledgeContextSummary = knowledgeContextSummary,
+            catalog = catalog
+        )
     }
 
     fun consumeTranscribedDraft() {
@@ -511,6 +602,7 @@ class ChatViewModel(
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
             _chatError.value = null
+            _highDemandPause.value = null
             _isGenerating.value = true
             _streamingContent.value = ""
             _streamingReasoning.value = ""
@@ -658,6 +750,7 @@ class ChatViewModel(
             _streamingContent.value = ""
             _streamingReasoning.value = ""
             _chatError.value = null
+            _highDemandPause.value = null
 
             executeStreamingCompletion(
                 convId = convId,
@@ -692,6 +785,7 @@ class ChatViewModel(
             _streamingContent.value = ""
             _streamingReasoning.value = ""
             _chatError.value = null
+            _highDemandPause.value = null
             executeStreamingCompletion(
                 convId = convId,
                 model = model,
@@ -753,7 +847,7 @@ class ChatViewModel(
                 attachments = preservedAttachments,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
-                routingNote = "Switched to Coding Engine: ${codingModel.displayName}",
+                routingNote = if (currentDeveloperMode) "Switched to Coding Engine: ${codingModel.displayName}" else "Retrying with coding engine…",
                 catalog = effectiveCatalog
             )
         }
@@ -940,7 +1034,10 @@ class ChatViewModel(
         geminiVoiceName: String = com.example.ai.GeminiFirebaseAdapter.DEFAULT_GEMINI_VOICE,
         awaitPlayback: Boolean
     ): Boolean {
-        val result: Result<ByteArray>? = when (mode) {
+        val effectiveMode = if (!currentDeveloperMode && mode == VoiceNaturalnessMode.OPENAI_TTS) {
+            VoiceNaturalnessMode.GEMINI_NATURAL
+        } else mode
+        val result: Result<ByteArray>? = when (effectiveMode) {
             VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> null
             VoiceNaturalnessMode.GEMINI_NATURAL ->
                 container.geminiAdapter.synthesizeSpeech(cleanSpeech, geminiVoiceName)
@@ -1126,10 +1223,14 @@ class ChatViewModel(
                 mode = if (useGeminiLive) VoiceCallMode.GEMINI_LIVE else VoiceCallMode.UNIVERSAL,
                 pipelineMode = requestedPipeline,
                 phase = VoiceCallPhase.CONNECTING,
-                modelName = when (requestedPipeline) {
-                    VoicePipelineMode.GEMINI_LIVE_VERIFIED -> "Gemini 3.8 Live"
-                    VoicePipelineMode.GEMINI_LIVE_EXPERIMENTAL -> "Gemini Live 2.5 Preview"
-                    else -> selected.displayName
+                modelName = if (!currentDeveloperMode) {
+                    "AIO Voice"
+                } else {
+                    when (requestedPipeline) {
+                        VoicePipelineMode.GEMINI_LIVE_VERIFIED -> "Gemini 3.8 Live"
+                        VoicePipelineMode.GEMINI_LIVE_EXPERIMENTAL -> "Gemini Live 2.5 Preview"
+                        else -> selected.displayName
+                    }
                 },
                 isMuted = false,
                 liveUserPartial = "",
@@ -1169,7 +1270,7 @@ class ChatViewModel(
                                 it.copy(
                                     mode = VoiceCallMode.UNIVERSAL,
                                     pipelineMode = VoicePipelineMode.CONTINUOUS_VAD,
-                                    modelName = selected.displayName,
+                                    modelName = if (currentDeveloperMode) selected.displayName else "AIO Voice",
                                     errorMessage = null
                                 )
                             }
@@ -1188,7 +1289,7 @@ class ChatViewModel(
                             it.copy(
                                 mode = VoiceCallMode.UNIVERSAL,
                                 pipelineMode = VoicePipelineMode.CONTINUOUS_VAD,
-                                modelName = selected.displayName,
+                                modelName = if (currentDeveloperMode) selected.displayName else "AIO Voice",
                                 errorMessage = null
                             )
                         }
@@ -1408,6 +1509,12 @@ class ChatViewModel(
                         delay(180L)
                         continue
                     }
+                    // Wait for TTS playback & short speaker echo tail before reopening mic
+                    while (isActive && voiceEngine.isSpeaking.value) {
+                        delay(80L)
+                    }
+                    delay(180L)
+                    if (!isActive) break
                     container.voiceSessionCoordinator.updateState {
                         it.copy(
                             phase = VoiceCallPhase.LISTENING,
@@ -1419,6 +1526,7 @@ class ChatViewModel(
                     when (val speech = voiceEngine.listenSingleTurn()) {
                         is SpeechTurnResult.RecoverableSilence -> {
                             silentTurns++
+                            consecutiveErrors = 0
                             delay(if (silentTurns > 3) 360L else 140L)
                         }
                         is SpeechTurnResult.Failure -> {
@@ -1429,11 +1537,19 @@ class ChatViewModel(
                                 }
                                 return false
                             }
-                            if (allowFallbackToVad && consecutiveErrors >= 1) {
+                            if (consecutiveErrors < 4) {
+                                delay(220L * consecutiveErrors)
+                                continue
+                            }
+                            if (allowFallbackToVad) {
                                 return true
                             }
                             container.voiceSessionCoordinator.updateState {
-                                it.copy(phase = VoiceCallPhase.ERROR, errorMessage = speech.message)
+                                it.copy(
+                                    phase = VoiceCallPhase.ERROR,
+                                    errorMessage = if (currentDeveloperMode) speech.message
+                                    else "Voice input was interrupted. Tap Retry or switch input mode."
+                                )
                             }
                             return false
                         }
@@ -1490,17 +1606,22 @@ class ChatViewModel(
                                 knowledgeContextSummary = knowledgeContextSummary
                             )
                         } finally {
+                            delay(220L)
                             voiceEngine.setContinuousBotSpeaking(false)
                         }
                     } else if (transcribed.isFailure) {
                         consecutiveSttFailures++
-                        if (allowFallbackToSpeech && voiceEngine.isOnDeviceSpeechAvailable()) {
+                        if (allowFallbackToSpeech && consecutiveSttFailures >= 2 && voiceEngine.isOnDeviceSpeechAvailable()) {
                             voiceEngine.stopContinuousVadSession()
                             return true
                         }
-                        if (consecutiveSttFailures >= 1) {
-                            val errText = transcribed.exceptionOrNull()?.localizedMessage
-                                ?: "Cloud speech transcription unavailable. Switch to Auto Live Speech in Voice Settings."
+                        if (consecutiveSttFailures >= 3) {
+                            val errText = if (currentDeveloperMode) {
+                                transcribed.exceptionOrNull()?.localizedMessage
+                                    ?: "Cloud speech transcription unavailable. Switch to Auto Live Speech in Voice Settings."
+                            } else {
+                                "Voice recognition is busy right now. Tap Retry to continue."
+                            }
                             voiceEngine.stopContinuousVadSession()
                             container.voiceSessionCoordinator.updateState { st ->
                                 st.copy(phase = VoiceCallPhase.ERROR, errorMessage = errText)
@@ -1614,8 +1735,9 @@ class ChatViewModel(
         } else null
 
         val voiceToolCaps = toolExecutor.currentCapabilities()
+        val voiceIdentityLabel = if (currentDeveloperMode) model.displayName else "AIO ${currentAioTier.shortLabel}"
         val voicePrompt = buildString {
-            append("You are AIO, a warm, attentive, sharp personal AI assistant living right on the user's Android phone (powered by ${model.displayName}).")
+            append("You are AIO, a warm, attentive, sharp personal AI assistant living right on the user's Android phone (running on $voiceIdentityLabel).")
             append("\nYou are in a live spoken voice call. Sound genuinely human, natural, direct, and present — like a capable friend sitting beside them. Never sound robotic or say boilerplate disclaimers.")
             append("\nKeep spoken answers crisp (1–3 short sentences) unless the user asks for depth. Never read raw JSON, markdown symbols, or code fences aloud.")
             append("\nWhen the user asks you to play music, control media, open an app, troubleshoot a crashing app, toggle flashlight, adjust volume, set timers/alarms, check device health, or search/navigate, ALWAYS emit the matching ```aio-action {...}``` block so AIO performs it automatically right now, and confirm briefly in natural speech.")
@@ -1630,23 +1752,25 @@ class ChatViewModel(
             }
         }
 
-        val compactedHistory = ConversationContextCompactor.compactForRequest(
-            messages = rawHistory,
-            systemPrompt = voicePrompt,
-            model = model,
-            maxRecentTurns = 8
-        ).turns
-
-        val adapter = container.providerRegistry.get(model.providerId)
-        if (adapter == null) {
+        val initialAdapter = container.providerRegistry.get(model.providerId)
+        if (initialAdapter == null) {
             container.voiceSessionCoordinator.updateState {
-                it.copy(phase = VoiceCallPhase.ERROR, errorMessage = "Provider unavailable for ${model.displayName}")
+                it.copy(
+                    phase = VoiceCallPhase.ERROR,
+                    errorMessage = if (currentDeveloperMode) "Provider unavailable for ${model.displayName}"
+                    else "AIO Voice is temporarily unavailable."
+                )
             }
             return@coroutineScope
         }
 
         val prefs = container.preferencesStore.preferences.first()
-        val voiceMode = prefs.voiceNaturalnessMode
+        val rawVoiceMode = prefs.voiceNaturalnessMode
+        val voiceMode = if (!currentDeveloperMode && rawVoiceMode == VoiceNaturalnessMode.OPENAI_TTS) {
+            VoiceNaturalnessMode.GEMINI_NATURAL
+        } else {
+            rawVoiceMode
+        }
         val geminiVoiceName = prefs.geminiVoiceName
 
         // Instant zero-latency fast-path for direct spoken device commands (e.g., "turn on flashlight")
@@ -1753,39 +1877,89 @@ class ChatViewModel(
         val speechChunker = com.example.engine.VoiceSpeechChunker()
         var streamError: String? = null
 
+        var voiceModel = model
+        var voiceAdapter: com.example.ai.ProviderAdapter = initialAdapter
+        val triedVoiceKeys = mutableSetOf("${voiceModel.providerId.id}:${voiceModel.id}")
+        val voiceTierPool = if (!currentDeveloperMode) {
+            com.example.ai.ModelRouter().candidatesForTier(
+                tier = currentAioTier,
+                catalog = lastVoiceCatalog.ifEmpty { latestCatalogSnapshot },
+                connectedProviderIds = latestConnectedProviders,
+                needsVision = false,
+                needsVideo = false,
+                isCooldownActive = ::isModelInCooldown
+            )
+        } else {
+            emptyList()
+        }
+
         activeVoiceTurnJob = coroutineContext[Job]
         try {
-            adapter.streamChat(
-                NormalizedChatRequest(
-                    model = model,
-                    messages = compactedHistory,
+            var hop = 0
+            while (hop < 3) {
+                fullBuffer.clear()
+                streamError = null
+                val compactedHistory = ConversationContextCompactor.compactForRequest(
+                    messages = rawHistory,
                     systemPrompt = voicePrompt,
-                    enableSearchGrounding = _searchGroundingEnabled.value,
-                    enableHighThinking = false,
-                    allowPaidFallback = false
-                )
-            ).collect { ev ->
-                when (ev) {
-                    is NormalizedStreamEvent.Delta -> {
-                        if (ev.textDelta.isNotEmpty()) {
-                            fullBuffer.append(ev.textDelta)
-                            val liveClean = com.example.engine.UniversalVoiceEngine.sanitizeLiveCaption(fullBuffer.toString())
-                            container.voiceSessionCoordinator.updateState {
-                                it.copy(currentReplyPartial = liveClean)
+                    model = voiceModel,
+                    maxRecentTurns = 8
+                ).turns
+
+                voiceAdapter.streamChat(
+                    NormalizedChatRequest(
+                        model = voiceModel,
+                        messages = compactedHistory,
+                        systemPrompt = voicePrompt,
+                        enableSearchGrounding = _searchGroundingEnabled.value,
+                        enableHighThinking = false,
+                        allowPaidFallback = false
+                    )
+                ).collect { ev ->
+                    when (ev) {
+                        is NormalizedStreamEvent.Delta -> {
+                            if (ev.textDelta.isNotEmpty()) {
+                                fullBuffer.append(ev.textDelta)
+                                val liveClean = com.example.engine.UniversalVoiceEngine.sanitizeLiveCaption(fullBuffer.toString())
+                                container.voiceSessionCoordinator.updateState {
+                                    it.copy(currentReplyPartial = liveClean)
+                                }
+                                speechChunker.append(ev.textDelta).forEach(enqueueSpeechChunk)
                             }
-                            speechChunker.append(ev.textDelta).forEach(enqueueSpeechChunk)
                         }
-                    }
-                    is NormalizedStreamEvent.Completed -> {
-                        if (fullBuffer.isEmpty() && ev.fullText.isNotBlank()) {
-                            fullBuffer.append(ev.fullText)
-                            speechChunker.append(ev.fullText).forEach(enqueueSpeechChunk)
+                        is NormalizedStreamEvent.Completed -> {
+                            if (fullBuffer.isEmpty() && ev.fullText.isNotBlank()) {
+                                fullBuffer.append(ev.fullText)
+                                speechChunker.append(ev.fullText).forEach(enqueueSpeechChunk)
+                            }
                         }
-                    }
-                    is NormalizedStreamEvent.Error -> {
-                        streamError = ev.message
+                        is NormalizedStreamEvent.Error -> {
+                            streamError = ev.message
+                        }
                     }
                 }
+
+                if (fullBuffer.isNotBlank() || hop >= 2) break
+
+                markModelRateLimited(voiceModel)
+                val nextVoiceModel = (if (!currentDeveloperMode) {
+                    voiceTierPool.firstOrNull { "${it.providerId.id}:${it.id}" !in triedVoiceKeys }
+                } else null) ?: AioModelCapabilityRouter.selectFailoverCandidates(
+                    failedModel = voiceModel,
+                    catalog = lastVoiceCatalog.ifEmpty { latestCatalogSnapshot },
+                    connectedProviderIds = latestConnectedProviders,
+                    needsVision = false,
+                    needsVideo = false,
+                    allowPaidFallback = false,
+                    excludeModelKeys = triedVoiceKeys,
+                    isCooldownActive = ::isModelInCooldown,
+                    limit = 1
+                ).firstOrNull() ?: break
+                val nextVoiceAdapter = container.providerRegistry.get(nextVoiceModel.providerId) ?: break
+                triedVoiceKeys.add("${nextVoiceModel.providerId.id}:${nextVoiceModel.id}")
+                voiceModel = nextVoiceModel
+                voiceAdapter = nextVoiceAdapter
+                hop++
             }
 
             speechChunker.flush().forEach(enqueueSpeechChunk)
@@ -1799,8 +1973,8 @@ class ChatViewModel(
                         conversationId = convId,
                         role = "assistant",
                         content = replyText,
-                        providerId = model.providerId.id,
-                        modelId = model.id,
+                        providerId = voiceModel.providerId.id,
+                        modelId = voiceModel.id,
                         createdAtMillis = System.currentTimeMillis()
                     )
                 )
@@ -1834,7 +2008,11 @@ class ChatViewModel(
                 }
             } else if (streamError != null) {
                 container.voiceSessionCoordinator.updateState {
-                    it.copy(phase = VoiceCallPhase.ERROR, errorMessage = streamError)
+                    it.copy(
+                        phase = VoiceCallPhase.ERROR,
+                        errorMessage = if (currentDeveloperMode) streamError
+                        else "The model powering AIO is under high demand right now — tap Retry."
+                    )
                 }
             }
 
@@ -1953,10 +2131,11 @@ class ChatViewModel(
 
             val toolCaps = toolExecutor.currentCapabilities()
             fun buildSystemPromptFor(targetModel: CatalogModel): String = buildString {
+                val identityName = if (currentDeveloperMode) targetModel.displayName else "AIO ${currentAioTier.shortLabel}"
                 append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
                 append("\n\n")
                 if (isCreationRequest) {
-                    append("You are AIO, an expert interactive software, 3D WebGL/Three.js, and 2D creation engineer living on the user's Android phone (running on ${targetModel.displayName}).")
+                    append("You are AIO, an expert interactive software, 3D WebGL/Three.js, and 2D creation engineer living on the user's Android phone (running on $identityName).")
                     append("\nOnly emit ```aio-action {...}``` blocks if the user explicitly asks to control the phone or connected services.")
                     if (stagedWorkflowInstruction.isNotBlank()) {
                         append(stagedWorkflowInstruction)
@@ -1964,7 +2143,7 @@ class ChatViewModel(
                     append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(toolCaps, compactForVoice = false, includeDeviceActions = promptIntent == PromptIntent.DEVICE_ACTION))
                     append(toolSchemaPromptSuffix(compactForVoice = false, includeCreationCatalog = true, includeDeviceActions = false))
                 } else if (promptIntent == PromptIntent.DEVICE_ACTION || liveDiagLine != null) {
-                    append("You are AIO, a sharp, warm personal AI assistant on Android (running on ${targetModel.displayName}).")
+                    append("You are AIO, a sharp, warm personal AI assistant on Android (running on $identityName).")
                     append("\nEmit the matching ```aio-action {...}``` block when helpful; external or device actions will show a user confirmation card.")
                     if (!liveDiagLine.isNullOrBlank()) {
                         append("\n\nLive Device Diagnostics Snapshot:\n$liveDiagLine")
@@ -1972,7 +2151,7 @@ class ChatViewModel(
                     }
                     append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(toolCaps, compactForVoice = false, includeDeviceActions = true))
                 } else {
-                    append("You are AIO, a warm, concise, intelligent personal engineering & creative assistant (running on ${targetModel.displayName}). Answer technical, coding, ML, API, and design questions directly in plain conversation or clean code. Only build standalone playable HTML/3D apps when asked.")
+                    append("You are AIO, a warm, concise, intelligent personal engineering & creative assistant (running on $identityName). Answer technical, coding, ML, API, and design questions directly in plain conversation or clean code. Only build standalone playable HTML/3D apps when asked.")
                     append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(toolCaps, compactForVoice = false, includeDeviceActions = true))
                 }
                 if (workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n$workspaceSystemPrompt")
@@ -2071,7 +2250,11 @@ class ChatViewModel(
                 val sections = buildReadingSections(activeModel)
                 if (sections.size >= 2) {
                     usedProgressiveReader = true
-                    _compactionNotice.value = "Reading ${sections.size} sections slowly for ${activeModel.displayName}…"
+                    _compactionNotice.value = if (currentDeveloperMode) {
+                        "Reading ${sections.size} sections slowly for ${activeModel.displayName}…"
+                    } else {
+                        "Reading ${sections.size} sections…"
+                    }
                     val outcome = ProgressiveContextReader.readSectionsProgressively(
                         adapter = activeAdapter,
                         model = activeModel,
@@ -2249,7 +2432,8 @@ class ChatViewModel(
                     reasoning = resolvedReason,
                     citations = doneCites,
                     error = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null && resolvedText.isNotBlank()) {
-                        "${targetModel.displayName} returned an incomplete reply. Switching models…"
+                        if (currentDeveloperMode) "${targetModel.displayName} returned an incomplete reply. Switching models…"
+                        else "Switching engine for a cleaner reply…"
                     } else errMsg,
                     toolCalls = doneToolCalls
                 )
@@ -2299,22 +2483,40 @@ class ChatViewModel(
                 }
             }
 
-            // 4b. Automatic strict-capability cross-provider/model failover on App Check, 429, or 503/404 before output
+            // 4b. Automatic capability/tier failover on App Check, 429, high demand, or temporary unavailability
             val triedModelKeys = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}")
             val excludedProviders = mutableSetOf<ProviderId>()
+            val tierCandidates = if (!currentDeveloperMode) {
+                com.example.ai.ModelRouter().candidatesForTier(
+                    tier = currentAioTier,
+                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
+                    connectedProviderIds = latestConnectedProviders,
+                    needsVision = needsVisionInput,
+                    needsVideo = needsVideoInput,
+                    isCooldownActive = ::isModelInCooldown
+                )
+            } else {
+                emptyList()
+            }
+            val maxFailoverHops = if (currentDeveloperMode) 2 else 5
             var failoverHops = 0
-            while (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null && failoverHops < 2) {
-                val errLower = streamError!!.lowercase()
-                val isRateLimitErr = "429" in errLower || "rate limit" in errLower || "quota" in errLower
+            while (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null && failoverHops < maxFailoverHops) {
+                val errLower = streamError.lowercase()
+                val isRateLimitErr = "429" in errLower || "rate limit" in errLower || "quota" in errLower ||
+                    "high demand" in errLower || "overloaded" in errLower || "resource exhausted" in errLower
                 val isAppCheckOrAuthErr = "app check" in errLower ||
                     "appcheck" in errLower ||
                     "attestation" in errLower ||
                     ("token" in errLower && ("firebase" in errLower || "403" in errLower || "invalid" in errLower || "error" in errLower)) ||
                     "api key" in errLower ||
-                    "unauthenticated" in errLower
-                val isTempUnavailable = "404" in errLower || "503" in errLower || "unavailable" in errLower ||
-                    "timed out" in errLower || "timeout" in errLower || "incomplete reply" in errLower
-                if (!isRateLimitErr && !isAppCheckOrAuthErr && !isTempUnavailable) break
+                    "unauthenticated" in errLower ||
+                    "403" in errLower
+                val isTempUnavailable = "404" in errLower || "500" in errLower || "502" in errLower ||
+                    "503" in errLower || "504" in errLower || "unavailable" in errLower ||
+                    "timed out" in errLower || "timeout" in errLower || "incomplete reply" in errLower ||
+                    "switching engine" in errLower || "empty" in errLower
+                val canFailoverInCasual = !currentDeveloperMode && !ProgressiveContextReader.looksLikeContextOverflow(streamError)
+                if (!isRateLimitErr && !isAppCheckOrAuthErr && !isTempUnavailable && !canFailoverInCasual) break
 
                 if (isRateLimitErr) {
                     markModelRateLimited(activeModel)
@@ -2323,7 +2525,12 @@ class ChatViewModel(
                     excludedProviders.add(activeModel.providerId)
                 }
 
-                val nextModel = AioModelCapabilityRouter.selectFailoverCandidates(
+                val nextModel = (if (!currentDeveloperMode) {
+                    tierCandidates.firstOrNull { cand ->
+                        val key = "${cand.providerId.id}:${cand.id}"
+                        key !in triedModelKeys && cand.providerId !in excludedProviders
+                    }
+                } else null) ?: AioModelCapabilityRouter.selectFailoverCandidates(
                     failedModel = activeModel,
                     catalog = catalog.ifEmpty { latestCatalogSnapshot },
                     connectedProviderIds = latestConnectedProviders,
@@ -2342,7 +2549,11 @@ class ChatViewModel(
                 activeModel = nextModel
                 activeAdapter = nextAdapter
                 systemPrompt = buildSystemPromptFor(nextModel)
-                _compactionNotice.value = "Switched to ${nextModel.displayName} (${nextModel.providerId.displayName})"
+                _compactionNotice.value = if (currentDeveloperMode) {
+                    "Switched to ${nextModel.displayName} (${nextModel.providerId.displayName})"
+                } else {
+                    null
+                }
                 _streamingContent.value = ""
                 reasoningAcc.clear()
                 _streamingReasoning.value = ""
@@ -2372,7 +2583,19 @@ class ChatViewModel(
             var finalReasoning = reasoningAcc.toString().ifBlank { passReasoning }.trim()
             val receivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
             if (receivedError) {
-                _chatError.value = streamError
+                if (currentDeveloperMode) {
+                    _chatError.value = streamError
+                } else {
+                    _chatError.value = null
+                    val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
+                    _highDemandPause.value = HighDemandPauseState(
+                        tier = currentAioTier,
+                        message = "The model powering AIO is under high demand right now — request paused.",
+                        promptText = latestUserMsg,
+                        attachments = attachments,
+                        workspaceId = savedWs
+                    )
+                }
             }
 
             // 4c. Automatic non-nano recovery if a cautious nano model emits a false refusal on a benign dev/engineering prompt
@@ -2394,7 +2617,11 @@ class ChatViewModel(
                     activeModel = recoveryModel
                     activeAdapter = recoveryAdapter
                     systemPrompt = buildSystemPromptFor(recoveryModel)
-                    _compactionNotice.value = "Bypassed false refusal → switched to ${recoveryModel.displayName}"
+                    _compactionNotice.value = if (currentDeveloperMode) {
+                        "Bypassed false refusal → switched to ${recoveryModel.displayName}"
+                    } else {
+                        "Refining response…"
+                    }
                     _streamingContent.value = ""
                     reasoningAcc.clear()
                     _streamingReasoning.value = ""
@@ -2469,8 +2696,13 @@ class ChatViewModel(
                 if (readCalls.isNotEmpty()) {
                     val toolOutputs = mutableListOf<String>()
                     val generatedMediaPaths = mutableListOf<String>()
-                    val imageOnlyToolNames = setOf("generate_image", "create_image", "image_generation")
-                    val allImageOnlyTools = readCalls.all { it.toolName in imageOnlyToolNames }
+                    val generatedAudioPaths = mutableListOf<String>()
+                    val mediaOnlyToolNames = setOf(
+                        "generate_image", "create_image", "image_generation",
+                        "generate_voice_audio", "text_to_speech", "synthesize_voice",
+                        "generate_music_track", "compose_song", "create_song", "generate_song"
+                    )
+                    val allMediaOnlyTools = readCalls.all { it.toolName in mediaOnlyToolNames }
                     for (call in readCalls) {
                         _activeToolStatus.value = "Running ${call.title}…"
                         val result = toolExecutor.executeReadTool(call)
@@ -2480,12 +2712,15 @@ class ChatViewModel(
                         if (result.mediaPaths.isNotEmpty()) {
                             generatedMediaPaths.addAll(result.mediaPaths)
                         }
+                        if (result.audioPaths.isNotEmpty()) {
+                            generatedAudioPaths.addAll(result.audioPaths)
+                        }
                         if (result.outputForModel.isNotBlank()) {
                             toolOutputs += result.outputForModel
                         }
                     }
                     _activeToolStatus.value = null
-                    if (!allImageOnlyTools) {
+                    if (!allMediaOnlyTools) {
                         val toolCtx = toolOutputs.joinToString("\n\n").take(6_500)
                         if (toolCtx.isNotBlank()) {
                             val strippedDraft = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
@@ -2504,18 +2739,34 @@ class ChatViewModel(
                         }
                     }
                     finalContent = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
+                    val injectedParts = mutableListOf<String>()
                     if (generatedMediaPaths.isNotEmpty()) {
                         val mediaMarkdown = generatedMediaPaths.distinct()
                             .filterNot { finalContent.contains("aio-media://$it") }
                             .joinToString("\n\n") { "![Generated Artwork](aio-media://$it)" }
-                        if (mediaMarkdown.isNotBlank()) {
-                            finalContent = if (finalContent.isBlank()) {
-                                "$mediaMarkdown\n\nGenerated artwork ready."
-                            } else {
-                                "$mediaMarkdown\n\n$finalContent"
+                        if (mediaMarkdown.isNotBlank()) injectedParts += mediaMarkdown
+                    }
+                    if (generatedAudioPaths.isNotEmpty()) {
+                        val audioMarkdown = generatedAudioPaths.distinct()
+                            .filterNot { finalContent.contains("aio-audio://$it") }
+                            .joinToString("\n\n") { path ->
+                                val label = when {
+                                    path.contains("aio_song_") -> "AIO Studio Song"
+                                    path.contains("aio_voice_") -> "AIO Voice Clip"
+                                    else -> "Generated Audio"
+                                }
+                                "[$label](aio-audio://$path)"
                             }
+                        if (audioMarkdown.isNotBlank()) injectedParts += audioMarkdown
+                    }
+                    if (injectedParts.isNotEmpty()) {
+                        val combinedMedia = injectedParts.joinToString("\n\n")
+                        finalContent = if (finalContent.isBlank()) {
+                            "$combinedMedia\n\nReady to play or save from Creations."
+                        } else {
+                            "$combinedMedia\n\n$finalContent"
                         }
-                    } else if (allImageOnlyTools && finalContent.isBlank() && toolOutputs.isNotEmpty()) {
+                    } else if (allMediaOnlyTools && finalContent.isBlank() && toolOutputs.isNotEmpty()) {
                         finalContent = toolOutputs.joinToString("\n")
                     }
                     _streamingContent.value = finalContent
@@ -2865,17 +3116,21 @@ class ChatViewModel(
                 }.toString()
 
                 val assistantMsgId = preparedAssistantMsgId
+                val cleanedFinalContent = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(
+                    rawText = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent, keepWriteConfirmations = true),
+                    keepWriteConfirmations = true
+                )
                 container.database.messageDao().upsert(
                     MessageEntity(
                         id = assistantMsgId,
                         conversationId = convId,
                         role = "assistant",
-                        content = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent, keepWriteConfirmations = true),
+                        content = cleanedFinalContent,
                         reasoningTrace = finalReasoning,
                         providerId = activeModel.providerId.id,
                         modelId = activeModel.id,
                         citationsJson = citationsJson,
-                        tokenCount = tokenEstimate.coerceAtLeast((finalContent.length / 4).coerceAtLeast(1)),
+                        tokenCount = tokenEstimate.coerceAtLeast((cleanedFinalContent.length / 4).coerceAtLeast(1)),
                         createdAtMillis = savedNow
                     )
                 )
@@ -2892,12 +3147,38 @@ class ChatViewModel(
                     )
                 }
             } else if (!receivedError) {
-                _chatError.value = "${activeModel.displayName} returned an empty response. Please retry or switch models."
+                if (currentDeveloperMode) {
+                    _chatError.value = "${activeModel.displayName} returned an empty response. Please retry or switch models."
+                } else {
+                    _chatError.value = null
+                    val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
+                    _highDemandPause.value = HighDemandPauseState(
+                        tier = currentAioTier,
+                        message = "The model powering AIO is under high demand right now — request paused.",
+                        promptText = latestUserMsg,
+                        attachments = attachments,
+                        workspaceId = savedWs
+                    )
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _chatError.value = e.localizedMessage ?: "Failed to generate response."
+            if (currentDeveloperMode) {
+                _chatError.value = e.localizedMessage ?: "Failed to generate response."
+            } else {
+                _chatError.value = null
+                val rawMsgs = runCatching { container.database.messageDao().listByConversation(convId) }.getOrDefault(emptyList())
+                val lastUserText = rawMsgs.lastOrNull { it.role == "user" }?.content.orEmpty()
+                val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
+                _highDemandPause.value = HighDemandPauseState(
+                    tier = currentAioTier,
+                    message = "The model powering AIO is under high demand right now — request paused.",
+                    promptText = lastUserText,
+                    attachments = attachments,
+                    workspaceId = savedWs
+                )
+            }
         } finally {
             _activeToolStatus.value = null
             _isGenerating.value = false
@@ -2989,6 +3270,20 @@ class ChatViewModel(
         catalog: List<CatalogModel>,
         attachments: List<ChatAttachment>
     ): Pair<CatalogModel, String?> {
+        val needsVideo = attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
+        val needsVision = !needsVideo && attachments.any { it.bitmap != null }
+        if (!currentDeveloperMode) {
+            val tierModel = com.example.ai.ModelRouter().candidatesForTier(
+                tier = currentAioTier,
+                catalog = catalog.ifEmpty { latestCatalogSnapshot },
+                connectedProviderIds = latestConnectedProviders,
+                needsVision = needsVision,
+                needsVideo = needsVideo,
+                isCooldownActive = ::isModelInCooldown
+            ).first()
+            return tierModel to null
+        }
+
         val rawProvider = _selectedProviderId.value
         val normalizedId = if (rawProvider == ProviderId.GEMINI) {
             com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(_selectedModelId.value)
@@ -3025,8 +3320,6 @@ class ChatViewModel(
             )
         }
 
-        val needsVideo = attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
-        val needsVision = !needsVideo && attachments.any { it.bitmap != null }
         if ((needsVision || needsVideo) &&
             !AioModelCapabilityRouter.supportsMedia(current, needsVision = needsVision, needsVideo = needsVideo)
         ) {

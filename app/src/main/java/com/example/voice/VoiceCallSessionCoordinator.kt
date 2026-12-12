@@ -107,6 +107,40 @@ data class VoiceCallUiState(
             VoiceNaturalnessMode.OPENAI_TTS -> "OpenAI · Nova"
             VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> activeVoiceLabel
         }
+
+    fun displayBadge(developerMode: Boolean): String = if (developerMode) {
+        when (voiceNaturalnessMode) {
+            VoiceNaturalnessMode.GEMINI_NATURAL -> "Gemini · $geminiVoiceName"
+            VoiceNaturalnessMode.OPENAI_TTS -> "OpenAI · Nova"
+            VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> activeVoiceLabel
+        }
+    } else {
+        when (voiceNaturalnessMode) {
+            VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> activeVoiceLabel
+            else -> "AIO · $geminiVoiceName"
+        }
+    }
+
+    fun displayTtsEngine(developerMode: Boolean): String = if (developerMode) {
+        activeTtsEngineDisplay
+    } else {
+        when (voiceNaturalnessMode) {
+            VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> activeVoiceLabel
+            else -> "AIO Natural Voice"
+        }
+    }
+
+    companion object {
+        fun displayModeLabel(mode: VoiceNaturalnessMode, developerMode: Boolean): String = if (developerMode) {
+            mode.label
+        } else {
+            when (mode) {
+                VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> "Device Voice"
+                VoiceNaturalnessMode.GEMINI_NATURAL -> "Natural Voice"
+                VoiceNaturalnessMode.OPENAI_TTS -> "Studio Voice"
+            }
+        }
+    }
 }
 
 /**

@@ -57,7 +57,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -66,7 +65,6 @@ import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.OpenInFull
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
@@ -141,13 +139,12 @@ import com.example.engine.OffloadedTaskState
 import com.example.engine.PendingCreationFixBus
 import com.example.engine.PendingDevicePermissionBus
 import com.example.engine.PendingPermissionAction
-import com.example.ui.components.GoogleSignInOnboardingSheet
+import com.example.ui.components.GoogleSignInWelcomeScreen
 import com.example.ui.components.KineticIntroOverlay
 import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.ProviderSetupSheet
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.CreationsScreen
-import com.example.ui.screens.CreativeStudioScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UniversalVoiceCallOverlay
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -227,13 +224,6 @@ fun AioAppShell(
                 testTag = "bottom_nav_creations"
             ),
             StudioTabDestination(
-                route = "creative",
-                label = "Media",
-                selectedIcon = Icons.Filled.Palette,
-                unselectedIcon = Icons.Outlined.Palette,
-                testTag = "bottom_nav_creative"
-            ),
-            StudioTabDestination(
                 route = "settings",
                 label = "Settings",
                 selectedIcon = Icons.Filled.Settings,
@@ -283,6 +273,8 @@ fun AioAppShell(
     val pendingWorkspaceConsent by mainViewModel.pendingWorkspaceConsent.collectAsStateWithLifecycle()
     val workspaceActionMessage by mainViewModel.workspaceActionMessage.collectAsStateWithLifecycle()
     val remoteComputeState by mainViewModel.remoteComputeState.collectAsStateWithLifecycle()
+    val githubDevicePrompt by mainViewModel.githubDevicePrompt.collectAsStateWithLifecycle()
+    val githubDeviceStatus by mainViewModel.githubDeviceStatus.collectAsStateWithLifecycle()
 
     val currentUser by remember { safeFirebaseUserFlow(context) }
         .collectAsStateWithLifecycle(safeCurrentFirebaseUser(context))
@@ -297,15 +289,19 @@ fun AioAppShell(
         }
     }
     val latestHasSeenSignInPrompt by rememberUpdatedState(preferences.hasSeenSignInPrompt)
-    LaunchedEffect(showIntro, currentUser?.uid) {
-        if (!showIntro && !hasAttemptedLaunchAuth) {
+    LaunchedEffect(Unit) {
+        if (!hasAttemptedLaunchAuth) {
             hasAttemptedLaunchAuth = true
             if (currentUser == null) {
+                if (!latestHasSeenSignInPrompt) {
+                    showSignInSheet = true
+                }
                 attemptAutoSignIn(
                     context = context,
                     credentialManager = launchCredentialManager,
                     scope = launchScope,
                     onAuthSuccess = {
+                        showSignInSheet = false
                         mainViewModel.markSignInPromptSeen()
                         mainViewModel.triggerCloudSync()
                     },
@@ -356,6 +352,7 @@ fun AioAppShell(
     val streamingReasoning by chatViewModel.streamingReasoning.collectAsStateWithLifecycle()
     val isGenerating by chatViewModel.isGenerating.collectAsStateWithLifecycle()
     val chatError by chatViewModel.chatError.collectAsStateWithLifecycle()
+    val highDemandPause by chatViewModel.highDemandPause.collectAsStateWithLifecycle()
     val compactionNotice by chatViewModel.compactionNotice.collectAsStateWithLifecycle()
     val pendingAttachments by chatViewModel.pendingAttachments.collectAsStateWithLifecycle()
     val customInstructions by chatViewModel.customInstructions.collectAsStateWithLifecycle()
@@ -368,6 +365,7 @@ fun AioAppShell(
     val activeToolStatus by chatViewModel.activeToolStatus.collectAsStateWithLifecycle()
     val pendingToolConsent by chatViewModel.pendingToolConsent.collectAsStateWithLifecycle()
     val conversationOffloadTasks by chatViewModel.conversationOffloadTasks.collectAsStateWithLifecycle()
+    val chatAudioPlaybackState by chatViewModel.audioPlaybackState.collectAsStateWithLifecycle()
 
     fun openOffloadedCreation(task: OffloadedTaskState) {
         val localFile = task.localArtifactPath.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
@@ -423,9 +421,7 @@ fun AioAppShell(
         }
     }
 
-    val creativeOpState by creativeViewModel.opState.collectAsStateWithLifecycle()
     val creativeAssets by creativeViewModel.assets.collectAsStateWithLifecycle()
-    val isRecordingCreativeMic by creativeViewModel.isRecordingMic.collectAsStateWithLifecycle()
     val creativePlayingPath by creativeViewModel.playingFilePath.collectAsStateWithLifecycle()
     val creativePlaybackState by creativeViewModel.audioPlaybackState.collectAsStateWithLifecycle()
 
@@ -706,7 +702,32 @@ fun AioAppShell(
                                 },
                                 offloadTasks = conversationOffloadTasks,
                                 onOpenOffloadedCreation = { task -> openOffloadedCreation(task) },
-                                onRefreshOffloadTask = { mainViewModel.refreshOffloadTasksNow() }
+                                onRefreshOffloadTask = { mainViewModel.refreshOffloadTasksNow() },
+                                developerMode = preferences.developerMode,
+                                aioTier = preferences.aioTier,
+                                onSelectAioTier = { mainViewModel.setAioTier(it) },
+                                highDemandPause = highDemandPause,
+                                onRetryHighDemand = {
+                                    chatViewModel.retryPausedRequest(
+                                        workspaceId = preferences.activeWorkspaceId,
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
+                                },
+                                onSwitchTierAndRetry = { tier ->
+                                    chatViewModel.switchTierAndRetry(
+                                        tier = tier,
+                                        workspaceId = preferences.activeWorkspaceId,
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
+                                },
+                                onDismissHighDemand = { chatViewModel.dismissHighDemandPause() },
+                                audioPlaybackState = chatAudioPlaybackState,
+                                onTogglePlayAudio = { chatViewModel.togglePlayAudioFile(it) },
+                                onSeekAudio = { chatViewModel.seekAudio(it) }
                             )
                         }
 
@@ -792,64 +813,12 @@ fun AioAppShell(
                                         )
                                     }
                                 },
-                                onOpenMediaForge = { navigateTo("creative") },
+                                onOpenMediaForge = {
+                                    chatViewModel.startNewConversation(preferences.activeWorkspaceId)
+                                    navigateTo("chat")
+                                },
                                 onDeleteDevFile = { studiosViewModel.deleteDevFile(it) },
                                 onDeleteCreativeAsset = { creativeViewModel.deleteAsset(it) }
-                            )
-                        }
-
-                        composable("creative") {
-                            CreativeStudioScreen(
-                                opState = creativeOpState,
-                                assets = creativeAssets,
-                                isRecordingMic = isRecordingCreativeMic,
-                                playingFilePath = creativePlayingPath,
-                                isOnline = networkStatus.isOnline,
-                                onGenerateOrEditImage = { prompt, engine, res, ar, src ->
-                                    creativeViewModel.generateOrEditImage(
-                                        workspaceId = preferences.activeWorkspaceId,
-                                        prompt = prompt,
-                                        engine = engine,
-                                        resolution = res,
-                                        aspectRatio = ar,
-                                        sourceBitmap = src
-                                    )
-                                },
-                                onSynthesizeTts = { text, style, voiceEngine ->
-                                    creativeViewModel.synthesizeTts(
-                                        workspaceId = preferences.activeWorkspaceId,
-                                        text = text,
-                                        styleLabel = style,
-                                        voiceEngine = voiceEngine
-                                    )
-                                },
-                                onStartMic = { creativeViewModel.startMicTranscription() },
-                                onStopAndTranscribeMic = { creativeViewModel.stopAndTranscribeMic() },
-                                onTogglePlayAudio = { creativeViewModel.togglePlayAudioPath(it) },
-                                onSaveTranscript = { creativeViewModel.saveTranscriptToVault(preferences.activeWorkspaceId, it) },
-                                onDeleteAsset = { creativeViewModel.deleteAsset(it) },
-                                onUseImageInChat = { promptHint, savedPath ->
-                                    val bmp = runCatching { BitmapFactory.decodeFile(savedPath) }.getOrNull()
-                                    if (bmp != null) {
-                                        chatViewModel.addAttachment(
-                                            ChatAttachment(
-                                                name = "Concept Art",
-                                                mimeType = "image/png",
-                                                bitmap = bmp
-                                            )
-                                        )
-                                    }
-                                    navigateTo("chat")
-                                    if (promptHint.isNotBlank()) {
-                                        chatViewModel.sendMessage(
-                                            userText = "Build a 3D Three.js interactive scene/game inspired by this concept: $promptHint",
-                                            workspaceId = preferences.activeWorkspaceId,
-                                            workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
-                                            knowledgeContextSummary = workspaceKnowledgeSummary,
-                                            catalog = catalog
-                                        )
-                                    }
-                                }
                             )
                         }
 
@@ -933,6 +902,11 @@ fun AioAppShell(
                                     )
                                 },
                                 onDeleteWorkspace = { mainViewModel.deleteWorkspace(it) },
+                                onSetDeveloperMode = { mainViewModel.setDeveloperMode(it) },
+                                githubDevicePrompt = githubDevicePrompt,
+                                githubDeviceStatus = githubDeviceStatus,
+                                onStartGithubDeviceFlow = { mainViewModel.startGithubDeviceFlow(it) },
+                                onCancelGithubDeviceFlow = { mainViewModel.cancelGithubDeviceFlow() },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1020,6 +994,7 @@ fun AioAppShell(
         if (voiceCallState.isOpen && voiceCallState.isMinimized) {
             FloatingVoiceCallOrb(
                 state = voiceCallState,
+                developerMode = preferences.developerMode,
                 onExpand = { chatViewModel.setVoiceCallMinimized(false) },
                 onToggleMute = { chatViewModel.toggleMuteVoice() },
                 onEndCall = { chatViewModel.stopVoiceCall() }
@@ -1054,6 +1029,7 @@ fun AioAppShell(
                 onRequestSystemOverlay = {
                     context.startActivity(voiceCoordinator.buildOverlayPermissionIntent())
                 },
+                developerMode = preferences.developerMode,
                 onEndCall = { chatViewModel.stopVoiceCall() }
             )
         }
@@ -1104,8 +1080,8 @@ fun AioAppShell(
             )
         }
 
-        if (showSignInSheet && !showIntro) {
-            GoogleSignInOnboardingSheet(
+        if (showSignInSheet) {
+            GoogleSignInWelcomeScreen(
                 isOnline = networkStatus.isOnline,
                 onSignedIn = {
                     showSignInSheet = false
@@ -1119,7 +1095,8 @@ fun AioAppShell(
                 onDismiss = {
                     showSignInSheet = false
                     mainViewModel.markSignInPromptSeen()
-                }
+                },
+                showCloseButton = preferences.hasSeenSignInPrompt
             )
         }
 
@@ -1134,6 +1111,7 @@ fun AioAppShell(
 @Composable
 private fun FloatingVoiceCallOrb(
     state: VoiceCallUiState,
+    developerMode: Boolean = false,
     onExpand: () -> Unit,
     onToggleMute: () -> Unit = {},
     onEndCall: () -> Unit
@@ -1352,7 +1330,8 @@ private fun FloatingVoiceCallOrb(
             state.currentReplyPartial.isNotBlank() -> state.currentReplyPartial
             state.transcriptTurns.isNotEmpty() -> {
                 val last = state.transcriptTurns.last()
-                "${if (last.isUser) "You" else state.modelName}: ${last.text}"
+                val speaker = if (last.isUser) "You" else if (developerMode) state.modelName else "AIO"
+                "$speaker: ${last.text}"
             }
             else -> "Listening live — speak anytime."
         }
@@ -1400,7 +1379,7 @@ private fun FloatingVoiceCallOrb(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = state.activeVoiceBadge.uppercase(),
+                                text = state.displayBadge(developerMode).uppercase(),
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 9.sp,
                                 color = tokens.highlightRim

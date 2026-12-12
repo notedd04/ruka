@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.content.IntentSender
+import android.graphics.Bitmap
 import com.example.core.AioContainer
 import com.example.core.security.GoogleWorkspaceClient
 import com.example.core.security.GoogleWorkspaceScopes
@@ -11,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
@@ -24,6 +26,7 @@ data class ToolExecResult(
     val needsConsentSender: IntentSender? = null,
     val needsPermission: String? = null,
     val mediaPaths: List<String> = emptyList(),
+    val audioPaths: List<String> = emptyList(),
     val offloadedTask: OffloadedTaskState? = null
 )
 
@@ -208,54 +211,202 @@ class AioToolExecutor(
                     )
                 } else {
                     val aspectRatio = args.optString("aspectRatio", "1:1").ifBlank { "1:1" }
-                    var usedModel = "gemini-nano-banana-2.1"
-                    var bitmapRes = container.geminiAdapter.generateOrEditImage(
-                        prompt = prompt,
-                        modelName = usedModel,
-                        resolution = "1K",
-                        aspectRatioLabel = aspectRatio
-                    )
-                    if (bitmapRes.isFailure) {
-                        usedModel = "pollinations-flux"
-                        bitmapRes = container.pollinationsAdapter.generateImage(prompt = prompt, model = "flux")
-                    }
-                    bitmapRes.fold(
-                        onSuccess = { bmp ->
-                            val id = "img_${UUID.randomUUID().toString().take(8)}"
-                            val file = withContext(Dispatchers.IO) {
-                                container.audioMediaHelper.saveBitmapAsset(bmp, id)
-                            }
-                            val workspaceId = runCatching {
-                                container.preferencesStore.preferences.first().activeWorkspaceId
-                            }.getOrDefault("ws_default")
-                            runCatching {
-                                container.database.creativeAssetDao().upsert(
-                                    CreativeAssetEntity(
-                                        id = id,
-                                        workspaceId = workspaceId,
-                                        mediaType = "IMAGE",
-                                        title = prompt.take(40),
-                                        prompt = prompt,
-                                        modelId = usedModel,
-                                        filePath = file.absolutePath,
-                                        metadataJson = """{"resolution":"1K","aspectRatio":"$aspectRatio"}"""
-                                    )
-                                )
-                            }
-                            ToolExecResult(
-                                success = true,
-                                summary = "Generated image via $usedModel",
-                                outputForModel = "[GENERATE_IMAGE SUCCESS path=${file.absolutePath} model=$usedModel]: Rendered inline artwork for \"$prompt\".",
-                                mediaPaths = listOf(file.absolutePath)
+                    val candidates: List<Pair<String, suspend () -> Result<Bitmap>>> = listOf(
+                        "aio-visual-primary" to {
+                            container.geminiAdapter.generateOrEditImage(
+                                prompt = prompt,
+                                modelName = "gemini-nano-banana-2.1",
+                                resolution = "1K",
+                                aspectRatioLabel = aspectRatio
                             )
                         },
-                        onFailure = { err ->
-                            ToolExecResult(
-                                success = false,
-                                summary = err.localizedMessage ?: "Image generation failed",
-                                outputForModel = "[GENERATE_IMAGE ERROR]: ${err.localizedMessage ?: "Failed to generate image."}"
+                        "aio-visual-flux" to {
+                            container.pollinationsAdapter.generateImage(prompt = prompt, model = "flux")
+                        },
+                        "aio-visual-turbo" to {
+                            container.pollinationsAdapter.generateImage(prompt = prompt, model = "turbo")
+                        }
+                    )
+                    var verifiedBitmap: Bitmap? = null
+                    var usedLabel = ""
+                    var lastErr: Throwable? = null
+                    for ((label, runner) in candidates) {
+                        val attempt = runCatching { runner() }.getOrElse { Result.failure(it) }
+                        val bmp = attempt.getOrNull()
+                        if (bmp != null && isVerifiedVisualBitmap(bmp)) {
+                            verifiedBitmap = bmp
+                            usedLabel = label
+                            break
+                        } else {
+                            lastErr = attempt.exceptionOrNull()
+                                ?: IllegalStateException("Generated image failed visual integrity verification")
+                        }
+                    }
+
+                    if (verifiedBitmap != null) {
+                        val id = "img_${UUID.randomUUID().toString().take(8)}"
+                        val file = withContext(Dispatchers.IO) {
+                            container.audioMediaHelper.saveBitmapAsset(verifiedBitmap, id)
+                        }
+                        val workspaceId = runCatching {
+                            container.preferencesStore.preferences.first().activeWorkspaceId
+                        }.getOrDefault("ws_aio_dev")
+                        runCatching {
+                            container.database.creativeAssetDao().upsert(
+                                CreativeAssetEntity(
+                                    id = id,
+                                    workspaceId = workspaceId,
+                                    mediaType = "IMAGE",
+                                    title = prompt.take(40),
+                                    prompt = prompt,
+                                    modelId = usedLabel,
+                                    filePath = file.absolutePath,
+                                    metadataJson = """{"resolution":"1K","aspectRatio":"$aspectRatio","verified":true}"""
+                                )
                             )
                         }
+                        ToolExecResult(
+                            success = true,
+                            summary = "Verified generated artwork",
+                            outputForModel = "[GENERATE_IMAGE SUCCESS path=${file.absolutePath}]: Verified visual output (${verifiedBitmap.width}x${verifiedBitmap.height}) for \"$prompt\".",
+                            mediaPaths = listOf(file.absolutePath)
+                        )
+                    } else {
+                        ToolExecResult(
+                            success = false,
+                            summary = "Visual synthesis is temporarily busy",
+                            outputForModel = "[GENERATE_IMAGE ERROR]: Visual generators could not verify an output image right now (${lastErr?.message?.take(80) ?: "high demand"})."
+                        )
+                    }
+                }
+            }
+
+            "generate_voice_audio", "text_to_speech", "synthesize_voice" -> {
+                val script = args.optString("text")
+                    .ifBlank { args.optString("script") }
+                    .ifBlank { args.optString("prompt") }
+                    .trim()
+                if (script.isBlank()) {
+                    ToolExecResult(
+                        success = false,
+                        summary = "Missing spoken text",
+                        outputForModel = "[GENERATE_VOICE_AUDIO ERROR]: Text to speak was empty."
+                    )
+                } else {
+                    val requestedVoice = args.optString("voice").trim()
+                        .ifBlank { runCatching { container.preferencesStore.preferences.first().geminiVoiceName }.getOrDefault("Aoede") }
+                    val id = "voice_${UUID.randomUUID().toString().take(8)}"
+                    val outFile = File(container.audioMediaHelper.assetDir, "$id.wav")
+
+                    val cloudBytes = runCatching {
+                        container.geminiAdapter.synthesizeSpeech(script, requestedVoice).getOrNull()
+                    }.getOrNull()
+
+                    val savedOk = withContext(Dispatchers.IO) {
+                        if (cloudBytes != null && cloudBytes.size > 512) {
+                            container.audioMediaHelper.saveBinaryAsset(cloudBytes, "$id.wav")
+                            outFile.exists() && outFile.length() > 512L
+                        } else {
+                            container.universalVoiceEngine.synthesizeToWavFile(script, outFile)
+                        }
+                    }
+
+                    if (savedOk && outFile.exists() && outFile.length() > 512L) {
+                        val workspaceId = runCatching {
+                            container.preferencesStore.preferences.first().activeWorkspaceId
+                        }.getOrDefault("ws_aio_dev")
+                        runCatching {
+                            container.database.creativeAssetDao().upsert(
+                                CreativeAssetEntity(
+                                    id = id,
+                                    workspaceId = workspaceId,
+                                    mediaType = "AUDIO",
+                                    title = "Voice: ${script.take(32)}",
+                                    prompt = script,
+                                    modelId = "aio-voice",
+                                    filePath = outFile.absolutePath,
+                                    metadataJson = """{"kind":"voice","voice":"$requestedVoice","verified":true}"""
+                                )
+                            )
+                        }
+                        ToolExecResult(
+                            success = true,
+                            summary = "Synthesized verified voice audio",
+                            outputForModel = "[GENERATE_VOICE_AUDIO SUCCESS path=${outFile.absolutePath}]: Synthesized playable WAV voice clip (${outFile.length()} bytes).",
+                            audioPaths = listOf(outFile.absolutePath)
+                        )
+                    } else {
+                        ToolExecResult(
+                            success = false,
+                            summary = "Voice synthesis unavailable on this device",
+                            outputForModel = "[GENERATE_VOICE_AUDIO ERROR]: Could not write verified voice audio file."
+                        )
+                    }
+                }
+            }
+
+            "generate_music_track", "compose_song", "create_song", "generate_song" -> {
+                val title = args.optString("title").trim().ifBlank { "AIO Studio Track" }
+                val prompt = args.optString("prompt").trim().ifBlank { title }
+                val style = args.optString("style", "synthwave").trim().ifBlank { "synthwave" }
+                val bpm = args.optInt("bpm", 112).coerceIn(68, 172)
+                val bars = args.optInt("bars", 8).coerceIn(4, 16)
+                val key = args.optString("key", "Am").trim().ifBlank { "Am" }
+
+                val id = "song_${UUID.randomUUID().toString().take(8)}"
+                val outFile = File(container.audioMediaHelper.assetDir, "$id.wav")
+                val synthesized = withContext(Dispatchers.IO) {
+                    runCatching {
+                        AioSongSynthesizer.synthesizeTrackToFile(
+                            spec = AioSongSynthesizer.SongSpec(
+                                title = title,
+                                prompt = prompt,
+                                style = style,
+                                bpm = bpm,
+                                bars = bars,
+                                key = key
+                            ),
+                            outFile = outFile
+                        )
+                    }.getOrNull()
+                }
+                val headerOk = synthesized != null && synthesized.exists() && synthesized.length() > 2048L &&
+                    runCatching {
+                        synthesized.inputStream().use { ins ->
+                            val hdr = ByteArray(4)
+                            ins.read(hdr) == 4 && String(hdr, Charsets.US_ASCII) == "RIFF"
+                        }
+                    }.getOrDefault(false)
+
+                if (headerOk && synthesized != null) {
+                    val workspaceId = runCatching {
+                        container.preferencesStore.preferences.first().activeWorkspaceId
+                    }.getOrDefault("ws_aio_dev")
+                    runCatching {
+                        container.database.creativeAssetDao().upsert(
+                            CreativeAssetEntity(
+                                id = id,
+                                workspaceId = workspaceId,
+                                mediaType = "AUDIO",
+                                title = title.take(44),
+                                prompt = "$style · $bpm BPM · $key — $prompt",
+                                modelId = "aio-synth",
+                                filePath = synthesized.absolutePath,
+                                metadataJson = """{"kind":"music","style":"$style","bpm":$bpm,"bars":$bars,"key":"$key","verified":true}"""
+                            )
+                        )
+                    }
+                    ToolExecResult(
+                        success = true,
+                        summary = "Composed $title ($bpm BPM $style)",
+                        outputForModel = "[GENERATE_MUSIC_TRACK SUCCESS path=${synthesized.absolutePath} title=\"$title\" bpm=$bpm style=$style key=$key]: Verified playable WAV track ready.",
+                        audioPaths = listOf(synthesized.absolutePath)
+                    )
+                } else {
+                    ToolExecResult(
+                        success = false,
+                        summary = "Music synthesis failed verification",
+                        outputForModel = "[GENERATE_MUSIC_TRACK ERROR]: Generated WAV did not pass header/size verification."
                     )
                 }
             }
@@ -494,6 +645,30 @@ class AioToolExecutor(
                 }
             }
 
+            "github_list_releases" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                if (repo.isBlank()) {
+                    ToolExecResult(false, "Repository missing", "[GITHUB_LIST_RELEASES ERROR]: Provide owner/repo or connect GitHub workspace first.")
+                } else {
+                    container.codespaceWorkspaceManager.listReleases(repo).fold(
+                        onSuccess = { releases ->
+                            val summary = if (releases.isEmpty()) {
+                                "No releases published yet for $repo."
+                            } else {
+                                releases.joinToString("\n") { rel ->
+                                    "- ${rel.tagName} (${rel.name})${if (rel.draft) " [draft]" else ""}${if (rel.prerelease) " [prerelease]" else ""} · assets=${rel.assetCount} · ${rel.htmlUrl}"
+                                }
+                            }
+                            ToolExecResult(true, "Listed ${releases.size} releases", "[GITHUB_LIST_RELEASES $repo]:\n$summary")
+                        },
+                        onFailure = { err ->
+                            ToolExecResult(false, err.localizedMessage ?: "GitHub releases error", "[GITHUB_LIST_RELEASES ERROR]: ${err.localizedMessage}")
+                        }
+                    )
+                }
+            }
+
             else -> ToolExecResult(false, "Unknown read tool: ${invocation.toolName}")
         }
     }
@@ -696,6 +871,74 @@ class AioToolExecutor(
                 )
             }
 
+            "github_create_repo" -> {
+                val name = args.optString("name").trim()
+                val description = args.optString("description", "Created by AIO Mobile")
+                val isPrivate = args.optBoolean("private", true)
+                container.codespaceWorkspaceManager.createRepository(name, description, isPrivate).fold(
+                    onSuccess = { repo -> ToolExecResult(true, "Created ${if (repo.isPrivate) "private" else "public"} repo ${repo.fullName} (${repo.htmlUrl})") },
+                    onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Failed to create repository") }
+                )
+            }
+
+            "github_delete_repo" -> {
+                val repo = args.optString("repo").trim()
+                container.codespaceWorkspaceManager.deleteRepository(repo).fold(
+                    onSuccess = { msg -> ToolExecResult(true, msg) },
+                    onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Failed to delete repository") }
+                )
+            }
+
+            "github_create_release" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val tagName = args.optString("tag_name").ifBlank { args.optString("tag") }.trim()
+                val name = args.optString("name", tagName).trim().ifBlank { tagName }
+                val body = args.optString("body")
+                val targetCommitish = args.optString("target_commitish").trim().ifBlank { null }
+                val draft = args.optBoolean("draft", false)
+                val prerelease = args.optBoolean("prerelease", false)
+                val rawAssetPath = args.optString("asset_path").trim()
+                val safeAssetFile = if (rawAssetPath.isNotBlank()) {
+                    val candidate = java.io.File(rawAssetPath).canonicalFile
+                    val filesRoot = container.appContext.filesDir.canonicalFile
+                    val cacheRoot = container.appContext.cacheDir.canonicalFile
+                    if ((candidate.path.startsWith(filesRoot.path + java.io.File.separator) ||
+                            candidate.path.startsWith(cacheRoot.path + java.io.File.separator)) &&
+                        candidate.exists() && candidate.isFile
+                    ) {
+                        candidate
+                    } else {
+                        null
+                    }
+                } else null
+
+                if (repo.isBlank()) {
+                    ToolExecResult(false, "Provide a target repository (owner/repo) or connect GitHub workspace first.")
+                } else {
+                    container.codespaceWorkspaceManager.createRelease(
+                        ownerSlashRepo = repo,
+                        tagName = tagName,
+                        name = name,
+                        body = body,
+                        targetCommitish = targetCommitish,
+                        draft = draft,
+                        prerelease = prerelease,
+                        assetFile = safeAssetFile
+                    ).fold(
+                        onSuccess = { rel ->
+                            val assetNote = if (rel.uploadedAssetUrls.isNotEmpty()) {
+                                " · attached ${rel.uploadedAssetUrls.first()}"
+                            } else ""
+                            ToolExecResult(true, "Published release ${rel.tagName} on $repo (${rel.htmlUrl})$assetNote")
+                        },
+                        onFailure = { err ->
+                            ToolExecResult(false, err.localizedMessage ?: "Failed to create GitHub release")
+                        }
+                    )
+                }
+            }
+
             "bridge_run" -> {
                 val bridgeUrl = container.preferencesStore.preferences.first().remoteCompanionUrl
                 container.remoteComputeManager.runBridgeTask(
@@ -719,6 +962,18 @@ class AioToolExecutor(
                 )
             }
         }
+    }
+
+    private fun isVerifiedVisualBitmap(bmp: Bitmap): Boolean {
+        if (bmp.width < 128 || bmp.height < 128) return false
+        val samples = hashSetOf<Int>()
+        for (gx in 1..3) {
+            for (gy in 1..3) {
+                val px = bmp.getPixel((bmp.width * gx) / 4, (bmp.height * gy) / 4)
+                samples.add(px and 0x00F8F8F8)
+            }
+        }
+        return samples.size >= 2
     }
 
     private suspend fun acquireToken(scopes: List<String>): WorkspaceAuthOutcome {

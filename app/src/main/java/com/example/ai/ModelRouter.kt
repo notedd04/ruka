@@ -113,4 +113,165 @@ class ModelRouter {
             alternatives = alts
         )
     }
+
+    /**
+     * Builds an ordered failover queue of models for Casual release tiers (`AIO High`, `AIO Medium`, `AIO Low`).
+     * Never exposes paid third-party BYOK endpoints; cascades across built-in Firebase Gemini 4/3.8/3.5,
+     * keyless Pollinations, and connected free-tier providers.
+     */
+    fun candidatesForTier(
+        tier: com.example.data.local.AioTier,
+        catalog: List<CatalogModel>,
+        connectedProviderIds: Set<ProviderId> = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS),
+        needsVision: Boolean = false,
+        needsVideo: Boolean = false,
+        isCooldownActive: (CatalogModel) -> Boolean = { false }
+    ): List<CatalogModel> {
+        val baseCatalog = catalog.ifEmpty { defaultTierSeedModels() }
+        val eligible = baseCatalog.filter { m ->
+            val supportsRequestedMedia = com.example.engine.AioModelCapabilityRouter.supportsMedia(
+                model = m,
+                needsVision = needsVision,
+                needsVideo = needsVideo
+            )
+            val reachable = m.providerId == ProviderId.GEMINI ||
+                m.providerId == ProviderId.POLLINATIONS ||
+                m.providerId in connectedProviderIds
+            val allowedCost = m.isFree || (m.providerId == ProviderId.GEMINI && !m.id.contains("pro-preview-paid", ignoreCase = true))
+            m.isAvailable &&
+                reachable &&
+                allowedCost &&
+                supportsRequestedMedia &&
+                ModelCapability.TEXT in m.capabilities &&
+                !isCooldownActive(m)
+        }
+
+        val nonNano = eligible.filterNot { RefusalDetector.isOverRefusalNanoModel(it) }.ifEmpty { eligible }
+
+        fun tierScore(m: CatalogModel): Int {
+            val id = m.id.lowercase()
+            val hay = "${m.id} ${m.displayName}".lowercase()
+            return when (tier) {
+                com.example.data.local.AioTier.HIGH -> when {
+                    id == "gemini-4-carbon" -> 100
+                    id == "gemini-4-argon" -> 96
+                    id == "gemini-4-hydrogen" -> 92
+                    id == "gemini-3.8-flash" -> 86
+                    id == "gemini-2.5-pro" -> 80
+                    id == "gemini-2.5-flash" -> 76
+                    m.providerId == ProviderId.OPENROUTER && ("deepseek-r1" in hay || "qwen" in hay) && m.isFree -> 72
+                    id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 68
+                    m.providerId == ProviderId.OPENROUTER && m.isFree -> 64
+                    m.providerId == ProviderId.POLLINATIONS && ("deepseek-reasoning" in id || "openai" in id || "qwen-coder" in id) -> 60
+                    m.providerId == ProviderId.POLLINATIONS && "deepseek" in id -> 56
+                    m.providerId == ProviderId.POLLINATIONS -> 50
+                    id == "gemini-3.5-flash-lite" || id == "gemini-4-neon" -> 42
+                    else -> 36
+                }
+                com.example.data.local.AioTier.MEDIUM -> when {
+                    id == "gemini-3.8-flash" -> 100
+                    id == "gemini-4-hydrogen" -> 94
+                    id == "gemini-2.5-flash" -> 88
+                    m.providerId == ProviderId.POLLINATIONS && ("openai" in id || "mistral" in id) -> 82
+                    id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 76
+                    m.providerId == ProviderId.OPENROUTER && m.isFree -> 70
+                    id == "gemini-4-neon" || id == "gemini-3.5-flash-lite" -> 64
+                    m.providerId == ProviderId.POLLINATIONS -> 58
+                    id == "gemini-4-argon" || id == "gemini-4-carbon" -> 45
+                    else -> 36
+                }
+                com.example.data.local.AioTier.LOW -> when {
+                    id == "gemini-3.5-flash-lite" -> 100
+                    id == "gemini-4-neon" -> 96
+                    id == "gemini-2.5-flash-lite" -> 90
+                    m.providerId in setOf(ProviderId.GROQ, ProviderId.CEREBRAS, ProviderId.CLOUDFLARE) &&
+                        m.providerId in connectedProviderIds -> 84
+                    m.providerId == ProviderId.POLLINATIONS && ("mistral" in id || "openai" in id) -> 78
+                    id == "gemini-3.8-flash" -> 72
+                    id == "gemini-4-hydrogen" -> 66
+                    id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 60
+                    m.providerId == ProviderId.POLLINATIONS -> 54
+                    else -> 32
+                }
+            }
+        }
+
+        val ordered = nonNano.sortedWith(
+            compareByDescending<CatalogModel> { tierScore(it) }
+                .thenByDescending { it.providerId in connectedProviderIds }
+                .thenByDescending { it.contextLength }
+        )
+        return ordered.ifEmpty { defaultTierSeedModels() }
+    }
+
+    private fun defaultTierSeedModels(): List<CatalogModel> = listOf(
+        CatalogModel(
+            id = "gemini-4-hydrogen",
+            providerId = ProviderId.GEMINI,
+            displayName = "AIO Core",
+            description = "Default multimodal & coding model",
+            contextLength = 1_048_576,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.VISION,
+                ModelCapability.VIDEO_UNDERSTANDING,
+                ModelCapability.CODING,
+                ModelCapability.REASONING
+            )
+        ),
+        CatalogModel(
+            id = "gemini-3.8-flash",
+            providerId = ProviderId.GEMINI,
+            displayName = "AIO Balanced",
+            description = "Fast multimodal model",
+            contextLength = 1_000_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.VISION,
+                ModelCapability.VIDEO_UNDERSTANDING,
+                ModelCapability.CODING,
+                ModelCapability.FAST
+            )
+        ),
+        CatalogModel(
+            id = "gemini-3.5-flash-lite",
+            providerId = ProviderId.GEMINI,
+            displayName = "AIO Fast",
+            description = "Lightweight fast model",
+            contextLength = 1_000_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.VISION,
+                ModelCapability.FAST
+            )
+        ),
+        CatalogModel(
+            id = "openai",
+            providerId = ProviderId.POLLINATIONS,
+            displayName = "AIO Web Relay",
+            description = "Keyless fallback model",
+            contextLength = 16_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.VISION,
+                ModelCapability.CODING
+            )
+        )
+    )
 }

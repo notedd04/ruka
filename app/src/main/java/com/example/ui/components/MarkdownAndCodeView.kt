@@ -44,7 +44,9 @@ import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.Flip
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Public
@@ -61,6 +63,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -105,6 +108,7 @@ import com.example.R
 import com.example.ai.GroundingCitation
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.ArkProject
+import com.example.engine.AudioPlaybackState
 import com.example.engine.DeviceActionHelper
 import com.example.ui.theme.AioVisualTokens
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -149,6 +153,7 @@ internal sealed interface MarkdownBlock {
     data class MathBlock(val latex: String) : MarkdownBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
     data class ImageBlock(val alt: String, val source: String) : MarkdownBlock
+    data class AudioBlock(val title: String, val source: String) : MarkdownBlock
     data class DeviceActionBlock(val action: ParsedDeviceAction) : MarkdownBlock
     data class ChecklistBlock(val title: String, val items: List<String>) : MarkdownBlock
     data class FlashcardsBlock(val title: String, val cards: List<FlashcardPair>) : MarkdownBlock
@@ -198,7 +203,10 @@ fun MarkdownMessageContent(
     starredCreationIds: Set<String> = emptySet(),
     onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
     onOpenArkInStudio: (ArkProject) -> Unit = {},
-    onSendFollowUp: (String) -> Unit = {}
+    onSendFollowUp: (String) -> Unit = {},
+    audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
+    onTogglePlayAudio: (String) -> Unit = {},
+    onSeekAudio: (Int) -> Unit = {}
 ) {
     val blocks = remember(markdown, isStreaming, isVerifying) {
         parseMarkdownBlocks(markdown, isStreaming, isVerifying)
@@ -294,6 +302,15 @@ fun MarkdownMessageContent(
                 }
                 is MarkdownBlock.ImageBlock -> {
                     InlineArtworkCard(alt = block.alt, source = block.source)
+                }
+                is MarkdownBlock.AudioBlock -> {
+                    InlineAudioPlayerCard(
+                        title = block.title,
+                        source = block.source,
+                        playbackState = audioPlaybackState,
+                        onTogglePlay = onTogglePlayAudio,
+                        onSeek = onSeekAudio
+                    )
                 }
                 is MarkdownBlock.DeviceActionBlock -> {
                     if (!hideInlineDeviceActionCards) {
@@ -590,6 +607,144 @@ private fun shareArtwork(context: Context, localFile: File?, sourceUrl: String) 
                 putExtra(Intent.EXTRA_TEXT, sourceUrl)
             }
             context.startActivity(Intent.createChooser(intent, "Share Artwork"))
+        }
+    }
+}
+
+@Composable
+private fun InlineAudioPlayerCard(
+    title: String,
+    source: String,
+    playbackState: AudioPlaybackState,
+    onTogglePlay: (String) -> Unit,
+    onSeek: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val localPath = remember(source) {
+        when {
+            source.startsWith("aio-audio://") -> source.removePrefix("aio-audio://")
+            source.startsWith("file://") -> Uri.parse(source).path.orEmpty()
+            else -> source
+        }
+    }
+    val localFile = remember(localPath) { File(localPath) }
+    val isCurrent = playbackState.filePath == localPath
+    val isPlaying = isCurrent && playbackState.isPlaying
+    val durationMs = if (isCurrent && playbackState.durationMs > 0) playbackState.durationMs else 0
+    val positionMs = if (isCurrent) playbackState.positionMs.coerceIn(0, maxOf(durationMs, 1)) else 0
+
+    fun formatMs(ms: Int): String {
+        val totalSec = (ms / 1000).coerceAtLeast(0)
+        return String.format(Locale.US, "%d:%02d", totalSec / 60, totalSec % 60)
+    }
+
+    StudioCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("inline_audio_player_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (localFile.exists()) {
+                            onTogglePlay(localPath)
+                        } else {
+                            Toast.makeText(context, "Audio file unavailable", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("inline_audio_play_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause audio" else "Play audio",
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (localPath.contains("aio_song_")) Icons.Outlined.MusicNote else Icons.Outlined.GraphicEq,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = title.ifBlank { "AIO Studio Audio" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = SpaceGroteskFamily,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = if (durationMs > 0) {
+                            "${formatMs(positionMs)} / ${formatMs(durationMs)}"
+                        } else if (localFile.exists()) {
+                            "Ready to play · Saved in Creations"
+                        } else {
+                            "Audio unavailable"
+                        },
+                        fontFamily = JetBrainsMonoFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (localFile.exists()) {
+                            runCatching {
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", localFile)
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "audio/wav"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share Audio"))
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("inline_audio_share_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "Share audio",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (isCurrent && durationMs > 0) {
+                Slider(
+                    value = positionMs.toFloat(),
+                    onValueChange = { onSeek(it.toInt()) },
+                    valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("inline_audio_seek_slider")
+                )
+            }
         }
     }
 }
@@ -1578,6 +1733,7 @@ internal fun parseMarkdownBlocks(
     val lines = raw.replace("\r\n", "\n").lines()
     val result = mutableListOf<MarkdownBlock>()
     val imageLineRegex = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
+    val audioLineRegex = Regex("""^!?\[([^\]]*)]\((aio-audio://[^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
     var i = 0
     while (i < lines.size) {
         val line = lines[i]
@@ -1607,6 +1763,8 @@ internal fun parseMarkdownBlocks(
                         (AioToolRegistry.parseInvocation(bodyTrim) != null ||
                             bodyTrim.contains("\"generate_image\"") ||
                             bodyTrim.contains("\"create_image\"") ||
+                            bodyTrim.contains("\"generate_voice_audio\"") ||
+                            bodyTrim.contains("\"generate_music_track\"") ||
                             bodyTrim.contains("\"web_search\"")))
                 if (!hasClosingFence && isStreaming) {
                     val isStreamingToolJson = AioToolRegistry.isToolFenceLanguage(cleanLang) ||
@@ -1614,10 +1772,11 @@ internal fun parseMarkdownBlocks(
                             bodyTrim.startsWith("{") &&
                             (bodyTrim.contains("\"type\"") || bodyTrim.contains("\"tool\"") || bodyTrim.contains("\"action\"")))
                     if (isStreamingToolJson) {
-                        val label = if (bodyTrim.contains("generate_image") || bodyTrim.contains("create_image")) {
-                            "Generating artwork…"
-                        } else {
-                            "Running tool…"
+                        val label = when {
+                            bodyTrim.contains("generate_image") || bodyTrim.contains("create_image") -> "Generating artwork…"
+                            bodyTrim.contains("generate_music_track") || bodyTrim.contains("compose_song") || bodyTrim.contains("generate_song") -> "Composing music track…"
+                            bodyTrim.contains("generate_voice_audio") || bodyTrim.contains("synthesize_voice") -> "Synthesizing audio…"
+                            else -> "Running tool…"
                         }
                         result.add(MarkdownBlock.StreamingActionBlock(label))
                     } else {
@@ -1677,6 +1836,16 @@ internal fun parseMarkdownBlocks(
                 result.add(MarkdownBlock.MathBlock(sb.toString().trim()))
                 i++
             }
+            audioLineRegex.matches(trimmed) -> {
+                val m = audioLineRegex.find(trimmed)!!
+                result.add(
+                    MarkdownBlock.AudioBlock(
+                        title = m.groupValues[1].trim(),
+                        source = m.groupValues[2].trim()
+                    )
+                )
+                i++
+            }
             imageLineRegex.matches(trimmed) -> {
                 val m = imageLineRegex.find(trimmed)!!
                 result.add(
@@ -1725,7 +1894,8 @@ internal fun parseMarkdownBlocks(
                     val next = lines[i].trim()
                     if (next.isEmpty() || next.startsWith("#") || next.startsWith("```") ||
                         next.startsWith("- ") || next.startsWith("* ") || next.startsWith("> ") ||
-                        next.startsWith("$$") || next.startsWith("|") || imageLineRegex.matches(next)
+                        next.startsWith("$$") || next.startsWith("|") ||
+                        audioLineRegex.matches(next) || imageLineRegex.matches(next)
                     ) break
                     para.append('\n').append(lines[i])
                     i++

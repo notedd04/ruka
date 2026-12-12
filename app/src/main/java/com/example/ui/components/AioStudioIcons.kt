@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -102,6 +103,25 @@ fun NeumorphicGlassIconBadge(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size)
+            .drawBehind {
+                if (extended && (highlighted || costume == IconCostume.GLOWING_PRISM)) {
+                    val spread = 5.dp.toPx()
+                    val rPx = cornerRadius.toPx() + spread * 0.4f
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                tokens.glowPrimary.copy(alpha = if (highlighted) 0.36f else 0.22f),
+                                Color.Transparent
+                            ),
+                            center = Offset(this.size.width * 0.5f, this.size.height * 0.5f),
+                            radius = (this.size.maxDimension * 0.85f).coerceAtLeast(1f)
+                        ),
+                        topLeft = Offset(-spread, -spread),
+                        size = Size(this.size.width + spread * 2f, this.size.height + spread * 2f),
+                        cornerRadius = CornerRadius(rPx, rPx)
+                    )
+                }
+            }
             .shadow(
                 elevation = shadowElev,
                 shape = shape,
@@ -212,25 +232,30 @@ fun NeumorphicGlassIconBadge(
 
             // 4. Sculpted bevel rim (top-left bright specular -> bottom-right shadow edge)
             val rimBrush = Brush.linearGradient(
-                colors = when (costume) {
-                    IconCostume.GLOWING_PRISM -> listOf(
+                colors = when {
+                    highlighted -> listOf(
+                        Color.White.copy(alpha = 0.78f),
+                        tokens.highlightRim.copy(alpha = 0.85f),
+                        primary.copy(alpha = 0.65f)
+                    )
+                    costume == IconCostume.GLOWING_PRISM -> listOf(
                         tokens.highlightRim.copy(alpha = 0.82f),
                         tokens.glowPrimary.copy(alpha = 0.45f),
                         tokens.glowSecondary.copy(alpha = 0.55f)
                     )
-                    IconCostume.LIQUID_CHROME -> listOf(
+                    costume == IconCostume.LIQUID_CHROME -> listOf(
                         Color.White.copy(alpha = 0.72f),
                         tokens.highlightRim.copy(alpha = 0.35f),
                         tokens.neuShadowDark
                     )
-                    IconCostume.STEALTH_MATTE -> listOf(
+                    costume == IconCostume.STEALTH_MATTE -> listOf(
                         tokens.glassBorderTop.copy(alpha = 0.35f),
                         tokens.neuShadowDark.copy(alpha = 0.65f)
                     )
-                    IconCostume.NEUMORPHIC_GLASS -> listOf(
-                        if (highlighted) Color.White.copy(alpha = 0.65f) else tokens.neuHighlightLight,
+                    else -> listOf(
+                        tokens.neuHighlightLight,
                         tokens.glassBorderTop.copy(alpha = 0.32f),
-                        tokens.neuShadowDark.copy(alpha = 0.65f)
+                        tokens.neuShadowDark.copy(alpha = 0.55f)
                     )
                 },
                 start = Offset.Zero,
@@ -239,7 +264,7 @@ fun NeumorphicGlassIconBadge(
             drawRoundRect(
                 brush = rimBrush,
                 cornerRadius = cr,
-                style = Stroke(width = strokePx)
+                style = Stroke(width = if (highlighted) 1.65.dp.toPx() else strokePx)
             )
         }
 

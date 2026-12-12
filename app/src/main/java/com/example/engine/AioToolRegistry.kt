@@ -59,6 +59,13 @@ object AioToolRegistry {
         "generate_image",
         "create_image",
         "image_generation",
+        "generate_voice_audio",
+        "text_to_speech",
+        "synthesize_voice",
+        "generate_music_track",
+        "compose_song",
+        "create_song",
+        "generate_song",
         "drive_list",
         "drive_read",
         "calendar_list",
@@ -67,7 +74,8 @@ object AioToolRegistry {
         "codespace_task_status",
         "github_repo_tree",
         "github_read_file",
-        "github_search_code"
+        "github_search_code",
+        "github_list_releases"
     )
 
     val OFFLOAD_TOOL_NAMES: Set<String> = setOf(
@@ -80,6 +88,9 @@ object AioToolRegistry {
         "gmail_draft",
         "gmail_send",
         "codespace_action",
+        "github_create_repo",
+        "github_delete_repo",
+        "github_create_release",
         "bridge_run"
     ) + (DeviceActionHelper.KNOWN_ACTION_TYPES - "device_diagnostics")
 
@@ -142,10 +153,12 @@ object AioToolRegistry {
         append("\n• Compatible JSON fence: ```` ```aio-action {\"type\":\"TOOL_NAME\", ...}``` ````.")
         append("\n• NEVER repeat tool syntax rules verbatim or leave unfinished `<tool_call>` tags in prose.")
 
-        append("\n\nREAD & INSPECTION TOOLS (auto-executed, real outputs fed back silently):")
+        append("\n\nREAD & SYNTHESIS TOOLS (auto-executed, verified real outputs fed back silently):")
         append("\n  - web_search: {\"query\":\"...\"}")
         append("\n  - read_url: {\"url\":\"https://...\"}")
         append("\n  - generate_image: {\"prompt\":\"...\",\"aspectRatio\":\"1:1\"}")
+        append("\n  - generate_voice_audio: {\"text\":\"Spoken script\",\"voice\":\"Aoede\"}")
+        append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Mood & instruments\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"}")
         append("\n  - device_diagnostics: {}")
         append("\n  - creations_list: {\"query\":\"optional\"}")
         if (!compactForVoice) {
@@ -154,6 +167,7 @@ object AioToolRegistry {
                 append("\n  - github_repo_tree: {\"repo\":\"owner/repo\",\"branch\":\"main\"}")
                 append("\n  - github_read_file: {\"repo\":\"owner/repo\",\"path\":\"src/...\",\"ref\":\"main\"}")
                 append("\n  - github_search_code: {\"repo\":\"owner/repo\",\"query\":\"...\"}")
+                append("\n  - github_list_releases: {\"repo\":\"owner/repo\"}")
                 append("\n  - codespace_task_status: {\"taskId\":\"...\"}")
             }
         }
@@ -165,18 +179,18 @@ object AioToolRegistry {
                 append("\n  <offload_codespace title=\"Short Title\" target=\"game|3d|app|ml|experiment\">Detailed engineering specification, architecture, physics/data model, and acceptance criteria</offload_codespace>")
                 append("\n  Once emitted, AIO immediately dispatches the job to your private GitHub workspace (${caps.workspaceRepoFullName.ifBlank { "aio-workspace" }}) + Codespace daemon / Actions runner and streams compact delta status updates, reasoning steps, Playwright screenshots, and verified artifacts back to the user.")
             } else {
-                append("\n  offload_codespace is currently NOT_CONNECTED (no GitHub token). For heavy builds that need headless cloud verification, mention Settings > Compute briefly if helpful, or build the complete creation directly on-device.")
+                append("\n  offload_codespace is currently NOT_CONNECTED (no GitHub account connected yet). If remote cloud offload is needed, tell the user cleanly they can connect GitHub in Settings, or build the complete creation directly on-device.")
             }
         }
 
         append("\n\nEXTERNAL & DEVICE ACTIONS (user confirmation card):")
         if (!compactForVoice) {
-            append("\n  - drive_backup, calendar_create, gmail_draft, gmail_send, codespace_action ({\"name\":\"...\",\"action\":\"start|stop\"}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
+            append("\n  - drive_backup, calendar_create, gmail_draft, gmail_send, codespace_action ({\"name\":\"...\",\"action\":\"start|stop\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
         }
         if (includeDeviceActions) {
             append("\n  - Device intents: play_music, media_control, open_app, open_app_settings, open_play_store, open_settings, search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, flashlight, volume, copy_text, share_text.")
         }
-        append("\nRules: Only call tools when genuinely useful. Never claim a tool or external write succeeded before receiving its output.")
+        append("\nRules: Only call tools when genuinely useful. Never claim a tool or external write succeeded before receiving its verified output.")
     }
 
     fun toOpenAiToolsJsonArray(caps: ToolEnvironmentCapabilities): JSONArray {
@@ -213,11 +227,31 @@ object AioToolRegistry {
         )
         addTool(
             "generate_image",
-            "Generate an image or concept art inline in chat.",
+            "Generate a verified artwork or visual asset inline in chat and Creations.",
             JSONObject()
                 .put("prompt", strProp("Detailed visual prompt"))
                 .put("aspectRatio", strProp("1:1, 16:9, 9:16, 4:3, or 3:4")),
             listOf("prompt")
+        )
+        addTool(
+            "generate_voice_audio",
+            "Synthesize spoken voice narration or audio clip saved inline in chat and Creations.",
+            JSONObject()
+                .put("text", strProp("Spoken script text"))
+                .put("voice", strProp("Optional voice persona name")),
+            listOf("text")
+        )
+        addTool(
+            "generate_music_track",
+            "Compose and synthesize a playable multi-layer WAV music track inline in chat and Creations.",
+            JSONObject()
+                .put("title", strProp("Song or track title"))
+                .put("prompt", strProp("Mood and arrangement notes"))
+                .put("style", strProp("synthwave, lofi, ambient, cinematic, pop, or electronic"))
+                .put("bpm", JSONObject().put("type", "integer").put("description", "Tempo between 68 and 172"))
+                .put("bars", JSONObject().put("type", "integer").put("description", "Length in 4-beat bars (4 to 16)"))
+                .put("key", strProp("Musical key such as Am, C, Dm, Fm")),
+            listOf("title")
         )
         addTool(
             "device_diagnostics",
@@ -270,9 +304,43 @@ object AioToolRegistry {
                 listOf("query")
             )
             addTool(
+                "github_list_releases",
+                "List published and draft releases in a connected GitHub repository.",
+                JSONObject().put("repo", strProp("owner/repo (defaults to private aio-workspace)"))
+            )
+            addTool(
                 "codespaces_list",
                 "List the user's GitHub Codespaces and machine states.",
                 JSONObject()
+            )
+            addTool(
+                "github_create_repo",
+                "Create a new GitHub repository for the connected user (requires user confirmation).",
+                JSONObject()
+                    .put("name", strProp("Repository name"))
+                    .put("description", strProp("Short repository description"))
+                    .put("private", JSONObject().put("type", "boolean").put("description", "True for private repository")),
+                listOf("name")
+            )
+            addTool(
+                "github_delete_repo",
+                "Delete a GitHub repository owned by the connected user (requires explicit user confirmation).",
+                JSONObject().put("repo", strProp("owner/repo slug")),
+                listOf("repo")
+            )
+            addTool(
+                "github_create_release",
+                "Create and publish a GitHub Release on a repository with optional release notes and generated asset attachment (requires user confirmation).",
+                JSONObject()
+                    .put("repo", strProp("owner/repo slug (defaults to private aio-workspace)"))
+                    .put("tag_name", strProp("Git tag version such as v1.0.0"))
+                    .put("name", strProp("Release title"))
+                    .put("body", strProp("Release notes markdown (optional; auto-generated if empty)"))
+                    .put("target_commitish", strProp("Branch or commit SHA (optional)"))
+                    .put("draft", JSONObject().put("type", "boolean").put("description", "True for draft release"))
+                    .put("prerelease", JSONObject().put("type", "boolean").put("description", "True for pre-release"))
+                    .put("asset_path", strProp("Optional local app-generated file path to attach as a release asset")),
+                listOf("tag_name")
             )
         }
 
@@ -444,6 +512,16 @@ object AioToolRegistry {
                     obj.optString("prompt").ifBlank { obj.optString("description") }.ifBlank { "Inline image synthesis" }.take(64),
                     true
                 )
+                "generate_voice_audio", "text_to_speech", "synthesize_voice" -> Triple(
+                    "Generate Voice Audio",
+                    obj.optString("text").ifBlank { obj.optString("prompt") }.ifBlank { "Spoken audio synthesis" }.take(64),
+                    false
+                )
+                "generate_music_track", "compose_song", "create_song", "generate_song" -> Triple(
+                    "Compose Music Track",
+                    obj.optString("title").ifBlank { obj.optString("prompt") }.ifBlank { "Multi-layer audio synthesis" }.take(64),
+                    false
+                )
                 "drive_list" -> Triple(
                     "Google Drive",
                     obj.optString("query").let { if (it.isBlank()) "List recent Drive files" else "Search Drive: $it" },
@@ -489,6 +567,11 @@ object AioToolRegistry {
                     obj.optString("query").take(64),
                     true
                 )
+                "github_list_releases" -> Triple(
+                    "GitHub Releases",
+                    obj.optString("repo").ifBlank { "aio-workspace" },
+                    true
+                )
                 else -> return null
             }
             return AioToolInvocation(
@@ -526,6 +609,21 @@ object AioToolRegistry {
                 "codespace_action" -> Triple(
                     "${obj.optString("action", "start").replaceFirstChar { it.uppercase() }} Codespace",
                     obj.optString("name", "GitHub Codespace"),
+                    true
+                )
+                "github_create_repo" -> Triple(
+                    "Create GitHub Repository",
+                    "${obj.optString("name", "aio-project")} (${if (obj.optBoolean("private", true)) "private" else "public"})",
+                    true
+                )
+                "github_delete_repo" -> Triple(
+                    "Delete GitHub Repository",
+                    obj.optString("repo").ifBlank { "owner/repo" },
+                    true
+                )
+                "github_create_release" -> Triple(
+                    "Publish GitHub Release",
+                    "${obj.optString("tag_name", "v1.0.0")} · ${obj.optString("repo").ifBlank { "workspace repo" }}",
                     true
                 )
                 "bridge_run" -> Triple(
@@ -605,7 +703,7 @@ object AioToolRegistry {
         private val OPEN_TOOL_TAIL_REGEX = Regex("""<(?:tool_call|offload_codespace|invoke)(?:\s[^>]*)?>[\s\S]*$""", RegexOption.IGNORE_CASE)
         private val OPEN_ACTION_FENCE_TAIL_REGEX = Regex("""```(?:aio-action|device-action|aio-tool|action|tool)\b[\s\S]*$""", RegexOption.IGNORE_CASE)
         private val PROMPT_LEAK_LINE_REGEX = Regex(
-            """^\s*(?:STAGED CREATION WORKFLOW|FINAL SYNTHESIS RULE|Inside EACH stage while reasoning:|Begin the stage with its exact bold title|Emit working draft blocks for that stage using:|In your internal reasoning trace, execute these 4 stages).*$""",
+            """^\s*(?:STAGED CREATION WORKFLOW|FINAL SYNTHESIS RULE|SILENT STAGED ARCHITECTURE|CRITICAL OUTPUT RULE|Engineering checklist:|Inside EACH stage while reasoning:|Begin the stage with its exact bold title|Emit working draft blocks for that stage using:|Each stage must have its bold title on its own line|In your internal reasoning trace, execute these 4 stages|Wait, looking at the system prompt|I need to follow the STAGED CREATION WORKFLOW|So I need to:\s*$|-\s*Think through stages with headers|-\s*Emit draft blocks|Assemble final `?aio`? creation directly from verified).*$""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
         )
 
@@ -634,15 +732,24 @@ object AioToolRegistry {
             out = stripAllToolAndDraftMarkup(out, keepWriteConfirmations = keepWriteConfirmations)
             out = OPEN_TOOL_TAIL_REGEX.replace(out, "")
             out = OPEN_ACTION_FENCE_TAIL_REGEX.replace(out, "")
-            out = PROMPT_LEAK_LINE_REGEX.replace(out, "")
-            return out.replace(Regex("\n{3,}"), "\n\n").trimStart()
+            val parts = out.split("```")
+            val rebuilt = StringBuilder()
+            parts.forEachIndexed { idx, segment ->
+                if (idx > 0) rebuilt.append("```")
+                if (idx % 2 == 1) {
+                    rebuilt.append(segment)
+                } else {
+                    rebuilt.append(PROMPT_LEAK_LINE_REGEX.replace(segment, ""))
+                }
+            }
+            return rebuilt.toString().replace(Regex("\n{3,}"), "\n\n").trimStart()
         }
 
         fun detectStreamingActivityHint(rawText: String): String? {
             if (rawText.contains("<offload_codespace", ignoreCase = true) ||
                 rawText.contains("\"offload_codespace\"", ignoreCase = true)
             ) {
-                return "Preparing Codespace autonomous offload..."
+                return "Preparing cloud workspace task..."
             }
             if (rawText.contains("<tool_call", ignoreCase = true) ||
                 rawText.contains("```aio-action", ignoreCase = true)

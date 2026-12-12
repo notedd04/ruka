@@ -77,7 +77,7 @@ val LocalThemeProvider = compositionLocalOf { ThemeProviderController() }
  */
 @Composable
 fun ThemeProvider(
-    themePreference: ThemePreference = ThemePreference.DARK,
+    themePreference: ThemePreference = ThemePreference.SYSTEM,
     themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
     iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     moreVisualsEnabled: Boolean = true,
@@ -170,6 +170,12 @@ fun ThemeProvider(
             }
             activity?.window?.let { win ->
                 WindowCompat.setDecorFitsSystemWindows(win, false)
+                win.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+                @Suppress("DEPRECATION")
+                win.clearFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                        android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+                )
                 @Suppress("DEPRECATION")
                 win.statusBarColor = android.graphics.Color.TRANSPARENT
                 @Suppress("DEPRECATION")

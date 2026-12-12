@@ -103,7 +103,7 @@ class AioToolAndSanitizerTest {
         assertTrue(cleanDisplay.contains("Here is your working showcase."))
 
         val hint = AioToolRegistry.StreamSanitizer.detectStreamingActivityHint(dirtyStream)
-        assertTrue(hint?.contains("Codespace", ignoreCase = true) == true)
+        assertTrue(hint?.contains("cloud workspace", ignoreCase = true) == true)
 
         val leakedThinking = AioToolRegistry.StreamSanitizer.extractLeakedThinking(dirtyStream)
         assertTrue(leakedThinking.contains("Internal scratchpad reasoning"))

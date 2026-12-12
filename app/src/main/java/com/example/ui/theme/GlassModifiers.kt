@@ -71,8 +71,8 @@ fun Modifier.aioGlassSurface(
                 drawRoundRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.14f else 0.09f),
-                            tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.06f else 0.04f),
+                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.08f else 0.05f),
+                            tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.03f else 0.03f),
                             Color.Transparent
                         ),
                         center = Offset(size.width * 0.18f, size.height * 0.08f),
@@ -84,7 +84,7 @@ fun Modifier.aioGlassSurface(
                     brush = Brush.horizontalGradient(
                         listOf(
                             Color.Transparent,
-                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.48f else 0.32f),
+                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.22f else 0.14f),
                             Color.Transparent
                         )
                     ),
@@ -385,8 +385,8 @@ fun AioAmbientBackdrop(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width.coerceAtLeast(1f)
                 val h = size.height.coerceAtLeast(1f)
-                val primaryAlpha = if (tokens.isDark) 0.18f else 0.05f
-                val secondaryAlpha = if (tokens.isDark) 0.15f else 0.04f
+                val primaryAlpha = if (tokens.isDark) 0.09f else 0.045f
+                val secondaryAlpha = if (tokens.isDark) 0.06f else 0.035f
 
                 val c1 = Offset(x = w * 0.82f, y = h * 0.14f)
                 val r1 = size.minDimension.coerceAtLeast(1f) * 0.88f

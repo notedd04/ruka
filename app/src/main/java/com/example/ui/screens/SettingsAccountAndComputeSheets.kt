@@ -645,12 +645,18 @@ fun RemoteComputeHubCard(
     onRefreshOffloadTasks: () -> Unit = {},
     onOpenOffloadedCreation: (OffloadedTaskState) -> Unit = {},
     onPingRemoteBridge: (String) -> Unit,
-    onRefreshRemoteCompute: () -> Unit
+    onRefreshRemoteCompute: () -> Unit,
+    githubDevicePrompt: com.example.engine.GithubDeviceCodePrompt? = null,
+    githubDeviceStatus: String? = null,
+    onStartGithubDeviceFlow: (String) -> Unit = {},
+    onCancelGithubDeviceFlow: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val tokens = LocalAioVisualTokens.current
     var githubPatDraft by remember { mutableStateOf("") }
+    var githubClientIdDraft by remember { mutableStateOf("") }
+    var showDeviceFlowInput by remember { mutableStateOf(false) }
     var bridgeUrlDraft by remember(preferences.remoteCompanionUrl) {
         mutableStateOf(preferences.remoteCompanionUrl)
     }
@@ -773,6 +779,75 @@ fun RemoteComputeHubCard(
                                 Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("1-Tap GitHub Token")
+                            }
+                            OutlinedButton(
+                                onClick = { showDeviceFlowInput = !showDeviceFlowInput },
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("codespaces_device_flow_toggle_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.Login, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("OAuth Device Flow")
+                            }
+                        }
+                        if (showDeviceFlowInput || githubDevicePrompt != null || !githubDeviceStatus.isNullOrBlank()) {
+                            if (githubDevicePrompt != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = "Device Code: ${githubDevicePrompt.userCode}",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = githubDeviceStatus ?: "Enter the code in GitHub to finish sign-in.",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(githubDevicePrompt.userCode))
+                                                    openExternalUrl(context, githubDevicePrompt.verificationUri)
+                                                },
+                                                shape = RoundedCornerShape(999.dp)
+                                            ) {
+                                                Text("Copy Code & Open")
+                                            }
+                                            TextButton(onClick = onCancelGithubDeviceFlow) { Text("Cancel") }
+                                        }
+                                    }
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = githubClientIdDraft,
+                                    onValueChange = { githubClientIdDraft = it },
+                                    label = { Text("GitHub OAuth Client ID") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = { onStartGithubDeviceFlow(githubClientIdDraft) },
+                                    enabled = isOnline && githubClientIdDraft.isNotBlank(),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Start Device Code Login")
+                                }
+                                if (!githubDeviceStatus.isNullOrBlank()) {
+                                    Text(
+                                        text = githubDeviceStatus,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                         OutlinedTextField(

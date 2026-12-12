@@ -241,7 +241,7 @@ object AioStagedCreationEngine {
             append("Engineering checklist:\n")
             append("- Keep all HUD headers below `max(16px, env(safe-area-inset-top))` with zero overlap against touch controls.\n")
             append("- Use crisp inline `<svg>` UI icons (no raw Unicode emoji icons), valid ES5/ES6 JS syntax (no reserved words as variable names, no bare `'three'` imports unless using bundled globals), and mobile 360px responsive fit.\n")
-            append("- CRITICAL OUTPUT RULE: Never echo workflow rules, stage checklists, or bracket markers like `[[STAGE_DRAFT]]` in the visible response. Reply with one crisp intro sentence, ONE complete runnable ```aio (or ```html) fence, and one short control guide.")
+            append("- CRITICAL OUTPUT RULE: Do your planning quietly. NEVER print stage names, engineering checklists, workflow instructions, or bracket tags like `[[STAGE_DRAFT]]` in your visible reply. Reply with one crisp intro sentence, ONE complete runnable ```aio (or ```html) fence, and one short control guide.")
         }
     }
 
@@ -292,13 +292,36 @@ object AioStagedCreationEngine {
         return out
     }
 
+    private val STRAY_STAGE_TAG_REGEX = Regex("""\[\[\s*/?\s*STAGE_DRAFT[^\n\]]*\]?\]?""", RegexOption.IGNORE_CASE)
+    private val PARTIAL_STAGE_OPEN_TAIL_REGEX = Regex("""\[\[\s*(?:/\s*)?(?:S(?:T(?:A(?:G(?:E(?:_(?:D(?:R(?:A(?:F(?:T(?::[^\n\]]*)?)?)?)?)?)?)?)?)?)?)?)?$""")
+    private val STANDALONE_STAGE_HEADING_REGEX = Regex(
+        """^\s*(?:#{1,4}\s*|\*{1,2})?(?:Laying out|Setting type|Styling|Polishing|Concept & World|Mechanics|3D & Audio|HUD & Polish|Architecture|Core Logic|Interactive UI|Verification|Visual Concept|Style & Motion|Components|Visual Polish)\*{0,2}\s*$""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+    )
+
     /**
-     * Strips `[[STAGE_DRAFT: ...]]` markers from visible assistant prose if leaked outside code fences.
+     * Strips `[[STAGE_DRAFT: ...]]` markers and orphaned stage-label headings from visible
+     * assistant prose outside triple-backtick code fences.
      */
     fun stripStageDraftMarkers(text: String): String {
         if (text.isBlank()) return text
-        val strippedClosed = CLOSED_STAGE_DRAFT_REGEX.replace(text, "")
-        return OPEN_STAGE_DRAFT_REGEX.replace(strippedClosed, "").trim()
+        val parts = text.split("```")
+        val cleaned = StringBuilder()
+        parts.forEachIndexed { idx, segment ->
+            if (idx > 0) cleaned.append("```")
+            if (idx % 2 == 1) {
+                // Inside code fence — preserve verbatim
+                cleaned.append(segment)
+            } else {
+                var prose = CLOSED_STAGE_DRAFT_REGEX.replace(segment, "")
+                prose = OPEN_STAGE_DRAFT_REGEX.replace(prose, "")
+                prose = STRAY_STAGE_TAG_REGEX.replace(prose, "")
+                prose = PARTIAL_STAGE_OPEN_TAIL_REGEX.replace(prose, "")
+                prose = STANDALONE_STAGE_HEADING_REGEX.replace(prose, "")
+                cleaned.append(prose)
+            }
+        }
+        return cleaned.toString().replace(Regex("\n{3,}"), "\n\n").trim()
     }
 
     /**

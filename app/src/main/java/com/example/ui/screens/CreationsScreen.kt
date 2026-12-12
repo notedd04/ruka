@@ -631,12 +631,11 @@ fun CreationsScreen(
                 // Studio Obsidian Showcase Header
                 item(key = "creations_hero_showcase") {
                     VibrantStudioHeroBanner(
-                        title = "Ark & App Studio",
-                        subtitle = "Launchable 3D games, web apps, presentations & media builds",
-                        badge = if (allItems.isEmpty()) "READY" else "${allItems.size} SAVED",
+                        title = "Creations",
+                        subtitle = "Launchable apps, sites, documents, audio, and saved builds",
+                        badge = if (allItems.isEmpty()) "Ready" else "${allItems.size} saved",
                         studioIconKind = StudioIconKind.ARK,
-                        style = StudioGradientStyle.AURORA,
-                        backgroundImageRes = R.drawable.img_creations_hero_1796963100869
+                        style = StudioGradientStyle.AURORA
                     )
                 }
 
@@ -2050,40 +2049,10 @@ private fun CreationsEmptyState(
             .padding(top = 8.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (!hasSearchOrFilter) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.img_creations_hero_1796963100869),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.55f to surfaceBg.copy(alpha = 0.60f),
-                                    1.0f to surfaceBg
-                                )
-                            )
-                    )
-                }
-            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(
-                        start = 22.dp,
-                        end = 22.dp,
-                        top = if (hasSearchOrFilter) 28.dp else 10.dp,
-                        bottom = 26.dp
-                    ),
+                    .padding(horizontal = 22.dp, vertical = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {

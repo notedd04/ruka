@@ -218,8 +218,8 @@ fun EmptyStudioState(
     val tokens = LocalAioVisualTokens.current
     Surface(
         color = if (tokens.isDark) tokens.glassSurface else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, if (tokens.isDark) tokens.glassBorderTop else MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(26.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)),
+        shape = RoundedCornerShape(22.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -362,9 +362,9 @@ fun ModelPickerBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = if (tokens.isDark) Color(0xFF070A12) else MaterialTheme.colorScheme.surface,
+        containerColor = if (tokens.isDark) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
         SyncSheetSystemBars(isDark = tokens.isDark)
         Column(
@@ -508,8 +508,8 @@ fun ModelPickerBottomSheet(
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         border = when {
                             isSelected -> BorderStroke(1.3.dp, MaterialTheme.colorScheme.primary)
-                            tokens.isDark -> BorderStroke(1.dp, tokens.glassBorderTop)
-                            else -> null
+                            tokens.isDark -> BorderStroke(0.85.dp, MaterialTheme.colorScheme.outlineVariant)
+                            else -> BorderStroke(0.85.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -533,13 +533,13 @@ fun ModelPickerBottomSheet(
                                 FreeTierBadge(model.isFree, model.pricingSummary)
                                 if (isConnected) {
                                     Surface(
-                                        color = tokens.glowPrimary.copy(alpha = 0.16f),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                         shape = RoundedCornerShape(6.dp)
                                     ) {
                                         Text(
-                                            text = "READY",
+                                            text = "Ready",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = tokens.highlightRim,
+                                            color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
@@ -615,3 +615,128 @@ fun StudioBannerHeader(
         trailingAction = trailingAction
     )
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AioTierPickerBottomSheet(
+    selectedTier: com.example.data.local.AioTier,
+    onSelectTier: (com.example.data.local.AioTier) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalAioVisualTokens.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        SyncSheetSystemBars(isDark = tokens.isDark)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                NeumorphicGlassIconBadge(
+                    size = 36.dp,
+                    cornerRadius = 11.dp,
+                    highlighted = true,
+                    isMonogram = true,
+                    iconSize = 20.dp
+                )
+                Column {
+                    Text(
+                        text = "Choose AIO Mode",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Automatic routing with instant fallback",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            com.example.data.local.AioTier.entries.forEach { tier ->
+                val isSelected = tier == selectedTier
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = when {
+                        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        tokens.isDark -> tokens.glassSurface
+                        else -> MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(
+                        width = if (isSelected) 1.4.dp else 0.9.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            onSelectTier(tier)
+                            onDismiss()
+                        }
+                        .testTag("aio_tier_${tier.name.lowercase()}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = tier.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = tier.tagline,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = tier.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

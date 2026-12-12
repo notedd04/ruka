@@ -9,11 +9,24 @@ import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
+
+data class GitHubReleaseInfo(
+    val id: Long,
+    val tagName: String,
+    val name: String,
+    val htmlUrl: String,
+    val uploadUrlTemplate: String,
+    val draft: Boolean,
+    val prerelease: Boolean,
+    val assetCount: Int,
+    val uploadedAssetUrls: List<String> = emptyList()
+)
 
 data class PrivateRepoInfo(
     val id: Long,
@@ -103,6 +116,219 @@ class CodespaceWorkspaceManager(
                 parseRepoInfo(JSONObject(raw), owner, repoName)
             }
         }
+    }
+
+    suspend fun createRepository(
+        name: String,
+        description: String = "Created by AIO Mobile autonomous workspace",
+        isPrivate: Boolean = true
+    ): Result<PrivateRepoInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val owner = fetchUsername().getOrThrow()
+            val cleanName = name.trim().replace(Regex("[^A-Za-z0-9._-]"), "-").trim('-')
+            require(cleanName.isNotBlank()) { "Repository name is required." }
+
+            val createBody = JSONObject().apply {
+                put("name", cleanName)
+                put("description", description.ifBlank { "Created by AIO Mobile" })
+                put("private", isPrivate)
+                put("auto_init", true)
+            }.toString()
+            val createReq = githubReq("https://api.github.com/user/repos", pat)
+                .post(createBody.toRequestBody(JSON_MEDIA))
+                .build()
+            httpClient.newCall(createReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Create repo HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                parseRepoInfo(JSONObject(raw), owner, cleanName)
+            }
+        }
+    }
+
+    suspend fun deleteRepository(ownerSlashRepo: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val clean = ownerSlashRepo.trim().trim('/')
+            require(clean.count { it == '/' } == 1 && !clean.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val delReq = githubReq("https://api.github.com/repos/$clean", pat)
+                .delete()
+                .build()
+            httpClient.newCall(delReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Delete repo HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                "Deleted repository $clean"
+            }
+        }
+    }
+
+    suspend fun listReleases(
+        ownerSlashRepo: String,
+        limit: Int = 10
+    ): Result<List<GitHubReleaseInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val clean = ownerSlashRepo.trim().trim('/')
+            require(clean.count { it == '/' } == 1 && !clean.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val safeLimit = limit.coerceIn(1, 30)
+            val req = githubReq("https://api.github.com/repos/$clean/releases?per_page=$safeLimit", pat)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("List releases HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        add(parseReleaseInfo(obj))
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun createRelease(
+        ownerSlashRepo: String,
+        tagName: String,
+        name: String = tagName,
+        body: String = "",
+        targetCommitish: String? = null,
+        draft: Boolean = false,
+        prerelease: Boolean = false,
+        assetFile: File? = null,
+        assetName: String? = null,
+        assetMimeType: String = "application/octet-stream"
+    ): Result<GitHubReleaseInfo> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val clean = ownerSlashRepo.trim().trim('/')
+            require(clean.count { it == '/' } == 1 && !clean.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val cleanTag = tagName.trim()
+            require(cleanTag.isNotBlank() && !cleanTag.contains(' ')) {
+                "A valid release tag name without spaces (e.g. v1.0.0) is required."
+            }
+
+            val payload = JSONObject().apply {
+                put("tag_name", cleanTag)
+                put("name", name.trim().ifBlank { cleanTag })
+                if (body.isNotBlank()) {
+                    put("body", body)
+                } else {
+                    put("generate_release_notes", true)
+                }
+                if (!targetCommitish.isNullOrBlank()) {
+                    put("target_commitish", targetCommitish.trim())
+                }
+                put("draft", draft)
+                put("prerelease", prerelease)
+            }.toString()
+
+            val createReq = githubReq("https://api.github.com/repos/$clean/releases", pat)
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+            var release = httpClient.newCall(createReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Create release HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                parseReleaseInfo(JSONObject(raw))
+            }
+
+            if (assetFile != null && assetFile.exists() && assetFile.isFile) {
+                val uploadedUrl = uploadAssetToTemplate(
+                    pat = pat,
+                    uploadUrlTemplate = release.uploadUrlTemplate,
+                    file = assetFile,
+                    assetName = assetName?.trim()?.ifBlank { null } ?: assetFile.name,
+                    mimeType = assetMimeType
+                )
+                release = release.copy(
+                    assetCount = release.assetCount + 1,
+                    uploadedAssetUrls = release.uploadedAssetUrls + uploadedUrl
+                )
+            }
+            release
+        }
+    }
+
+    suspend fun uploadReleaseAsset(
+        ownerSlashRepo: String,
+        tagName: String,
+        file: File,
+        assetName: String = file.name,
+        mimeType: String = "application/octet-stream"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val clean = ownerSlashRepo.trim().trim('/')
+            require(clean.count { it == '/' } == 1 && !clean.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            require(file.exists() && file.isFile) { "Asset file does not exist." }
+            val encodedTag = URLEncoder.encode(tagName.trim(), "UTF-8").replace("+", "%20")
+            val getReq = githubReq("https://api.github.com/repos/$clean/releases/tags/$encodedTag", pat)
+                .get()
+                .build()
+            val uploadUrlTemplate = httpClient.newCall(getReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Find release HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                JSONObject(raw).optString("upload_url")
+            }
+            uploadAssetToTemplate(pat, uploadUrlTemplate, file, assetName, mimeType)
+        }
+    }
+
+    private fun uploadAssetToTemplate(
+        pat: String,
+        uploadUrlTemplate: String,
+        file: File,
+        assetName: String,
+        mimeType: String
+    ): String {
+        val baseUrl = uploadUrlTemplate.substringBefore('{').trim()
+        require(baseUrl.startsWith("https://")) { "Release upload_url missing from GitHub response." }
+        val encodedName = URLEncoder.encode(assetName.ifBlank { file.name }, "UTF-8").replace("+", "%20")
+        val targetUrl = "$baseUrl?name=$encodedName"
+        val media = mimeType.ifBlank { "application/octet-stream" }.toMediaType()
+        val req = githubReq(targetUrl, pat)
+            .post(file.asRequestBody(media))
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Upload release asset HTTP ${resp.code}: ${extractMessage(raw)}")
+            }
+            JSONObject(raw).optString("browser_download_url").ifBlank { targetUrl }
+        }
+    }
+
+    private fun parseReleaseInfo(o: JSONObject): GitHubReleaseInfo {
+        val assets = o.optJSONArray("assets")
+        return GitHubReleaseInfo(
+            id = o.optLong("id"),
+            tagName = o.optString("tag_name"),
+            name = o.optString("name").ifBlank { o.optString("tag_name") },
+            htmlUrl = o.optString("html_url"),
+            uploadUrlTemplate = o.optString("upload_url"),
+            draft = o.optBoolean("draft", false),
+            prerelease = o.optBoolean("prerelease", false),
+            assetCount = assets?.length() ?: 0
+        )
     }
 
     suspend fun bootstrapWorkspaceTemplates(forceUpdate: Boolean = false): Result<PrivateRepoInfo> =

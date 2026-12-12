@@ -3,11 +3,15 @@ package com.example.engine
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -30,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -54,6 +59,7 @@ data class NaturalVoiceOption(
 class UniversalVoiceEngine(context: Context) {
 
     private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -63,6 +69,7 @@ class UniversalVoiceEngine(context: Context) {
     private var tts: TextToSpeech? = null
     private var ttsInitDeferred: CompletableDeferred<Boolean>? = null
     private val pendingUtterances = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private var activeAudioFocusRequest: AudioFocusRequest? = null
     @Volatile
     private var desiredSpeechRate: Float = 1.0f
     @Volatile
@@ -641,6 +648,40 @@ class UniversalVoiceEngine(context: Context) {
         return "$shortRegion · $qualityTag"
     }
 
+    private fun requestTransientVoiceFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = activeAudioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setOnAudioFocusChangeListener { }
+                    .build()
+                    .also { activeAudioFocusRequest = it }
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            }
+        }
+    }
+
+    private fun abandonTransientVoiceFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                activeAudioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        }
+    }
+
     suspend fun speakSentenceAndAwait(rawText: String) {
         val clean = sanitizeSpeechText(rawText)
         if (clean.isBlank()) return
@@ -651,6 +692,7 @@ class UniversalVoiceEngine(context: Context) {
         val done = CompletableDeferred<Unit>()
         pendingUtterances[utteranceId] = done
         _isSpeaking.value = true
+        requestTransientVoiceFocus()
 
         mainHandler.post {
             val engine = tts
@@ -668,7 +710,47 @@ class UniversalVoiceEngine(context: Context) {
                 if (pendingUtterances.isEmpty()) _isSpeaking.value = false
             }
         }
-        done.await()
+        try {
+            done.await()
+        } finally {
+            if (pendingUtterances.isEmpty()) {
+                abandonTransientVoiceFocus()
+            }
+        }
+    }
+
+    /**
+     * Synthesizes spoken text offline into a standard WAV file via Android TextToSpeech so voice
+     * generation tools always succeed reliably without external API credit limits.
+     */
+    suspend fun synthesizeToWavFile(rawText: String, outFile: File): Boolean {
+        val clean = sanitizeSpeechText(rawText).take(1200)
+        if (clean.isBlank()) return false
+        val ready = ensureTtsReady()
+        if (!ready) return false
+        outFile.parentFile?.mkdirs()
+
+        val utteranceId = "synth_${UUID.randomUUID()}"
+        val done = CompletableDeferred<Unit>()
+        pendingUtterances[utteranceId] = done
+
+        mainHandler.post {
+            val engine = tts
+            if (engine == null) {
+                pendingUtterances.remove(utteranceId)?.complete(Unit)
+                return@post
+            }
+            val params = Bundle().apply {
+                putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
+            }
+            val code = engine.synthesizeToFile(clean, params, outFile, utteranceId)
+            if (code != TextToSpeech.SUCCESS) {
+                pendingUtterances.remove(utteranceId)?.complete(Unit)
+            }
+        }
+        val completed = kotlinx.coroutines.withTimeoutOrNull(15_000L) { done.await() } != null
+        pendingUtterances.remove(utteranceId)
+        return completed && outFile.exists() && outFile.length() > 44L
     }
 
     suspend fun auditionVoice(
@@ -688,6 +770,7 @@ class UniversalVoiceEngine(context: Context) {
         val remaining = pendingUtterances.values.toList()
         pendingUtterances.clear()
         remaining.forEach { if (!it.isCompleted) it.complete(Unit) }
+        abandonTransientVoiceFocus()
         mainHandler.post {
             runCatching { tts?.stop() }
         }

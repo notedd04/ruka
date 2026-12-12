@@ -104,9 +104,14 @@ import com.example.data.local.AppPreferences
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.data.local.WorkspaceEntity
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Lock
+import com.example.engine.GithubDeviceCodePrompt
 import com.example.engine.NaturalVoiceOption
 import com.example.engine.OffloadedTaskState
+import com.example.engine.RemoteComputeManager
 import com.example.engine.RemoteComputeState
+import com.example.voice.VoiceCallUiState
 import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.ModelPickerBottomSheet
@@ -193,6 +198,11 @@ fun SettingsScreen(
     onSelectWorkspace: (String) -> Unit = {},
     onCreateWorkspace: (name: String, systemInstructions: String) -> Unit = { _, _ -> },
     onDeleteWorkspace: (String) -> Unit = {},
+    onSetDeveloperMode: (Boolean) -> Unit = {},
+    githubDevicePrompt: GithubDeviceCodePrompt? = null,
+    githubDeviceStatus: String? = null,
+    onStartGithubDeviceFlow: (String) -> Unit = {},
+    onCancelGithubDeviceFlow: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -204,6 +214,8 @@ fun SettingsScreen(
     var showModelPicker by remember { mutableStateOf(false) }
     var showWorkspacesDialog by remember { mutableStateOf(false) }
     var showGoogleAccountSheet by remember { mutableStateOf(false) }
+    var showCasualGithubDialog by remember { mutableStateOf(false) }
+    var casualGithubTokenDraft by remember { mutableStateOf("") }
 
     val wallpaperPhotoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -263,7 +275,11 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Models, Google ecosystem, compute & privacy",
+                    text = if (preferences.developerMode) {
+                        "Models, Google ecosystem, compute & privacy"
+                    } else {
+                        "Appearance, voice, account & storage"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -305,13 +321,23 @@ fun SettingsScreen(
             }
         }
 
+        LaunchedEffect(preferences.developerMode) {
+            if (!preferences.developerMode && activeTab == 2) {
+                activeTab = 0
+            }
+        }
+
+        val tabItems = remember(preferences.developerMode) {
+            if (preferences.developerMode) {
+                listOf("general" to "General", "voice" to "Voice", "providers" to "Compute")
+            } else {
+                listOf("general" to "General", "voice" to "Voice")
+            }
+        }
+
         SegmentedPillRow(
-            items = listOf(
-                "general" to "General",
-                "voice" to "Voice",
-                "providers" to "Compute"
-            ),
-            selectedIndex = activeTab,
+            items = tabItems,
+            selectedIndex = activeTab.coerceIn(0, tabItems.lastIndex),
             onSelect = { activeTab = it },
             testTagPrefix = "settings_tab"
         )
@@ -329,49 +355,51 @@ fun SettingsScreen(
         item {
             VibrantStudioHeroBanner(
                 title = "General & Privacy",
-                subtitle = if (currentUser != null) "Backed up as ${currentUser.email ?: currentUser.displayName ?: "Google Account"}"
-                else "All chats and keys stay encrypted locally on this device.",
-                badge = "AIO V3",
+                subtitle = if (currentUser != null) "Synced as ${currentUser.email ?: currentUser.displayName ?: "Google Account"}"
+                else "All chats and preferences stay saved locally on this device.",
+                badge = "WORKSPACE",
                 studioIconKind = StudioIconKind.SETTINGS,
                 style = StudioGradientStyle.AURORA
             )
         }
 
-        // Persisted Active Model Card
-        item {
-            val tokens = LocalAioVisualTokens.current
-            StudioCard(highlighted = true) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = "PERSISTED DEFAULT MODEL",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            color = tokens.highlightRim
-                        )
-                        Text(
-                            text = selectedModelId,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontFamily = SpaceGroteskFamily
-                        )
-                        Text(
-                            text = "${selectedProviderId.displayName} · Synced across restarts & all studios",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { showModelPicker = true },
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.testTag("settings_change_model_btn")
+        if (preferences.developerMode) {
+            // Persisted Active Model Card (Developer Mode only)
+            item {
+                val tokens = LocalAioVisualTokens.current
+                StudioCard(highlighted = true) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Change")
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "PERSISTED DEFAULT MODEL",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = tokens.highlightRim
+                            )
+                            Text(
+                                text = selectedModelId,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontFamily = SpaceGroteskFamily
+                            )
+                            Text(
+                                text = "${selectedProviderId.displayName} · Synced across restarts & all studios",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { showModelPicker = true },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.testTag("settings_change_model_btn")
+                        ) {
+                            Text("Change")
+                        }
                     }
                 }
             }
@@ -813,8 +841,8 @@ fun SettingsScreen(
         item {
             VibrantStudioHeroBanner(
                 title = "Voice & Call",
-                subtitle = "$voiceLabel · Tune natural speech, input engine & floating orb.",
-                badge = "VOICE ENGINE",
+                subtitle = "Tune natural speech, live mic input & floating orb.",
+                badge = "VOICE",
                 studioIconKind = StudioIconKind.VOICE_WAVE,
                 style = StudioGradientStyle.AURORA
             )
@@ -846,29 +874,39 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        VoiceNaturalnessMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = preferences.voiceNaturalnessMode == mode,
-                                onClick = { onSetVoiceMode(mode) },
-                                label = { Text(mode.label) },
-                                modifier = Modifier.testTag("voice_mode_chip_${mode.name.lowercase()}")
-                            )
-                        }
+                        VoiceNaturalnessMode.entries
+                            .filter { preferences.developerMode || it != VoiceNaturalnessMode.OPENAI_TTS }
+                            .forEach { mode ->
+                                FilterChip(
+                                    selected = preferences.voiceNaturalnessMode == mode,
+                                    onClick = { onSetVoiceMode(mode) },
+                                    label = { Text(VoiceCallUiState.displayModeLabel(mode, preferences.developerMode)) },
+                                    modifier = Modifier.testTag("voice_mode_chip_${mode.name.lowercase()}")
+                                )
+                            }
                     }
 
                     if (preferences.voiceNaturalnessMode == VoiceNaturalnessMode.GEMINI_NATURAL) {
-                        val geminiConfigured = remember(keyStatuses) {
-                            keyStatuses.firstOrNull { it.providerKey == SecretProviderKey.GEMINI }?.isConfigured == true
+                        if (preferences.developerMode) {
+                            val geminiConfigured = remember(keyStatuses) {
+                                keyStatuses.firstOrNull { it.providerKey == SecretProviderKey.GEMINI }?.isConfigured == true
+                            }
+                            Text(
+                                text = if (geminiConfigured) {
+                                    "Gemini key connected — AIO speaks with native expressive Gemini Flash TTS."
+                                } else {
+                                    "Connect a Gemini key (AIza… or AQ.…) in Compute for natural voice, or AIO falls back offline."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (geminiConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                            )
+                        } else {
+                            Text(
+                                text = "Expressive natural voice with automatic offline fallback.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Text(
-                            text = if (geminiConfigured) {
-                                "Gemini key connected — AIO speaks with native expressive Gemini Flash TTS."
-                            } else {
-                                "Connect a Gemini key (AIza… or AQ.…) in Providers for natural voice, or AIO falls back offline."
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (geminiConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
-                        )
                         Text(
                             text = "AIO Voice Persona",
                             style = MaterialTheme.typography.labelMedium,
@@ -895,7 +933,7 @@ fun SettingsScreen(
                         }
                     }
 
-                    if (preferences.voiceNaturalnessMode == VoiceNaturalnessMode.OPENAI_TTS) {
+                    if (preferences.voiceNaturalnessMode == VoiceNaturalnessMode.OPENAI_TTS && preferences.developerMode) {
                         val openaiConfigured = remember(keyStatuses) {
                             keyStatuses.firstOrNull { it.providerKey == SecretProviderKey.OPENAI }?.isConfigured == true
                         }
@@ -903,7 +941,7 @@ fun SettingsScreen(
                             text = if (openaiConfigured) {
                                 "OpenAI key connected — using OpenAI TTS-1 cloud voice."
                             } else {
-                                "Add an OpenAI key in Providers tab to activate OpenAI TTS-1."
+                                "Add an OpenAI key in Compute tab to activate OpenAI TTS-1."
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (openaiConfigured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
@@ -1137,9 +1175,153 @@ fun SettingsScreen(
             }
         }
 
+        // GitHub Cloud Workspace (available to all users; auto-creates private aio-workspace)
+        item {
+            StudioCard {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Code,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Text(
+                                text = "GitHub Cloud Workspace",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = SpaceGroteskFamily
+                            )
+                        }
+                        Surface(
+                            color = if (remoteComputeState.githubConnected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = if (remoteComputeState.githubConnected && remoteComputeState.githubUsername.isNotBlank()) {
+                                    "@${remoteComputeState.githubUsername}"
+                                } else if (remoteComputeState.githubConnected) {
+                                    "Connected"
+                                } else {
+                                    "Optional"
+                                },
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = if (remoteComputeState.githubConnected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (remoteComputeState.githubConnected) {
+                            if (remoteComputeState.workspaceRepo.bootstrapped) {
+                                "Private ${remoteComputeState.workspaceRepo.repoFullName} is active for autonomous cloud builds and repo tools."
+                            } else {
+                                "Connected as @${remoteComputeState.githubUsername.ifBlank { "github" }}. AIO can create repos and run cloud builds automatically."
+                            }
+                        } else {
+                            "Connect GitHub once so AIO can create private workspaces, run heavy cloud builds, and manage repositories."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!remoteComputeState.githubConnected) {
+                            Button(
+                                onClick = { showCasualGithubDialog = true },
+                                enabled = isOnline,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("settings_general_github_connect_btn")
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.Login, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Connect GitHub")
+                            }
+                        } else {
+                            if (!remoteComputeState.workspaceRepo.bootstrapped) {
+                                Button(
+                                    onClick = onInitializeWorkspaceRepo,
+                                    enabled = isOnline && !remoteComputeState.isBusy,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("settings_general_github_init_btn")
+                                ) {
+                                    Icon(Icons.Outlined.Lock, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Setup Private Workspace")
+                                }
+                            } else if (remoteComputeState.workspaceRepo.htmlUrl.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { openExternalUrl(context, remoteComputeState.workspaceRepo.htmlUrl) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("settings_general_github_open_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Open Workspace")
+                                }
+                            }
+                            TextButton(
+                                onClick = onDisconnectGithub,
+                                modifier = Modifier.testTag("settings_general_github_disconnect_btn")
+                            ) {
+                                Text("Disconnect")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Developer Mode toggle (unlocks raw model catalog, API keys, and advanced compute controls)
+        item {
+            StudioCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Developer Mode",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = SpaceGroteskFamily
+                        )
+                        Text(
+                            text = "Unlock direct model selection, custom API keys, and cloud compute diagnostics.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.developerMode,
+                        onCheckedChange = onSetDeveloperMode,
+                        modifier = Modifier.testTag("settings_developer_mode_switch")
+                    )
+                }
+            }
+        }
+
         } // end General tab
 
-        if (activeTab == 2) {
+        if (activeTab == 2 && preferences.developerMode) {
         item {
             VibrantStudioHeroBanner(
                 title = "AI Providers",
@@ -1284,7 +1466,11 @@ fun SettingsScreen(
                 onRefreshOffloadTasks = onRefreshOffloadTasks,
                 onOpenOffloadedCreation = onOpenOffloadedCreation,
                 onPingRemoteBridge = onPingRemoteBridge,
-                onRefreshRemoteCompute = onRefreshRemoteCompute
+                onRefreshRemoteCompute = onRefreshRemoteCompute,
+                githubDevicePrompt = githubDevicePrompt,
+                githubDeviceStatus = githubDeviceStatus,
+                onStartGithubDeviceFlow = onStartGithubDeviceFlow,
+                onCancelGithubDeviceFlow = onCancelGithubDeviceFlow
             )
         }
         } // end Compute tab
@@ -1469,6 +1655,57 @@ fun SettingsScreen(
         )
     }
 
+    if (showCasualGithubDialog) {
+        AlertDialog(
+            onDismissRequest = { showCasualGithubDialog = false },
+            title = { Text("Connect GitHub Workspace", fontFamily = SpaceGroteskFamily) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Tap below to generate a token with repository, workflow, and codespace permissions, then paste it here. Your private workspace repository is set up automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = { openExternalUrl(context, RemoteComputeManager.GITHUB_PAT_CREATE_URL) },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("1-Tap GitHub Token")
+                    }
+                    OutlinedTextField(
+                        value = casualGithubTokenDraft,
+                        onValueChange = { casualGithubTokenDraft = it },
+                        label = { Text("GitHub Access Token") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_general_github_token_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveGithubToken(casualGithubTokenDraft)
+                        casualGithubTokenDraft = ""
+                        showCasualGithubDialog = false
+                    },
+                    enabled = casualGithubTokenDraft.isNotBlank(),
+                    modifier = Modifier.testTag("settings_general_github_save_btn")
+                ) {
+                    Text("Connect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCasualGithubDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showGoogleAccountSheet) {
         GoogleAccountEcosystemSheet(
             currentUser = currentUser,
@@ -1477,7 +1714,7 @@ fun SettingsScreen(
             workspaceSnapshot = workspaceSnapshot,
             onRequestWorkspaceConsent = onRequestWorkspaceConsent,
             onBackupWorkspacesToDrive = onBackupWorkspacesToDrive,
-            onOpenComputeTab = { activeTab = 2 },
+            onOpenComputeTab = { activeTab = if (preferences.developerMode) 2 else 0 },
             onSignOutClearCache = onSignOutClearCache,
             onDismiss = { showGoogleAccountSheet = false }
         )

@@ -64,10 +64,11 @@ object WallpaperThemeExtractor {
 
     fun readSystemWallpaperSeeds(context: Context): Pair<Int?, Int?> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null to null
-        val colors = runCatching {
-            WallpaperManager.getInstance(context.applicationContext)
-                .getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
-        }.getOrNull() ?: return null to null
+        val wm = runCatching { WallpaperManager.getInstance(context.applicationContext) }.getOrNull()
+            ?: return null to null
+        val colors = runCatching { wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM) }.getOrNull()
+            ?: runCatching { wm.getWallpaperColors(WallpaperManager.FLAG_LOCK) }.getOrNull()
+            ?: return null to null
         return extractSeeds(colors)
     }
 

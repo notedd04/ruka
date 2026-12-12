@@ -48,8 +48,34 @@ enum class VoiceInputEngine(val label: String, val description: String) {
     )
 }
 
+enum class AioTier(
+    val label: String,
+    val shortLabel: String,
+    val tagline: String,
+    val description: String
+) {
+    HIGH(
+        label = "AIO High",
+        shortLabel = "High",
+        tagline = "Deep reasoning & complex builds",
+        description = "Maximum accuracy for architecture, coding, 3D apps, and multi-step analysis."
+    ),
+    MEDIUM(
+        label = "AIO Medium",
+        shortLabel = "Medium",
+        tagline = "Balanced daily intelligence",
+        description = "Fast, capable everyday assistant for writing, research, and quick creations."
+    ),
+    LOW(
+        label = "AIO Low",
+        shortLabel = "Low",
+        tagline = "Instant lightweight replies",
+        description = "Lowest latency for rapid Q&A, summaries, and lightweight tasks."
+    )
+}
+
 data class AppPreferences(
-    val themePreference: ThemePreference = ThemePreference.DARK,
+    val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
     val iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     val dynamicColor: Boolean = false,
@@ -62,6 +88,8 @@ data class AppPreferences(
     val cachedGoogleAvatarPath: String = "",
     val githubCodespacesUser: String = "",
     val hasSeenSignInPrompt: Boolean = false,
+    val developerMode: Boolean = false,
+    val aioTier: AioTier = AioTier.HIGH,
     val requirePaidApproval: Boolean = true,
     val activeWorkspaceId: String = "ws_aio_dev",
     val remoteCompanionUrl: String = "",
@@ -87,8 +115,11 @@ class UserPreferencesStore(context: Context) {
     private val store = context.applicationContext.dataStore
 
     val preferences: Flow<AppPreferences> = store.data.map { prefs ->
-        val themeStr = prefs[KEY_THEME] ?: ThemePreference.DARK.name
-        val theme = ThemePreference.entries.firstOrNull { it.name == themeStr } ?: ThemePreference.DARK
+        val themeStr = prefs[KEY_THEME] ?: ThemePreference.SYSTEM.name
+        val theme = ThemePreference.entries.firstOrNull { it.name == themeStr } ?: ThemePreference.SYSTEM
+
+        val tierStr = prefs[KEY_AIO_TIER] ?: AioTier.HIGH.name
+        val aioTier = AioTier.entries.firstOrNull { it.name == tierStr } ?: AioTier.HIGH
 
         val profileStr = prefs[KEY_THEME_PROFILE] ?: ThemeProfile.COBALT_OBSIDIAN.name
         val themeProfile = ThemeProfile.entries.firstOrNull { it.name == profileStr }
@@ -127,6 +158,8 @@ class UserPreferencesStore(context: Context) {
             cachedGoogleAvatarPath = prefs[KEY_CACHED_GOOGLE_AVATAR_PATH] ?: "",
             githubCodespacesUser = prefs[KEY_GITHUB_CODESPACES_USER] ?: "",
             hasSeenSignInPrompt = prefs[KEY_HAS_SEEN_SIGN_IN_PROMPT] ?: false,
+            developerMode = prefs[KEY_DEVELOPER_MODE] ?: false,
+            aioTier = aioTier,
             requirePaidApproval = prefs[KEY_PAID_APPROVAL] ?: true,
             activeWorkspaceId = prefs[KEY_ACTIVE_WORKSPACE] ?: "ws_aio_dev",
             remoteCompanionUrl = prefs[KEY_REMOTE_URL] ?: "",
@@ -213,6 +246,14 @@ class UserPreferencesStore(context: Context) {
 
     suspend fun setHasSeenSignInPrompt(seen: Boolean) {
         store.edit { it[KEY_HAS_SEEN_SIGN_IN_PROMPT] = seen }
+    }
+
+    suspend fun setDeveloperMode(enabled: Boolean) {
+        store.edit { it[KEY_DEVELOPER_MODE] = enabled }
+    }
+
+    suspend fun setAioTier(tier: AioTier) {
+        store.edit { it[KEY_AIO_TIER] = tier.name }
     }
 
     suspend fun setRequirePaidApproval(enabled: Boolean) {
@@ -307,6 +348,8 @@ class UserPreferencesStore(context: Context) {
         val KEY_CACHED_GOOGLE_AVATAR_PATH = stringPreferencesKey("cached_google_avatar_path")
         val KEY_GITHUB_CODESPACES_USER = stringPreferencesKey("github_codespaces_user")
         val KEY_HAS_SEEN_SIGN_IN_PROMPT = booleanPreferencesKey("has_seen_sign_in_prompt")
+        val KEY_DEVELOPER_MODE = booleanPreferencesKey("developer_mode_enabled")
+        val KEY_AIO_TIER = stringPreferencesKey("aio_intelligence_tier")
         val KEY_PAID_APPROVAL = booleanPreferencesKey("require_paid_approval")
         val KEY_ACTIVE_WORKSPACE = stringPreferencesKey("active_workspace_id")
         val KEY_REMOTE_URL = stringPreferencesKey("remote_companion_url")

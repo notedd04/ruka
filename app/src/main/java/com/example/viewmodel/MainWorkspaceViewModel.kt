@@ -65,6 +65,14 @@ class MainWorkspaceViewModel(
         viewModelScope.launch { container.preferencesStore.setIconCostume(costume) }
     }
 
+    fun setDeveloperMode(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesStore.setDeveloperMode(enabled) }
+    }
+
+    fun setAioTier(tier: com.example.data.local.AioTier) {
+        viewModelScope.launch { container.preferencesStore.setAioTier(tier) }
+    }
+
     val workspaces: StateFlow<List<WorkspaceEntity>> = container.database.workspaceDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -451,13 +459,14 @@ class MainWorkspaceViewModel(
             val prefs = container.preferencesStore.preferences.first()
             when (prefs.voiceNaturalnessMode) {
                 com.example.data.local.VoiceNaturalnessMode.GEMINI_NATURAL -> {
-                    _voiceTestStatus.value = "Synthesizing Gemini Natural (${prefs.geminiVoiceName})…"
+                    val voiceTag = if (prefs.developerMode) "Gemini Natural (${prefs.geminiVoiceName})" else "AIO Natural (${prefs.geminiVoiceName})"
+                    _voiceTestStatus.value = "Synthesizing $voiceTag…"
                     val res = container.geminiAdapter.synthesizeSpeech(sampleText, prefs.geminiVoiceName)
                     res.fold(
                         onSuccess = { audio ->
                             val played = container.audioMediaHelper.playAudioBytes(audio)
                             _voiceTestStatus.value = if (played.isSuccess) {
-                                "Playing Gemini Natural · ${prefs.geminiVoiceName}"
+                                "Playing ${if (prefs.developerMode) "Gemini Natural" else "Natural Voice"} · ${prefs.geminiVoiceName}"
                             } else {
                                 "Playback failed — fell back to phone voice."
                             }
@@ -931,14 +940,85 @@ class MainWorkspaceViewModel(
         }
     }
 
+    private val _githubDevicePrompt = MutableStateFlow<com.example.engine.GithubDeviceCodePrompt?>(null)
+    val githubDevicePrompt: StateFlow<com.example.engine.GithubDeviceCodePrompt?> = _githubDevicePrompt.asStateFlow()
+
+    private val _githubDeviceStatus = MutableStateFlow<String?>(null)
+    val githubDeviceStatus: StateFlow<String?> = _githubDeviceStatus.asStateFlow()
+
+    private var githubDevicePollJob: kotlinx.coroutines.Job? = null
+
     fun saveGithubCodespacesToken(token: String) {
         val clean = token.trim()
         if (clean.isBlank()) return
         container.remoteComputeManager.saveGithubToken(clean)
-        refreshRemoteComputeState()
+        viewModelScope.launch {
+            if (container.networkMonitor.refresh().isOnline) {
+                val repoRes = container.codespaceWorkspaceManager.bootstrapWorkspaceTemplates(forceUpdate = false)
+                repoRes.onSuccess { repo ->
+                    container.preferencesStore.setWorkspaceRepoState(repo.fullName, bootstrapped = true)
+                    _workspaceActionMessage.value = "GitHub connected · private ${repo.fullName} ready."
+                }
+            }
+            refreshRemoteComputeState()
+        }
+    }
+
+    fun startGithubDeviceFlow(clientId: String) {
+        val clean = clientId.trim()
+        if (clean.isBlank()) {
+            _githubDeviceStatus.value = "Enter a GitHub OAuth App Client ID or use 1-Tap GitHub Token."
+            return
+        }
+        githubDevicePollJob?.cancel()
+        githubDevicePollJob = viewModelScope.launch {
+            _githubDeviceStatus.value = "Requesting GitHub device code..."
+            val startRes = container.remoteComputeManager.startGithubDeviceFlow(clean)
+            startRes.fold(
+                onFailure = { err ->
+                    _githubDeviceStatus.value = err.localizedMessage ?: "Failed to start GitHub Device Flow."
+                },
+                onSuccess = { prompt ->
+                    _githubDevicePrompt.value = prompt
+                    _githubDeviceStatus.value = "Enter code ${prompt.userCode} in your browser to authorize AIO."
+                    var intervalMs = prompt.intervalSec * 1000L
+                    val deadline = System.currentTimeMillis() + prompt.expiresInSec * 1000L
+                    while (System.currentTimeMillis() < deadline) {
+                        kotlinx.coroutines.delay(intervalMs)
+                        when (val outcome = container.remoteComputeManager.pollGithubDeviceFlowStep(clean, prompt.deviceCode)) {
+                            com.example.engine.GithubDevicePollOutcome.Pending -> Unit
+                            is com.example.engine.GithubDevicePollOutcome.SlowDown -> {
+                                intervalMs = (outcome.newIntervalSec * 1000L).coerceAtLeast(5_000L)
+                            }
+                            is com.example.engine.GithubDevicePollOutcome.Authorized -> {
+                                _githubDevicePrompt.value = null
+                                _githubDeviceStatus.value = null
+                                saveGithubCodespacesToken(outcome.accessToken)
+                                return@launch
+                            }
+                            is com.example.engine.GithubDevicePollOutcome.Error -> {
+                                _githubDevicePrompt.value = null
+                                _githubDeviceStatus.value = outcome.message
+                                return@launch
+                            }
+                        }
+                    }
+                    _githubDevicePrompt.value = null
+                    _githubDeviceStatus.value = "Device authorization timed out. Try again."
+                }
+            )
+        }
+    }
+
+    fun cancelGithubDeviceFlow() {
+        githubDevicePollJob?.cancel()
+        githubDevicePollJob = null
+        _githubDevicePrompt.value = null
+        _githubDeviceStatus.value = null
     }
 
     fun disconnectGithubCodespaces() {
+        cancelGithubDeviceFlow()
         container.remoteComputeManager.clearGithubToken()
         viewModelScope.launch { container.preferencesStore.setGithubCodespacesUser("") }
         refreshRemoteComputeState()

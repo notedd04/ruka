@@ -205,18 +205,14 @@ fun VibrantStudioHeroBanner(
 ) {
     val tokens = LocalAioVisualTokens.current
     val accentColor = MaterialTheme.colorScheme.primary
-    val containerColor = if (tokens.isDark) Color(0xFF0C101A) else MaterialTheme.colorScheme.surfaceContainerLow
+    val containerColor = if (tokens.isDark) tokens.glassSurface else MaterialTheme.colorScheme.surfaceContainerLow
 
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
             1.dp,
-            if (backgroundImageRes != null) {
-                accentColor.copy(alpha = if (tokens.isDark) 0.42f else 0.32f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.55f else 0.85f)
-            }
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.72f else 0.85f)
         ),
         modifier = modifier.fillMaxWidth()
     ) {
@@ -248,12 +244,8 @@ fun VibrantStudioHeroBanner(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Surface(
-                    color = if (style == StudioGradientStyle.AURORA) {
-                        accentColor.copy(alpha = if (tokens.isDark) 0.22f else 0.14f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.30f)),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RoundedCornerShape(11.dp),
                     modifier = Modifier.size(40.dp)
                 ) {
@@ -296,17 +288,16 @@ fun VibrantStudioHeroBanner(
                     trailingAction()
                 } else if (badge.isNotBlank()) {
                     Surface(
-                        color = accentColor.copy(alpha = if (tokens.isDark) 0.20f else 0.12f),
-                        border = BorderStroke(0.8.dp, accentColor.copy(alpha = 0.35f)),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
                         shape = RoundedCornerShape(999.dp)
                     ) {
                         Text(
                             text = badge,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = accentColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -527,8 +518,8 @@ fun KineticIntroOverlay(
                         }
                     }
                     Text(
-                        text = "STUDIO · V3",
-                        fontFamily = JetBrainsMonoFamily,
+                        text = "AIO MOBILE",
+                        fontFamily = SpaceGroteskFamily,
                         fontWeight = FontWeight.Medium,
                         fontSize = 11.sp,
                         letterSpacing = mobileSpacing.value.sp,
@@ -629,17 +620,17 @@ fun StudioCard(
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
     val borderColor = when {
-        highlighted -> primary.copy(alpha = if (tokens.isDark) 0.42f else 0.34f)
-        tokens.isDark -> Color.White.copy(alpha = 0.085f)
-        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+        highlighted -> primary.copy(alpha = if (tokens.isDark) 0.56f else 0.48f)
+        tokens.isDark -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
     }
 
     Surface(
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
-            width = if (highlighted) 1.dp else 0.75.dp,
+            width = if (highlighted) 1.25.dp else 0.75.dp,
             color = borderColor
         ),
         tonalElevation = 0.dp,
@@ -648,7 +639,7 @@ fun StudioCard(
             .then(
                 if (onClick != null) {
                     Modifier
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable(onClick = onClick)
                 } else {
                     Modifier
@@ -671,11 +662,11 @@ fun SegmentedPillRow(
 ) {
     val tokens = LocalAioVisualTokens.current
     Surface(
-        color = if (tokens.isDark) Color(0xFF0A0D16) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+        color = if (tokens.isDark) tokens.glassSurface else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(
             width = 1.dp,
-            color = if (tokens.isDark) Color.White.copy(alpha = 0.11f) else MaterialTheme.colorScheme.outlineVariant
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)
         ),
         shape = RoundedCornerShape(999.dp),
         modifier = modifier
@@ -697,7 +688,7 @@ fun SegmentedPillRow(
                     label = "pill_alpha"
                 )
                 val selectedContainer = if (tokens.isDark) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.24f * bgAlpha)
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f * bgAlpha)
                 } else {
                     MaterialTheme.colorScheme.primary.copy(alpha = bgAlpha)
                 }
@@ -709,7 +700,7 @@ fun SegmentedPillRow(
                 Surface(
                     color = if (selected) selectedContainer else Color.Transparent,
                     border = if (selected && tokens.isDark) {
-                        BorderStroke(0.9.dp, tokens.highlightRim.copy(alpha = 0.55f))
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
                     } else null,
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier

@@ -30,6 +30,21 @@ data class ComputeBridgeHealth(
     val detail: String = "Add a Colab tunnel or local runner URL to offload heavy builds."
 )
 
+data class GithubDeviceCodePrompt(
+    val deviceCode: String,
+    val userCode: String,
+    val verificationUri: String,
+    val expiresInSec: Int,
+    val intervalSec: Int
+)
+
+sealed interface GithubDevicePollOutcome {
+    data object Pending : GithubDevicePollOutcome
+    data class SlowDown(val newIntervalSec: Int) : GithubDevicePollOutcome
+    data class Authorized(val accessToken: String) : GithubDevicePollOutcome
+    data class Error(val message: String) : GithubDevicePollOutcome
+}
+
 data class RemoteComputeState(
     val githubConnected: Boolean = false,
     val githubUsername: String = "",
@@ -58,6 +73,73 @@ class RemoteComputeManager(
 
     fun clearGithubToken() {
         keyVault.saveCustomKey(GITHUB_PAT_ALIAS, "")
+    }
+
+    suspend fun startGithubDeviceFlow(clientId: String): Result<GithubDeviceCodePrompt> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanClientId = clientId.trim()
+            require(cleanClientId.isNotBlank()) { "GitHub OAuth App Client ID is required for browser device authorization." }
+            val formBody = "client_id=${URLEncoder.encode(cleanClientId, "UTF-8")}&scope=${URLEncoder.encode("repo workflow codespace read:user", "UTF-8")}"
+                .toRequestBody("application/x-www-form-urlencoded; charset=UTF-8".toMediaType())
+            val req = Request.Builder()
+                .url("https://github.com/login/device/code")
+                .header("Accept", "application/json")
+                .header("User-Agent", "AIO-Mobile/3.2")
+                .post(formBody)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("GitHub Device Flow HTTP ${resp.code}: ${raw.take(160)}")
+                }
+                val obj = JSONObject(raw)
+                val err = obj.optString("error")
+                if (err.isNotBlank()) {
+                    throw IllegalStateException(obj.optString("error_description").ifBlank { err })
+                }
+                GithubDeviceCodePrompt(
+                    deviceCode = obj.getString("device_code"),
+                    userCode = obj.getString("user_code"),
+                    verificationUri = obj.optString("verification_uri", "https://github.com/login/device"),
+                    expiresInSec = obj.optInt("expires_in", 900),
+                    intervalSec = obj.optInt("interval", 5).coerceAtLeast(3)
+                )
+            }
+        }
+    }
+
+    suspend fun pollGithubDeviceFlowStep(clientId: String, deviceCode: String): GithubDevicePollOutcome = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanClientId = clientId.trim()
+            val formBody = ("client_id=${URLEncoder.encode(cleanClientId, "UTF-8")}" +
+                "&device_code=${URLEncoder.encode(deviceCode.trim(), "UTF-8")}" +
+                "&grant_type=${URLEncoder.encode("urn:ietf:params:oauth:grant-type:device_code", "UTF-8")}")
+                .toRequestBody("application/x-www-form-urlencoded; charset=UTF-8".toMediaType())
+            val req = Request.Builder()
+                .url("https://github.com/login/oauth/access_token")
+                .header("Accept", "application/json")
+                .header("User-Agent", "AIO-Mobile/3.2")
+                .post(formBody)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val obj = runCatching { JSONObject(raw) }.getOrNull()
+                    ?: return@use GithubDevicePollOutcome.Error("Unexpected response HTTP ${resp.code}")
+                val token = obj.optString("access_token")
+                if (token.isNotBlank()) {
+                    return@use GithubDevicePollOutcome.Authorized(token)
+                }
+                when (val err = obj.optString("error")) {
+                    "authorization_pending" -> GithubDevicePollOutcome.Pending
+                    "slow_down" -> GithubDevicePollOutcome.SlowDown(obj.optInt("interval", 8).coerceAtLeast(5))
+                    "expired_token" -> GithubDevicePollOutcome.Error("Authorization code expired. Try again.")
+                    "access_denied" -> GithubDevicePollOutcome.Error("Authorization cancelled.")
+                    else -> GithubDevicePollOutcome.Error(obj.optString("error_description").ifBlank { err.ifBlank { "Authorization failed" } })
+                }
+            }
+        }.getOrElse { err ->
+            GithubDevicePollOutcome.Error(err.localizedMessage ?: "Network error polling GitHub")
+        }
     }
 
     suspend fun refreshCodespaces(): Result<Pair<String, List<CodespaceSummary>>> = withContext(Dispatchers.IO) {

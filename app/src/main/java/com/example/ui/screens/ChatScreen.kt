@@ -170,8 +170,10 @@ import com.example.engine.ArkProject
 import com.example.engine.DeviceActionHelper
 import com.example.engine.OffloadedTaskState
 import com.example.engine.ToolConfirmationStatus
+import com.example.data.local.AioTier
 import com.example.ui.components.AioOrbitalEmblem
 import com.example.ui.components.AioStudioIcon
+import com.example.ui.components.AioTierPickerBottomSheet
 import com.example.ui.components.CitationsChipRow
 import com.example.ui.components.DotMatrixDraftCard
 import com.example.ui.components.ErrorBanner
@@ -188,6 +190,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.aioGlow
+import com.example.viewmodel.HighDemandPauseState
 import com.example.voice.VoiceCallUiState
 
 @Composable
@@ -400,6 +403,16 @@ fun ChatScreen(
     offloadTasks: List<OffloadedTaskState> = emptyList(),
     onOpenOffloadedCreation: (OffloadedTaskState) -> Unit = {},
     onRefreshOffloadTask: (String) -> Unit = {},
+    developerMode: Boolean = false,
+    aioTier: AioTier = AioTier.HIGH,
+    onSelectAioTier: (AioTier) -> Unit = {},
+    highDemandPause: HighDemandPauseState? = null,
+    onRetryHighDemand: () -> Unit = {},
+    onSwitchTierAndRetry: (AioTier) -> Unit = {},
+    onDismissHighDemand: () -> Unit = {},
+    audioPlaybackState: com.example.engine.AudioPlaybackState = com.example.engine.AudioPlaybackState(),
+    onTogglePlayAudio: (String) -> Unit = {},
+    onSeekAudio: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -412,6 +425,7 @@ fun ChatScreen(
     var showToolsTray by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
+    var showTierPicker by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var historySheetInitialTab by remember { mutableIntStateOf(0) }
     var showContextInspector by remember { mutableStateOf(false) }
@@ -524,7 +538,7 @@ fun ChatScreen(
         val trimmed = text.trim()
         if (trimmed.isBlank() && pendingAttachments.isEmpty()) return
         val model = currentModel
-        if (requirePaidApproval && model != null && !model.isFree) {
+        if (developerMode && requirePaidApproval && model != null && !model.isFree) {
             pendingSendText = text
             showPaidDialogFor = model
         } else {
@@ -570,89 +584,6 @@ fun ChatScreen(
             .fillMaxSize()
             .background(canvasBaseColor)
     ) {
-        // Full-viewport Electric Nebula Bloom (pitch-black when idle; vivid royal cobalt-indigo bloom rising behind composer when thinking/streaming)
-        if (extendedVisuals && bloomIntensity > 0.005f) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-
-                if (tokens.isDark) {
-                    val isDefaultCobalt = tokens.profile == com.example.ui.theme.ThemeProfile.COBALT_OBSIDIAN
-                    val coreBright = if (isDefaultCobalt) Color(0xFF8AB8FF) else tokens.highlightRim
-                    val midElectric = if (isDefaultCobalt) Color(0xFF3E63FF) else tokens.glowPrimary
-                    val outerIndigo = if (isDefaultCobalt) Color(0xFF2B22E8) else tokens.glowSecondary
-
-                    // Lower vertical indigo veil grounding the bottom edge behind the 3-button / gesture bar
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.48f to Color.Transparent,
-                            0.74f to outerIndigo.copy(alpha = 0.28f * bloomIntensity),
-                            0.90f to midElectric.copy(alpha = 0.58f * bloomIntensity),
-                            1.0f to outerIndigo.copy(alpha = 0.72f * bloomIntensity)
-                        )
-                    )
-
-                    // Primary luminous electric blue-white core rising diagonally from lower-left behind composer
-                    val c1 = Offset(w * 0.14f, h * 0.85f)
-                    val r1 = size.maxDimension * 0.46f * auroraPulse
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.0f to coreBright.copy(alpha = 0.96f * bloomIntensity),
-                            0.28f to midElectric.copy(alpha = 0.88f * bloomIntensity),
-                            0.58f to outerIndigo.copy(alpha = 0.46f * bloomIntensity),
-                            1.0f to Color.Transparent,
-                            center = c1,
-                            radius = r1
-                        ),
-                        center = c1,
-                        radius = r1
-                    )
-
-                    // Secondary electric violet-blue lobe filling the lower-right horizon
-                    val c2 = Offset(w * 0.72f, h * 0.94f)
-                    val r2 = size.maxDimension * 0.42f * (2f - auroraPulse)
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.0f to outerIndigo.copy(alpha = 0.82f * bloomIntensity),
-                            0.46f to midElectric.copy(alpha = 0.44f * bloomIntensity),
-                            1.0f to Color.Transparent,
-                            center = c2,
-                            radius = r2
-                        ),
-                        center = c2,
-                        radius = r2
-                    )
-                } else {
-                    val c1 = Offset(w * 0.22f, h * 0.88f)
-                    val r1 = size.maxDimension * 0.44f * auroraPulse
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.0f to tokens.glowPrimary.copy(alpha = bloomIntensity * 0.16f),
-                            0.46f to tokens.glowSecondary.copy(alpha = bloomIntensity * 0.08f),
-                            1.0f to Color.Transparent,
-                            center = c1,
-                            radius = r1
-                        ),
-                        center = c1,
-                        radius = r1
-                    )
-                    val topSpot = Offset(w * 0.18f, h * 0.12f)
-                    val topR = size.maxDimension * 0.42f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            0.0f to tokens.glowSecondary.copy(alpha = 0.05f),
-                            0.55f to tokens.glowPrimary.copy(alpha = 0.02f),
-                            1.0f to Color.Transparent,
-                            center = topSpot,
-                            radius = topR
-                        ),
-                        center = topSpot,
-                        radius = topR
-                    )
-                }
-            }
-        }
 
         Column(
             modifier = Modifier
@@ -686,11 +617,15 @@ fun ChatScreen(
                     )
                 }
 
-                // Centered Sleek Floating Model Pill (weighted so right-side Settings gear never squishes)
+                // Centered Sleek Floating Mode/Model Pill
                 val pillProviderLabel = (currentModel?.providerId ?: selectedProviderId).displayName
                 val pillModelLabel = currentModel?.displayName ?: selectedModelId
-                val pillDisplayText = remember(pillProviderLabel, pillModelLabel) {
-                    formatProviderModelLabel(pillProviderLabel, pillModelLabel)
+                val pillDisplayText = remember(developerMode, aioTier, pillProviderLabel, pillModelLabel) {
+                    if (developerMode) {
+                        formatProviderModelLabel(pillProviderLabel, pillModelLabel)
+                    } else {
+                        aioTier.label
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -699,39 +634,49 @@ fun ChatScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        color = if (tokens.isDark) Color(0xFF0E1320).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.92f),
-                        contentColor = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                        color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color.White.copy(alpha = 0.94f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
                             0.9.dp,
-                            if (tokens.isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant
+                            MaterialTheme.colorScheme.outlineVariant
                         ),
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .widthIn(min = 112.dp, max = 260.dp)
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(999.dp))
-                            .clickable { showModelPicker = true }
+                            .clickable {
+                                if (developerMode) showModelPicker = true else showTierPicker = true
+                            }
                             .testTag("chat_select_model_chip")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            ProviderEmblemIcon(
-                                providerId = (currentModel?.providerId ?: selectedProviderId).id,
-                                tint = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
-                                accent = tokens.highlightRim,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
+                            if (developerMode) {
+                                ProviderEmblemIcon(
+                                    providerId = (currentModel?.providerId ?: selectedProviderId).id,
+                                    tint = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
+                                    accent = tokens.highlightRim,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else {
+                                AioOrbitalEmblem(
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    accent = tokens.highlightRim,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(7.dp))
                             Text(
                                 text = pillDisplayText,
                                 style = MaterialTheme.typography.labelLarge.copy(
-                                    fontSize = 12.sp,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium
                                 ),
-                                color = if (tokens.isDark) Color.White.copy(alpha = 0.92f) else MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -740,7 +685,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = Icons.Outlined.KeyboardArrowDown,
                                 contentDescription = stringResource(R.string.cd_pick_model),
-                                tint = if (tokens.isDark) Color.White.copy(alpha = 0.56f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(15.dp)
                             )
                         }
@@ -857,16 +802,18 @@ fun ChatScreen(
                                 },
                                 modifier = Modifier.testTag("chat_new_thread_btn")
                             )
-                            DropdownMenuItem(
-                                text = { Text("Compare Models") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.CompareArrows, null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    historySheetInitialTab = 1
-                                    showHistorySheet = true
-                                },
-                                modifier = Modifier.testTag("chat_open_compare_btn")
-                            )
+                            if (developerMode) {
+                                DropdownMenuItem(
+                                    text = { Text("Compare Models") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.CompareArrows, null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        historySheetInitialTab = 1
+                                        showHistorySheet = true
+                                    },
+                                    modifier = Modifier.testTag("chat_open_compare_btn")
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Thread Instructions") },
                                 leadingIcon = { Icon(Icons.Outlined.Tune, null) },
@@ -895,15 +842,17 @@ fun ChatScreen(
             }
 
             if (chatError != null) {
-                val isAppCheckOrTokenError = remember(chatError) {
-                    val lower = chatError.lowercase()
-                    "app check" in lower ||
-                        "appcheck" in lower ||
-                        "attestation" in lower ||
-                        "token" in lower ||
-                        "api key" in lower ||
-                        "firebase" in lower ||
-                        "403" in lower
+                val isAppCheckOrTokenError = remember(chatError, developerMode) {
+                    if (!developerMode) false else {
+                        val lower = chatError.lowercase()
+                        "app check" in lower ||
+                            "appcheck" in lower ||
+                            "attestation" in lower ||
+                            "token" in lower ||
+                            "api key" in lower ||
+                            "firebase" in lower ||
+                            "403" in lower
+                    }
                 }
                 ErrorBanner(
                     message = chatError,
@@ -970,14 +919,14 @@ fun ChatScreen(
                         item(key = "chat_welcome_empty") {
                             ChatWelcomeStage(
                                 workspaceName = workspaceName,
-                                activeModelLabel = currentModel?.displayName ?: selectedModelId,
-                                activeProviderLabel = (currentModel?.providerId ?: selectedProviderId).displayName,
                                 viewportHeight = viewportHeight,
                                 onSelectStarter = { starter ->
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     dispatchPrompt(starter)
                                 },
-                                onBrowseModels = { showModelPicker = true }
+                                onBrowseModes = {
+                                    if (developerMode) showModelPicker = true else showTierPicker = true
+                                }
                             )
                         }
                     }
@@ -1114,15 +1063,19 @@ fun ChatScreen(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = catalog.firstOrNull {
+                                    val msgHeaderLabel = if (developerMode) {
+                                        catalog.firstOrNull {
                                             it.id == msg.modelId && it.providerId.id == msg.providerId
                                         }?.displayName
                                             ?: catalog.firstOrNull { it.id == msg.modelId }?.displayName
-                                            ?: msg.modelId,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 10.sp,
-                                        color = if (tokens.isDark) Color.White.copy(alpha = 0.56f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                            ?: msg.modelId
+                                    } else {
+                                        aioTier.label
+                                    }
+                                    Text(
+                                        text = msgHeaderLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
 
                                     if (msg.reasoningTrace.isNotBlank()) {
@@ -1141,7 +1094,10 @@ fun ChatScreen(
                                         onToggleStarCreation = onToggleStarCreation,
                                         onOpenArkInStudio = onOpenArkInStudio,
                                         onSendFollowUp = onSendMessage,
-                                        hideInlineDeviceActionCards = messageTools.isNotEmpty()
+                                        hideInlineDeviceActionCards = messageTools.isNotEmpty(),
+                                        audioPlaybackState = audioPlaybackState,
+                                        onTogglePlayAudio = onTogglePlayAudio,
+                                        onSeekAudio = onSeekAudio
                                     )
                                     CitationsChipRow(citations = citations)
                                     messageTools.forEach { invocation ->
@@ -1248,13 +1204,24 @@ fun ChatScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.Top
                             ) {
-                                Box(
+                                Surface(
+                                    color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                    ),
+                                    shape = CircleShape,
                                     modifier = Modifier
                                         .padding(top = 2.dp)
-                                        .size(28.dp),
-                                    contentAlignment = Alignment.Center
+                                        .size(28.dp)
                                 ) {
-                                    GlowingNebulaOrb(size = 28.dp, isActive = true)
+                                    Box(contentAlignment = Alignment.Center) {
+                                        AioOrbitalEmblem(
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            accent = tokens.highlightRim,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
 
                                 Column(
@@ -1262,10 +1229,9 @@ fun ChatScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = currentModel?.displayName ?: selectedModelId,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 10.sp,
-                                        color = if (tokens.isDark) Color.White.copy(alpha = 0.56f) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                        text = if (developerMode) (currentModel?.displayName ?: selectedModelId) else aioTier.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
 
                                     ReasoningStatusHeader(
@@ -1345,7 +1311,10 @@ fun ChatScreen(
                                             starredCreationIds = starredCreationIds,
                                             onToggleStarCreation = onToggleStarCreation,
                                             onOpenArkInStudio = onOpenArkInStudio,
-                                            onSendFollowUp = onSendMessage
+                                            onSendFollowUp = onSendMessage,
+                                            audioPlaybackState = audioPlaybackState,
+                                            onTogglePlayAudio = onTogglePlayAudio,
+                                            onSeekAudio = onSeekAudio
                                         )
                                     }
                                 }
@@ -1587,17 +1556,98 @@ fun ChatScreen(
                 }
             }
 
-            // Crisp monolithic floating composer pill without fuzzy outer halos or streaks
-            val cardBg = when {
-                !tokens.isDark -> Color(0xFFFFFFFF)
-                isGenerating -> Color(0xFF0D111A)
-                else -> Color(0xFF0F131D)
+            if (highDemandPause != null) {
+                Surface(
+                    color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("chat_high_demand_pause_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Schedule,
+                                    contentDescription = "Request paused",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Request paused",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            IconButton(
+                                onClick = onDismissHighDemand,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss pause notice",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = highDemandPause.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onRetryHighDemand,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 44.dp)
+                                    .testTag("high_demand_retry_btn")
+                            ) {
+                                Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry")
+                            }
+                            AioTier.entries.filter { it != highDemandPause.tier }.forEach { altTier ->
+                                OutlinedButton(
+                                    onClick = { onSwitchTierAndRetry(altTier) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 44.dp)
+                                        .testTag("high_demand_switch_${altTier.name.lowercase()}")
+                                ) {
+                                    Text("Try ${altTier.label}")
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            val cardBorderColor = when {
-                !tokens.isDark -> if (isComposerHighlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
-                isGenerating -> tokens.glowPrimary.copy(alpha = 0.52f)
-                isComposerHighlighted -> tokens.glowPrimary.copy(alpha = 0.48f)
-                else -> Color.White.copy(alpha = 0.12f)
+
+            // Crisp monolithic floating composer pill
+            val cardBg = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color(0xFFFFFFFF)
+            val cardBorderColor = if (isComposerHighlighted) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
             }
 
             if (!isOnline) {
@@ -1894,7 +1944,7 @@ fun ChatScreen(
         }
     }
 
-    if (showModelPicker) {
+    if (showModelPicker && developerMode) {
         ModelPickerBottomSheet(
             catalog = catalog,
             selectedModelId = selectedModelId,
@@ -1902,6 +1952,14 @@ fun ChatScreen(
             connectedProviderIds = connectedProviderIds,
             onSelectModel = onSelectModel,
             onDismiss = { showModelPicker = false }
+        )
+    }
+
+    if (showTierPicker) {
+        AioTierPickerBottomSheet(
+            selectedTier = aioTier,
+            onSelectTier = onSelectAioTier,
+            onDismiss = { showTierPicker = false }
         )
     }
 
@@ -2166,11 +2224,9 @@ private fun GlowingNebulaOrb(
 @Composable
 private fun ChatWelcomeStage(
     workspaceName: String,
-    activeModelLabel: String,
-    activeProviderLabel: String,
     viewportHeight: Dp = 520.dp,
     onSelectStarter: (String) -> Unit,
-    onBrowseModels: () -> Unit
+    onBrowseModes: () -> Unit
 ) {
     val tokens = LocalAioVisualTokens.current
     val isCompact = viewportHeight < 440.dp
@@ -2200,23 +2256,38 @@ private fun ChatWelcomeStage(
         )
     }
 
-    val hasCustomWorkspace = workspaceName.isNotBlank() && !workspaceName.equals("Default", ignoreCase = true)
+    val hasCustomWorkspace = workspaceName.isNotBlank() &&
+        !workspaceName.equals("Default", ignoreCase = true) &&
+        !workspaceName.equals("AIO Workspace", ignoreCase = true)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
                 top = when {
-                    isCompact -> 12.dp
-                    isSpacious -> (viewportHeight * 0.08f).coerceAtMost(64.dp)
-                    else -> 24.dp
+                    isCompact -> 14.dp
+                    isSpacious -> (viewportHeight * 0.10f).coerceAtMost(72.dp)
+                    else -> 28.dp
                 },
-                bottom = if (isCompact) 12.dp else 20.dp
+                bottom = if (isCompact) 14.dp else 22.dp
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(if (isCompact) 14.dp else 20.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCompact) 16.dp else 22.dp)
     ) {
-        GlowingNebulaOrb(size = if (isCompact) 42.dp else 52.dp, isActive = true)
+        Surface(
+            color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = CircleShape,
+            modifier = Modifier.size(if (isCompact) 48.dp else 56.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                AioOrbitalEmblem(
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    accent = tokens.highlightRim,
+                    modifier = Modifier.size(if (isCompact) 28.dp else 32.dp)
+                )
+            }
+        }
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -2230,26 +2301,22 @@ private fun ChatWelcomeStage(
                     letterSpacing = (-0.5).sp
                 ),
                 fontFamily = SpaceGroteskFamily,
-                color = if (tokens.isDark) Color.White.copy(alpha = 0.94f) else MaterialTheme.colorScheme.onSurface,
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
             if (hasCustomWorkspace) {
                 Surface(
-                    color = if (tokens.isDark) Color(0xFF0E131E) else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        0.8.dp,
-                        if (tokens.isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant
-                    ),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable(onClick = onBrowseModels)
+                        .clickable(onClick = onBrowseModes)
                         .testTag("empty_state_action_button")
                 ) {
                     Text(
                         text = workspaceName,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

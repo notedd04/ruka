@@ -276,8 +276,7 @@ fun CreativeStudioScreen(
                                 },
                                 badge = effectiveEngine.badge,
                                 studioIconKind = StudioIconKind.CREATIVE,
-                                style = StudioGradientStyle.AURORA,
-                                backgroundImageRes = R.drawable.img_media_forge_hero_1796963103693
+                                style = StudioGradientStyle.AURORA
                             )
 
                             StudioCard {
@@ -580,8 +579,7 @@ fun CreativeStudioScreen(
                                 subtitle = "Gemini Flash TTS voices, OpenAI TTS-1, and instant offline Device Neural narration",
                                 badge = selectedVoiceEngine.label.uppercase(),
                                 icon = Icons.Outlined.GraphicEq,
-                                style = StudioGradientStyle.PRISM,
-                                backgroundImageRes = R.drawable.img_media_forge_hero_1796963103693
+                                style = StudioGradientStyle.PRISM
                             )
                             StudioCard {
                                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
