@@ -177,6 +177,7 @@ import com.example.ui.components.AioTierPickerBottomSheet
 import com.example.ui.components.CitationsChipRow
 import com.example.ui.components.DotMatrixDraftCard
 import com.example.ui.components.ErrorBanner
+import com.example.ui.components.GitHubReleaseCelebrationDialog
 import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.MarkdownMessageContent
 import com.example.ui.components.ModelPickerBottomSheet
@@ -438,6 +439,17 @@ fun ChatScreen(
     var renamingConv by remember { mutableStateOf<ConversationEntity?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var previewingAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    var celebratingReleaseSummary by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(toolConfirmations) {
+        toolConfirmations.values.flatten().forEach { inv ->
+            if (inv.toolName == "github_create_release" && inv.status == ToolConfirmationStatus.APPROVED_DONE && inv.resultDetail.isNotBlank()) {
+                if (celebratingReleaseSummary == null) {
+                    celebratingReleaseSummary = inv.resultDetail
+                }
+            }
+        }
+    }
 
     LaunchedEffect(transcribedDraft) {
         if (!transcribedDraft.isNullOrBlank()) {
@@ -2032,6 +2044,18 @@ fun ChatScreen(
                 onSendMessage(pendingSendText)
             },
             onDismiss = { showPaidDialogFor = null }
+        )
+    }
+
+    celebratingReleaseSummary?.let { summary ->
+        GitHubReleaseCelebrationDialog(
+            releaseResultSummary = summary,
+            onDismiss = { celebratingReleaseSummary = null },
+            onOpenUrl = { url ->
+                celebratingReleaseSummary = null
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                runCatching { context.startActivity(intent) }
+            }
         )
     }
 
