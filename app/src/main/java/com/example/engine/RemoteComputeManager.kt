@@ -79,7 +79,7 @@ class RemoteComputeManager(
         runCatching {
             val cleanClientId = clientId.trim()
             require(cleanClientId.isNotBlank()) { "GitHub OAuth App Client ID is required for browser device authorization." }
-            val formBody = "client_id=${URLEncoder.encode(cleanClientId, "UTF-8")}&scope=${URLEncoder.encode("repo workflow codespace read:user", "UTF-8")}"
+            val formBody = "client_id=${URLEncoder.encode(cleanClientId, "UTF-8")}&scope=${URLEncoder.encode("repo workflow codespace delete_repo read:user", "UTF-8")}"
                 .toRequestBody("application/x-www-form-urlencoded; charset=UTF-8".toMediaType())
             val req = Request.Builder()
                 .url("https://github.com/login/device/code")
@@ -191,25 +191,82 @@ class RemoteComputeManager(
             val normalizedAction = when (action.trim().lowercase()) {
                 "start", "resume", "wake" -> "start"
                 "stop", "pause", "sleep" -> "stop"
+                "delete", "remove", "destroy" -> "delete"
                 else -> throw IllegalArgumentException("Unsupported Codespace action: $action")
             }
-            val url = "https://api.github.com/user/codespaces/${URLEncoder.encode(cleanName, "UTF-8")}/$normalizedAction"
-            val req = Request.Builder()
-                .url(url)
+            val encodedName = URLEncoder.encode(cleanName, "UTF-8")
+            val reqBuilder = Request.Builder()
                 .header("Authorization", "Bearer $pat")
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .header("User-Agent", "AIO-Mobile/3.1")
-                .post("{}".toRequestBody("application/json; charset=UTF-8".toMediaType()))
-                .build()
+            val req = if (normalizedAction == "delete") {
+                reqBuilder
+                    .url("https://api.github.com/user/codespaces/$encodedName")
+                    .delete()
+                    .build()
+            } else {
+                reqBuilder
+                    .url("https://api.github.com/user/codespaces/$encodedName/$normalizedAction")
+                    .post("{}".toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                    .build()
+            }
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
                     throw IllegalStateException("GitHub $normalizedAction HTTP ${resp.code}: ${msg.ifBlank { "failed" }}")
                 }
-                val newState = runCatching { JSONObject(raw).optString("state") }.getOrNull().orEmpty()
-                "Codespace $cleanName -> $normalizedAction (${newState.ifBlank { "requested" }})"
+                if (normalizedAction == "delete") {
+                    "Deleted Codespace $cleanName"
+                } else {
+                    val newState = runCatching { JSONObject(raw).optString("state") }.getOrNull().orEmpty()
+                    "Codespace $cleanName -> $normalizedAction (${newState.ifBlank { "requested" }})"
+                }
+            }
+        }
+    }
+
+    suspend fun createCodespaceForRepo(
+        ownerSlashRepo: String,
+        ref: String = "main"
+    ): Result<CodespaceSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = keyVault.getCustomKey(GITHUB_PAT_ALIAS)
+            require(pat.isNotBlank()) { "Connect GitHub Codespaces before creating an environment." }
+            val clean = ownerSlashRepo.trim().trim('/')
+            require(clean.count { it == '/' } == 1 && !clean.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val body = JSONObject().apply {
+                if (ref.isNotBlank()) put("ref", ref.trim())
+                put("idle_timeout_minutes", 30)
+            }.toString()
+            val req = Request.Builder()
+                .url("https://api.github.com/repos/$clean/codespaces")
+                .header("Authorization", "Bearer $pat")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", "AIO-Mobile/3.1")
+                .post(body.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                    throw IllegalStateException("Create Codespace HTTP ${resp.code}: ${msg.ifBlank { "failed" }}")
+                }
+                val obj = JSONObject(raw)
+                CodespaceSummary(
+                    name = obj.optString("name"),
+                    displayName = obj.optString("display_name").ifBlank { obj.optString("name") },
+                    repository = clean,
+                    branch = ref.ifBlank { "main" },
+                    state = obj.optString("state", "Starting"),
+                    machineName = obj.optJSONObject("machine")?.optString("display_name").orEmpty(),
+                    webUrl = obj.optString("web_url", GITHUB_CODESPACES_WEB_URL),
+                    lastUsedAt = obj.optString("last_used_at", "")
+                )
             }
         }
     }
@@ -297,7 +354,7 @@ class RemoteComputeManager(
     companion object {
         const val GITHUB_PAT_ALIAS = "github_codespaces_pat"
         const val GITHUB_PAT_CREATE_URL =
-            "https://github.com/settings/tokens/new?scopes=repo,workflow,codespace,read:user&description=AIO%20Mobile%20Autonomous%20Workspace"
+            "https://github.com/settings/tokens/new?scopes=repo,workflow,codespace,delete_repo,read:user&description=AIO%20Mobile%20Autonomous%20Workspace"
         const val GITHUB_CODESPACES_WEB_URL = "https://github.com/codespaces"
         const val GOOGLE_COLAB_NEW_URL = "https://colab.research.google.com/#create=true"
         const val GOOGLE_AI_STUDIO_URL = "https://aistudio.google.com/"

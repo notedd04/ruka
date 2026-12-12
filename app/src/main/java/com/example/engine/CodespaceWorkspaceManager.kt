@@ -168,6 +168,184 @@ class CodespaceWorkspaceManager(
         }
     }
 
+    suspend fun listRepositories(limit: Int = 20): Result<List<PrivateRepoInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val safeLimit = limit.coerceIn(1, 50)
+            val req = githubReq("https://api.github.com/user/repos?sort=updated&per_page=$safeLimit", pat)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("List repos HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val full = obj.optString("full_name")
+                        val ownerPart = full.substringBefore('/', "")
+                        val namePart = full.substringAfter('/', obj.optString("name"))
+                        add(parseRepoInfo(obj, ownerPart, namePart))
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun writeRepoFile(
+        ownerSlashRepo: String,
+        path: String,
+        content: String,
+        branch: String = "",
+        commitMessage: String = "Update $path via AIO"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val cleanRepo = ownerSlashRepo.trim().trim('/')
+            require(cleanRepo.count { it == '/' } == 1 && !cleanRepo.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val cleanPath = path.trim().trimStart('/')
+            require(cleanPath.isNotBlank() && !cleanPath.contains("..")) {
+                "Invalid repository file path."
+            }
+            val targetBranch = branch.trim().ifBlank { resolveDefaultBranch(pat, cleanRepo) }
+            upsertRepoFile(
+                pat = pat,
+                repoFullName = cleanRepo,
+                branch = targetBranch,
+                path = cleanPath,
+                bytes = content.toByteArray(Charsets.UTF_8),
+                commitMessage = commitMessage.ifBlank { "Update $cleanPath" },
+                skipIfUnchanged = false
+            )
+            "Committed $cleanPath to $cleanRepo@$targetBranch"
+        }
+    }
+
+    suspend fun createBranch(
+        ownerSlashRepo: String,
+        newBranch: String,
+        fromBranch: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val cleanRepo = ownerSlashRepo.trim().trim('/')
+            require(cleanRepo.count { it == '/' } == 1 && !cleanRepo.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val cleanNew = newBranch.trim().removePrefix("refs/heads/")
+            require(cleanNew.isNotBlank() && !cleanNew.contains(' ')) { "Valid branch name required." }
+            val sourceBranch = fromBranch.trim().ifBlank { resolveDefaultBranch(pat, cleanRepo) }
+            val getRefReq = githubReq("https://api.github.com/repos/$cleanRepo/git/ref/heads/${URLEncoder.encode(sourceBranch, "UTF-8")}", pat)
+                .get()
+                .build()
+            val sha = httpClient.newCall(getRefReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Source branch HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                JSONObject(raw).optJSONObject("object")?.optString("sha").orEmpty()
+            }
+            require(sha.isNotBlank()) { "Could not resolve HEAD SHA for $sourceBranch." }
+
+            val body = JSONObject().apply {
+                put("ref", "refs/heads/$cleanNew")
+                put("sha", sha)
+            }.toString()
+            val createReq = githubReq("https://api.github.com/repos/$cleanRepo/git/refs", pat)
+                .post(body.toRequestBody(JSON_MEDIA))
+                .build()
+            httpClient.newCall(createReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Create branch HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                "Created branch $cleanNew from $sourceBranch on $cleanRepo"
+            }
+        }
+    }
+
+    suspend fun createPullRequest(
+        ownerSlashRepo: String,
+        title: String,
+        head: String,
+        base: String = "",
+        body: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val cleanRepo = ownerSlashRepo.trim().trim('/')
+            require(cleanRepo.count { it == '/' } == 1 && !cleanRepo.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val targetBase = base.trim().ifBlank { resolveDefaultBranch(pat, cleanRepo) }
+            val payload = JSONObject().apply {
+                put("title", title.trim().ifBlank { "AIO Updates from $head" })
+                put("head", head.trim())
+                put("base", targetBase)
+                if (body.isNotBlank()) put("body", body)
+            }.toString()
+            val req = githubReq("https://api.github.com/repos/$cleanRepo/pulls", pat)
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Create PR HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                val obj = JSONObject(raw)
+                "Opened PR #${obj.optInt("number")}: ${obj.optString("html_url")}"
+            }
+        }
+    }
+
+    suspend fun triggerWorkflow(
+        ownerSlashRepo: String,
+        workflowIdOrFile: String,
+        ref: String = "",
+        inputs: JSONObject? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val cleanRepo = ownerSlashRepo.trim().trim('/')
+            require(cleanRepo.count { it == '/' } == 1 && !cleanRepo.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val cleanWf = workflowIdOrFile.trim()
+            require(cleanWf.isNotBlank()) { "Workflow filename or ID required." }
+            val targetRef = ref.trim().ifBlank { resolveDefaultBranch(pat, cleanRepo) }
+            val payload = JSONObject().apply {
+                put("ref", targetRef)
+                if (inputs != null && inputs.length() > 0) put("inputs", inputs)
+            }.toString()
+            val encodedWf = URLEncoder.encode(cleanWf, "UTF-8").replace("+", "%20")
+            val req = githubReq(
+                "https://api.github.com/repos/$cleanRepo/actions/workflows/$encodedWf/dispatches",
+                pat
+            ).post(payload.toRequestBody(JSON_MEDIA)).build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Trigger workflow HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                "Dispatched workflow $cleanWf on $cleanRepo@$targetRef"
+            }
+        }
+    }
+
+    private fun resolveDefaultBranch(pat: String, repoFullName: String): String {
+        val req = githubReq("https://api.github.com/repos/$repoFullName", pat).get().build()
+        return runCatching {
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) "main"
+                else JSONObject(resp.body?.string().orEmpty()).optString("default_branch", "main").ifBlank { "main" }
+            }
+        }.getOrDefault("main")
+    }
+
     suspend fun listReleases(
         ownerSlashRepo: String,
         limit: Int = 10
@@ -207,6 +385,7 @@ class CodespaceWorkspaceManager(
         draft: Boolean = false,
         prerelease: Boolean = false,
         assetFile: File? = null,
+        repoAssetPath: String? = null,
         assetName: String? = null,
         assetMimeType: String = "application/octet-stream"
     ): Result<GitHubReleaseInfo> = withContext(Dispatchers.IO) {
@@ -259,6 +438,35 @@ class CodespaceWorkspaceManager(
                     assetCount = release.assetCount + 1,
                     uploadedAssetUrls = release.uploadedAssetUrls + uploadedUrl
                 )
+            } else if (!repoAssetPath.isNullOrBlank()) {
+                val cleanRepoPath = repoAssetPath.trim().trimStart('/')
+                val branchRef = targetCommitish?.trim()?.ifBlank { null } ?: resolveDefaultBranch(pat, clean)
+                val encodedPath = cleanRepoPath.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+                val fetchReq = githubReq("https://api.github.com/repos/$clean/contents/$encodedPath?ref=$branchRef", pat)
+                    .header("Accept", "application/vnd.github.raw+json")
+                    .get()
+                    .build()
+                val fetchedBytes = httpClient.newCall(fetchReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("Fetch repo asset $cleanRepoPath HTTP ${resp.code}")
+                    }
+                    resp.body?.bytes() ?: ByteArray(0)
+                }
+                if (fetchedBytes.isNotEmpty()) {
+                    val finalName = assetName?.trim()?.ifBlank { null }
+                        ?: cleanRepoPath.substringAfterLast('/').ifBlank { "release-artifact.bin" }
+                    val uploadedUrl = uploadBytesToTemplate(
+                        pat = pat,
+                        uploadUrlTemplate = release.uploadUrlTemplate,
+                        bytes = fetchedBytes,
+                        assetName = finalName,
+                        mimeType = assetMimeType
+                    )
+                    release = release.copy(
+                        assetCount = release.assetCount + 1,
+                        uploadedAssetUrls = release.uploadedAssetUrls + uploadedUrl
+                    )
+                }
             }
             release
         }
@@ -307,6 +515,30 @@ class CodespaceWorkspaceManager(
         val media = mimeType.ifBlank { "application/octet-stream" }.toMediaType()
         val req = githubReq(targetUrl, pat)
             .post(file.asRequestBody(media))
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Upload release asset HTTP ${resp.code}: ${extractMessage(raw)}")
+            }
+            JSONObject(raw).optString("browser_download_url").ifBlank { targetUrl }
+        }
+    }
+
+    private fun uploadBytesToTemplate(
+        pat: String,
+        uploadUrlTemplate: String,
+        bytes: ByteArray,
+        assetName: String,
+        mimeType: String
+    ): String {
+        val baseUrl = uploadUrlTemplate.substringBefore('{').trim()
+        require(baseUrl.startsWith("https://")) { "Release upload_url missing from GitHub response." }
+        val encodedName = URLEncoder.encode(assetName.ifBlank { "artifact.bin" }, "UTF-8").replace("+", "%20")
+        val targetUrl = "$baseUrl?name=$encodedName"
+        val media = mimeType.ifBlank { "application/octet-stream" }.toMediaType()
+        val req = githubReq(targetUrl, pat)
+            .post(bytes.toRequestBody(media))
             .build()
         return httpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()

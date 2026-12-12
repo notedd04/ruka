@@ -645,6 +645,25 @@ class AioToolExecutor(
                 }
             }
 
+            "github_list_repos" -> {
+                val limit = args.optInt("limit", 20)
+                container.codespaceWorkspaceManager.listRepositories(limit).fold(
+                    onSuccess = { repos ->
+                        val summary = if (repos.isEmpty()) {
+                            "No repositories found for this GitHub account."
+                        } else {
+                            repos.joinToString("\n") { r ->
+                                "- ${r.fullName} (${if (r.isPrivate) "private" else "public"}, default=${r.defaultBranch}) · ${r.htmlUrl}"
+                            }
+                        }
+                        ToolExecResult(true, "Listed ${repos.size} repos", "[GITHUB_LIST_REPOS]:\n$summary")
+                    },
+                    onFailure = { err ->
+                        ToolExecResult(false, err.localizedMessage ?: "List repos failed", "[GITHUB_LIST_REPOS ERROR]: ${err.localizedMessage}")
+                    }
+                )
+            }
+
             "github_list_releases" -> {
                 val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
                 val repo = args.optString("repo").trim().ifBlank { defaultRepo }
@@ -863,12 +882,22 @@ class AioToolExecutor(
             }
 
             "codespace_action" -> {
-                val name = args.optString("name")
-                val action = args.optString("action", "start")
-                container.remoteComputeManager.controlCodespace(name, action).fold(
-                    onSuccess = { ToolExecResult(true, it) },
-                    onFailure = { ToolExecResult(false, it.localizedMessage ?: "Codespace command failed") }
-                )
+                val name = args.optString("name").trim()
+                val action = args.optString("action", "start").trim()
+                if (action.equals("create", ignoreCase = true)) {
+                    val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                    val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                    val ref = args.optString("ref").ifBlank { args.optString("branch", "main") }.trim()
+                    container.remoteComputeManager.createCodespaceForRepo(repo, ref).fold(
+                        onSuccess = { cs -> ToolExecResult(true, "Created Codespace ${cs.name} for ${cs.repository} (${cs.state})") },
+                        onFailure = { ToolExecResult(false, it.localizedMessage ?: "Create Codespace failed") }
+                    )
+                } else {
+                    container.remoteComputeManager.controlCodespace(name, action).fold(
+                        onSuccess = { ToolExecResult(true, it) },
+                        onFailure = { ToolExecResult(false, it.localizedMessage ?: "Codespace command failed") }
+                    )
+                }
             }
 
             "github_create_repo" -> {
@@ -889,6 +918,55 @@ class AioToolExecutor(
                 )
             }
 
+            "github_write_file" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val path = args.optString("path").trim()
+                val content = args.optString("content")
+                val branch = args.optString("branch").trim()
+                val message = args.optString("message").trim()
+                container.codespaceWorkspaceManager.writeRepoFile(repo, path, content, branch, message).fold(
+                    onSuccess = { msg -> ToolExecResult(true, msg) },
+                    onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Failed to write repository file") }
+                )
+            }
+
+            "github_create_branch" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val branch = args.optString("branch").trim()
+                val fromBranch = args.optString("from").trim()
+                container.codespaceWorkspaceManager.createBranch(repo, branch, fromBranch).fold(
+                    onSuccess = { msg -> ToolExecResult(true, msg) },
+                    onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Failed to create branch") }
+                )
+            }
+
+            "github_create_pr" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val title = args.optString("title").trim()
+                val head = args.optString("head").trim()
+                val base = args.optString("base").trim()
+                val body = args.optString("body")
+                container.codespaceWorkspaceManager.createPullRequest(repo, title, head, base, body).fold(
+                    onSuccess = { msg -> ToolExecResult(true, msg) },
+                    onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Failed to open pull request") }
+                )
+            }
+
+            "github_trigger_workflow" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val workflow = args.optString("workflow").trim()
+                val ref = args.optString("ref").trim()
+                val inputs = args.optJSONObject("inputs")
+                container.codespaceWorkspaceManager.triggerWorkflow(repo, workflow, ref, inputs).fold(
+                    onSuccess = { msg -> ToolExecResult(true, msg) },
+                    onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Failed to dispatch workflow") }
+                )
+            }
+
             "github_create_release" -> {
                 val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
                 val repo = args.optString("repo").trim().ifBlank { defaultRepo }
@@ -899,6 +977,8 @@ class AioToolExecutor(
                 val draft = args.optBoolean("draft", false)
                 val prerelease = args.optBoolean("prerelease", false)
                 val rawAssetPath = args.optString("asset_path").trim()
+                val repoAssetPath = args.optString("repo_asset_path").trim().ifBlank { null }
+                val assetName = args.optString("asset_name").trim().ifBlank { null }
                 val safeAssetFile = if (rawAssetPath.isNotBlank()) {
                     val candidate = java.io.File(rawAssetPath).canonicalFile
                     val filesRoot = container.appContext.filesDir.canonicalFile
@@ -924,7 +1004,9 @@ class AioToolExecutor(
                         targetCommitish = targetCommitish,
                         draft = draft,
                         prerelease = prerelease,
-                        assetFile = safeAssetFile
+                        assetFile = safeAssetFile,
+                        repoAssetPath = repoAssetPath,
+                        assetName = assetName
                     ).fold(
                         onSuccess = { rel ->
                             val assetNote = if (rel.uploadedAssetUrls.isNotEmpty()) {

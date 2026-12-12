@@ -72,6 +72,7 @@ object AioToolRegistry {
         "gmail_list",
         "codespaces_list",
         "codespace_task_status",
+        "github_list_repos",
         "github_repo_tree",
         "github_read_file",
         "github_search_code",
@@ -90,6 +91,10 @@ object AioToolRegistry {
         "codespace_action",
         "github_create_repo",
         "github_delete_repo",
+        "github_write_file",
+        "github_create_branch",
+        "github_create_pr",
+        "github_trigger_workflow",
         "github_create_release",
         "bridge_run"
     ) + (DeviceActionHelper.KNOWN_ACTION_TYPES - "device_diagnostics")
@@ -164,6 +169,7 @@ object AioToolRegistry {
         if (!compactForVoice) {
             append("\n  - drive_list / drive_read / calendar_list / gmail_list / codespaces_list")
             if (caps.hasCodespaces) {
+                append("\n  - github_list_repos: {\"limit\":20}")
                 append("\n  - github_repo_tree: {\"repo\":\"owner/repo\",\"branch\":\"main\"}")
                 append("\n  - github_read_file: {\"repo\":\"owner/repo\",\"path\":\"src/...\",\"ref\":\"main\"}")
                 append("\n  - github_search_code: {\"repo\":\"owner/repo\",\"query\":\"...\"}")
@@ -185,7 +191,7 @@ object AioToolRegistry {
 
         append("\n\nEXTERNAL & DEVICE ACTIONS (user confirmation card):")
         if (!compactForVoice) {
-            append("\n  - drive_backup, calendar_create, gmail_draft, gmail_send, codespace_action ({\"name\":\"...\",\"action\":\"start|stop\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
+            append("\n  - drive_backup, calendar_create, gmail_draft, gmail_send, codespace_action ({\"name\":\"...\",\"repo\":\"owner/repo\",\"action\":\"create|start|stop|delete\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
         }
         if (includeDeviceActions) {
             append("\n  - Device intents: play_music, media_control, open_app, open_app_settings, open_play_store, open_settings, search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, flashlight, volume, copy_text, share_text.")
@@ -280,6 +286,11 @@ object AioToolRegistry {
                 JSONObject().put("taskId", strProp("Task identifier"))
             )
             addTool(
+                "github_list_repos",
+                "List repositories owned or accessible by the connected GitHub account.",
+                JSONObject().put("limit", JSONObject().put("type", "integer").put("description", "Max repos to list (default 20)"))
+            )
+            addTool(
                 "github_repo_tree",
                 "List file tree in a connected GitHub repository.",
                 JSONObject()
@@ -329,8 +340,48 @@ object AioToolRegistry {
                 listOf("repo")
             )
             addTool(
+                "github_write_file",
+                "Commit a new or updated file to any connected GitHub repository (requires user confirmation).",
+                JSONObject()
+                    .put("repo", strProp("owner/repo slug (defaults to private aio-workspace)"))
+                    .put("path", strProp("Repository-relative file path"))
+                    .put("content", strProp("Complete file text content"))
+                    .put("branch", strProp("Target branch (optional, defaults to repo default branch)"))
+                    .put("message", strProp("Commit message")),
+                listOf("path", "content")
+            )
+            addTool(
+                "github_create_branch",
+                "Create a new branch in a connected GitHub repository (requires user confirmation).",
+                JSONObject()
+                    .put("repo", strProp("owner/repo slug"))
+                    .put("branch", strProp("New branch name"))
+                    .put("from", strProp("Source branch (optional)")),
+                listOf("repo", "branch")
+            )
+            addTool(
+                "github_create_pr",
+                "Open a GitHub Pull Request (requires user confirmation).",
+                JSONObject()
+                    .put("repo", strProp("owner/repo slug"))
+                    .put("title", strProp("Pull request title"))
+                    .put("head", strProp("Source branch name"))
+                    .put("base", strProp("Target base branch (optional)"))
+                    .put("body", strProp("Pull request description")),
+                listOf("repo", "title", "head")
+            )
+            addTool(
+                "github_trigger_workflow",
+                "Trigger a workflow_dispatch GitHub Actions workflow in a connected repo (requires user confirmation).",
+                JSONObject()
+                    .put("repo", strProp("owner/repo slug"))
+                    .put("workflow", strProp("Workflow file name (e.g. build.yml) or ID"))
+                    .put("ref", strProp("Git ref/branch (optional)")),
+                listOf("repo", "workflow")
+            )
+            addTool(
                 "github_create_release",
-                "Create and publish a GitHub Release on a repository with optional release notes and generated asset attachment (requires user confirmation).",
+                "Create and publish a GitHub Release on a repository with optional release notes, local file asset, or built repository/Codespace artifact attachment (requires user confirmation).",
                 JSONObject()
                     .put("repo", strProp("owner/repo slug (defaults to private aio-workspace)"))
                     .put("tag_name", strProp("Git tag version such as v1.0.0"))
@@ -339,7 +390,9 @@ object AioToolRegistry {
                     .put("target_commitish", strProp("Branch or commit SHA (optional)"))
                     .put("draft", JSONObject().put("type", "boolean").put("description", "True for draft release"))
                     .put("prerelease", JSONObject().put("type", "boolean").put("description", "True for pre-release"))
-                    .put("asset_path", strProp("Optional local app-generated file path to attach as a release asset")),
+                    .put("asset_path", strProp("Optional local app-generated file path to attach as a release asset"))
+                    .put("repo_asset_path", strProp("Optional path inside the GitHub repo (e.g. built in Codespace under tasks/<id>/dist/...) to attach directly as a release asset"))
+                    .put("asset_name", strProp("Optional display filename for the uploaded release asset")),
                 listOf("tag_name")
             )
         }
@@ -567,6 +620,11 @@ object AioToolRegistry {
                     obj.optString("query").take(64),
                     true
                 )
+                "github_list_repos" -> Triple(
+                    "GitHub Repositories",
+                    "List connected GitHub repositories",
+                    true
+                )
                 "github_list_releases" -> Triple(
                     "GitHub Releases",
                     obj.optString("repo").ifBlank { "aio-workspace" },
@@ -608,7 +666,7 @@ object AioToolRegistry {
                 )
                 "codespace_action" -> Triple(
                     "${obj.optString("action", "start").replaceFirstChar { it.uppercase() }} Codespace",
-                    obj.optString("name", "GitHub Codespace"),
+                    obj.optString("name").ifBlank { obj.optString("repo", "GitHub Codespace") },
                     true
                 )
                 "github_create_repo" -> Triple(
@@ -619,6 +677,26 @@ object AioToolRegistry {
                 "github_delete_repo" -> Triple(
                     "Delete GitHub Repository",
                     obj.optString("repo").ifBlank { "owner/repo" },
+                    true
+                )
+                "github_write_file" -> Triple(
+                    "Commit File to GitHub",
+                    "${obj.optString("repo").ifBlank { "workspace" }} · ${obj.optString("path", "file")}",
+                    true
+                )
+                "github_create_branch" -> Triple(
+                    "Create GitHub Branch",
+                    "${obj.optString("branch", "feature")} on ${obj.optString("repo").ifBlank { "repo" }}",
+                    true
+                )
+                "github_create_pr" -> Triple(
+                    "Open Pull Request",
+                    "${obj.optString("title", "PR")} (${obj.optString("head", "")})",
+                    true
+                )
+                "github_trigger_workflow" -> Triple(
+                    "Run GitHub Actions Workflow",
+                    "${obj.optString("workflow", "workflow")} on ${obj.optString("repo").ifBlank { "repo" }}",
                     true
                 )
                 "github_create_release" -> Triple(

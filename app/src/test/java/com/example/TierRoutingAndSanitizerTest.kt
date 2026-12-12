@@ -100,18 +100,23 @@ class TierRoutingAndSanitizerTest {
     }
 
     @Test
-    fun `extractAllToolInvocations parses voice audio, music track, and github repo plus release tools`() {
+    fun `extractAllToolInvocations parses voice audio, music track, and full github lifecycle tools`() {
         val raw = """
             <tool_call name="generate_voice_audio">{"text":"Welcome back to your workspace."}</tool_call>
             <tool_call name="generate_music_track">{"title":"Cobalt Pulse","style":"synthwave","bpm":116,"bars":4,"key":"Am"}</tool_call>
             <tool_call name="github_create_repo">{"name":"demo-orbit","description":"Test repo","private":true}</tool_call>
             <tool_call name="github_delete_repo">{"repo":"octo/old-repo"}</tool_call>
             <tool_call name="github_list_releases">{"repo":"octo/demo-orbit"}</tool_call>
-            <tool_call name="github_create_release">{"repo":"octo/demo-orbit","tag_name":"v1.0.0","name":"Launch"}</tool_call>
+            <tool_call name="github_create_release">{"repo":"octo/demo-orbit","tag_name":"v1.0.0","name":"Launch","repo_asset_path":"tasks/t1/dist/index.html"}</tool_call>
+            <tool_call name="github_list_repos">{"limit":10}</tool_call>
+            <tool_call name="github_write_file">{"repo":"octo/demo-orbit","path":"README.md","content":"Hello"}</tool_call>
+            <tool_call name="github_create_branch">{"repo":"octo/demo-orbit","branch":"release/v1","from":"main"}</tool_call>
+            <tool_call name="github_create_pr">{"repo":"octo/demo-orbit","title":"Release v1","head":"release/v1","base":"main"}</tool_call>
+            <tool_call name="github_trigger_workflow">{"repo":"octo/demo-orbit","workflow":"release.yml","ref":"main"}</tool_call>
         """.trimIndent()
 
         val calls = AioToolRegistry.extractAllToolInvocations(raw, emptyList())
-        assertEquals(6, calls.size)
+        assertEquals(11, calls.size)
         assertEquals("generate_voice_audio", calls[0].toolName)
         assertEquals(ToolCategory.READ, calls[0].category)
 
@@ -129,6 +134,21 @@ class TierRoutingAndSanitizerTest {
 
         assertEquals("github_create_release", calls[5].toolName)
         assertEquals(ToolCategory.WRITE_OR_EXTERNAL, calls[5].category)
+
+        assertEquals("github_list_repos", calls[6].toolName)
+        assertEquals(ToolCategory.READ, calls[6].category)
+
+        assertEquals("github_write_file", calls[7].toolName)
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, calls[7].category)
+
+        assertEquals("github_create_branch", calls[8].toolName)
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, calls[8].category)
+
+        assertEquals("github_create_pr", calls[9].toolName)
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, calls[9].category)
+
+        assertEquals("github_trigger_workflow", calls[10].toolName)
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, calls[10].category)
     }
 
     @Test

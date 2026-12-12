@@ -644,6 +644,8 @@ if __name__ == "__main__":
     val SERVER_PY = """
 import json
 import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -655,7 +657,7 @@ from pydantic import BaseModel
 
 from .autonomous_worker import ROOT, read_json, run_task, write_json
 
-app = FastAPI(title="AIO Autonomous Codespace Runner", version="1.0.0")
+app = FastAPI(title="AIO Autonomous Codespace Runner", version="1.1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
@@ -668,9 +670,32 @@ class TaskLaunchRequest(BaseModel):
     modelId: str = ""
 
 
+class BridgeRunRequest(BaseModel):
+    task: str = "shell"
+    payload: str = ""
+    cwd: str = ""
+
+
 @app.get("/health")
 def health() -> Dict[str, Any]:
     return {"status": "ok", "runtime": "codespace_daemon", "workspace": str(ROOT)}
+
+
+@app.post("/run")
+def run_command(req: BridgeRunRequest) -> Dict[str, Any]:
+    target_cwd = ROOT
+    if req.cwd.strip():
+        candidate = (ROOT / req.cwd.strip().lstrip("/")).resolve()
+        if ROOT.resolve() in candidate.parents or candidate == ROOT.resolve():
+            target_cwd = candidate
+    cmd = [sys.executable, "-c", req.payload] if req.task.strip().lower() == "python" else ["bash", "-lc", req.payload]
+    proc = subprocess.run(cmd, cwd=target_cwd, capture_output=True, text=True, timeout=180)
+    combined = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
+    return {
+        "ok": proc.returncode == 0,
+        "returncode": proc.returncode,
+        "output": combined[:8000] if combined else f"Exited with code {proc.returncode}"
+    }
 
 
 @app.post("/tasks")
@@ -724,5 +749,14 @@ def get_screenshot(task_id: str, name: str) -> FileResponse:
     if not path.exists():
         raise HTTPException(status_code=404, detail="Screenshot not found")
     return FileResponse(path, media_type="image/png")
+
+
+@app.get("/tasks/{task_id}/artifact")
+def get_artifact(task_id: str, name: str = Query(default="")) -> FileResponse:
+    dist_dir = ROOT / "tasks" / task_id / "dist"
+    target = (dist_dir / Path(name).name) if name else next(dist_dir.glob("*"), None)
+    if not target or not target.exists():
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    return FileResponse(target)
 """.trimStart()
 }
