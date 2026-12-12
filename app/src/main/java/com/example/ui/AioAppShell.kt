@@ -143,6 +143,7 @@ import com.example.ui.components.GoogleSignInWelcomeScreen
 import com.example.ui.components.KineticIntroOverlay
 import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.ProviderSetupSheet
+import com.example.ui.screens.AccountConnectionsScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.CreationsScreen
 import com.example.ui.screens.SettingsScreen
@@ -184,6 +185,7 @@ fun AioAppShell(
 
     var showIntro by rememberSaveable { mutableStateOf(true) }
     var showSignInSheet by rememberSaveable { mutableStateOf(false) }
+    var accountReturnRoute by rememberSaveable { mutableStateOf("chat") }
     var hasAttemptedLaunchAuth by rememberSaveable { mutableStateOf(false) }
     var setupProviderTarget by remember { mutableStateOf<ProviderId?>(null) }
     var canDrawOverlay by remember { mutableStateOf(voiceCoordinator.canDrawSystemOverlay()) }
@@ -684,10 +686,9 @@ fun AioAppShell(
                                 cachedAvatarPath = preferences.cachedGoogleAvatarPath,
                                 cachedUserName = preferences.cachedGoogleName,
                                 onOpenSignIn = {
-                                    if (currentUser != null) {
-                                        navigateTo("settings")
-                                    } else {
-                                        showSignInSheet = true
+                                    accountReturnRoute = "chat"
+                                    navController.navigate("account") {
+                                        launchSingleTop = true
                                     }
                                 },
                                 onOpenProviderSetup = { pid -> setupProviderTarget = pid },
@@ -852,7 +853,7 @@ fun AioAppShell(
                                 onClearApiKey = { k -> mainViewModel.clearApiKey(k) },
                                 onTriggerCloudSync = { mainViewModel.triggerCloudSync() },
                                 onClearWorkspaceActionMessage = { mainViewModel.clearWorkspaceActionMessage() },
-                                onRequestWorkspaceConsent = { mainViewModel.requestWorkspaceConsent() },
+                                onRequestWorkspaceConsent = { serviceKey -> mainViewModel.requestWorkspaceConsent(serviceKey) },
                                 onBackupWorkspacesToDrive = { mainViewModel.backupWorkspacesToDrive() },
                                 onExportWorkspacesJson = { mainViewModel.exportAllWorkspacesJson() },
                                 onImportWorkspacesJson = { raw -> mainViewModel.importWorkspaceFromJson(raw) },
@@ -905,6 +906,57 @@ fun AioAppShell(
                                 onSetDeveloperMode = { mainViewModel.setDeveloperMode(it) },
                                 githubDevicePrompt = githubDevicePrompt,
                                 githubDeviceStatus = githubDeviceStatus,
+                                onStartGithubDeviceFlow = { mainViewModel.startGithubDeviceFlow(it) },
+                                onCancelGithubDeviceFlow = { mainViewModel.cancelGithubDeviceFlow() },
+                                onOpenAccountPage = {
+                                    accountReturnRoute = "settings"
+                                    navController.navigate("account") {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        composable("account") {
+                            AccountConnectionsScreen(
+                                currentUser = currentUser,
+                                preferences = preferences,
+                                isOnline = networkStatus.isOnline,
+                                syncStatus = syncStatus,
+                                workspaceSnapshot = workspaceSnapshot,
+                                workspaceActionMessage = workspaceActionMessage,
+                                remoteComputeState = remoteComputeState,
+                                githubDevicePrompt = githubDevicePrompt,
+                                githubDeviceStatus = githubDeviceStatus,
+                                onBack = {
+                                    if (!navController.popBackStack()) {
+                                        navigateTo(accountReturnRoute)
+                                    }
+                                },
+                                onClearWorkspaceActionMessage = { mainViewModel.clearWorkspaceActionMessage() },
+                                onSetUseGoogleAvatarAccent = { mainViewModel.setUseGoogleAvatarAccent(it) },
+                                onRequestWorkspaceConsent = { serviceKey -> mainViewModel.requestWorkspaceConsent(serviceKey) },
+                                onBackupWorkspacesToDrive = { mainViewModel.backupWorkspacesToDrive() },
+                                onExportWorkspacesJson = { mainViewModel.exportAllWorkspacesJson() },
+                                onImportWorkspacesJson = { raw -> mainViewModel.importWorkspaceFromJson(raw) },
+                                onWorkspaceActionFeedback = { msg -> mainViewModel.postWorkspaceMessage(msg) },
+                                onTriggerCloudSync = { mainViewModel.triggerCloudSync() },
+                                onRefreshWorkspaceStatus = {
+                                    mainViewModel.refreshWorkspaceStatus()
+                                    mainViewModel.refreshRemoteComputeState()
+                                },
+                                onSignOutClearCache = { mainViewModel.clearCachedGoogleProfileOnSignOut() },
+                                onSaveGithubToken = { mainViewModel.saveGithubCodespacesToken(it) },
+                                onDisconnectGithub = { mainViewModel.disconnectGithubCodespaces() },
+                                onControlCodespace = { name, action -> mainViewModel.controlCodespace(name, action) },
+                                onInitializeWorkspaceRepo = { mainViewModel.initializePrivateWorkspaceRepo(true) },
+                                onCreateWorkspaceCodespace = { mainViewModel.createWorkspaceCodespace() },
+                                onSyncSecretsToGithub = { mainViewModel.syncKeysToGitHubSecrets() },
+                                onRefreshOffloadTasks = { mainViewModel.refreshOffloadTasksNow() },
+                                onOpenOffloadedCreation = { task -> openOffloadedCreation(task) },
+                                onPingRemoteBridge = { mainViewModel.pingRemoteBridge(it) },
+                                onRefreshRemoteCompute = { mainViewModel.refreshRemoteComputeState() },
                                 onStartGithubDeviceFlow = { mainViewModel.startGithubDeviceFlow(it) },
                                 onCancelGithubDeviceFlow = { mainViewModel.cancelGithubDeviceFlow() },
                                 modifier = Modifier.fillMaxSize()

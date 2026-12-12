@@ -6,11 +6,13 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentSender
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -51,17 +53,32 @@ private const val TAG = "Auth"
 object GoogleWorkspaceScopes {
     const val DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
     const val DRIVE_METADATA_READONLY = "https://www.googleapis.com/auth/drive.metadata.readonly"
+    const val DOCUMENTS = "https://www.googleapis.com/auth/documents"
     const val CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events"
     const val GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
     const val GMAIL_COMPOSE = "https://www.googleapis.com/auth/gmail.compose"
 
+    val DRIVE_SCOPES = listOf(DRIVE_FILE, DRIVE_METADATA_READONLY)
+    val DOCS_SCOPES = listOf(DRIVE_FILE, DOCUMENTS)
+    val CALENDAR_SCOPES = listOf(CALENDAR_EVENTS)
+    val GMAIL_SCOPES = listOf(GMAIL_READONLY, GMAIL_COMPOSE)
+
     val ALL_WORKSPACE_SCOPES = listOf(
         DRIVE_FILE,
         DRIVE_METADATA_READONLY,
+        DOCUMENTS,
         CALENDAR_EVENTS,
         GMAIL_READONLY,
         GMAIL_COMPOSE
     )
+
+    fun scopesForService(serviceKey: String): List<String> = when (serviceKey.lowercase()) {
+        "drive" -> DRIVE_SCOPES
+        "docs" -> DOCS_SCOPES
+        "calendar" -> CALENDAR_SCOPES
+        "gmail" -> GMAIL_SCOPES
+        else -> ALL_WORKSPACE_SCOPES
+    }
 }
 
 sealed interface WorkspaceAuthOutcome {
@@ -317,8 +334,18 @@ suspend fun authorizeWorkspaceScopes(
         }
         WorkspaceAuthOutcome.Unavailable("Google Workspace access token was empty. Try granting permissions in Settings.")
     } catch (e: Exception) {
-        Log.w(TAG, "Workspace scope authorization failed: ${e.message}")
-        WorkspaceAuthOutcome.Unavailable(e.localizedMessage ?: "Google Workspace authorization unavailable.")
+        val rawMsg = e.localizedMessage.orEmpty()
+        Log.w(TAG, "Workspace scope authorization failed: $rawMsg")
+        val friendly = when {
+            rawMsg.contains("403", ignoreCase = true) ||
+                rawMsg.contains("access_denied", ignoreCase = true) ||
+                rawMsg.contains("verification", ignoreCase = true) ->
+                "Blocked by Google OAuth verification (403). Add your Gmail as a Test User in Google Cloud OAuth Consent Screen or use local/native fallbacks."
+            rawMsg.contains("DEVELOPER_ERROR", ignoreCase = true) || rawMsg.contains("10:", ignoreCase = true) ->
+                "OAuth SHA-1 / Package ID mismatch (DEVELOPER_ERROR). Check Account & Connections -> 403 Troubleshooter."
+            else -> rawMsg.ifBlank { "Google Workspace authorization unavailable." }
+        }
+        WorkspaceAuthOutcome.Unavailable(friendly)
     }
 }
 
@@ -392,3 +419,29 @@ suspend fun syncGoogleAvatarAndAccent(
         secondaryArgb = secondaryArgb
     )
 }
+
+/**
+ * Reads the active APK signing certificate SHA-1 and SHA-256 fingerprints at runtime so the user
+ * can verify Firebase / Google OAuth client registration and AIO safe_builds signature identity.
+ */
+@Suppress("DEPRECATION")
+fun readRuntimeSigningSha1AndSha256(context: Context): Pair<String, String> = runCatching {
+    val pm = context.packageManager
+    val pkgName = context.packageName
+    val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signingInfo = info.signingInfo
+        if (signingInfo?.hasMultipleSigners() == true) {
+            signingInfo.apkContentsSigners
+        } else {
+            signingInfo?.signingCertificateHistory
+        }
+    } else {
+        pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES).signatures
+    }
+    val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return@runCatching "" to ""
+    fun digestHex(algo: String): String =
+        MessageDigest.getInstance(algo).digest(certBytes).joinToString(":") { "%02X".format(it) }
+    digestHex("SHA-1") to digestHex("SHA-256")
+}.getOrDefault("" to "")
+

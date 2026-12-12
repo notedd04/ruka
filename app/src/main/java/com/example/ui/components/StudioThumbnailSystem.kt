@@ -211,6 +211,16 @@ object ArtifactClassifier {
             if (sample.contains("webgl") || sample.contains("three.js") || sample.contains("voxel") || sample.contains("pointscape")) {
                 return ArtifactClassification(ArtifactCategory.THREE_D_MODEL, 0.90f, "3D scene")
             }
+            if (arkCategory == ArkCategory.MINI_APP || arkCategory == ArkCategory.PRODUCTION_APP) {
+                if (sample.contains("<nav") && (sample.contains("<footer") || sample.contains("<section")) ||
+                    (sample.contains("<header") && sample.contains("<footer"))
+                ) {
+                    return ArtifactClassification(ArtifactCategory.WEBSITE, 0.86f, "Website")
+                }
+                if (sample.contains("@media print") || (sample.contains("<article") && !sample.contains("<canvas"))) {
+                    return ArtifactClassification(ArtifactCategory.DOCUMENT, 0.84f, "Document")
+                }
+            }
             val mapped = fromArkCategory(arkCategory)
             return ArtifactClassification(mapped, 0.90f, mapped.label)
         }

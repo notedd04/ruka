@@ -68,6 +68,8 @@ object AioToolRegistry {
         "generate_song",
         "drive_list",
         "drive_read",
+        "docs_read",
+        "maps_search",
         "calendar_list",
         "gmail_list",
         "codespaces_list",
@@ -85,6 +87,8 @@ object AioToolRegistry {
 
     val WRITE_OR_EXTERNAL_TOOL_NAMES: Set<String> = setOf(
         "drive_backup",
+        "docs_create",
+        "maps_directions",
         "calendar_create",
         "gmail_draft",
         "gmail_send",
@@ -153,10 +157,10 @@ object AioToolRegistry {
         }
         append(if (caps.hasRemoteBridge) ", DaemonBridge=CONFIGURED" else ", DaemonBridge=NOT_CONFIGURED")
 
-        append("\n\nTool Invocation Format:")
-        append("\n• Preferred modern format: `<tool_call name=\"TOOL_NAME\">{\"arg\":\"value\"}</tool_call>` (or native tool_calls if enabled).")
+        append("\n\nTool Invocation Format (ALL tools below ARE LIVE & executable in this chat):")
+        append("\n• Preferred format: `<tool_call name=\"TOOL_NAME\">{\"arg\":\"value\"}</tool_call>` (or native `tool_calls`).")
         append("\n• Compatible JSON fence: ```` ```aio-action {\"type\":\"TOOL_NAME\", ...}``` ````.")
-        append("\n• NEVER repeat tool syntax rules verbatim or leave unfinished `<tool_call>` tags in prose.")
+        append("\n• IMPORTANT: Every tool listed here works directly right now — emit the tool tag instead of saying you lack a tool. Never repeat tool instructions verbatim or leave unfinished tags in prose.")
 
         append("\n\nREAD & SYNTHESIS TOOLS (auto-executed, verified real outputs fed back silently):")
         append("\n  - web_search: {\"query\":\"...\"}")
@@ -166,8 +170,9 @@ object AioToolRegistry {
         append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Mood & instruments\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"}")
         append("\n  - device_diagnostics: {}")
         append("\n  - creations_list: {\"query\":\"optional\"}")
+        append("\n  - maps_search: {\"query\":\"place or address\"}")
         if (!compactForVoice) {
-            append("\n  - drive_list / drive_read / calendar_list / gmail_list / codespaces_list")
+            append("\n  - drive_list / drive_read / docs_read / calendar_list / gmail_list / codespaces_list")
             if (caps.hasCodespaces) {
                 append("\n  - github_list_repos: {\"limit\":20}")
                 append("\n  - github_repo_tree: {\"repo\":\"owner/repo\",\"branch\":\"main\"}")
@@ -191,7 +196,7 @@ object AioToolRegistry {
 
         append("\n\nEXTERNAL & DEVICE ACTIONS (user confirmation card):")
         if (!compactForVoice) {
-            append("\n  - drive_backup, calendar_create, gmail_draft, gmail_send, codespace_action ({\"name\":\"...\",\"repo\":\"owner/repo\",\"action\":\"create|start|stop|delete\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
+            append("\n  - drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"name\":\"...\",\"repo\":\"owner/repo\",\"action\":\"create|start|stop|delete\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
         }
         if (includeDeviceActions) {
             append("\n  - Device intents: play_music, media_control, open_app, open_app_settings, open_play_store, open_settings, search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, flashlight, volume, copy_text, share_text.")
@@ -269,6 +274,102 @@ object AioToolRegistry {
             "List saved interactive creations in the local AIO library.",
             JSONObject().put("query", strProp("Optional title/type filter"))
         )
+        addTool(
+            "maps_search",
+            "Look up a place, address, or Google Maps location details and coordinates.",
+            JSONObject().put("query", strProp("Place name or street address")),
+            listOf("query")
+        )
+        addTool(
+            "maps_directions",
+            "Open Google Maps navigation or directions to a destination (requires user confirmation).",
+            JSONObject()
+                .put("destination", strProp("Destination address or place name"))
+                .put("mode", strProp("driving, walking, transit, or cycling")),
+            listOf("destination")
+        )
+
+        if (caps.hasWorkspaceConsent || caps.isGoogleSignedIn) {
+            addTool(
+                "drive_list",
+                "List or search files in the user's Google Drive.",
+                JSONObject().put("query", strProp("Optional search query"))
+            )
+            addTool(
+                "drive_read",
+                "Read preview text of a Google Drive file by fileId.",
+                JSONObject().put("fileId", strProp("Google Drive file ID")),
+                listOf("fileId")
+            )
+            addTool(
+                "docs_read",
+                "Read the plain-text contents of a Google Docs document by documentId.",
+                JSONObject().put("documentId", strProp("Google Docs document ID")),
+                listOf("documentId")
+            )
+            addTool(
+                "docs_create",
+                "Create a new Google Doc in the user's Google Drive (requires user confirmation).",
+                JSONObject()
+                    .put("title", strProp("Document title"))
+                    .put("body", strProp("Document body content")),
+                listOf("title")
+            )
+            addTool(
+                "calendar_list",
+                "List upcoming events from Google Calendar.",
+                JSONObject()
+            )
+            addTool(
+                "gmail_list",
+                "Search or list recent emails in Gmail.",
+                JSONObject().put("query", strProp("Optional Gmail search query"))
+            )
+            addTool(
+                "drive_backup",
+                "Save a JSON workspace backup to Google Drive (requires user confirmation).",
+                JSONObject().put("fileName", strProp("Backup filename"))
+            )
+            addTool(
+                "calendar_create",
+                "Create a Google Calendar event (requires user confirmation).",
+                JSONObject()
+                    .put("summary", strProp("Event title"))
+                    .put("startIso", strProp("ISO-8601 start timestamp"))
+                    .put("endIso", strProp("ISO-8601 end timestamp"))
+                    .put("description", strProp("Event notes")),
+                listOf("summary", "startIso")
+            )
+            addTool(
+                "gmail_draft",
+                "Create a Gmail draft (requires user confirmation).",
+                JSONObject()
+                    .put("to", strProp("Recipient email"))
+                    .put("subject", strProp("Email subject"))
+                    .put("body", strProp("Email body")),
+                listOf("to", "subject")
+            )
+            addTool(
+                "gmail_send",
+                "Send an email via Gmail (requires user confirmation).",
+                JSONObject()
+                    .put("to", strProp("Recipient email"))
+                    .put("subject", strProp("Email subject"))
+                    .put("body", strProp("Email body")),
+                listOf("to", "subject", "body")
+            )
+        }
+
+        if (caps.hasRemoteBridge) {
+            addTool(
+                "bridge_run",
+                "Execute Python or shell task on the user's configured Colab/Remote Compute bridge (requires user confirmation).",
+                JSONObject()
+                    .put("task", strProp("python or shell"))
+                    .put("payload", strProp("Code or command to execute")),
+                listOf("task", "payload")
+            )
+        }
 
         if (caps.hasCodespaces) {
             addTool(
@@ -395,9 +496,45 @@ object AioToolRegistry {
                     .put("asset_name", strProp("Optional display filename for the uploaded release asset")),
                 listOf("tag_name")
             )
+            addTool(
+                "codespace_action",
+                "Create, start, stop, or delete a GitHub Codespace (requires user confirmation).",
+                JSONObject()
+                    .put("action", strProp("One of: create, start, stop, delete"))
+                    .put("name", strProp("Existing Codespace name (for start/stop/delete)"))
+                    .put("repo", strProp("Repository owner/repo (required for create)"))
+                    .put("branch", strProp("Optional branch name (default main)")),
+                listOf("action")
+            )
         }
 
         return tools
+    }
+
+    /**
+     * Converts an OpenAI-format tools schema array into Gemini REST `function_declarations` array
+     * so both Firebase AI and personal Gemini REST SSE streams share one unified tool surface.
+     */
+    fun toGeminiFunctionDeclarationsJson(openAiToolsJson: String?): JSONArray {
+        val out = JSONArray()
+        if (openAiToolsJson.isNullOrBlank()) return out
+        val src = runCatching { JSONArray(openAiToolsJson) }.getOrNull() ?: return out
+        for (i in 0 until src.length()) {
+            val fn = src.optJSONObject(i)?.optJSONObject("function") ?: continue
+            val name = fn.optString("name").trim()
+            if (name.isBlank()) continue
+            val desc = fn.optString("description").trim()
+            val params = fn.optJSONObject("parameters")
+            out.put(JSONObject().apply {
+                put("name", name)
+                if (desc.isNotBlank()) put("description", desc)
+                val props = params?.optJSONObject("properties")
+                if (props != null && props.length() > 0) {
+                    put("parameters", params)
+                }
+            })
+        }
+        return out
     }
 
     fun extractAllToolInvocations(
@@ -585,6 +722,16 @@ object AioToolRegistry {
                     obj.optString("fileId").take(48),
                     true
                 )
+                "docs_read" -> Triple(
+                    "Google Docs",
+                    "Read Google Doc ${obj.optString("documentId").ifBlank { obj.optString("fileId") }.take(36)}",
+                    true
+                )
+                "maps_search" -> Triple(
+                    "Google Maps",
+                    obj.optString("query").ifBlank { "Search places & coordinates" },
+                    true
+                )
                 "calendar_list" -> Triple(
                     "Google Calendar",
                     "Check upcoming calendar events",
@@ -648,6 +795,16 @@ object AioToolRegistry {
                     "Back Up to Google Drive",
                     obj.optString("fileName").ifBlank { "Save workspace JSON backup to Google Drive" },
                     true
+                )
+                "docs_create" -> Triple(
+                    "Create Google Doc",
+                    obj.optString("title", "Untitled Document").take(64),
+                    true
+                )
+                "maps_directions" -> Triple(
+                    "Navigate with Google Maps",
+                    obj.optString("destination").ifBlank { obj.optString("query", "Destination") },
+                    false
                 )
                 "calendar_create" -> Triple(
                     "Add Google Calendar Event",
@@ -778,10 +935,10 @@ object AioToolRegistry {
     object StreamSanitizer {
         private val CLOSED_THINK_REGEX = Regex("""<(?:think|thought)>[\s\S]*?</(?:think|thought)>""", RegexOption.IGNORE_CASE)
         private val OPEN_THINK_TAIL_REGEX = Regex("""<(?:think|thought)>[\s\S]*$""", RegexOption.IGNORE_CASE)
-        private val OPEN_TOOL_TAIL_REGEX = Regex("""<(?:tool_call|offload_codespace|invoke)(?:\s[^>]*)?>[\s\S]*$""", RegexOption.IGNORE_CASE)
+        private val OPEN_TOOL_TAIL_REGEX = Regex("""<(?:tool_call|offload_codespace|invoke)(?:\s[^>]*)?>[\s\S]*$|<(?:/?(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?|o(?:f(?:f(?:l(?:o(?:a(?:d(?:_(?:c(?:o(?:d(?:e(?:s(?:p(?:a(?:c(?:e)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?|i(?:n(?:v(?:o(?:k(?:e)?)?)?)?)?))(?:\s[^>]*)?$""", RegexOption.IGNORE_CASE)
         private val OPEN_ACTION_FENCE_TAIL_REGEX = Regex("""```(?:aio-action|device-action|aio-tool|action|tool)\b[\s\S]*$""", RegexOption.IGNORE_CASE)
         private val PROMPT_LEAK_LINE_REGEX = Regex(
-            """^\s*(?:STAGED CREATION WORKFLOW|FINAL SYNTHESIS RULE|SILENT STAGED ARCHITECTURE|CRITICAL OUTPUT RULE|Engineering checklist:|Inside EACH stage while reasoning:|Begin the stage with its exact bold title|Emit working draft blocks for that stage using:|Each stage must have its bold title on its own line|In your internal reasoning trace, execute these 4 stages|Wait, looking at the system prompt|I need to follow the STAGED CREATION WORKFLOW|So I need to:\s*$|-\s*Think through stages with headers|-\s*Emit draft blocks|Assemble final `?aio`? creation directly from verified).*$""",
+            """^\s*(?:=== AIO LIVE TOOLS[\s\S]{0,120}|Tool Invocation Format:|READ & SYNTHESIS TOOLS\b|AUTONOMOUS CODESPACE OFFLOAD\b|EXTERNAL & DEVICE ACTIONS\b|Live Status:\s*Network=|STAGED CREATION WORKFLOW|FINAL SYNTHESIS RULE|SILENT STAGED ARCHITECTURE|CRITICAL OUTPUT RULE|Plan internally across these 4 stages|Engineering checklist:|Inside EACH stage while reasoning:|Begin the stage with its exact bold title|Emit working draft blocks for that stage using:|Each stage must have its bold title on its own line|In your internal reasoning trace, execute these 4 stages|Wait, looking at the system prompt|I need to follow the STAGED CREATION WORKFLOW|So I need to:\s*$|-\s*Keep all HUD headers below `max\(16px|-\s*Use crisp inline `<svg>` UI icons|-\s*CRITICAL OUTPUT RULE:|-\s*Think through stages with headers|-\s*Emit draft blocks|Assemble final `?aio`? creation directly from verified).*$""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
         )
 

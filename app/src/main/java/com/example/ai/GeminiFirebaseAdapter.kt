@@ -5,9 +5,11 @@ import android.util.Base64
 import android.util.Log
 import com.example.core.security.EncryptedKeyVault
 import com.example.core.security.SecretProviderKey
+
 import com.google.firebase.Firebase
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.AspectRatio
+import com.google.firebase.ai.type.FunctionDeclaration
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.ImageConfig
 import com.google.firebase.ai.type.ImagePart
@@ -17,6 +19,7 @@ import com.google.firebase.ai.type.PublicPreviewAPI
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.SpeechConfig
 import com.google.firebase.ai.type.ThinkingLevel
@@ -26,6 +29,7 @@ import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.liveGenerationConfig
 import com.google.firebase.ai.type.thinkingConfig
+
 import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -698,6 +702,7 @@ class GeminiFirebaseAdapter(
         val accumulated = StringBuilder()
         val reasoningAcc = StringBuilder()
         val citations = mutableListOf<GroundingCitation>()
+        val capturedToolCalls = mutableListOf<StructuredToolCall>()
         var searchEntryHtml: String? = null
         var thoughtTokens = 0
 
@@ -711,6 +716,8 @@ class GeminiFirebaseAdapter(
             }
         }
 
+        val firebaseFunctionDeclarations = rememberFunctionDeclarations(request.toolsSchemaJson)
+
         fun buildFirebaseModel(targetId: String): com.google.firebase.ai.GenerativeModel {
             val level = thinkingLevelFor(targetId)
             val config = generationConfig {
@@ -721,7 +728,11 @@ class GeminiFirebaseAdapter(
                     }
                 }
             }
-            val tools = if (useSearch) listOf(Tool.googleSearch()) else emptyList()
+            val tools = when {
+                firebaseFunctionDeclarations.isNotEmpty() -> listOf(Tool.functionDeclarations(firebaseFunctionDeclarations))
+                useSearch -> listOf(Tool.googleSearch())
+                else -> emptyList()
+            }
             return firebaseAi.generativeModel(
                 modelName = targetId,
                 generationConfig = config,
@@ -804,6 +815,21 @@ class GeminiFirebaseAdapter(
                             emit(NormalizedStreamEvent.Delta(textDelta = ansDelta, reasoningDelta = reasonDelta))
                         }
                     }
+                    chunk.functionCalls.forEachIndexed { idx, call ->
+                        val argsStr = runCatching {
+                            val map = call.args
+                            JSONObject(map as Map<String, Any?>).toString()
+                        }.getOrDefault("{}")
+                        val callId = runCatching { call.id }.getOrNull().orEmpty()
+                        val stc = StructuredToolCall(
+                            id = callId.ifBlank { "${call.name}_${capturedToolCalls.size + idx}" },
+                            name = call.name,
+                            argumentsJson = argsStr
+                        )
+                        if (capturedToolCalls.none { it.name == stc.name && it.argumentsJson == stc.argumentsJson }) {
+                            capturedToolCalls.add(stc)
+                        }
+                    }
                     val candidate = chunk.candidates.firstOrNull()
                     val grounding = candidate?.groundingMetadata
                     if (grounding != null) {
@@ -825,21 +851,49 @@ class GeminiFirebaseAdapter(
         val hasVideoInput = request.attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
         val primaryTimeoutMs = if (useHighThinking) 90_000L else 25_000L
         var firebaseError: Exception? = null
+        val failoverTargets = when (modelId) {
+            "gemini-3.5-flash-lite" -> listOf("gemini-4-neon")
+            "gemini-4-argon" -> emptyList()
+            else -> listOf("gemini-4-neon", "gemini-3.5-flash-lite")
+        }
         try {
             runFirebaseAttempt(modelId, primaryTimeoutMs)
+            // Recover silently if Firebase stream completed cleanly with zero visible characters and no tool calls
+            if (accumulated.isBlank() && capturedToolCalls.isEmpty() && !hasVideoInput) {
+                for (fallbackId in failoverTargets) {
+                    if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) break
+                    Log.w(TAG, "Primary model $modelId returned empty text; failing over to $fallbackId")
+                    try {
+                        runFirebaseAttempt(fallbackId, 35_000L)
+                        if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
+                            firebaseError = null
+                            break
+                        }
+                    } catch (e2: CancellationException) {
+                        throw e2
+                    } catch (e2: Exception) {
+                        firebaseError = e2
+                    }
+                }
+            }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             firebaseError = e
-            val canFailover = accumulated.isEmpty() && !hasVideoInput && modelId != "gemini-3.5-flash-lite" && modelId != "gemini-4-argon"
+            val canFailover = accumulated.isEmpty() && capturedToolCalls.isEmpty() && !hasVideoInput && failoverTargets.isNotEmpty()
             if (canFailover) {
-                Log.w(TAG, "Primary model $modelId timed out; failing over to gemini-3.5-flash-lite", e)
-                try {
-                    runFirebaseAttempt("gemini-3.5-flash-lite", 35_000L)
-                    firebaseError = null
-                } catch (e2: CancellationException) {
-                    throw e2
-                } catch (e2: Exception) {
-                    firebaseError = e2
+                for (fallbackId in failoverTargets) {
+                    Log.w(TAG, "Primary model $modelId timed out; failing over to $fallbackId", e)
+                    try {
+                        runFirebaseAttempt(fallbackId, 35_000L)
+                        if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
+                            firebaseError = null
+                            break
+                        }
+                    } catch (e2: CancellationException) {
+                        throw e2
+                    } catch (e2: Exception) {
+                        firebaseError = e2
+                    }
                 }
             }
         } catch (e: CancellationException) {
@@ -848,19 +902,24 @@ class GeminiFirebaseAdapter(
             Log.w(TAG, "Firebase Gemini path failed for $modelId: ${e.localizedMessage}")
             firebaseError = e
             val canFailover = accumulated.isEmpty() &&
+                capturedToolCalls.isEmpty() &&
                 !hasVideoInput &&
-                modelId != "gemini-3.5-flash-lite" &&
-                modelId != "gemini-4-argon" &&
-                isTransientFirebaseFailure(e)
+                failoverTargets.isNotEmpty() &&
+                (isTransientFirebaseFailure(e) || modelId == "gemini-3.5-flash-lite")
             if (canFailover) {
-                Log.w(TAG, "Primary model $modelId hit transient error; failing over to gemini-3.5-flash-lite", e)
-                try {
-                    runFirebaseAttempt("gemini-3.5-flash-lite", 35_000L)
-                    firebaseError = null
-                } catch (e2: CancellationException) {
-                    throw e2
-                } catch (e2: Exception) {
-                    firebaseError = e2
+                for (fallbackId in failoverTargets) {
+                    Log.w(TAG, "Primary model $modelId failed; failing over to $fallbackId", e)
+                    try {
+                        runFirebaseAttempt(fallbackId, 35_000L)
+                        if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
+                            firebaseError = null
+                            break
+                        }
+                    } catch (e2: CancellationException) {
+                        throw e2
+                    } catch (e2: Exception) {
+                        firebaseError = e2
+                    }
                 }
             }
         }
@@ -872,14 +931,15 @@ class GeminiFirebaseAdapter(
             emit(NormalizedStreamEvent.Delta(textDelta = tailAns, reasoningDelta = tailReason))
         }
 
-        if (accumulated.isNotBlank()) {
+        if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
             emit(
                 NormalizedStreamEvent.Completed(
                     fullText = accumulated.toString(),
                     reasoningTrace = reasoningAcc.toString().trim(),
                     citations = citations,
                     searchEntryHtml = searchEntryHtml,
-                    estimatedTokens = (accumulated.length / 4) + thoughtTokens
+                    estimatedTokens = (accumulated.length / 4) + thoughtTokens,
+                    toolCalls = capturedToolCalls.toList()
                 )
             )
             return@flow
@@ -971,7 +1031,10 @@ class GeminiFirebaseAdapter(
                         put("parts", JSONArray().put(JSONObject().put("text", request.systemPrompt)))
                     })
                 }
-                if (useSearch) {
+                val functionDecls = com.example.engine.AioToolRegistry.toGeminiFunctionDeclarationsJson(request.toolsSchemaJson)
+                if (functionDecls.length() > 0) {
+                    put("tools", JSONArray().put(JSONObject().put("function_declarations", functionDecls)))
+                } else if (useSearch) {
                     put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                 }
                 val wantsThoughts = request.enableHighThinking ||
@@ -1033,6 +1096,7 @@ class GeminiFirebaseAdapter(
                     val fullText = StringBuilder()
                     val fullReasoning = StringBuilder()
                     val citations = mutableListOf<GroundingCitation>()
+                    val toolCalls = mutableListOf<StructuredToolCall>()
                     var retryNextEndpoint = false
 
                     while (true) {
@@ -1079,7 +1143,7 @@ class GeminiFirebaseAdapter(
                                 if (line.startsWith("data:")) {
                                     val data = line.removePrefix("data:").trim()
                                     if (data.isBlank() || data == "[DONE]") continue
-                                    parseGeminiChunkJson(data, fullText, fullReasoning, citations) { d, r ->
+                                    parseGeminiChunkJson(data, fullText, fullReasoning, citations, toolCalls) { d, r ->
                                         emitDelta(d, r)
                                     }
                                 } else if (fullText.isEmpty() && fullReasoning.isEmpty() && line.isNotBlank()) {
@@ -1087,19 +1151,19 @@ class GeminiFirebaseAdapter(
                                 }
                             }
                         }
-                        if (fullText.isEmpty() && fullReasoning.isEmpty() && nonSseBuffer.isNotEmpty()) {
+                        if (fullText.isEmpty() && fullReasoning.isEmpty() && toolCalls.isEmpty() && nonSseBuffer.isNotEmpty()) {
                             val raw = nonSseBuffer.toString().trim()
                             runCatching {
                                 if (raw.startsWith("[")) {
                                     val arr = JSONArray(raw)
                                     for (i in 0 until arr.length()) {
                                         val obj = arr.optJSONObject(i) ?: continue
-                                        parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations) { d, r ->
+                                        parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations, toolCalls) { d, r ->
                                             emitDelta(d, r)
                                         }
                                     }
                                 } else if (raw.startsWith("{")) {
-                                    parseGeminiChunkJson(raw, fullText, fullReasoning, citations) { d, r ->
+                                    parseGeminiChunkJson(raw, fullText, fullReasoning, citations, toolCalls) { d, r ->
                                         emitDelta(d, r)
                                     }
                                 }
@@ -1110,13 +1174,14 @@ class GeminiFirebaseAdapter(
                     }
 
                     val finalAnswer = fullText.toString().ifBlank { fullReasoning.toString().trim() }
-                    if (finalAnswer.isNotBlank()) {
+                    if (finalAnswer.isNotBlank() || toolCalls.isNotEmpty()) {
                         emitDone(
                             NormalizedStreamEvent.Completed(
                                 fullText = finalAnswer,
                                 reasoningTrace = fullReasoning.toString(),
                                 citations = citations,
-                                estimatedTokens = ((finalAnswer.length + fullReasoning.length) / 4).coerceAtLeast(1)
+                                estimatedTokens = ((finalAnswer.length + fullReasoning.length) / 4).coerceAtLeast(1),
+                                toolCalls = toolCalls.toList()
                             )
                         )
                         return
@@ -1142,6 +1207,7 @@ class GeminiFirebaseAdapter(
         fullText: StringBuilder,
         fullReasoning: StringBuilder,
         citations: MutableList<GroundingCitation>,
+        toolCalls: MutableList<StructuredToolCall>,
         emitDelta: suspend (String, String) -> Unit
     ) {
         val json = runCatching { JSONObject(data) }.getOrNull() ?: return
@@ -1162,6 +1228,21 @@ class GeminiFirebaseAdapter(
                         emitDelta(t, "")
                     }
                 }
+                val fc = p.optJSONObject("functionCall")
+                if (fc != null) {
+                    val fnName = fc.optString("name").trim()
+                    if (fnName.isNotBlank()) {
+                        val fnArgs = fc.optJSONObject("args")?.toString() ?: "{}"
+                        val stc = StructuredToolCall(
+                            id = "${fnName}_${toolCalls.size}",
+                            name = fnName,
+                            argumentsJson = fnArgs
+                        )
+                        if (toolCalls.none { it.name == stc.name && it.argumentsJson == stc.argumentsJson }) {
+                            toolCalls.add(stc)
+                        }
+                    }
+                }
             }
         }
         val gChunks = c0.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
@@ -1176,6 +1257,57 @@ class GeminiFirebaseAdapter(
                 }
             }
         }
+    }
+
+    private fun rememberFunctionDeclarations(toolsSchemaJson: String?): List<FunctionDeclaration> {
+        if (toolsSchemaJson.isNullOrBlank()) return emptyList()
+        val arr = runCatching { JSONArray(toolsSchemaJson) }.getOrNull() ?: return emptyList()
+        val declarations = mutableListOf<FunctionDeclaration>()
+        for (i in 0 until arr.length()) {
+            val fn = arr.optJSONObject(i)?.optJSONObject("function") ?: continue
+            val name = fn.optString("name").trim()
+            if (name.isBlank()) continue
+            val description = fn.optString("description").trim().ifBlank { name }
+            val paramsObj = fn.optJSONObject("parameters")
+            val propsObj = paramsObj?.optJSONObject("properties")
+            val requiredArr = paramsObj?.optJSONArray("required")
+            val requiredSet = hashSetOf<String>()
+            if (requiredArr != null) {
+                for (r in 0 until requiredArr.length()) {
+                    requiredArr.optString(r).takeIf { it.isNotBlank() }?.let { requiredSet.add(it) }
+                }
+            }
+            val paramMap = linkedMapOf<String, Schema>()
+            val optionalList = mutableListOf<String>()
+            if (propsObj != null) {
+                val keys = propsObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val prop = propsObj.optJSONObject(key) ?: continue
+                    val pDesc = prop.optString("description").ifBlank { key }
+                    val pType = prop.optString("type", "string").lowercase()
+                    val schema = when (pType) {
+                        "integer", "int" -> Schema.integer(pDesc)
+                        "number", "float", "double" -> Schema.string(pDesc)
+                        "boolean", "bool" -> Schema.boolean(pDesc)
+                        else -> Schema.string(pDesc)
+                    }
+                    paramMap[key] = schema
+                    if (key !in requiredSet) {
+                        optionalList.add(key)
+                    }
+                }
+            }
+            declarations.add(
+                FunctionDeclaration(
+                    name = name,
+                    description = description,
+                    parameters = paramMap,
+                    optionalParameters = optionalList
+                )
+            )
+        }
+        return declarations
     }
 
     private fun resolveRestCandidateModels(modelId: String): List<String> {

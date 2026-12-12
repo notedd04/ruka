@@ -22,6 +22,14 @@ data class CodespaceSummary(
     val lastUsedAt: String
 )
 
+data class GithubRepoSummary(
+    val fullName: String,
+    val privateRepo: Boolean,
+    val defaultBranch: String,
+    val updatedAt: String,
+    val htmlUrl: String
+)
+
 data class ComputeBridgeHealth(
     val configured: Boolean = false,
     val reachable: Boolean = false,
@@ -49,6 +57,7 @@ data class RemoteComputeState(
     val githubConnected: Boolean = false,
     val githubUsername: String = "",
     val codespaces: List<CodespaceSummary> = emptyList(),
+    val githubRepos: List<GithubRepoSummary> = emptyList(),
     val codespacesStatus: String = "Connect GitHub to list or launch cloud dev boxes",
     val bridgeHealth: ComputeBridgeHealth = ComputeBridgeHealth(),
     val workspaceRepo: WorkspaceRepoStatus = WorkspaceRepoStatus(),
@@ -182,6 +191,45 @@ class RemoteComputeManager(
         }
     }
 
+    suspend fun listUserRepos(limit: Int = 12): Result<List<GithubRepoSummary>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = keyVault.getCustomKey(GITHUB_PAT_ALIAS)
+            require(pat.isNotBlank()) { "Connect GitHub first." }
+            val bounded = limit.coerceIn(1, 50)
+            val req = Request.Builder()
+                .url("https://api.github.com/user/repos?sort=updated&per_page=$bounded&affiliation=owner,collaborator,organization_member")
+                .header("Authorization", "Bearer $pat")
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", "AIO-Mobile/3.2")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                    throw IllegalStateException("GitHub Repos HTTP ${resp.code}: ${msg.ifBlank { "check repo scope" }}")
+                }
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val fullName = obj.optString("full_name")
+                        if (fullName.isBlank()) continue
+                        add(
+                            GithubRepoSummary(
+                                fullName = fullName,
+                                privateRepo = obj.optBoolean("private", false),
+                                defaultBranch = obj.optString("default_branch", "main"),
+                                updatedAt = obj.optString("updated_at", "").take(10),
+                                htmlUrl = obj.optString("html_url", "https://github.com/$fullName")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun controlCodespace(codespaceName: String, action: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val pat = keyVault.getCustomKey(GITHUB_PAT_ALIAS)
@@ -189,6 +237,13 @@ class RemoteComputeManager(
             val cleanName = codespaceName.trim()
             require(cleanName.isNotBlank()) { "Codespace name is required." }
             val normalizedAction = when (action.trim().lowercase()) {
+                "create", "new" -> {
+                    if (cleanName.contains('/')) {
+                        val created = createCodespaceForRepo(cleanName).getOrThrow()
+                        return@runCatching "Created Codespace ${created.name} for ${created.repository} (${created.state})"
+                    }
+                    throw IllegalArgumentException("To create a Codespace, specify repository as owner/repo.")
+                }
                 "start", "resume", "wake" -> "start"
                 "stop", "pause", "sleep" -> "stop"
                 "delete", "remove", "destroy" -> "delete"

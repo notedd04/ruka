@@ -93,7 +93,7 @@ data class AppPreferences(
     val requirePaidApproval: Boolean = true,
     val activeWorkspaceId: String = "ws_aio_dev",
     val remoteCompanionUrl: String = "",
-    val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.GEMINI_NATURAL,
+    val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.AUTO_NEURAL_DEVICE,
     val geminiVoiceName: String = "Aoede",
     val voiceInputEngine: VoiceInputEngine = VoiceInputEngine.AUTO_LIVE_SPEECH,
     val voiceSpeechRate: Float = 1.0f,
@@ -129,9 +129,9 @@ class UserPreferencesStore(context: Context) {
         val iconCostume = IconCostume.entries.firstOrNull { it.name == costumeStr }
             ?: IconCostume.NEUMORPHIC_GLASS
 
-        val voiceStr = prefs[KEY_VOICE_MODE] ?: VoiceNaturalnessMode.GEMINI_NATURAL.name
+        val voiceStr = prefs[KEY_VOICE_MODE] ?: VoiceNaturalnessMode.AUTO_NEURAL_DEVICE.name
         val voiceMode = VoiceNaturalnessMode.entries.firstOrNull { it.name == voiceStr }
-            ?: VoiceNaturalnessMode.GEMINI_NATURAL
+            ?: VoiceNaturalnessMode.AUTO_NEURAL_DEVICE
 
         val geminiVoiceName = com.example.ai.GeminiFirebaseAdapter.normalizeGeminiVoiceName(
             prefs[KEY_GEMINI_VOICE_NAME] ?: com.example.ai.GeminiFirebaseAdapter.DEFAULT_GEMINI_VOICE

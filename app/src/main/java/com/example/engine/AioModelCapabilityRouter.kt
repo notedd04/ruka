@@ -153,4 +153,43 @@ object AioModelCapabilityRouter {
             )
             .firstOrNull()
     }
+
+    /**
+     * Selects the lowest-latency free conversational model for Live Voice Calls:
+     * 1. Connected Groq (`llama-3.1-8b-instant` or fastest Groq text model)
+     * 2. Gemini Neon / Flash Lite (`gemini-4-neon`, `gemini-3.5-flash-lite`)
+     * 3. Fast OpenRouter `:free` model (Llama 3.1 8B / Flash / Mistral)
+     * 4. Pollinations `mistral` / `openai`
+     */
+    fun selectFastVoiceModel(
+        catalog: List<CatalogModel>,
+        connectedProviderIds: Set<ProviderId>,
+        fallbackModel: CatalogModel,
+        isCooldownActive: (CatalogModel) -> Boolean = { false }
+    ): CatalogModel {
+        val candidates = catalog.filter { m ->
+            m.isAvailable &&
+                m.isFree &&
+                (m.providerId in connectedProviderIds || m.providerId == ProviderId.POLLINATIONS) &&
+                !isCooldownActive(m) &&
+                ModelCapability.TEXT in m.capabilities &&
+                !m.id.contains("r1", ignoreCase = true) &&
+                !m.id.contains("reason", ignoreCase = true)
+        }
+        return candidates.maxByOrNull { m ->
+            val idLower = m.id.lowercase()
+            when {
+                m.providerId == ProviderId.GROQ && "llama-3.1-8b" in idLower -> 100
+                m.providerId == ProviderId.GROQ && ("instant" in idLower || "8b" in idLower || "70b" in idLower) -> 95
+                m.providerId == ProviderId.GROQ -> 90
+                m.providerId == ProviderId.GEMINI && idLower == "gemini-4-neon" -> 86
+                m.providerId == ProviderId.GEMINI && idLower == "gemini-3.5-flash-lite" -> 84
+                m.providerId == ProviderId.GEMINI && idLower.contains("flash") -> 76
+                m.providerId == ProviderId.OPENROUTER && ("8b" in idLower || "flash" in idLower || "mistral" in idLower) -> 68
+                m.providerId == ProviderId.OPENROUTER -> 60
+                m.providerId == ProviderId.POLLINATIONS && ("mistral" in idLower || "openai" in idLower) -> 50
+                else -> 20
+            }
+        } ?: fallbackModel
+    }
 }

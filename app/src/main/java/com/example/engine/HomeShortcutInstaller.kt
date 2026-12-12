@@ -40,7 +40,8 @@ object HomeShortcutInstaller {
         contentHash: String,
         compiledHtml: String,
         sourceThumbFile: File? = null,
-        category: String = ""
+        category: String = "",
+        customIconBitmap: Bitmap? = null
     ): PinShortcutResult {
         if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
             return PinShortcutResult(
@@ -70,7 +71,7 @@ object HomeShortcutInstaller {
                 runCatching { sourceThumbFile.copyTo(durableThumb, overwrite = true) }
             }
 
-            val iconBitmap = buildSquareShortcutBitmap(cleanTitle, resolvedCategory, safeHash, durableThumb)
+            val iconBitmap = customIconBitmap ?: buildSquareShortcutBitmap(cleanTitle, resolvedCategory, safeHash, durableThumb)
             val artifactCategoryName = runCatching {
                 com.example.ui.components.ArtifactClassifier.classify(
                     title = cleanTitle,

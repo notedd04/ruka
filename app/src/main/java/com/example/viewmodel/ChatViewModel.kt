@@ -1191,14 +1191,35 @@ class ChatViewModel(
         lastVoiceKnowledgeSummary = knowledgeContextSummary
         lastVoiceCatalog = catalog
 
-        val selected = resolveEffectiveModel(catalog, emptyList())
+        val baseSelected = resolveEffectiveModel(catalog, emptyList())
         val requestedPipeline = when {
             forceUniversalMode -> VoicePipelineMode.CONTINUOUS_VAD
-            selected.id == "gemini-3.8-live" -> VoicePipelineMode.GEMINI_LIVE_VERIFIED
-            selected.id == "gemini-live-2.5-flash-preview" -> VoicePipelineMode.GEMINI_LIVE_EXPERIMENTAL
+            baseSelected.id == "gemini-3.8-live" -> VoicePipelineMode.GEMINI_LIVE_VERIFIED
+            baseSelected.id == "gemini-live-2.5-flash-preview" -> VoicePipelineMode.GEMINI_LIVE_EXPERIMENTAL
             else -> voiceCallState.value.pipelineMode.let {
                 if (it == VoicePipelineMode.MANUAL_HOLD) VoicePipelineMode.MANUAL_HOLD else VoicePipelineMode.CONTINUOUS_VAD
             }
+        }
+        val selected = if (requestedPipeline == VoicePipelineMode.GEMINI_LIVE_VERIFIED ||
+            requestedPipeline == VoicePipelineMode.GEMINI_LIVE_EXPERIMENTAL
+        ) {
+            baseSelected
+        } else if (!currentDeveloperMode ||
+            !baseSelected.isFree ||
+            baseSelected.providerId == ProviderId.OPENAI ||
+            baseSelected.id.contains("hydrogen", ignoreCase = true) ||
+            baseSelected.id.contains("argon", ignoreCase = true) ||
+            baseSelected.id.contains("r1", ignoreCase = true) ||
+            baseSelected.id.contains("reason", ignoreCase = true)
+        ) {
+            AioModelCapabilityRouter.selectFastVoiceModel(
+                catalog = catalog.ifEmpty { latestCatalogSnapshot },
+                connectedProviderIds = latestConnectedProviders,
+                fallbackModel = baseSelected,
+                isCooldownActive = ::isModelInCooldown
+            )
+        } else {
+            baseSelected
         }
         val useGeminiLive = requestedPipeline == VoicePipelineMode.GEMINI_LIVE_VERIFIED ||
             requestedPipeline == VoicePipelineMode.GEMINI_LIVE_EXPERIMENTAL
@@ -1766,8 +1787,9 @@ class ChatViewModel(
 
         val prefs = container.preferencesStore.preferences.first()
         val rawVoiceMode = prefs.voiceNaturalnessMode
-        val voiceMode = if (!currentDeveloperMode && rawVoiceMode == VoiceNaturalnessMode.OPENAI_TTS) {
-            VoiceNaturalnessMode.GEMINI_NATURAL
+        // Live Voice Calls stay ultra-responsive and free: avoid paid OpenAI TTS unless explicitly selected by paid Dev user
+        val voiceMode = if (rawVoiceMode == VoiceNaturalnessMode.OPENAI_TTS && !currentDeveloperMode) {
+            VoiceNaturalnessMode.AUTO_NEURAL_DEVICE
         } else {
             rawVoiceMode
         }
@@ -1820,7 +1842,8 @@ class ChatViewModel(
             return@coroutineScope
         }
 
-        // Low-latency pipelined sentence TTS for ALL voice modes (device neural + prefetched cloud TTS with instant fallback)
+        // Zero-delay streaming sentence TTS: neural phone voice speaks every clause immediately as Groq/Gemini streams,
+        // with tight 1.6s timeout only if user explicitly selects Gemini Natural or OpenAI Cloud TTS in Voice Settings.
         val cloudVoiceEnabled = voiceMode != VoiceNaturalnessMode.AUTO_NEURAL_DEVICE
         val audioQueue = Channel<Pair<String, kotlinx.coroutines.Deferred<ByteArray?>?>>(Channel.UNLIMITED)
         val enqueueSpeechChunk: (String) -> Unit = { sentence ->
@@ -1828,7 +1851,7 @@ class ChatViewModel(
             if (clean.isNotBlank()) {
                 val prefetch = if (cloudVoiceEnabled) {
                     async(Dispatchers.IO) {
-                        kotlinx.coroutines.withTimeoutOrNull(4_200L) {
+                        kotlinx.coroutines.withTimeoutOrNull(1_600L) {
                             when (voiceMode) {
                                 VoiceNaturalnessMode.GEMINI_NATURAL ->
                                     container.geminiAdapter.synthesizeSpeech(clean, geminiVoiceName).getOrNull()
@@ -1846,7 +1869,7 @@ class ChatViewModel(
         val ttsSpeakerJob = launch {
             for ((sentence, prefetchedAudio) in audioQueue) {
                 if (!isActive) break
-                val audioBytes = runCatching { prefetchedAudio?.await() }.getOrNull()
+                val audioBytes = if (prefetchedAudio != null) runCatching { prefetchedAudio.await() }.getOrNull() else null
                 container.voiceSessionCoordinator.updateState {
                     it.copy(phase = VoiceCallPhase.SPEAKING, amplitude = 0.72f)
                 }
@@ -1860,13 +1883,6 @@ class ChatViewModel(
                             )
                         }
                         continue
-                    }
-                } else if (cloudVoiceEnabled) {
-                    container.voiceSessionCoordinator.updateState {
-                        it.copy(
-                            isUsingGeminiNaturalVoice = false,
-                            lastTtsNotice = "Using instant phone voice for faster response"
-                        )
                     }
                 }
                 container.universalVoiceEngine.speakSentenceAndAwait(sentence)
@@ -2134,8 +2150,17 @@ class ChatViewModel(
                 val identityName = if (currentDeveloperMode) targetModel.displayName else "AIO ${currentAioTier.shortLabel}"
                 append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
                 append("\n\n")
+                val hasImageReference = attachments.any { it.bitmap != null } ||
+                    rawHistory.dropLast(1).any {
+                        it.role == "user" && (it.content.contains("attached image", true) ||
+                            it.content.contains("reference", true) ||
+                            it.content.contains("screenshot", true))
+                    }
                 if (isCreationRequest) {
                     append("You are AIO, an expert interactive software, 3D WebGL/Three.js, and 2D creation engineer living on the user's Android phone (running on $identityName).")
+                    if (hasImageReference || activeCreation != null) {
+                        append("\nDESIGN & VISUAL REFERENCE LOCK: If the user supplied a reference screenshot/image or aesthetic specification earlier in this conversation (or you are updating `[ACTIVE CREATION SOURCE]`), strictly preserve its color palette, surface hierarchy (light/dark), accent color, layout rhythm, typography, and real functional behavior across turns unless explicitly asked to change them. NEVER turn a dark/light editorial reference into generic cyan neon slop or a fake toy UI.")
+                    }
                     append("\nOnly emit ```aio-action {...}``` blocks if the user explicitly asks to control the phone or connected services.")
                     if (stagedWorkflowInstruction.isNotBlank()) {
                         append(stagedWorkflowInstruction)
@@ -2385,7 +2410,7 @@ class ChatViewModel(
                         enableSearchGrounding = _searchGroundingEnabled.value,
                         enableHighThinking = effectiveHighThinking,
                         allowPaidFallback = false,
-                        toolsSchemaJson = if (allowTools && !isCreationRequest) toolsSchemaString else if (allowTools && toolCaps.hasCodespaces) toolsSchemaString else null
+                        toolsSchemaJson = if (allowTools) toolsSchemaString else null
                     )
                 ).collect { event ->
                     when (event) {
@@ -2431,8 +2456,8 @@ class ChatViewModel(
                     text = safeText,
                     reasoning = resolvedReason,
                     citations = doneCites,
-                    error = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null && resolvedText.isNotBlank()) {
-                        if (currentDeveloperMode) "${targetModel.displayName} returned an incomplete reply. Switching models…"
+                    error = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null) {
+                        if (currentDeveloperMode) "${targetModel.displayName} returned an empty or incomplete reply. Switching models…"
                         else "Switching engine for a cleaner reply…"
                     } else errMsg,
                     toolCalls = doneToolCalls

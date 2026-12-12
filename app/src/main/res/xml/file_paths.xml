@@ -9,6 +9,15 @@
     <cache-path
         name="game_windows"
         path="game_windows/" />
+    <files-path
+        name="apk_exports"
+        path="apk_exports/" />
+    <files-path
+        name="app_icons"
+        path="app_icons/" />
+    <files-path
+        name="pinned_creations"
+        path="pinned_creations/" />
     <cache-path
         name="game_thumbs"
         path="game_thumbs/" />

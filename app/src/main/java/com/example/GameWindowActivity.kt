@@ -1,12 +1,16 @@
 package com.example
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -14,7 +18,17 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -23,6 +37,8 @@ import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.AlarmClock
+import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.HapticFeedbackConstants
 import android.view.PixelCopy
@@ -49,6 +65,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -86,7 +103,6 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CameraAlt
@@ -94,6 +110,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material3.AlertDialog
@@ -127,6 +144,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -135,8 +153,11 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.ArkEngineBuilder
-import com.example.engine.HomeShortcutInstaller
+import com.example.engine.MediaLibraryManager
+import com.example.engine.MediaPlaybackBus
+import com.example.engine.MediaPlaybackService
 import com.example.engine.PendingCreationFixBus
+import com.example.ui.components.AppInstallWizardDialog
 import com.example.ui.components.ArtifactCategory
 import com.example.ui.components.ArtifactClassifier
 import com.example.ui.components.CreationThumbnailStore
@@ -147,8 +168,10 @@ import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -170,6 +193,105 @@ class GameWindowActivity : ComponentActivity() {
     private var pendingDownloadDataUrl: String? = null
     private var customVideoView by mutableStateOf<View?>(null)
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var pageIsLight by mutableStateOf(false)
+
+    private var pendingJsCallbackId: String? = null
+    private var pendingFileWriteMime: String = "text/plain"
+    private var pendingFileWritePayload: String = ""
+
+    private val sensorManager by lazy { getSystemService(Context.SENSOR_SERVICE) as? SensorManager }
+    private val activeSensors = ConcurrentHashMap<String, Pair<Int, Long>>()
+    private val lastSensorEmitMs = ConcurrentHashMap<String, Long>()
+    private val sensorListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+            val ev = event ?: return
+            val typeKey = sensorKeyForType(ev.sensor.type) ?: return
+            val now = android.os.SystemClock.uptimeMillis()
+            val minInterval = activeSensors[typeKey]?.second ?: 45L
+            val prev = lastSensorEmitMs[typeKey] ?: 0L
+            if (now - prev < minInterval) return
+            lastSensorEmitMs[typeKey] = now
+            val arr = JSONArray()
+            ev.values?.forEach { arr.put(it.toDouble()) }
+            val js = "window.__aioOnSensorData && window.__aioOnSensorData(${JSONObject.quote(typeKey)}, $arr);"
+            runOnUiThread {
+                activeWebView?.evaluateJavascript(js, null)
+            }
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    private fun resolveJsPromise(callbackId: String?, valueLiteral: String) {
+        val cid = callbackId?.takeIf { it.isNotBlank() } ?: return
+        runOnUiThread {
+            activeWebView?.evaluateJavascript(
+                "window.__aioResolvePromise && window.__aioResolvePromise(${JSONObject.quote(cid)}, $valueLiteral);",
+                null
+            )
+        }
+    }
+
+    private val permissionRequestLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val cid = pendingJsCallbackId
+        pendingJsCallbackId = null
+        resolveJsPromise(cid, granted.toString())
+    }
+
+    private val pickVisualMediaLauncher = registerForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val cid = pendingJsCallbackId
+        pendingJsCallbackId = null
+        if (uri == null) {
+            resolveJsPromise(cid, "null")
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            val dataUrl = encodePickedImageDataUrl(uri)
+            resolveJsPromise(cid, if (dataUrl != null) JSONObject.quote(dataUrl) else "null")
+        }
+    }
+
+    private val openBridgeDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val cid = pendingJsCallbackId
+        pendingJsCallbackId = null
+        if (uri == null) {
+            resolveJsPromise(cid, "null")
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            val json = readBridgeDocumentJson(uri)
+            resolveJsPromise(cid, json?.toString() ?: "null")
+        }
+    }
+
+    private val saveBridgeDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri ->
+        val cid = pendingJsCallbackId
+        pendingJsCallbackId = null
+        val payload = pendingFileWritePayload
+        pendingFileWritePayload = ""
+        if (uri == null) {
+            resolveJsPromise(cid, "false")
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            val saved = runCatching {
+                val bytes = if (payload.startsWith("data:", ignoreCase = true)) {
+                    decodeDataUrlBytes(payload) ?: ByteArray(0)
+                } else {
+                    payload.toByteArray(Charsets.UTF_8)
+                }
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
+            }.getOrDefault(false)
+            resolveJsPromise(cid, saved.toString())
+        }
+    }
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -400,6 +522,392 @@ class GameWindowActivity : ComponentActivity() {
         fun close() {
             runOnUiThread { finish() }
         }
+
+        // ---- window.AIO v2 Media Library & Background Playback ----
+
+        @JavascriptInterface
+        fun mediaScanLibrary(cbId: String?) {
+            ioExecutor.execute {
+                val json = MediaLibraryManager.scanDeviceAudioJson(this@GameWindowActivity)
+                resolveJsPromise(cbId, json)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaSearchOnline(cbId: String?, query: String?) {
+            val q = query.orEmpty()
+            ioExecutor.execute {
+                val json = MediaLibraryManager.searchOnlineTracksJson(q)
+                resolveJsPromise(cbId, json)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaHasPermission(): Boolean =
+            MediaLibraryManager.hasAudioPermission(this@GameWindowActivity)
+
+        @JavascriptInterface
+        fun mediaRequestPermission(cbId: String?) {
+            requestRuntimePermissionForJs(MediaLibraryManager.audioReadPermission(), cbId)
+        }
+
+        @JavascriptInterface
+        fun mediaSetQueueAndPlay(queueJson: String?, startIndex: Int) {
+            val q = queueJson?.takeIf { it.isNotBlank() } ?: return
+            runOnUiThread {
+                MediaPlaybackService.setQueueAndPlay(this@GameWindowActivity, q, startIndex)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaTogglePlayPause() {
+            runOnUiThread {
+                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_PLAY_PAUSE)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaPause() {
+            runOnUiThread {
+                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_PAUSE)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaResume() {
+            runOnUiThread {
+                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_RESUME)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaNext() {
+            runOnUiThread {
+                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_NEXT)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaPrev() {
+            runOnUiThread {
+                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_PREV)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaSeekTo(positionMs: Long) {
+            runOnUiThread {
+                MediaPlaybackService.seekTo(this@GameWindowActivity, positionMs)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaSetShuffle(enabled: Boolean) {
+            runOnUiThread {
+                MediaPlaybackService.setShuffle(this@GameWindowActivity, enabled)
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaSetRepeat(mode: String?) {
+            runOnUiThread {
+                MediaPlaybackService.setRepeat(this@GameWindowActivity, mode ?: "off")
+            }
+        }
+
+        @JavascriptInterface
+        fun mediaGetState(): String = MediaPlaybackBus.state.value.toJsonString()
+
+        // ---- window.AIO v2 Sensors & Hardware Telemetry ----
+
+        @JavascriptInterface
+        fun sensorsStart(type: String?, intervalMs: Int): Boolean {
+            val key = type?.trim()?.lowercase().orEmpty()
+            val androidType = sensorTypeForKey(key) ?: return false
+            val mgr = sensorManager ?: return false
+            val sensor = mgr.getDefaultSensor(androidType) ?: return false
+            val clampedMs = intervalMs.coerceIn(16, 2000).toLong()
+            activeSensors[key] = androidType to clampedMs
+            runOnUiThread {
+                mgr.registerListener(sensorListener, sensor, SensorManager.SENSOR_DELAY_GAME)
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun sensorsStop(type: String?) {
+            val key = type?.trim()?.lowercase().orEmpty()
+            if (key.isBlank() || key == "all") {
+                activeSensors.clear()
+                runOnUiThread { sensorManager?.unregisterListener(sensorListener) }
+                return
+            }
+            val removed = activeSensors.remove(key) ?: return
+            val mgr = sensorManager ?: return
+            val sensor = mgr.getDefaultSensor(removed.first) ?: return
+            runOnUiThread { mgr.unregisterListener(sensorListener, sensor) }
+        }
+
+        @JavascriptInterface
+        fun deviceFlashlight(enabled: Boolean): Boolean = runCatching {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@runCatching false
+            val camId = cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return@runCatching false
+            cm.setTorchMode(camId, enabled)
+            true
+        }.getOrDefault(false)
+
+        @JavascriptInterface
+        fun deviceAdjustVolume(direction: String?): Int = runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching -1
+            when (direction?.trim()?.lowercase()) {
+                "up" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                "down" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                "mute" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                "unmute" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+            }
+            am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        }.getOrDefault(-1)
+
+        @JavascriptInterface
+        fun deviceGetDiagnostics(): String = buildDeviceDiagnosticsJson()
+
+        // ---- window.AIO v2 Notifications, Alarms, Timers, Files, Pickers & Clipboard ----
+
+        @JavascriptInterface
+        fun notifyShow(title: String?, body: String?): Boolean {
+            val t = title?.trim().orEmpty().ifBlank { currentTitle }
+            val b = body?.trim().orEmpty()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this@GameWindowActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return false
+            }
+            runOnUiThread { postAppNotification(t, b) }
+            return true
+        }
+
+        @JavascriptInterface
+        fun notifySetAlarm(hour: Int, minute: Int, label: String?) {
+            runOnUiThread {
+                val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
+                    putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
+                    putExtra(AlarmClock.EXTRA_MESSAGE, label?.ifBlank { currentTitle } ?: currentTitle)
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                }
+                runCatching { startActivity(intent) }
+            }
+        }
+
+        @JavascriptInterface
+        fun notifySetTimer(seconds: Int, label: String?) {
+            runOnUiThread {
+                val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                    putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceIn(1, 86400))
+                    putExtra(AlarmClock.EXTRA_MESSAGE, label?.ifBlank { currentTitle } ?: currentTitle)
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                }
+                runCatching { startActivity(intent) }
+            }
+        }
+
+        @JavascriptInterface
+        fun pickImage(cbId: String?) {
+            runOnUiThread {
+                pendingJsCallbackId = cbId
+                runCatching {
+                    pickVisualMediaLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                }.onFailure {
+                    pendingJsCallbackId = null
+                    resolveJsPromise(cbId, "null")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun filesSave(cbId: String?, filename: String?, mime: String?, content: String?) {
+            val cleanName = filename?.trim().orEmpty().ifBlank { "export.txt" }
+            pendingFileWriteMime = mime?.trim().orEmpty().ifBlank { "text/plain" }
+            pendingFileWritePayload = content.orEmpty()
+            runOnUiThread {
+                pendingJsCallbackId = cbId
+                runCatching { saveBridgeDocumentLauncher.launch(cleanName) }
+                    .onFailure {
+                        pendingJsCallbackId = null
+                        resolveJsPromise(cbId, "false")
+                    }
+            }
+        }
+
+        @JavascriptInterface
+        fun filesOpen(cbId: String?, acceptMime: String?) {
+            val m = acceptMime?.trim().orEmpty().ifBlank { "*/*" }
+            runOnUiThread {
+                pendingJsCallbackId = cbId
+                runCatching { openBridgeDocumentLauncher.launch(arrayOf(m)) }
+                    .onFailure {
+                        pendingJsCallbackId = null
+                        resolveJsPromise(cbId, "null")
+                    }
+            }
+        }
+
+        @JavascriptInterface
+        fun clipboardCopy(text: String?) {
+            val t = text.orEmpty()
+            runOnUiThread {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
+                cm.setPrimaryClip(ClipData.newPlainText(currentTitle, t))
+            }
+        }
+
+        @JavascriptInterface
+        fun clipboardRead(): String = runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching ""
+            cm.primaryClip?.getItemAt(0)?.coerceToText(this@GameWindowActivity)?.toString().orEmpty()
+        }.getOrDefault("")
+
+        @JavascriptInterface
+        fun requestPermission(cbId: String?, aliasOrPermission: String?) {
+            val perm = resolvePermissionAlias(aliasOrPermission.orEmpty())
+            if (perm == null) {
+                resolveJsPromise(cbId, "false")
+                return
+            }
+            requestRuntimePermissionForJs(perm, cbId)
+        }
+    }
+
+    private fun resolvePermissionAlias(raw: String): String? = when (raw.trim().lowercase()) {
+        "audio", "music", "media_audio" -> MediaLibraryManager.audioReadPermission()
+        "camera" -> Manifest.permission.CAMERA
+        "mic", "microphone", "record_audio" -> Manifest.permission.RECORD_AUDIO
+        "notifications", "post_notifications" ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.POST_NOTIFICATIONS else null
+        else -> raw.trim().takeIf { it.startsWith("android.permission.") }
+    }
+
+    private fun requestRuntimePermissionForJs(permission: String, cbId: String?) {
+        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+            resolveJsPromise(cbId, "true")
+            return
+        }
+        runOnUiThread {
+            pendingJsCallbackId = cbId
+            runCatching { permissionRequestLauncher.launch(permission) }
+                .onFailure {
+                    pendingJsCallbackId = null
+                    resolveJsPromise(cbId, "false")
+                }
+        }
+    }
+
+    private fun sensorTypeForKey(key: String): Int? = when (key) {
+        "accelerometer", "accel" -> Sensor.TYPE_ACCELEROMETER
+        "gyroscope", "gyro" -> Sensor.TYPE_GYROSCOPE
+        "magnetometer", "compass", "mag" -> Sensor.TYPE_MAGNETIC_FIELD
+        "light", "lux" -> Sensor.TYPE_LIGHT
+        "pressure", "barometer" -> Sensor.TYPE_PRESSURE
+        "step_counter", "steps" -> Sensor.TYPE_STEP_COUNTER
+        "linear_acceleration", "linear" -> Sensor.TYPE_LINEAR_ACCELERATION
+        else -> null
+    }
+
+    private fun sensorKeyForType(type: Int): String? = when (type) {
+        Sensor.TYPE_ACCELEROMETER -> "accelerometer"
+        Sensor.TYPE_GYROSCOPE -> "gyroscope"
+        Sensor.TYPE_MAGNETIC_FIELD -> "magnetometer"
+        Sensor.TYPE_LIGHT -> "light"
+        Sensor.TYPE_PRESSURE -> "pressure"
+        Sensor.TYPE_STEP_COUNTER -> "step_counter"
+        Sensor.TYPE_LINEAR_ACCELERATION -> "linear_acceleration"
+        else -> null
+    }
+
+    private fun encodePickedImageDataUrl(uri: Uri): String? = runCatching {
+        val rawBytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+        var sample = 1
+        while (opts.outWidth / sample > 1280 || opts.outHeight / sample > 1280) {
+            sample *= 2
+        }
+        val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decOpts) ?: return@runCatching null
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 84, out)
+        bmp.recycle()
+        "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
+
+    private fun readBridgeDocumentJson(uri: Uri): JSONObject? = runCatching {
+        val mime = contentResolver.getType(uri).orEmpty()
+        var name = "document"
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) name = c.getString(0) ?: name
+        }
+        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(4 * 1024 * 1024)
+            val read = input.read(buf)
+            if (read <= 0) ByteArray(0) else buf.copyOf(read)
+        } ?: ByteArray(0)
+        val isText = mime.startsWith("text/") || mime.contains("json") || mime.contains("xml") ||
+            name.endsWith(".txt", true) || name.endsWith(".json", true) || name.endsWith(".md", true) || name.endsWith(".csv", true)
+        JSONObject()
+            .put("name", name)
+            .put("mime", mime)
+            .put("size", bytes.size)
+            .put("text", if (isText) String(bytes, Charsets.UTF_8) else JSONObject.NULL)
+            .put("dataUrl", "data:${mime.ifBlank { "application/octet-stream" }};base64," + Base64.encodeToString(bytes, Base64.NO_WRAP))
+    }.getOrNull()
+
+    private fun buildDeviceDiagnosticsJson(): String {
+        val batStatus = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = batStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.takeIf { it > 0 } ?: 100
+        val pct = if (level >= 0) ((level * 100f) / scale).roundToInt() else -1
+        val status = batStatus?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        val netType = when {
+            caps == null -> "offline"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            else -> "online"
+        }
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mi)
+        return JSONObject()
+            .put("batteryPct", pct)
+            .put("isCharging", charging)
+            .put("networkType", netType)
+            .put("model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+            .put("sdkInt", Build.VERSION.SDK_INT)
+            .put("availableMemMb", mi.availMem / (1024L * 1024L))
+            .toString()
+    }
+
+    private fun postAppNotification(title: String, body: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val chId = "aio_app_alerts"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(chId) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(chId, "AIO Created App Alerts", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+        }
+        val notif = NotificationCompat.Builder(this, chId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setAutoCancel(true)
+            .build()
+        nm.notify((title.hashCode() and 0x7FFF) + 5000, notif)
     }
 
     private fun triggerNativeHaptic(style: String) {
@@ -704,6 +1212,7 @@ class GameWindowActivity : ComponentActivity() {
                 var isLoading by remember(loadKey) { mutableStateOf(true) }
                 var loadError by remember(loadKey) { mutableStateOf<String?>(null) }
                 var showConsoleDialog by remember { mutableStateOf(false) }
+                var showInstallWizard by remember { mutableStateOf(false) }
                 var snapshotToast by remember { mutableStateOf<String?>(null) }
                 var handleOffsetY by remember { mutableFloatStateOf(0f) }
                 var handleIdleDimmed by remember { mutableStateOf(false) }
@@ -712,6 +1221,14 @@ class GameWindowActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     toastSink = { msg -> snapshotToast = msg }
+                }
+
+                LaunchedEffect(activeWebView) {
+                    MediaPlaybackBus.state.collect { snap ->
+                        val wv = activeWebView ?: return@collect
+                        val js = "window.__aioOnMediaState && window.__aioOnMediaState(${snap.toJsonString()});"
+                        wv.evaluateJavascript(js, null)
+                    }
                 }
 
                 LaunchedEffect(isExpandedControl, handleOffsetY) {
@@ -769,15 +1286,33 @@ class GameWindowActivity : ComponentActivity() {
                     } else {
                         defaultUserAgent ?: WebSettings.getDefaultUserAgent(this@GameWindowActivity)
                     }
+                    wv.settings.useWideViewPort = true
                     wv.settings.loadWithOverviewMode = useDesktop
+                    wv.setInitialScale(0)
                     if (isRemoteUrl) {
                         wv.reload()
                     } else {
                         wv.evaluateJavascript(
                             if (useDesktop) {
-                                "document.querySelector('meta[name=viewport]')?.setAttribute('content','width=1024');document.documentElement.style.zoom='0.52';window.dispatchEvent(new Event('resize'));"
+                                """
+                                (function(){
+                                  document.documentElement.style.zoom = '';
+                                  var m = document.querySelector('meta[name=viewport]');
+                                  if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
+                                  m.setAttribute('content', 'width=1120');
+                                  window.dispatchEvent(new Event('resize'));
+                                })();
+                                """.trimIndent()
                             } else {
-                                "document.querySelector('meta[name=viewport]')?.setAttribute('content','width=device-width,initial-scale=1,viewport-fit=cover');document.documentElement.style.zoom='1';window.dispatchEvent(new Event('resize'));"
+                                """
+                                (function(){
+                                  document.documentElement.style.zoom = '';
+                                  var m = document.querySelector('meta[name=viewport]');
+                                  if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
+                                  m.setAttribute('content', 'width=device-width,initial-scale=1,viewport-fit=cover');
+                                  window.dispatchEvent(new Event('resize'));
+                                })();
+                                """.trimIndent()
                             },
                             null
                         )
@@ -800,138 +1335,166 @@ class GameWindowActivity : ComponentActivity() {
                     }
                 }
 
+                val rootBackdropColor = if (pageIsLight) Color(0xFFF6F7FA) else Color(0xFF05070E)
+                val barSurfaceColor = if (pageIsLight) Color(0xECFFFFFF) else Color(0xE60B101D)
+                val barInkColor = if (pageIsLight) Color(0xFF111827) else Color.White
+                val barBorderColor = if (pageIsLight) Color(0xFF111827).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.10f)
+
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFF05070E))
+                        .background(rootBackdropColor)
                         .testTag("standalone_app_window")
                 ) {
                     if (isContextualBarMedium && showContextualBar) {
-                        Surface(
-                            color = Color(0xFF0B101D),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .background(rootBackdropColor)
                                 .statusBarsPadding()
-                                .testTag("contextual_medium_bar")
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Row(
+                            Surface(
+                                color = barSurfaceColor,
+                                border = BorderStroke(1.dp, barBorderColor),
+                                shape = RoundedCornerShape(999.dp),
+                                shadowElevation = 2.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    .testTag("contextual_medium_bar")
                             ) {
-                                IconButton(
-                                    onClick = { finish() },
-                                    modifier = Modifier.size(36.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Close viewer",
-                                        tint = Color.White.copy(alpha = 0.88f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                if (isRemoteUrl || canGoBackState || canGoForwardState) {
                                     IconButton(
-                                        onClick = { activeWebView?.goBack() },
-                                        enabled = canGoBackState,
-                                        modifier = Modifier.size(34.dp).testTag("webview_nav_back_btn")
+                                        onClick = { finish() },
+                                        modifier = Modifier.size(38.dp)
                                     ) {
                                         Icon(
-                                            Icons.AutoMirrored.Outlined.ArrowBack,
-                                            contentDescription = "Back",
-                                            tint = Color.White.copy(alpha = if (canGoBackState) 0.90f else 0.30f),
-                                            modifier = Modifier.size(17.dp)
+                                            Icons.Default.Close,
+                                            contentDescription = "Close viewer",
+                                            tint = barInkColor.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { activeWebView?.goForward() },
-                                        enabled = canGoForwardState,
-                                        modifier = Modifier.size(34.dp).testTag("webview_nav_forward_btn")
-                                    ) {
-                                        Icon(
-                                            Icons.AutoMirrored.Outlined.ArrowForward,
-                                            contentDescription = "Forward",
-                                            tint = Color.White.copy(alpha = if (canGoForwardState) 0.90f else 0.30f),
-                                            modifier = Modifier.size(17.dp)
-                                        )
+                                    if (isRemoteUrl || canGoBackState || canGoForwardState) {
+                                        IconButton(
+                                            onClick = { activeWebView?.goBack() },
+                                            enabled = canGoBackState,
+                                            modifier = Modifier.size(34.dp).testTag("webview_nav_back_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Outlined.ArrowBack,
+                                                contentDescription = "Back",
+                                                tint = barInkColor.copy(alpha = if (canGoBackState) 0.90f else 0.30f),
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { activeWebView?.goForward() },
+                                            enabled = canGoForwardState,
+                                            modifier = Modifier.size(34.dp).testTag("webview_nav_forward_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Outlined.ArrowForward,
+                                                contentDescription = "Forward",
+                                                tint = barInkColor.copy(alpha = if (canGoForwardState) 0.90f else 0.30f),
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
                                     }
-                                }
-                                Surface(
-                                    color = if (artifactCategory == ArtifactCategory.WEBSITE) Color(0xFF1E3A8A) else Color(0xFF1F2937),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text(
-                                        text = artifactCategory.badge,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                                Text(
-                                    text = if (artifactCategory == ArtifactCategory.WEBSITE) {
-                                        if (isRemoteUrl) gamePath.removePrefix("https://").removePrefix("http://") else "aio://${gameTitle.lowercase().replace(' ', '-')}.site"
-                                    } else {
-                                        gameTitle
-                                    },
-                                    fontFamily = if (artifactCategory == ArtifactCategory.WEBSITE) JetBrainsMonoFamily else SpaceGroteskFamily,
-                                    fontSize = 12.sp,
-                                    color = Color.White.copy(alpha = 0.90f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (artifactCategory == ArtifactCategory.WEBSITE) {
-                                    TextButton(
-                                        onClick = { applyDesktopUserAgent(!isDesktopUserAgent) },
-                                        modifier = Modifier.testTag("website_width_toggle_btn")
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (pageIsLight) 0.14f else 0.24f),
+                                        shape = RoundedCornerShape(999.dp)
                                     ) {
                                         Text(
-                                            text = if (isDesktopUserAgent || desktopWidePreview) "Desktop" else "Mobile",
+                                            text = artifactCategory.badge,
                                             fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 11.sp,
-                                            color = Color(0xFF38BDF8)
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            runtimeErrors.clear()
-                                            isLoading = true
-                                            if (isRemoteUrl) activeWebView?.reload() else activeWebView?.loadDataWithBaseURL(
-                                                ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
-                                                preparedHtml,
-                                                "text/html",
-                                                "utf-8",
-                                                null
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (artifactCategory == ArtifactCategory.WEBSITE) {
+                                            if (isRemoteUrl) gamePath.removePrefix("https://").removePrefix("http://") else "${gameTitle.lowercase().replace(' ', '-')}.aio"
+                                        } else {
+                                            gameTitle
+                                        },
+                                        fontFamily = if (artifactCategory == ArtifactCategory.WEBSITE) JetBrainsMonoFamily else SpaceGroteskFamily,
+                                        fontSize = 12.sp,
+                                        color = barInkColor.copy(alpha = 0.88f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (artifactCategory == ArtifactCategory.WEBSITE) {
+                                        TextButton(
+                                            onClick = { applyDesktopUserAgent(!isDesktopUserAgent) },
+                                            modifier = Modifier.testTag("website_width_toggle_btn")
+                                        ) {
+                                            Text(
+                                                text = if (isDesktopUserAgent || desktopWidePreview) "Desktop" else "Mobile",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.primary
                                             )
-                                        },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                runtimeErrors.clear()
+                                                isLoading = true
+                                                if (isRemoteUrl) activeWebView?.reload() else activeWebView?.loadDataWithBaseURL(
+                                                    ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                                                    preparedHtml,
+                                                    "text/html",
+                                                    "utf-8",
+                                                    null
+                                                )
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = barInkColor.copy(alpha = 0.82f), modifier = Modifier.size(18.dp))
+                                        }
+                                    } else {
+                                        IconButton(
+                                            onClick = {
+                                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_SUBJECT, "$gameTitle.html")
+                                                    putExtra(Intent.EXTRA_TEXT, if (rawHtml.isNotBlank()) rawHtml else gamePath)
+                                                }
+                                                runCatching { startActivity(Intent.createChooser(sendIntent, "Share $gameTitle")) }
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(Icons.Default.Share, contentDescription = "Share document", tint = barInkColor.copy(alpha = 0.82f), modifier = Modifier.size(17.dp))
+                                        }
                                     }
-                                } else {
-                                    IconButton(
-                                        onClick = {
-                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_SUBJECT, "$gameTitle.html")
-                                                putExtra(Intent.EXTRA_TEXT, if (rawHtml.isNotBlank()) rawHtml else gamePath)
-                                            }
-                                            runCatching { startActivity(Intent.createChooser(sendIntent, "Share $gameTitle")) }
-                                        },
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(Icons.Default.Share, contentDescription = "Share document", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
+                                    if (!isRemoteUrl && preparedHtml.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { showInstallWizard = true },
+                                            modifier = Modifier.size(36.dp).testTag("app_window_bar_install_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.InstallMobile,
+                                                contentDescription = "Install app as APK or Home shortcut",
+                                                tint = barInkColor.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                     IconButton(
                                         onClick = { showContextualBar = false },
                                         modifier = Modifier.size(36.dp).testTag("doc_focus_fullscreen_btn")
                                     ) {
-                                        Icon(Icons.Outlined.Fullscreen, contentDescription = "Hide bar", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Outlined.Fullscreen, contentDescription = "Hide top bar", tint = barInkColor.copy(alpha = 0.80f), modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -950,7 +1513,10 @@ class GameWindowActivity : ComponentActivity() {
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
-                                    setBackgroundColor(android.graphics.Color.parseColor("#05070E"))
+                                    setBackgroundColor(
+                                        if (pageIsLight) android.graphics.Color.parseColor("#F6F7FA")
+                                        else android.graphics.Color.parseColor("#05070E")
+                                    )
                                     setLayerType(View.LAYER_TYPE_HARDWARE, null)
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                         setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
@@ -1312,6 +1878,29 @@ class GameWindowActivity : ComponentActivity() {
                                             // Inject real native WebView bounds + heal collapsed canvases/overflow
                                             pushNativeViewportToWebView(view)
                                             view?.postDelayed({ pushNativeViewportToWebView(view) }, 160L)
+                                            // Sample page background brightness so contextual bar and backdrop blend seamlessly
+                                            view?.evaluateJavascript(
+                                                """
+                                                (function(){
+                                                  try {
+                                                    var cs = getComputedStyle(document.body || document.documentElement);
+                                                    var bg = cs && cs.backgroundColor ? cs.backgroundColor : '';
+                                                    var m = bg.match(/\d+/g);
+                                                    if (!m || m.length < 3) return '0';
+                                                    if (m.length >= 4 && Number(m[3]) === 0) return '0';
+                                                    var lum = (0.299*m[0] + 0.587*m[1] + 0.114*m[2]) / 255;
+                                                    return lum > 0.56 ? '1' : '0';
+                                                  } catch(_) { return '0'; }
+                                                })();
+                                                """.trimIndent()
+                                            ) { res ->
+                                                val light = res?.contains("1") == true
+                                                pageIsLight = light
+                                                view.setBackgroundColor(
+                                                    if (light) android.graphics.Color.parseColor("#F6F7FA")
+                                                    else android.graphics.Color.parseColor("#05070E")
+                                                )
+                                            }
                                             // Auto-capture a real live thumbnail once first frames paint
                                             if (thumbPath.isNotBlank()) {
                                                 val target = view ?: return
@@ -1758,24 +2347,15 @@ class GameWindowActivity : ComponentActivity() {
                                         IconButton(
                                             onClick = {
                                                 isExpandedControl = false
-                                                val safeHash = currentAppScope.takeIf { it.isNotBlank() && it != "default" }
-                                                    ?: CreationThumbnailStore.contentHash(rawHtml)
-                                                val res = HomeShortcutInstaller.pinCreation(
-                                                    context = this@GameWindowActivity,
-                                                    title = gameTitle,
-                                                    contentHash = safeHash,
-                                                    compiledHtml = preparedHtml,
-                                                    sourceThumbFile = thumbPath.takeIf { it.isNotBlank() }?.let { File(it) }
-                                                )
-                                                snapshotToast = res.message
+                                                showInstallWizard = true
                                             },
                                             modifier = Modifier
                                                 .size(42.dp)
                                                 .testTag("app_window_pin_btn")
                                         ) {
                                             Icon(
-                                                Icons.Outlined.AddToHomeScreen,
-                                                contentDescription = "Pin to Home Screen",
+                                                Icons.Outlined.InstallMobile,
+                                                contentDescription = "Install app as APK or shortcut",
                                                 tint = Color.White.copy(alpha = 0.92f),
                                                 modifier = Modifier.size(18.dp)
                                             )
@@ -1884,6 +2464,19 @@ class GameWindowActivity : ComponentActivity() {
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    if (showInstallWizard && !isRemoteUrl && preparedHtml.isNotBlank()) {
+                        val safeHash = currentAppScope.takeIf { it.isNotBlank() && it != "default" }
+                            ?: CreationThumbnailStore.contentHash(rawHtml)
+                        AppInstallWizardDialog(
+                            initialTitle = gameTitle,
+                            contentHash = safeHash,
+                            compiledHtml = preparedHtml,
+                            sourceThumbFile = thumbPath.takeIf { it.isNotBlank() }?.let { File(it) },
+                            onResultToast = { msg -> snapshotToast = msg },
+                            onDismiss = { showInstallWizard = false }
                         )
                     }
 
@@ -2070,6 +2663,7 @@ class GameWindowActivity : ComponentActivity() {
         if (wv != null && path.isNotBlank() && !File(path).exists() && wv.width >= 64 && wv.height >= 64) {
             runCatching { captureWebViewThumbnail(wv, path) { _, _ -> } }
         }
+        sensorManager?.unregisterListener(sensorListener)
         wv?.onPause()
         super.onPause()
     }
@@ -2077,10 +2671,20 @@ class GameWindowActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         activeWebView?.onResume()
+        val mgr = sensorManager
+        if (mgr != null && activeSensors.isNotEmpty()) {
+            activeSensors.values.forEach { (androidType, _) ->
+                mgr.getDefaultSensor(androidType)?.let { s ->
+                    mgr.registerListener(sensorListener, s, SensorManager.SENSOR_DELAY_GAME)
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
         toastSink = null
+        sensorManager?.unregisterListener(sensorListener)
+        activeSensors.clear()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         customViewCallback?.onCustomViewHidden()
@@ -2241,6 +2845,154 @@ class GameWindowActivity : ComponentActivity() {
                   try { var nb = b(); if (nb && nb.close) nb.close(); } catch(_) {}
                 }
               };
+
+              var _cbSeq = 0, _pending = {}, _mediaListeners = [], _sensorListeners = {};
+              function makePromise(fn) {
+                return new Promise(function(resolve) {
+                  var id = 'cb_' + (++_cbSeq) + '_' + Date.now();
+                  _pending[id] = resolve;
+                  try { fn(id); } catch(_) { delete _pending[id]; resolve(null); }
+                });
+              }
+              window.__aioResolvePromise = function(id, val) {
+                var r = _pending[id];
+                if (r) { delete _pending[id]; try { r(val); } catch(_) {} }
+              };
+              window.__aioOnMediaState = function(stateObj) {
+                for (var i = 0; i < _mediaListeners.length; i++) {
+                  try { _mediaListeners[i](stateObj); } catch(_) {}
+                }
+              };
+              window.__aioOnSensorData = function(typeKey, values) {
+                var list = _sensorListeners[typeKey] || [];
+                for (var i = 0; i < list.length; i++) {
+                  try { list[i](values); } catch(_) {}
+                }
+              };
+
+              aioApi.media = {
+                hasPermission: function() {
+                  var nb = b(); return !!(nb && nb.mediaHasPermission && nb.mediaHasPermission());
+                },
+                requestPermission: function() {
+                  return makePromise(function(id) {
+                    var nb = b();
+                    if (nb && nb.mediaRequestPermission) nb.mediaRequestPermission(id);
+                    else window.__aioResolvePromise(id, false);
+                  });
+                },
+                scanLibrary: function() {
+                  return makePromise(function(id) {
+                    var nb = b();
+                    if (nb && nb.mediaScanLibrary) nb.mediaScanLibrary(id);
+                    else window.__aioResolvePromise(id, { permissionGranted: false, tracks: [] });
+                  });
+                },
+                searchOnline: function(query) {
+                  return makePromise(function(id) {
+                    var nb = b();
+                    if (nb && nb.mediaSearchOnline) nb.mediaSearchOnline(id, String(query || ''));
+                    else window.__aioResolvePromise(id, { tracks: [] });
+                  });
+                },
+                setQueue: function(tracks, startIndex) {
+                  var nb = b();
+                  if (nb && nb.mediaSetQueueAndPlay) nb.mediaSetQueueAndPlay(JSON.stringify(tracks || []), Number(startIndex || 0));
+                },
+                play: function(track) {
+                  aioApi.media.setQueue([track], 0);
+                },
+                toggle: function() { var nb = b(); if (nb && nb.mediaTogglePlayPause) nb.mediaTogglePlayPause(); },
+                pause: function() { var nb = b(); if (nb && nb.mediaPause) nb.mediaPause(); },
+                resume: function() { var nb = b(); if (nb && nb.mediaResume) nb.mediaResume(); },
+                next: function() { var nb = b(); if (nb && nb.mediaNext) nb.mediaNext(); },
+                prev: function() { var nb = b(); if (nb && nb.mediaPrev) nb.mediaPrev(); },
+                seekTo: function(ms) { var nb = b(); if (nb && nb.mediaSeekTo) nb.mediaSeekTo(Math.round(Number(ms || 0))); },
+                setShuffle: function(on) { var nb = b(); if (nb && nb.mediaSetShuffle) nb.mediaSetShuffle(!!on); },
+                setRepeat: function(mode) { var nb = b(); if (nb && nb.mediaSetRepeat) nb.mediaSetRepeat(String(mode || 'off')); },
+                getState: function() {
+                  try {
+                    var nb = b();
+                    if (nb && nb.mediaGetState) return Promise.resolve(JSON.parse(nb.mediaGetState()));
+                  } catch(_) {}
+                  return Promise.resolve({ isPlaying: false, currentTrack: null });
+                },
+                onStateChange: function(fn) {
+                  if (typeof fn === 'function') _mediaListeners.push(fn);
+                }
+              };
+
+              aioApi.sensors = {
+                start: function(type, intervalMs, fn) {
+                  var k = String(type || 'accelerometer').toLowerCase();
+                  if (typeof intervalMs === 'function') { fn = intervalMs; intervalMs = 50; }
+                  if (typeof fn === 'function') (_sensorListeners[k] = _sensorListeners[k] || []).push(fn);
+                  var nb = b();
+                  return !!(nb && nb.sensorsStart && nb.sensorsStart(k, Number(intervalMs || 50)));
+                },
+                stop: function(type) {
+                  var k = String(type || 'all').toLowerCase();
+                  if (k === 'all') _sensorListeners = {}; else delete _sensorListeners[k];
+                  var nb = b();
+                  if (nb && nb.sensorsStop) nb.sensorsStop(k);
+                }
+              };
+
+              aioApi.device = {
+                flashlight: function(on) { var nb = b(); return !!(nb && nb.deviceFlashlight && nb.deviceFlashlight(!!on)); },
+                adjustVolume: function(dir) { var nb = b(); return nb && nb.deviceAdjustVolume ? nb.deviceAdjustVolume(String(dir || 'up')) : -1; },
+                getDiagnostics: function() {
+                  try { var nb = b(); if (nb && nb.deviceGetDiagnostics) return JSON.parse(nb.deviceGetDiagnostics()); } catch(_) {}
+                  return {};
+                },
+                haptic: aioApi.haptic,
+                setOrientation: aioApi.setOrientation,
+                keepScreenOn: aioApi.keepScreenOn
+              };
+
+              aioApi.notify = {
+                show: function(title, body) { var nb = b(); return !!(nb && nb.notifyShow && nb.notifyShow(String(title || ''), String(body || ''))); },
+                setAlarm: function(hr, min, label) { var nb = b(); if (nb && nb.notifySetAlarm) nb.notifySetAlarm(Number(hr || 0), Number(min || 0), String(label || '')); },
+                setTimer: function(sec, label) { var nb = b(); if (nb && nb.notifySetTimer) nb.notifySetTimer(Number(sec || 60), String(label || '')); }
+              };
+
+              aioApi.pickImage = function() {
+                return makePromise(function(id) {
+                  var nb = b();
+                  if (nb && nb.pickImage) nb.pickImage(id); else window.__aioResolvePromise(id, null);
+                });
+              };
+
+              aioApi.files = {
+                save: function(name, mime, content) {
+                  return makePromise(function(id) {
+                    var nb = b();
+                    if (nb && nb.filesSave) nb.filesSave(id, String(name || 'export.txt'), String(mime || 'text/plain'), String(content || ''));
+                    else window.__aioResolvePromise(id, false);
+                  });
+                },
+                open: function(accept) {
+                  return makePromise(function(id) {
+                    var nb = b();
+                    if (nb && nb.filesOpen) nb.filesOpen(id, String(accept || '*/*'));
+                    else window.__aioResolvePromise(id, null);
+                  });
+                }
+              };
+
+              aioApi.clipboard = {
+                copy: function(text) { var nb = b(); if (nb && nb.clipboardCopy) nb.clipboardCopy(String(text || '')); },
+                read: function() { var nb = b(); return (nb && nb.clipboardRead) ? nb.clipboardRead() : ''; }
+              };
+
+              aioApi.requestPermission = function(perm) {
+                return makePromise(function(id) {
+                  var nb = b();
+                  if (nb && nb.requestPermission) nb.requestPermission(id, String(perm || ''));
+                  else window.__aioResolvePromise(id, false);
+                });
+              };
+
               window.AIO = aioApi;
 
               // Route navigator.vibrate cleanly through native Android Vibrator so WebView haptics always work

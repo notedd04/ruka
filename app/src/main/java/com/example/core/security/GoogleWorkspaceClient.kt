@@ -39,6 +39,14 @@ data class GmailMessageSummary(
     val date: String
 )
 
+data class GoogleDocSummary(
+    val id: String,
+    val title: String,
+    val revisionId: String = "",
+    val webUrl: String = "",
+    val previewText: String = ""
+)
+
 object GoogleWorkspaceClient {
 
     fun isApiActivationOrVerification403(errorMessage: String?): Boolean {
@@ -68,6 +76,150 @@ object GoogleWorkspaceClient {
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("Drive API HTTP ${resp.code}: ${extractGoogleError(raw)}")
                 }
+            }
+        }
+    }
+
+    suspend fun probeDocsService(
+        accessToken: String,
+        httpClient: OkHttpClient
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val q = URLEncoder.encode("mimeType='application/vnd.google-apps.document' and trashed=false", "UTF-8")
+            val req = Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/files?pageSize=1&q=$q&fields=files(id,name)")
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Docs API HTTP ${resp.code}: ${extractGoogleError(raw)}")
+                }
+            }
+        }
+    }
+
+    suspend fun createGoogleDoc(
+        accessToken: String,
+        httpClient: OkHttpClient,
+        title: String,
+        initialBody: String = ""
+    ): Result<GoogleDocSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanTitle = title.trim().ifBlank { "AIO Document" }
+            val createJson = JSONObject().put("title", cleanTitle).toString()
+            val createReq = Request.Builder()
+                .url("https://docs.googleapis.com/v1/documents")
+                .header("Authorization", "Bearer $accessToken")
+                .post(createJson.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+            val (docId, revisionId, resolvedTitle) = httpClient.newCall(createReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Docs create HTTP ${resp.code}: ${extractGoogleError(raw)}")
+                }
+                val obj = JSONObject(raw)
+                Triple(
+                    obj.optString("documentId"),
+                    obj.optString("revisionId", ""),
+                    obj.optString("title", cleanTitle)
+                )
+            }
+            require(docId.isNotBlank()) { "Google Docs returned empty documentId." }
+
+            if (initialBody.isNotBlank()) {
+                val batchBody = JSONObject().put(
+                    "requests",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "insertText",
+                            JSONObject().apply {
+                                put("location", JSONObject().put("index", 1))
+                                put("text", initialBody)
+                            }
+                        )
+                    )
+                ).toString()
+                val updateReq = Request.Builder()
+                    .url("https://docs.googleapis.com/v1/documents/${URLEncoder.encode(docId, "UTF-8")}:batchUpdate")
+                    .header("Authorization", "Bearer $accessToken")
+                    .post(batchBody.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                    .build()
+                httpClient.newCall(updateReq).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val raw = resp.body?.string().orEmpty()
+                        throw IllegalStateException("Docs insertText HTTP ${resp.code}: ${extractGoogleError(raw)}")
+                    }
+                }
+            }
+
+            GoogleDocSummary(
+                id = docId,
+                title = resolvedTitle,
+                revisionId = revisionId,
+                webUrl = "https://docs.google.com/document/d/$docId/edit",
+                previewText = initialBody.take(600)
+            )
+        }
+    }
+
+    suspend fun readGoogleDoc(
+        accessToken: String,
+        httpClient: OkHttpClient,
+        documentId: String,
+        maxChars: Int = 5000
+    ): Result<GoogleDocSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = documentId.trim()
+                .removePrefix("https://docs.google.com/document/d/")
+                .substringBefore('/')
+                .substringBefore('?')
+            require(cleanId.isNotBlank()) { "Google Doc ID cannot be blank" }
+            val req = Request.Builder()
+                .url("https://docs.googleapis.com/v1/documents/${URLEncoder.encode(cleanId, "UTF-8")}")
+                .header("Authorization", "Bearer $accessToken")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val exportRes = readDriveFilePreview(accessToken, httpClient, cleanId, maxChars).getOrNull()
+                    if (exportRes != null) {
+                        return@runCatching GoogleDocSummary(
+                            id = cleanId,
+                            title = exportRes.lineSequence().firstOrNull()?.removePrefix("File: ").orEmpty().ifBlank { cleanId },
+                            webUrl = "https://docs.google.com/document/d/$cleanId/edit",
+                            previewText = exportRes.take(maxChars)
+                        )
+                    }
+                    throw IllegalStateException("Docs read HTTP ${resp.code}: ${extractGoogleError(raw)}")
+                }
+                val obj = JSONObject(raw)
+                val title = obj.optString("title", "Untitled Doc")
+                val revision = obj.optString("revisionId", "")
+                val contentArr = obj.optJSONObject("body")?.optJSONArray("content") ?: JSONArray()
+                val textBuilder = StringBuilder()
+                for (i in 0 until contentArr.length()) {
+                    if (textBuilder.length >= maxChars) break
+                    val elem = contentArr.optJSONObject(i) ?: continue
+                    val pElements = elem.optJSONObject("paragraph")?.optJSONArray("elements") ?: continue
+                    for (j in 0 until pElements.length()) {
+                        val txt = pElements.optJSONObject(j)
+                            ?.optJSONObject("textRun")
+                            ?.optString("content")
+                            .orEmpty()
+                        if (txt.isNotEmpty()) {
+                            textBuilder.append(txt)
+                            if (textBuilder.length >= maxChars) break
+                        }
+                    }
+                }
+                GoogleDocSummary(
+                    id = cleanId,
+                    title = title,
+                    revisionId = revision,
+                    webUrl = "https://docs.google.com/document/d/$cleanId/edit",
+                    previewText = textBuilder.toString().take(maxChars)
+                )
             }
         }
     }

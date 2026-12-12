@@ -64,8 +64,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.runtime.rememberCoroutineScope
 import android.widget.Toast
 import com.example.ai.ProgressiveContextReader
+import com.example.engine.ChatAttachmentLoader
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -475,47 +477,43 @@ fun ChatScreen(
         label = "tools_plus_rotation"
     )
 
-    // Zero-permission PickVisualMedia & OpenDocument launchers
+    val attachmentScope = rememberCoroutineScope()
+    // Zero-permission PickVisualMedia & OpenDocument launchers backed by async ChatAttachmentLoader
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val bmp = BitmapFactory.decodeStream(stream)
-                    if (bmp != null) {
-                        onAddAttachment(ChatAttachment(name = "Photo", mimeType = "image/jpeg", bitmap = bmp))
-                        showToolsTray = false
-                    }
+            attachmentScope.launch {
+                val att = ChatAttachmentLoader.loadPhotoFromUri(context, uri)
+                if (att != null) {
+                    onAddAttachment(att)
+                    showToolsTray = false
+                } else {
+                    Toast.makeText(context, "Could not decode image attachment.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
     }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            runCatching {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null) {
-                    onAddAttachment(
-                        ChatAttachment(
-                            name = "Video (${bytes.size / 1024}KB)",
-                            mimeType = context.contentResolver.getType(uri) ?: "video/mp4",
-                            bytes = bytes.take(15_000_000).toByteArray()
-                        )
-                    )
+            attachmentScope.launch {
+                val att = ChatAttachmentLoader.loadVideoFromUri(context, uri)
+                if (att != null) {
+                    onAddAttachment(att)
                     showToolsTray = false
+                } else {
+                    Toast.makeText(context, "Could not read video attachment.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
     }
     val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            runCatching {
-                val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }?.decodeToString()
-                if (!raw.isNullOrBlank()) {
-                    val fileName = ProgressiveContextReader.detectPasteFilename(raw, pendingAttachments.size + 1)
-                        .replace("pasted_code", "doc")
-                        .replace("pasted_text", "document")
-                    onAddAttachment(ChatAttachment(name = fileName, mimeType = "text/plain", textSnippet = raw.take(250_000)))
+            attachmentScope.launch {
+                val att = ChatAttachmentLoader.loadFromUri(context, uri)
+                if (att != null) {
+                    onAddAttachment(att)
                     showToolsTray = false
+                } else {
+                    Toast.makeText(context, "Could not read selected document.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -1292,7 +1290,13 @@ fun ChatScreen(
                                             streamingContent.contains("```html", ignoreCase = true) ||
                                             streamingContent.contains("<!doctype", ignoreCase = true)
                                     }
-                                    if (earlyIntendedCategory != null && !hasStreamingCreationFence && streamingReasoning.isNotBlank()) {
+                                    val isOffloadOrToolStreaming = remember(streamingContent, streamingReasoning, activeToolStatus) {
+                                        !activeToolStatus.isNullOrBlank() ||
+                                            streamingContent.contains("offload_codespace", ignoreCase = true) ||
+                                            streamingReasoning.contains("offload_codespace", ignoreCase = true) ||
+                                            streamingContent.contains("<tool_call", ignoreCase = true)
+                                    }
+                                    if (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank()) {
                                         val stagedSnapshot = remember(streamingReasoning, streamingContent, earlyIntendedCategory, latestPromptForDraft) {
                                             AioStagedCreationEngine.assessLiveProgress(
                                                 reasoningTrace = streamingReasoning,

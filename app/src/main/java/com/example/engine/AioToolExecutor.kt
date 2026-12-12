@@ -479,6 +479,94 @@ class AioToolExecutor(
                 }
             }
 
+            "docs_read" -> {
+                val docId = args.optString("documentId")
+                    .ifBlank { args.optString("docId") }
+                    .ifBlank { args.optString("fileId") }
+                    .trim()
+                if (docId.isBlank()) {
+                    ToolExecResult(false, "Missing documentId", "[DOCS_READ ERROR]: Provide Google Docs documentId or URL.")
+                } else {
+                    val tokenOutcome = acquireToken(GoogleWorkspaceScopes.DOCS_SCOPES)
+                    when (tokenOutcome) {
+                        is WorkspaceAuthOutcome.NeedsConsent -> ToolExecResult(
+                            success = false,
+                            summary = "Grant Google Docs access to read documents",
+                            outputForModel = "[DOCS_READ]: User needs to grant Google Docs permission.",
+                            needsConsentSender = tokenOutcome.intentSender
+                        )
+                        is WorkspaceAuthOutcome.Unavailable -> ToolExecResult(
+                            success = false,
+                            summary = tokenOutcome.reason,
+                            outputForModel = "[DOCS_READ UNAVAILABLE]: ${tokenOutcome.reason}"
+                        )
+                        is WorkspaceAuthOutcome.Authorized -> {
+                            GoogleWorkspaceClient.readGoogleDoc(tokenOutcome.accessToken, container.httpClient, docId).fold(
+                                onSuccess = { doc ->
+                                    ToolExecResult(
+                                        success = true,
+                                        summary = "Read \"${doc.title}\"",
+                                        outputForModel = "[DOCS_READ title=\"${doc.title}\" id=${doc.id} url=${doc.webUrl}]:\n${doc.previewText}"
+                                    )
+                                },
+                                onFailure = { err ->
+                                    ToolExecResult(false, err.localizedMessage ?: "Google Docs read error", "[DOCS_READ ERROR]: ${err.localizedMessage}")
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            "maps_search" -> {
+                val query = args.optString("query")
+                    .ifBlank { args.optString("place") }
+                    .ifBlank { args.optString("location") }
+                    .trim()
+                if (query.isBlank()) {
+                    ToolExecResult(false, "Missing place query", "[MAPS_SEARCH ERROR]: Provide a place name or address.")
+                } else {
+                    val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+                    val mapsUrl = "https://www.google.com/maps/search/?api=1&query=$encoded"
+                    val geoResult = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val req = okhttp3.Request.Builder()
+                                .url("https://nominatim.openstreetmap.org/search?q=$encoded&format=jsonv2&limit=5")
+                                .header("User-Agent", "AIO-Mobile/3.2 (Android)")
+                                .get()
+                                .build()
+                            container.httpClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) emptyList<String>() else {
+                                    val arr = org.json.JSONArray(resp.body?.string().orEmpty())
+                                    buildList {
+                                        for (i in 0 until arr.length()) {
+                                            val item = arr.optJSONObject(i) ?: continue
+                                            val name = item.optString("display_name").trim()
+                                            val lat = item.optString("lat").trim()
+                                            val lon = item.optString("lon").trim()
+                                            val kind = item.optString("type").trim()
+                                            if (name.isNotBlank()) {
+                                                add("- $name (${if (kind.isNotBlank()) "$kind · " else ""}lat=$lat, lon=$lon) · https://www.google.com/maps/search/?api=1&query=$lat,$lon")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }.getOrDefault(emptyList())
+                    }
+                    val txt = if (geoResult.isEmpty()) {
+                        "[MAPS_SEARCH \"$query\"]: Direct Google Maps link: $mapsUrl"
+                    } else {
+                        buildString {
+                            append("[MAPS_SEARCH \"$query\" (${geoResult.size} place(s))]:\n")
+                            geoResult.forEach { append(it).append('\n') }
+                            append("Google Maps search URL: $mapsUrl")
+                        }
+                    }
+                    ToolExecResult(true, "Maps lookup for $query", txt)
+                }
+            }
+
             "calendar_list" -> {
                 val max = args.optInt("maxResults", 8).coerceIn(1, 20)
                 val tokenOutcome = acquireToken(listOf(GoogleWorkspaceScopes.CALENDAR_EVENTS))
@@ -735,6 +823,55 @@ class AioToolExecutor(
                         )
                     }
                 }
+            }
+
+            "docs_create" -> {
+                val title = args.optString("title").trim().ifBlank { "AIO Document" }
+                val body = args.optString("body").ifBlank { args.optString("content") }
+                val tokenOutcome = acquireToken(GoogleWorkspaceScopes.DOCS_SCOPES)
+                when (tokenOutcome) {
+                    is WorkspaceAuthOutcome.NeedsConsent -> ToolExecResult(
+                        success = false,
+                        summary = "Grant Google Docs access to create documents",
+                        needsConsentSender = tokenOutcome.intentSender
+                    )
+                    is WorkspaceAuthOutcome.Unavailable -> ToolExecResult(false, tokenOutcome.reason)
+                    is WorkspaceAuthOutcome.Authorized -> {
+                        GoogleWorkspaceClient.createGoogleDoc(
+                            accessToken = tokenOutcome.accessToken,
+                            httpClient = container.httpClient,
+                            title = title,
+                            initialBody = body
+                        ).fold(
+                            onSuccess = { doc ->
+                                ToolExecResult(
+                                    success = true,
+                                    summary = "Created Google Doc \"${doc.title}\" (${doc.webUrl})"
+                                )
+                            },
+                            onFailure = { e ->
+                                val msg = e.localizedMessage ?: "Google Docs create failed"
+                                if (GoogleWorkspaceClient.isApiActivationOrVerification403(msg)) {
+                                    ToolExecResult(false, "Google Docs API blocked (403) — open Account & Connections to test or share Docs API access.")
+                                } else {
+                                    ToolExecResult(false, msg)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+
+            "maps_directions" -> {
+                val destination = args.optString("destination").ifBlank { args.optString("query") }.trim()
+                val actionJson = JSONObject().apply {
+                    put("type", "navigate_maps")
+                    put("destination", destination)
+                }.toString()
+                val outcome = withContext(Dispatchers.Main) {
+                    DeviceActionHelper.executeActionJson(container.appContext, actionJson)
+                }
+                ToolExecResult(outcome.launched, outcome.summary, needsPermission = outcome.requiredPermission)
             }
 
             "calendar_create" -> {

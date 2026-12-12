@@ -867,6 +867,9 @@ class UniversalVoiceEngine(context: Context) {
 
         fun sanitizeSpeechText(input: String): String {
             return input
+                .replace(Regex("<(?:think|thought)>([\\s\\S]*?)</(?:think|thought)>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<(?:tool_call|offload_codespace|invoke)[^>]*>[\\s\\S]*?</(?:tool_call|offload_codespace|invoke)>", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("<(?:think|thought|tool_call|offload_codespace|invoke)[\\s\\S]*$", RegexOption.IGNORE_CASE), " ")
                 .replace(Regex("```[\\s\\S]*?```"), " ")
                 .replace(Regex("```[\\s\\S]*$"), " ")
                 .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")

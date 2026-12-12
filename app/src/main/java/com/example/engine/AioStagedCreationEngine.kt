@@ -375,7 +375,7 @@ object AioStagedCreationEngine {
             progressPercent = pct,
             draftCount = drafts.size,
             harvestedDraftChars = draftChars,
-            hasActiveDrafting = drafts.isNotEmpty() || highestStageIdx > 0 || reasoningTrace.length >= 160
+            hasActiveDrafting = drafts.isNotEmpty() || highestStageIdx > 0
         )
     }
 

@@ -128,6 +128,7 @@ import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.ThemePreference
 import com.example.ui.theme.ThemeProfile
 import com.example.ui.theme.WallpaperThemeExtractor
+import com.example.ui.theme.resolveAioVisualTokens
 import com.example.viewmodel.SyncStatusUi
 import com.google.firebase.auth.FirebaseUser
 
@@ -162,7 +163,7 @@ fun SettingsScreen(
     onClearApiKey: (SecretProviderKey) -> Unit,
     onTriggerCloudSync: () -> Unit,
     onClearWorkspaceActionMessage: () -> Unit = {},
-    onRequestWorkspaceConsent: () -> Unit = {},
+    onRequestWorkspaceConsent: (String?) -> Unit = {},
     onBackupWorkspacesToDrive: () -> Unit = {},
     onExportWorkspacesJson: () -> String = { "{}" },
     onImportWorkspacesJson: (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
@@ -203,19 +204,17 @@ fun SettingsScreen(
     githubDeviceStatus: String? = null,
     onStartGithubDeviceFlow: (String) -> Unit = {},
     onCancelGithubDeviceFlow: () -> Unit = {},
+    onOpenAccountPage: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
 
-    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0: General, 1: Voice, 2: Providers & Compute
+    var activeTab by rememberSaveable { mutableIntStateOf(0) } // 0: General, 1: Voice, 2: Providers
     var editingKey by remember { mutableStateOf<SecretProviderKey?>(null) }
     var keyDraft by remember { mutableStateOf("") }
     var confirmWipeUnstarred by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showWorkspacesDialog by remember { mutableStateOf(false) }
-    var showGoogleAccountSheet by remember { mutableStateOf(false) }
-    var showCasualGithubDialog by remember { mutableStateOf(false) }
-    var casualGithubTokenDraft by remember { mutableStateOf("") }
 
     val wallpaperPhotoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -309,7 +308,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .clickable { showGoogleAccountSheet = true }
+                        .clickable { onOpenAccountPage() }
                         .testTag("settings_profile_avatar_btn")
                 ) {
                     GoogleAccountObsidianAvatar(
@@ -329,7 +328,7 @@ fun SettingsScreen(
 
         val tabItems = remember(preferences.developerMode) {
             if (preferences.developerMode) {
-                listOf("general" to "General", "voice" to "Voice", "providers" to "Compute")
+                listOf("general" to "General", "voice" to "Voice", "providers" to "Models & Keys")
             } else {
                 listOf("general" to "General", "voice" to "Voice")
             }
@@ -462,8 +461,15 @@ fun SettingsScreen(
                         ) {
                             items(ThemeProfile.entries, key = { it.name }) { profile ->
                                 val isSelected = preferences.themeProfile == profile
+                                val profileTokens = remember(profile, tokens.isDark) {
+                                    resolveAioVisualTokens(profile, isDark = tokens.isDark)
+                                }
+                                val previewBg = if (tokens.isDark) profile.previewBackdrop else profileTokens.backdropBottom
+                                val previewTitleColor = if (tokens.isDark) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+                                val previewAccent1 = profileTokens.glowPrimary
+                                val previewAccent2 = profileTokens.glowSecondary
                                 val borderBrush = if (isSelected) {
-                                    Brush.linearGradient(listOf(profile.previewSecondary, profile.previewPrimary))
+                                    Brush.linearGradient(listOf(previewAccent2, previewAccent1))
                                 } else {
                                     Brush.linearGradient(
                                         listOf(
@@ -473,7 +479,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 Surface(
-                                    color = profile.previewBackdrop,
+                                    color = previewBg,
                                     shape = RoundedCornerShape(16.dp),
                                     border = BorderStroke(if (isSelected) 1.8.dp else 1.dp, borderBrush),
                                     modifier = Modifier
@@ -487,7 +493,7 @@ fun SettingsScreen(
                                         Canvas(modifier = Modifier.fillMaxSize()) {
                                             drawCircle(
                                                 brush = Brush.radialGradient(
-                                                    colors = listOf(profile.previewPrimary.copy(alpha = 0.42f), Color.Transparent),
+                                                    colors = listOf(previewAccent1.copy(alpha = 0.36f), Color.Transparent),
                                                     center = Offset(size.width * 0.82f, size.height * 0.22f),
                                                     radius = size.maxDimension * 0.65f
                                                 ),
@@ -496,7 +502,7 @@ fun SettingsScreen(
                                             )
                                             drawCircle(
                                                 brush = Brush.radialGradient(
-                                                    colors = listOf(profile.previewSecondary.copy(alpha = 0.28f), Color.Transparent),
+                                                    colors = listOf(previewAccent2.copy(alpha = 0.24f), Color.Transparent),
                                                     center = Offset(size.width * 0.16f, size.height * 0.84f),
                                                     radius = size.maxDimension * 0.55f
                                                 ),
@@ -520,20 +526,20 @@ fun SettingsScreen(
                                                         modifier = Modifier
                                                             .size(12.dp)
                                                             .clip(CircleShape)
-                                                            .background(profile.previewPrimary)
+                                                            .background(previewAccent1)
                                                     )
                                                     Box(
                                                         modifier = Modifier
                                                             .size(12.dp)
                                                             .clip(CircleShape)
-                                                            .background(profile.previewSecondary)
+                                                            .background(previewAccent2)
                                                     )
                                                 }
                                                 if (isSelected) {
                                                     Icon(
                                                         imageVector = Icons.Outlined.CheckCircle,
                                                         contentDescription = "Selected theme profile",
-                                                        tint = profile.previewSecondary,
+                                                        tint = previewAccent1,
                                                         modifier = Modifier.size(16.dp)
                                                     )
                                                 }
@@ -543,7 +549,7 @@ fun SettingsScreen(
                                                     text = profile.label,
                                                     style = MaterialTheme.typography.labelLarge,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = Color(0xFFF8FAFC),
+                                                    color = previewTitleColor,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -551,7 +557,7 @@ fun SettingsScreen(
                                                     text = profile.tagline,
                                                     fontFamily = JetBrainsMonoFamily,
                                                     fontSize = 10.sp,
-                                                    color = profile.previewSecondary.copy(alpha = 0.90f),
+                                                    color = previewAccent1.copy(alpha = 0.92f),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
@@ -1122,24 +1128,54 @@ fun SettingsScreen(
         } // end Voice tab
 
         if (activeTab == 0) {
+        // Compact entry point to the full Account & Connections screen
         item {
-            GoogleWorkspaceHubCard(
-                currentUser = currentUser,
-                preferences = preferences,
-                isOnline = isOnline,
-                syncStatus = syncStatus,
-                workspaceSnapshot = workspaceSnapshot,
-                workspaceActionMessage = workspaceActionMessage,
-                onClearActionMessage = onClearWorkspaceActionMessage,
-                onSetUseGoogleAvatarAccent = onSetUseGoogleAvatarAccent,
-                onRequestWorkspaceConsent = onRequestWorkspaceConsent,
-                onBackupWorkspacesToDrive = onBackupWorkspacesToDrive,
-                onExportWorkspacesJson = onExportWorkspacesJson,
-                onImportWorkspacesJson = onImportWorkspacesJson,
-                onWorkspaceActionFeedback = onWorkspaceActionFeedback,
-                onTriggerCloudSync = onTriggerCloudSync,
-                onSignOutClearCache = onSignOutClearCache
-            )
+            val activeGoogleCount = workspaceSnapshot.statuses.count { it.connected }
+            val summaryText = buildString {
+                append(currentUser?.email ?: preferences.cachedGoogleEmail.ifBlank { "Sign in with Google" })
+                append(" · Google ($activeGoogleCount/6)")
+                if (remoteComputeState.githubConnected) {
+                    append(" · GitHub (@${remoteComputeState.githubUsername.ifBlank { "connected" }})")
+                }
+            }
+            StudioCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenAccountPage() }
+                        .padding(16.dp)
+                        .testTag("settings_account_connections_card"),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GoogleAccountObsidianAvatar(
+                        currentUser = currentUser,
+                        preferences = preferences,
+                        size = 44.dp
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Account & Connections",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontFamily = SpaceGroteskFamily
+                        )
+                        Text(
+                            text = summaryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAccountPage,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.testTag("settings_open_account_page_btn")
+                    ) {
+                        Text("Manage")
+                    }
+                }
+            }
         }
 
         // Compact pointer to Projects/Workspaces (single source of truth; saved creations live in Creations tab)
@@ -1170,119 +1206,6 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("settings_workspace_manage_btn")
                     ) {
                         Text("Manage")
-                    }
-                }
-            }
-        }
-
-        // GitHub Cloud Workspace (available to all users; auto-creates private aio-workspace)
-        item {
-            StudioCard {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Code,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Text(
-                                text = "GitHub Cloud Workspace",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontFamily = SpaceGroteskFamily
-                            )
-                        }
-                        Surface(
-                            color = if (remoteComputeState.githubConnected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            },
-                            shape = RoundedCornerShape(999.dp)
-                        ) {
-                            Text(
-                                text = if (remoteComputeState.githubConnected && remoteComputeState.githubUsername.isNotBlank()) {
-                                    "@${remoteComputeState.githubUsername}"
-                                } else if (remoteComputeState.githubConnected) {
-                                    "Connected"
-                                } else {
-                                    "Optional"
-                                },
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
-                                color = if (remoteComputeState.githubConnected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = if (remoteComputeState.githubConnected) {
-                            if (remoteComputeState.workspaceRepo.bootstrapped) {
-                                "Private ${remoteComputeState.workspaceRepo.repoFullName} is active for autonomous cloud builds and repo tools."
-                            } else {
-                                "Connected as @${remoteComputeState.githubUsername.ifBlank { "github" }}. AIO can create repos and run cloud builds automatically."
-                            }
-                        } else {
-                            "Connect GitHub once so AIO can create private workspaces, run heavy cloud builds, and manage repositories."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (!remoteComputeState.githubConnected) {
-                            Button(
-                                onClick = { showCasualGithubDialog = true },
-                                enabled = isOnline,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("settings_general_github_connect_btn")
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.Login, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Connect GitHub")
-                            }
-                        } else {
-                            if (!remoteComputeState.workspaceRepo.bootstrapped) {
-                                Button(
-                                    onClick = onInitializeWorkspaceRepo,
-                                    enabled = isOnline && !remoteComputeState.isBusy,
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.testTag("settings_general_github_init_btn")
-                                ) {
-                                    Icon(Icons.Outlined.Lock, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Setup Private Workspace")
-                                }
-                            } else if (remoteComputeState.workspaceRepo.htmlUrl.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = { openExternalUrl(context, remoteComputeState.workspaceRepo.htmlUrl) },
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier.testTag("settings_general_github_open_btn")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Open Workspace")
-                                }
-                            }
-                            TextButton(
-                                onClick = onDisconnectGithub,
-                                modifier = Modifier.testTag("settings_general_github_disconnect_btn")
-                            ) {
-                                Text("Disconnect")
-                            }
-                        }
                     }
                 }
             }
@@ -1449,31 +1372,38 @@ fun SettingsScreen(
             }
         }
 
-        // Friendly Remote Compute Hub (GitHub Codespaces + Google Colab / Bridge)
+        // Quick jump to Account & Connections for GitHub Codespaces & Colab Compute Bridge
         item {
-            RemoteComputeHubCard(
-                preferences = preferences,
-                isOnline = isOnline,
-                remoteComputeState = remoteComputeState,
-                actionMessage = workspaceActionMessage,
-                onClearActionMessage = onClearWorkspaceActionMessage,
-                onSaveGithubToken = onSaveGithubToken,
-                onDisconnectGithub = onDisconnectGithub,
-                onControlCodespace = onControlCodespace,
-                onInitializeWorkspaceRepo = onInitializeWorkspaceRepo,
-                onCreateWorkspaceCodespace = onCreateWorkspaceCodespace,
-                onSyncSecretsToGithub = onSyncSecretsToGithub,
-                onRefreshOffloadTasks = onRefreshOffloadTasks,
-                onOpenOffloadedCreation = onOpenOffloadedCreation,
-                onPingRemoteBridge = onPingRemoteBridge,
-                onRefreshRemoteCompute = onRefreshRemoteCompute,
-                githubDevicePrompt = githubDevicePrompt,
-                githubDeviceStatus = githubDeviceStatus,
-                onStartGithubDeviceFlow = onStartGithubDeviceFlow,
-                onCancelGithubDeviceFlow = onCancelGithubDeviceFlow
-            )
+            StudioCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenAccountPage() }
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Codespaces & Colab Compute", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = remoteComputeState.codespacesStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAccountPage,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.testTag("settings_compute_open_account_btn")
+                    ) {
+                        Text("Open")
+                    }
+                }
+            }
         }
-        } // end Compute tab
+        } // end Models & Keys tab
             }
         }
     }
@@ -1652,71 +1582,6 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showWorkspacesDialog = false }) { Text("Close") }
             }
-        )
-    }
-
-    if (showCasualGithubDialog) {
-        AlertDialog(
-            onDismissRequest = { showCasualGithubDialog = false },
-            title = { Text("Connect GitHub Workspace", fontFamily = SpaceGroteskFamily) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Tap below to generate a token with repository, workflow, and codespace permissions, then paste it here. Your private workspace repository is set up automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        onClick = { openExternalUrl(context, RemoteComputeManager.GITHUB_PAT_CREATE_URL) },
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("1-Tap GitHub Token")
-                    }
-                    OutlinedTextField(
-                        value = casualGithubTokenDraft,
-                        onValueChange = { casualGithubTokenDraft = it },
-                        label = { Text("GitHub Access Token") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_general_github_token_input")
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSaveGithubToken(casualGithubTokenDraft)
-                        casualGithubTokenDraft = ""
-                        showCasualGithubDialog = false
-                    },
-                    enabled = casualGithubTokenDraft.isNotBlank(),
-                    modifier = Modifier.testTag("settings_general_github_save_btn")
-                ) {
-                    Text("Connect")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCasualGithubDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    if (showGoogleAccountSheet) {
-        GoogleAccountEcosystemSheet(
-            currentUser = currentUser,
-            preferences = preferences,
-            isOnline = isOnline,
-            workspaceSnapshot = workspaceSnapshot,
-            onRequestWorkspaceConsent = onRequestWorkspaceConsent,
-            onBackupWorkspacesToDrive = onBackupWorkspacesToDrive,
-            onOpenComputeTab = { activeTab = if (preferences.developerMode) 2 else 0 },
-            onSignOutClearCache = onSignOutClearCache,
-            onDismiss = { showGoogleAccountSheet = false }
         )
     }
 }

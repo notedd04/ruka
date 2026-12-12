@@ -40,13 +40,18 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
@@ -182,7 +187,7 @@ fun GoogleWorkspaceHubCard(
     workspaceActionMessage: String?,
     onClearActionMessage: () -> Unit,
     onSetUseGoogleAvatarAccent: (Boolean) -> Unit,
-    onRequestWorkspaceConsent: () -> Unit,
+    onRequestWorkspaceConsent: (String?) -> Unit,
     onBackupWorkspacesToDrive: () -> Unit,
     onExportWorkspacesJson: () -> String = { "{}" },
     onImportWorkspacesJson: (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
@@ -191,10 +196,15 @@ fun GoogleWorkspaceHubCard(
     onSignOutClearCache: () -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember { CredentialManager.create(context) }
     var authError by remember { mutableStateOf<String?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
+    var showTroubleshooter by remember { mutableStateOf(false) }
+    val (sha1Fingerprint, sha256Fingerprint) = remember(context) {
+        com.example.core.security.readRuntimeSigningSha1AndSha256(context)
+    }
 
     val saveLocalBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -290,9 +300,9 @@ fun GoogleWorkspaceHubCard(
                             Icon(Icons.Outlined.Palette, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Adapt Obsidian Accent from Google Photo", style = MaterialTheme.typography.bodyMedium)
+                            Text("Google Avatar Accent Tint", style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                text = "Tints accents from your Google avatar over clean obsidian dark",
+                                text = "Blend accents from your Google profile photo while keeping Light & Dark surfaces crisp",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -306,15 +316,15 @@ fun GoogleWorkspaceHubCard(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "GOOGLE ECOSYSTEM (OPTIONAL)",
+                    text = "GOOGLE ECOSYSTEM",
                     fontFamily = JetBrainsMonoFamily,
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = "Google Sign-In & Cloud Sync work with any account. Drive, Calendar & Gmail OAuth require a listed test account until verification completes.",
+                    text = "Connect services individually so each scope stays isolated. Google Maps, Google Labs & Firebase Sync work without OAuth verification; Drive, Docs, Calendar & Gmail require either GCP verification or a listed Test User.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -323,7 +333,7 @@ fun GoogleWorkspaceHubCard(
                         resource.apiBlocked -> "Blocked (403)"
                         resource.connected -> "Ready"
                         !isOnline && currentUser != null -> "Offline"
-                        resource.requiresConsent -> "Consent"
+                        resource.requiresConsent -> "Connect"
                         else -> "Signed out"
                     }
                     Surface(
@@ -347,8 +357,11 @@ fun GoogleWorkspaceHubCard(
                             ) {
                                 Icon(
                                     imageVector = when (resource.iconResName) {
+                                        "docs" -> Icons.Outlined.Description
                                         "calendar" -> Icons.Outlined.Event
                                         "gmail" -> Icons.Outlined.Email
+                                        "maps" -> Icons.Outlined.LocationOn
+                                        "labs" -> Icons.Outlined.Science
                                         else -> Icons.Outlined.CloudSync
                                     },
                                     contentDescription = resource.serviceName,
@@ -390,22 +403,167 @@ fun GoogleWorkspaceHubCard(
                                     )
                                 }
                             }
-                            if (resource.apiBlocked && resource.helpUrl.isNotBlank()) {
+                            if ((currentUser != null && resource.requiresConsent) ||
+                                (resource.apiBlocked && resource.helpUrl.isNotBlank()) ||
+                                resource.actionUrl.isNotBlank()
+                            ) {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    if (currentUser != null && resource.requiresConsent && resource.scopeUrl.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = { onRequestWorkspaceConsent(resource.serviceKey) },
+                                            enabled = isOnline,
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("connect_service_${resource.serviceKey}_btn")
+                                        ) {
+                                            Icon(Icons.Outlined.CheckCircle, null, Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Connect ${resource.serviceName}")
+                                        }
+                                    }
+                                    if (resource.apiBlocked && resource.helpUrl.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = { openExternalUrl(context, resource.helpUrl) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("enable_api_${resource.iconResName}_btn")
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(15.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Open GCP Console")
+                                        }
+                                    }
+                                    if (resource.connected && resource.actionUrl.isNotBlank()) {
+                                        TextButton(
+                                            onClick = { openExternalUrl(context, resource.actionUrl) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("open_service_${resource.serviceKey}_btn")
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Open")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Google OAuth 403 / Verification Troubleshooter Card
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showTroubleshooter = !showTroubleshooter }
+                                .heightIn(min = 48.dp)
+                                .testTag("google_403_troubleshooter_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Shield, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "Google 403 & Verification Troubleshooter",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showTroubleshooter) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (showTroubleshooter) "Collapse troubleshooter" else "Expand troubleshooter"
+                            )
+                        }
+                        if (showTroubleshooter) {
+                            Text(
+                                text = "1. Add your Google email under OAuth Consent Screen -> Audience -> Test Users so Drive/Docs/Calendar/Gmail allow testing without Google app review.\n" +
+                                    "2. Confirm Android OAuth Client matches package ${context.packageName} and this release SHA-1 fingerprint:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (sha1Fingerprint.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = "SHA-1: $sha1Fingerprint",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 10.sp
+                                        )
+                                        if (sha256Fingerprint.isNotBlank()) {
+                                            Text(
+                                                text = "SHA-256: ${sha256Fingerprint.take(47)}...",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 9.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (sha1Fingerprint.isNotBlank()) {
                                     OutlinedButton(
-                                        onClick = { openExternalUrl(context, resource.helpUrl) },
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(sha1Fingerprint))
+                                            Toast.makeText(context, "Copied SHA-1 fingerprint", Toast.LENGTH_SHORT).show()
+                                        },
                                         shape = RoundedCornerShape(999.dp),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
-                                            .testTag("enable_api_${resource.iconResName}_btn")
+                                            .testTag("copy_runtime_sha1_btn")
                                     ) {
-                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(15.dp))
+                                        Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Enable ${resource.serviceName} API")
+                                        Text("Copy SHA-1")
                                     }
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        openExternalUrl(context, com.example.core.security.GoogleWorkspaceManager.OAUTH_CONSENT_SCREEN_URL)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_gcp_consent_screen_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(15.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("OAuth Test Users")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        openExternalUrl(context, com.example.core.security.GoogleWorkspaceManager.GCP_CREDENTIALS_URL)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("open_gcp_credentials_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(15.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("GCP Credentials")
                                 }
                             }
                         }
@@ -485,7 +643,7 @@ fun GoogleWorkspaceHubCard(
                 ) {
                     if (!workspaceSnapshot.hasWorkspaceConsent) {
                         Button(
-                            onClick = onRequestWorkspaceConsent,
+                            onClick = { onRequestWorkspaceConsent(null) },
                             enabled = isOnline,
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
@@ -494,7 +652,7 @@ fun GoogleWorkspaceHubCard(
                         ) {
                             Icon(Icons.Outlined.CheckCircle, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Grant Workspace Access")
+                            Text("Grant All Scopes")
                         }
                     }
                     OutlinedButton(
@@ -1083,6 +1241,52 @@ fun RemoteComputeHubCard(
                                             Spacer(Modifier.width(4.dp))
                                             Text("Open", maxLines = 1, softWrap = false)
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (remoteComputeState.githubRepos.isNotEmpty()) {
+                            Text(
+                                text = "Connected Repositories (${remoteComputeState.githubRepos.size})",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            remoteComputeState.githubRepos.take(8).forEach { repo ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { openExternalUrl(context, repo.htmlUrl) }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = repo.fullName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${if (repo.privateRepo) "Private" else "Public"} · ${repo.defaultBranch}" +
+                                                    if (repo.updatedAt.isNotBlank()) " · Updated ${repo.updatedAt}" else "",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                            contentDescription = "Open ${repo.fullName}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 }
                             }

@@ -13,7 +13,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,7 +41,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -54,6 +53,7 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
@@ -127,9 +127,9 @@ import com.example.engine.ArkEngineBuilder
 import com.example.engine.AudioPlaybackState
 import com.example.engine.CreationLibraryHelper
 import com.example.engine.CreationRetentionManager
-import com.example.engine.HomeShortcutInstaller
 import com.example.engine.PendingRetentionCleanup
 import com.example.engine.StudioTier
+import com.example.ui.components.AppInstallWizardDialog
 import com.example.ui.components.ArtifactCategory
 import com.example.ui.components.ArtifactClassifier
 import com.example.ui.components.ArtifactFallbackHandler
@@ -216,24 +216,37 @@ private sealed interface UnifiedCreationItem {
     }
 }
 
-private fun bucketForCategory(category: ArkCategory): CreationFilter = when (category) {
-    ArkCategory.GAME,
-    ArkCategory.OPEN_WORLD,
-    ArkCategory.VISUAL_NOVEL,
-    ArkCategory.SIMULATION -> CreationFilter.GAMES
-    ArkCategory.DOCUMENT,
-    ArkCategory.PRESENTATION,
-    ArkCategory.WEBSITE,
-    ArkCategory.DIAGRAM,
-    ArkCategory.DATA_VISUAL -> CreationFilter.SITES_DOCS
-    ArkCategory.MINI_APP,
-    ArkCategory.MUSIC_PLAYER,
-    ArkCategory.AI_PLAYGROUND,
-    ArkCategory.UTILITY_DASHBOARD,
-    ArkCategory.PRODUCTION_APP,
-    ArkCategory.QUIZ_FORM,
-    ArkCategory.MOTION_GRAPHIC,
-    ArkCategory.GEOMETRY -> CreationFilter.APPS
+private fun bucketForCategory(
+    category: ArkCategory,
+    artifactCategory: ArtifactCategory = ArtifactCategory.GENERAL_AIO
+): CreationFilter {
+    when (artifactCategory) {
+        ArtifactCategory.WEBSITE,
+        ArtifactCategory.DOCUMENT,
+        ArtifactCategory.DIAGRAM -> return CreationFilter.SITES_DOCS
+        ArtifactCategory.GAME,
+        ArtifactCategory.THREE_D_MODEL -> return CreationFilter.GAMES
+        else -> Unit
+    }
+    return when (category) {
+        ArkCategory.GAME,
+        ArkCategory.OPEN_WORLD,
+        ArkCategory.VISUAL_NOVEL,
+        ArkCategory.SIMULATION -> CreationFilter.GAMES
+        ArkCategory.DOCUMENT,
+        ArkCategory.PRESENTATION,
+        ArkCategory.WEBSITE,
+        ArkCategory.DIAGRAM,
+        ArkCategory.DATA_VISUAL -> CreationFilter.SITES_DOCS
+        ArkCategory.MINI_APP,
+        ArkCategory.MUSIC_PLAYER,
+        ArkCategory.AI_PLAYGROUND,
+        ArkCategory.UTILITY_DASHBOARD,
+        ArkCategory.PRODUCTION_APP,
+        ArkCategory.QUIZ_FORM,
+        ArkCategory.MOTION_GRAPHIC,
+        ArkCategory.GEOMETRY -> CreationFilter.APPS
+    }
 }
 
 private fun isRunnableFile(file: DevFileEntity): Boolean {
@@ -303,6 +316,7 @@ fun CreationsScreen(
     var documentReaderAsset by remember { mutableStateOf<CreativeAssetEntity?>(null) }
     var historyItem by remember { mutableStateOf<UnifiedCreationItem.Interactive?>(null) }
     var sourceEditorState by remember { mutableStateOf<SourceEditorState?>(null) }
+    var installWizardItem by remember { mutableStateOf<UnifiedCreationItem.Interactive?>(null) }
     var confirmDeleteDevFile by remember { mutableStateOf<DevFileEntity?>(null) }
     var confirmDeleteMedia by remember { mutableStateOf<CreativeAssetEntity?>(null) }
     var confirmCleanupAll by remember { mutableStateOf(false) }
@@ -362,7 +376,7 @@ fun CreationsScreen(
                         title = project.title.ifBlank { baseName },
                         subtitle = project.category.label,
                         timestampMillis = file.updatedAtMillis,
-                        filterBucket = bucketForCategory(project.category),
+                        filterBucket = bucketForCategory(project.category, classifiedCat),
                         starred = starred,
                         categoryLabel = project.category.label,
                         artifactCategory = classifiedCat,
@@ -412,7 +426,7 @@ fun CreationsScreen(
                         title = project.title.ifBlank { "AIO Creation" },
                         subtitle = "${project.category.label} · From chat",
                         timestampMillis = msg.createdAtMillis,
-                        filterBucket = bucketForCategory(project.category),
+                        filterBucket = bucketForCategory(project.category, classifiedCat),
                         starred = starred,
                         categoryLabel = project.category.label,
                         artifactCategory = classifiedCat,
@@ -582,15 +596,15 @@ fun CreationsScreen(
             )
         }
 
-        // Single horizontal filter pill strip
-        Row(
+        // Single horizontal filter pill strip (LazyRow prevents right-edge clipping of "Sites & Docs")
+        LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(vertical = 8.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            CreationFilter.entries.forEach { bucket ->
+            items(CreationFilter.entries, key = { it.name }) { bucket ->
                 val selected = selectedFilter == bucket
                 Surface(
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
@@ -607,6 +621,8 @@ fun CreationsScreen(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
                 }
@@ -706,22 +722,23 @@ fun CreationsScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Star,
                                     contentDescription = null,
                                     tint = Color(0xFFFBBF24),
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = if (unstarredRetentionDays > 0) {
-                                        "Tap the star button to save forever. Unstarred items wipe after ${unstarredRetentionDays}d and cannot be recovered."
+                                        "Star favorites to save forever · Auto-cleanup ${unstarredRetentionDays}d"
                                     } else {
-                                        "Tap the star button to protect favourites. Unstarred items wipe permanently when you run cleanup."
+                                        "Star favorites to protect · Manual cleanup"
                                     },
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(
@@ -737,7 +754,7 @@ fun CreationsScreen(
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Clean up", style = MaterialTheme.typography.labelMedium)
+                                    Text("Clean up", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                                 }
                             }
                             if (pendingRetentionCleanup != null && !pendingRetentionCleanup.isEmpty) {
@@ -848,6 +865,7 @@ fun CreationsScreen(
                                         )
                                     },
                                     onShowHistory = { historyItem = item },
+                                    onInstallApp = { installWizardItem = item },
                                     onShare = { shareText("${item.title}.html", item.htmlContent) },
                                     onDelete = item.devFile?.let { f -> { confirmDeleteDevFile = f } }
                                 )
@@ -1524,6 +1542,17 @@ fun CreationsScreen(
             }
         }
     }
+
+    installWizardItem?.let { target ->
+        AppInstallWizardDialog(
+            initialTitle = target.title,
+            contentHash = target.contentHash,
+            compiledHtml = target.htmlContent,
+            sourceThumbFile = CreationThumbnailStore.thumbFile(context, target.contentHash),
+            onResultToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+            onDismiss = { installWizardItem = null }
+        )
+    }
 }
 
 /**
@@ -1542,6 +1571,7 @@ private fun InteractiveCreationCard(
     onImproveInChat: () -> Unit,
     onEditCode: () -> Unit,
     onShowHistory: () -> Unit,
+    onInstallApp: () -> Unit,
     onShare: () -> Unit,
     onDelete: (() -> Unit)?
 ) {
@@ -1627,6 +1657,31 @@ private fun InteractiveCreationCard(
                 )
             }
 
+            // Quick-install standalone APK / icon studio button (top-start)
+            IconButton(
+                onClick = onInstallApp,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .size(48.dp)
+                    .testTag("creations_install_${item.contentHash}")
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x7A070B14))
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.InstallMobile,
+                        contentDescription = "Install ${item.title} as standalone APK or shortcut",
+                        tint = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
             // Single top-right Star button (48dp touch target)
             IconButton(
                 onClick = onToggleStar,
@@ -1676,18 +1731,11 @@ private fun InteractiveCreationCard(
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Pin to Home Screen") },
-                        leadingIcon = { Icon(Icons.Outlined.AddToHomeScreen, null) },
+                        text = { Text("Install App · Sign APK") },
+                        leadingIcon = { Icon(Icons.Outlined.InstallMobile, null) },
                         onClick = {
                             menuExpanded = false
-                            val res = HomeShortcutInstaller.pinCreation(
-                                context = context,
-                                title = item.title,
-                                contentHash = item.contentHash,
-                                compiledHtml = item.htmlContent,
-                                sourceThumbFile = thumbFile
-                            )
-                            Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                            onInstallApp()
                         }
                     )
                     DropdownMenuItem(

@@ -756,30 +756,38 @@ class MainWorkspaceViewModel(
         }
     }
 
-    fun requestWorkspaceConsent() {
+    private var pendingConsentServiceKey: String? = null
+
+    fun requestWorkspaceConsent(serviceKey: String? = null) {
         viewModelScope.launch {
             val prefs = container.preferencesStore.preferences.first()
             val user = com.example.core.security.safeCurrentFirebaseUser(container.appContext)
             if (user == null) {
-                _workspaceActionMessage.value = "Sign in with Google first to connect Drive, Calendar, and Gmail."
+                _workspaceActionMessage.value = "Sign in with Google first to connect Drive, Docs, Calendar, and Gmail."
                 return@launch
             }
             val email = user.email?.takeIf { it.isNotBlank() } ?: prefs.cachedGoogleEmail
+            val scopes = serviceKey?.let { com.example.core.security.GoogleWorkspaceScopes.scopesForService(it) }
+                ?: com.example.core.security.GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES
+            pendingConsentServiceKey = serviceKey
             when (
                 val outcome = com.example.core.security.authorizeWorkspaceScopes(
                     context = container.appContext,
-                    scopes = com.example.core.security.GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES,
+                    scopes = scopes,
                     accountEmail = email
                 )
             ) {
                 is com.example.core.security.WorkspaceAuthOutcome.Authorized -> {
-                    _workspaceActionMessage.value = "Google Drive, Calendar, and Gmail access verified."
+                    val label = serviceKey?.replaceFirstChar { it.uppercase() } ?: "Google Workspace"
+                    _workspaceActionMessage.value = "$label access verified."
+                    pendingConsentServiceKey = null
                     refreshWorkspaceStatus()
                 }
                 is com.example.core.security.WorkspaceAuthOutcome.NeedsConsent -> {
                     _pendingWorkspaceConsent.value = outcome.intentSender
                 }
                 is com.example.core.security.WorkspaceAuthOutcome.Unavailable -> {
+                    pendingConsentServiceKey = null
                     _workspaceActionMessage.value = outcome.reason
                     refreshWorkspaceStatus()
                 }
@@ -789,14 +797,21 @@ class MainWorkspaceViewModel(
 
     fun onWorkspaceConsentResult(data: android.content.Intent?) {
         _pendingWorkspaceConsent.value = null
+        val svc = pendingConsentServiceKey
+        pendingConsentServiceKey = null
+        val svcLabel = svc?.replaceFirstChar { it.uppercase() } ?: "Google Workspace"
         val outcome = com.example.core.security.parseWorkspaceAuthorizationResult(container.appContext, data)
         when (outcome) {
             is com.example.core.security.WorkspaceAuthOutcome.Authorized -> {
-                _workspaceActionMessage.value = "Google Workspace connected (Drive, Calendar, Gmail)."
+                _workspaceActionMessage.value = "$svcLabel connected cleanly."
                 refreshWorkspaceStatus()
             }
             is com.example.core.security.WorkspaceAuthOutcome.Unavailable -> {
-                _workspaceActionMessage.value = outcome.reason
+                _workspaceActionMessage.value = if (outcome.reason.contains("cancelled", ignoreCase = true)) {
+                    "$svcLabel consent cancelled. If Google showed a 403/unverified error, open the 403 Troubleshooter below to add your Gmail as a Test User."
+                } else {
+                    outcome.reason
+                }
                 refreshWorkspaceStatus()
             }
             is com.example.core.security.WorkspaceAuthOutcome.NeedsConsent -> Unit
@@ -889,7 +904,8 @@ class MainWorkspaceViewModel(
                     githubConnected = false,
                     githubUsername = "",
                     codespaces = emptyList(),
-                    codespacesStatus = "Add a GitHub Codespaces token to view or wake cloud workspaces",
+                    githubRepos = emptyList(),
+                    codespacesStatus = "Add a GitHub token to view repositories or wake cloud Codespaces",
                     bridgeHealth = bridgeHealth,
                     isBusy = false
                 )
@@ -911,7 +927,10 @@ class MainWorkspaceViewModel(
                 isBusy = true,
                 bridgeHealth = bridgeHealth
             )
-            val csRes = container.remoteComputeManager.refreshCodespaces()
+            val csDeferred = async(Dispatchers.IO) { container.remoteComputeManager.refreshCodespaces() }
+            val reposDeferred = async(Dispatchers.IO) { container.remoteComputeManager.listUserRepos(limit = 12) }
+            val csRes = csDeferred.await()
+            val reposList = reposDeferred.await().getOrDefault(emptyList())
             csRes.fold(
                 onSuccess = { (user, list) ->
                     container.preferencesStore.setGithubCodespacesUser(user)
@@ -919,18 +938,16 @@ class MainWorkspaceViewModel(
                         githubConnected = true,
                         githubUsername = user,
                         codespaces = list,
-                        codespacesStatus = if (list.isEmpty()) {
-                            "Signed in as @$user · No Codespaces yet"
-                        } else {
-                            "@$user · ${list.size} Codespace${if (list.size == 1) "" else "s"}"
-                        },
+                        githubRepos = reposList,
+                        codespacesStatus = "@$user · ${reposList.size} repo${if (reposList.size == 1) "" else "s"} · ${list.size} Codespace${if (list.size == 1) "" else "s"}",
                         bridgeHealth = bridgeHealth,
                         isBusy = false
                     )
                 },
                 onFailure = { err ->
                     _remoteComputeState.value = _remoteComputeState.value.copy(
-                        githubConnected = false,
+                        githubConnected = reposList.isNotEmpty(),
+                        githubRepos = reposList,
                         codespacesStatus = err.localizedMessage ?: "Could not load GitHub Codespaces",
                         bridgeHealth = bridgeHealth,
                         isBusy = false

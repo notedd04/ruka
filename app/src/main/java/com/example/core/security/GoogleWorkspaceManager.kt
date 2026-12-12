@@ -16,7 +16,9 @@ data class GoogleResourceStatus(
     val requiresConsent: Boolean = false,
     val scopeUrl: String = "",
     val apiBlocked: Boolean = false,
-    val helpUrl: String = ""
+    val helpUrl: String = "",
+    val serviceKey: String = iconResName,
+    val actionUrl: String = ""
 )
 
 data class WorkspaceAuthSnapshot(
@@ -29,19 +31,27 @@ data class WorkspaceAuthSnapshot(
 )
 
 /**
- * Google Workspace integration coordinator (`@aio/workspace`).
- * Accurately reports sign-in, connectivity, OAuth consent, and live HTTP 403 API-activation
- * state for Google Drive, Google Calendar, and Gmail without misleading "Ready" badges.
+ * Google Workspace & Ecosystem coordinator (`@aio/workspace`).
+ * Requests and probes OAuth scopes incrementally per service (Drive, Docs, Calendar, Gmail) so one
+ * restricted or unverified scope never blocks the rest, alongside native-ready Google Maps & Labs.
  */
 object GoogleWorkspaceManager {
 
     const val GCP_PROJECT_ID = "gen-lang-client-0352485094"
     const val DRIVE_API_ENABLE_URL =
         "https://console.cloud.google.com/apis/library/drive.googleapis.com?project=$GCP_PROJECT_ID"
+    const val DOCS_API_ENABLE_URL =
+        "https://console.cloud.google.com/apis/library/docs.googleapis.com?project=$GCP_PROJECT_ID"
     const val CALENDAR_API_ENABLE_URL =
         "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com?project=$GCP_PROJECT_ID"
     const val GMAIL_API_ENABLE_URL =
         "https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=$GCP_PROJECT_ID"
+    const val OAUTH_CONSENT_SCREEN_URL =
+        "https://console.cloud.google.com/apis/credentials/consent?project=$GCP_PROJECT_ID"
+    const val GCP_CREDENTIALS_URL =
+        "https://console.cloud.google.com/apis/credentials?project=$GCP_PROJECT_ID"
+    const val GOOGLE_MAPS_URL = "https://maps.google.com"
+    const val GOOGLE_LABS_URL = "https://labs.google/"
 
     fun buildStatusFromProbeResult(
         serviceName: String,
@@ -51,7 +61,9 @@ object GoogleWorkspaceManager {
         probeError: String?,
         helpUrl: String,
         connectedDetail: String,
-        fallbackDetail: String
+        fallbackDetail: String,
+        serviceKey: String = iconResName,
+        actionUrl: String = ""
     ): GoogleResourceStatus {
         if (probeError == null) {
             return GoogleResourceStatus(
@@ -59,7 +71,9 @@ object GoogleWorkspaceManager {
                 connected = true,
                 details = "Connected ($email) · $connectedDetail",
                 iconResName = iconResName,
-                scopeUrl = scopeUrl
+                scopeUrl = scopeUrl,
+                serviceKey = serviceKey,
+                actionUrl = actionUrl
             )
         }
         val is403 = GoogleWorkspaceClient.isApiActivationOrVerification403(probeError)
@@ -70,9 +84,30 @@ object GoogleWorkspaceManager {
             iconResName = iconResName,
             scopeUrl = scopeUrl,
             apiBlocked = is403,
-            helpUrl = if (is403) helpUrl else ""
+            helpUrl = if (is403) helpUrl else "",
+            serviceKey = serviceKey,
+            actionUrl = actionUrl
         )
     }
+
+    private fun baseMapsAndLabsStatuses(): List<GoogleResourceStatus> = listOf(
+        GoogleResourceStatus(
+            serviceName = "Google Maps",
+            connected = true,
+            details = "Ready · Place search, geocoding & Turn-by-turn navigation intents",
+            iconResName = "maps",
+            serviceKey = "maps",
+            actionUrl = GOOGLE_MAPS_URL
+        ),
+        GoogleResourceStatus(
+            serviceName = "Google Labs & Colab",
+            connected = true,
+            details = "Ready · AI Studio, NotebookLM, Colab GPU notebooks & Experiments",
+            iconResName = "labs",
+            serviceKey = "labs",
+            actionUrl = GOOGLE_LABS_URL
+        )
+    )
 
     suspend fun fetchWorkspaceSnapshot(
         context: Context,
@@ -96,23 +131,36 @@ object GoogleWorkspaceManager {
                         connected = false,
                         details = "Sign in with Google to sync Drive, or use Local Backup (.json) below",
                         iconResName = "drive",
-                        scopeUrl = GoogleWorkspaceScopes.DRIVE_FILE
+                        scopeUrl = GoogleWorkspaceScopes.DRIVE_FILE,
+                        serviceKey = "drive",
+                        actionUrl = "https://drive.google.com"
+                    ),
+                    GoogleResourceStatus(
+                        serviceName = "Google Docs",
+                        connected = false,
+                        details = "Sign in with Google to create & read cloud Docs directly from chat",
+                        iconResName = "docs",
+                        scopeUrl = GoogleWorkspaceScopes.DOCUMENTS,
+                        serviceKey = "docs",
+                        actionUrl = "https://docs.google.com"
                     ),
                     GoogleResourceStatus(
                         serviceName = "Google Calendar",
                         connected = false,
                         details = "Sign in with Google to view events (device Calendar always works)",
                         iconResName = "calendar",
-                        scopeUrl = GoogleWorkspaceScopes.CALENDAR_EVENTS
+                        scopeUrl = GoogleWorkspaceScopes.CALENDAR_EVENTS,
+                        serviceKey = "calendar"
                     ),
                     GoogleResourceStatus(
                         serviceName = "Gmail",
                         connected = false,
                         details = "Sign in with Google to read inbox (device Mail composer always works)",
                         iconResName = "gmail",
-                        scopeUrl = GoogleWorkspaceScopes.GMAIL_READONLY
+                        scopeUrl = GoogleWorkspaceScopes.GMAIL_READONLY,
+                        serviceKey = "gmail"
                     )
-                )
+                ) + baseMapsAndLabsStatuses()
             )
         }
 
@@ -128,187 +176,175 @@ object GoogleWorkspaceManager {
                         connected = false,
                         details = "Offline · Use Local Backup (.json) or reconnect internet",
                         iconResName = "drive",
-                        scopeUrl = GoogleWorkspaceScopes.DRIVE_FILE
+                        scopeUrl = GoogleWorkspaceScopes.DRIVE_FILE,
+                        serviceKey = "drive"
+                    ),
+                    GoogleResourceStatus(
+                        serviceName = "Google Docs",
+                        connected = false,
+                        details = "Offline · Docs sync pauses until internet returns",
+                        iconResName = "docs",
+                        scopeUrl = GoogleWorkspaceScopes.DOCUMENTS,
+                        serviceKey = "docs"
                     ),
                     GoogleResourceStatus(
                         serviceName = "Google Calendar",
                         connected = false,
-                        details = "Offline · Calendar fetch pauses until internet returns",
+                        details = "Offline · Device Calendar composer still works",
                         iconResName = "calendar",
-                        scopeUrl = GoogleWorkspaceScopes.CALENDAR_EVENTS
+                        scopeUrl = GoogleWorkspaceScopes.CALENDAR_EVENTS,
+                        serviceKey = "calendar"
                     ),
                     GoogleResourceStatus(
                         serviceName = "Gmail",
                         connected = false,
-                        details = "Offline · Gmail fetch pauses until internet returns",
+                        details = "Offline · Device Mail composer still works",
                         iconResName = "gmail",
-                        scopeUrl = GoogleWorkspaceScopes.GMAIL_READONLY
+                        scopeUrl = GoogleWorkspaceScopes.GMAIL_READONLY,
+                        serviceKey = "gmail"
                     )
-                )
+                ) + baseMapsAndLabsStatuses()
             )
         }
 
-        val authOutcome = authorizeWorkspaceScopes(
-            context = context,
-            scopes = GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES,
-            accountEmail = email
-        )
+        val probeClient = httpClient?.newBuilder()?.callTimeout(4, TimeUnit.SECONDS)?.build()
 
-        when (authOutcome) {
-            is WorkspaceAuthOutcome.Authorized -> {
-                val statuses = if (httpClient != null) {
-                    val probeClient = httpClient.newBuilder()
-                        .callTimeout(4, TimeUnit.SECONDS)
-                        .build()
-                    coroutineScope {
-                        val driveJob = async {
-                            GoogleWorkspaceClient.probeDriveService(authOutcome.accessToken, probeClient)
-                                .exceptionOrNull()?.message
-                        }
-                        val calJob = async {
-                            GoogleWorkspaceClient.probeCalendarService(authOutcome.accessToken, probeClient)
-                                .exceptionOrNull()?.message
-                        }
-                        val gmailJob = async {
-                            GoogleWorkspaceClient.probeGmailService(authOutcome.accessToken, probeClient)
-                                .exceptionOrNull()?.message
-                        }
-                        listOf(
-                            buildStatusFromProbeResult(
-                                serviceName = "Google Drive",
-                                iconResName = "drive",
-                                scopeUrl = GoogleWorkspaceScopes.DRIVE_FILE,
-                                email = email,
-                                probeError = driveJob.await(),
-                                helpUrl = DRIVE_API_ENABLE_URL,
-                                connectedDetail = "File read & JSON backup ready",
-                                fallbackDetail = "Enable Drive API in Cloud Console or use Local Backup (.json)"
-                            ),
-                            buildStatusFromProbeResult(
-                                serviceName = "Google Calendar",
-                                iconResName = "calendar",
-                                scopeUrl = GoogleWorkspaceScopes.CALENDAR_EVENTS,
-                                email = email,
-                                probeError = calJob.await(),
-                                helpUrl = CALENDAR_API_ENABLE_URL,
-                                connectedDetail = "Upcoming events & event creation ready",
-                                fallbackDetail = "Native Android Calendar intent fallback active"
-                            ),
-                            buildStatusFromProbeResult(
-                                serviceName = "Gmail",
-                                iconResName = "gmail",
-                                scopeUrl = GoogleWorkspaceScopes.GMAIL_READONLY,
-                                email = email,
-                                probeError = gmailJob.await(),
-                                helpUrl = GMAIL_API_ENABLE_URL,
-                                connectedDetail = "Inbox read & draft composition ready",
-                                fallbackDetail = "Native Android Mail composer fallback active"
-                            )
-                        )
-                    }
-                } else {
-                    listOf(
-                        GoogleResourceStatus(
-                            serviceName = "Google Drive",
-                            connected = true,
-                            details = "OAuth Authorized ($email) · File read & JSON backup ready",
-                            iconResName = "drive",
-                            scopeUrl = GoogleWorkspaceScopes.DRIVE_FILE
-                        ),
-                        GoogleResourceStatus(
-                            serviceName = "Google Calendar",
-                            connected = true,
-                            details = "OAuth Authorized ($email) · Upcoming events & event creation ready",
-                            iconResName = "calendar",
-                            scopeUrl = GoogleWorkspaceScopes.CALENDAR_EVENTS
-                        ),
-                        GoogleResourceStatus(
-                            serviceName = "Gmail",
-                            connected = true,
-                            details = "OAuth Authorized ($email) · Inbox read & draft composition ready",
-                            iconResName = "gmail",
-                            scopeUrl = GoogleWorkspaceScopes.GMAIL_READONLY
-                        )
+        suspend fun evaluateService(
+            serviceName: String,
+            serviceKey: String,
+            iconResName: String,
+            scopes: List<String>,
+            primaryScope: String,
+            helpUrl: String,
+            connectedDetail: String,
+            consentPrompt: String,
+            fallbackDetail: String,
+            actionUrl: String = "",
+            probeFn: suspend (String, OkHttpClient) -> Result<Any?>
+        ): Pair<String?, GoogleResourceStatus> {
+            return when (val outcome = authorizeWorkspaceScopes(context, scopes, email)) {
+                is WorkspaceAuthOutcome.Authorized -> {
+                    val err = if (probeClient != null) {
+                        probeFn(outcome.accessToken, probeClient).exceptionOrNull()?.message
+                    } else null
+                    val st = buildStatusFromProbeResult(
+                        serviceName = serviceName,
+                        iconResName = iconResName,
+                        scopeUrl = primaryScope,
+                        email = email,
+                        probeError = err,
+                        helpUrl = helpUrl,
+                        connectedDetail = connectedDetail,
+                        fallbackDetail = fallbackDetail,
+                        serviceKey = serviceKey,
+                        actionUrl = actionUrl
+                    )
+                    outcome.accessToken to st
+                }
+                is WorkspaceAuthOutcome.NeedsConsent -> {
+                    null to GoogleResourceStatus(
+                        serviceName = serviceName,
+                        connected = false,
+                        details = consentPrompt,
+                        iconResName = iconResName,
+                        requiresConsent = true,
+                        scopeUrl = primaryScope,
+                        serviceKey = serviceKey,
+                        actionUrl = actionUrl
                     )
                 }
-                WorkspaceAuthSnapshot(
-                    isSignedIn = true,
-                    isOnline = true,
-                    accountEmail = email,
-                    hasWorkspaceConsent = true,
-                    cachedAccessToken = authOutcome.accessToken,
-                    statuses = statuses
-                )
-            }
-            is WorkspaceAuthOutcome.NeedsConsent -> {
-                WorkspaceAuthSnapshot(
-                    isSignedIn = true,
-                    isOnline = true,
-                    accountEmail = email,
-                    hasWorkspaceConsent = false,
-                    statuses = listOf(
-                        GoogleResourceStatus(
-                            serviceName = "Google Drive",
-                            connected = false,
-                            details = "Tap Grant Access to enable Drive files & workspace backups",
-                            iconResName = "drive",
-                            requiresConsent = true,
-                            scopeUrl = GoogleWorkspaceScopes.DRIVE_FILE
-                        ),
-                        GoogleResourceStatus(
-                            serviceName = "Google Calendar",
-                            connected = false,
-                            details = "Tap Grant Access to view schedule & create events",
-                            iconResName = "calendar",
-                            requiresConsent = true,
-                            scopeUrl = GoogleWorkspaceScopes.CALENDAR_EVENTS
-                        ),
-                        GoogleResourceStatus(
-                            serviceName = "Gmail",
-                            connected = false,
-                            details = "Tap Grant Access to inspect inbox & create drafts",
-                            iconResName = "gmail",
-                            requiresConsent = true,
-                            scopeUrl = GoogleWorkspaceScopes.GMAIL_READONLY
-                        )
+                is WorkspaceAuthOutcome.Unavailable -> {
+                    val is403 = GoogleWorkspaceClient.isApiActivationOrVerification403(outcome.reason)
+                    null to GoogleResourceStatus(
+                        serviceName = serviceName,
+                        connected = false,
+                        details = outcome.reason,
+                        iconResName = iconResName,
+                        requiresConsent = !is403,
+                        scopeUrl = primaryScope,
+                        apiBlocked = is403,
+                        helpUrl = if (is403) OAUTH_CONSENT_SCREEN_URL else "",
+                        serviceKey = serviceKey,
+                        actionUrl = actionUrl
                     )
-                )
-            }
-            is WorkspaceAuthOutcome.Unavailable -> {
-                WorkspaceAuthSnapshot(
-                    isSignedIn = true,
-                    isOnline = true,
-                    accountEmail = email,
-                    hasWorkspaceConsent = false,
-                    statuses = listOf(
-                        GoogleResourceStatus(
-                            serviceName = "Google Drive",
-                            connected = false,
-                            details = authOutcome.reason,
-                            iconResName = "drive",
-                            requiresConsent = true,
-                            scopeUrl = GoogleWorkspaceScopes.DRIVE_FILE
-                        ),
-                        GoogleResourceStatus(
-                            serviceName = "Google Calendar",
-                            connected = false,
-                            details = authOutcome.reason,
-                            iconResName = "calendar",
-                            requiresConsent = true,
-                            scopeUrl = GoogleWorkspaceScopes.CALENDAR_EVENTS
-                        ),
-                        GoogleResourceStatus(
-                            serviceName = "Gmail",
-                            connected = false,
-                            details = authOutcome.reason,
-                            iconResName = "gmail",
-                            requiresConsent = true,
-                            scopeUrl = GoogleWorkspaceScopes.GMAIL_READONLY
-                        )
-                    )
-                )
+                }
             }
         }
+
+        val results = coroutineScope {
+            val driveJob = async {
+                evaluateService(
+                    serviceName = "Google Drive",
+                    serviceKey = "drive",
+                    iconResName = "drive",
+                    scopes = GoogleWorkspaceScopes.DRIVE_SCOPES,
+                    primaryScope = GoogleWorkspaceScopes.DRIVE_FILE,
+                    helpUrl = DRIVE_API_ENABLE_URL,
+                    connectedDetail = "File read & JSON backup ready",
+                    consentPrompt = "Tap Connect Drive to allow workspace backups & file listing",
+                    fallbackDetail = "Enable Drive API / add Test User in GCP, or use Local Backup (.json)",
+                    actionUrl = "https://drive.google.com",
+                    probeFn = { token, client -> GoogleWorkspaceClient.probeDriveService(token, client) }
+                )
+            }
+            val docsJob = async {
+                evaluateService(
+                    serviceName = "Google Docs",
+                    serviceKey = "docs",
+                    iconResName = "docs",
+                    scopes = GoogleWorkspaceScopes.DOCS_SCOPES,
+                    primaryScope = GoogleWorkspaceScopes.DOCUMENTS,
+                    helpUrl = DOCS_API_ENABLE_URL,
+                    connectedDetail = "Create, append & read Google Docs in chat",
+                    consentPrompt = "Tap Connect Docs to let AIO draft & summarize Google Docs",
+                    fallbackDetail = "Enable Docs API / add Test User in GCP or export Markdown",
+                    actionUrl = "https://docs.google.com",
+                    probeFn = { token, client -> GoogleWorkspaceClient.probeDocsService(token, client) }
+                )
+            }
+            val calJob = async {
+                evaluateService(
+                    serviceName = "Google Calendar",
+                    serviceKey = "calendar",
+                    iconResName = "calendar",
+                    scopes = GoogleWorkspaceScopes.CALENDAR_SCOPES,
+                    primaryScope = GoogleWorkspaceScopes.CALENDAR_EVENTS,
+                    helpUrl = CALENDAR_API_ENABLE_URL,
+                    connectedDetail = "Upcoming events & event creation ready",
+                    consentPrompt = "Tap Connect Calendar to sync upcoming events",
+                    fallbackDetail = "Native Android Calendar intent fallback active",
+                    probeFn = { token, client -> GoogleWorkspaceClient.probeCalendarService(token, client) }
+                )
+            }
+            val gmailJob = async {
+                evaluateService(
+                    serviceName = "Gmail",
+                    serviceKey = "gmail",
+                    iconResName = "gmail",
+                    scopes = GoogleWorkspaceScopes.GMAIL_SCOPES,
+                    primaryScope = GoogleWorkspaceScopes.GMAIL_READONLY,
+                    helpUrl = GMAIL_API_ENABLE_URL,
+                    connectedDetail = "Inbox read & draft composition ready",
+                    consentPrompt = "Tap Connect Gmail to read & draft emails (sensitive scope)",
+                    fallbackDetail = "Native Android Mail composer fallback active",
+                    probeFn = { token, client -> GoogleWorkspaceClient.probeGmailService(token, client) }
+                )
+            }
+            listOf(driveJob.await(), docsJob.await(), calJob.await(), gmailJob.await())
+        }
+
+        val firstToken = results.firstNotNullOfOrNull { it.first }.orEmpty()
+        val oauthStatuses = results.map { it.second }
+        val allConnected = oauthStatuses.all { it.connected }
+
+        WorkspaceAuthSnapshot(
+            isSignedIn = true,
+            isOnline = true,
+            accountEmail = email,
+            hasWorkspaceConsent = allConnected || oauthStatuses.any { it.connected },
+            cachedAccessToken = firstToken,
+            statuses = oauthStatuses + baseMapsAndLabsStatuses()
+        )
     }
 
     suspend fun fetchWorkspaceStatuses(context: Context): List<GoogleResourceStatus> =

@@ -436,6 +436,15 @@ class PollinationsAdapter(
             })
         }
 
+        val parsedToolsArray = request.toolsSchemaJson?.takeIf { it.isNotBlank() }?.let {
+            runCatching { JSONArray(it) }.getOrNull()?.takeIf { arr -> arr.length() > 0 }
+        }
+        val fitted = fitMessagesForCharBudget(
+            messagesJson = messagesJson,
+            toolsArray = parsedToolsArray,
+            maxTotalChars = MAX_SAFE_REQUEST_CHARS
+        )
+
         // Fixed deterministic order; respects requested model verbatim and endpoint cooldowns cleanly.
         val routes = listOf(
             GatewayRoute(
@@ -463,6 +472,7 @@ class PollinationsAdapter(
         var sawContextLimit = false
         var maxWaitMs = 0L
         var terminalEmitted = false
+        var includeTools = fitted.second != null
 
         PollinationsRequestCoordinator.withPermit {
             for ((attemptIdx, route) in routes.withIndex()) {
@@ -484,10 +494,13 @@ class PollinationsAdapter(
                 val requestedModelId = request.model.id
                 val payload = JSONObject().apply {
                     put("model", requestedModelId)
-                    put("messages", messagesJson)
+                    put("messages", fitted.first)
                     put("private", true)
                     put("nofeed", true)
                     put("stream", route.useStream)
+                    if (includeTools && fitted.second != null) {
+                        put("tools", fitted.second)
+                    }
                     request.temperature?.let { put("temperature", it.toDouble()) }
                 }
 
@@ -499,6 +512,9 @@ class PollinationsAdapter(
 
                 val textAcc = StringBuilder()
                 val reasoningAcc = StringBuilder()
+                val toolCallIds = mutableMapOf<Int, String>()
+                val toolCallNames = mutableMapOf<Int, StringBuilder>()
+                val toolCallArgs = mutableMapOf<Int, StringBuilder>()
                 val thinkState = ThinkTagStreamSplitter()
                 var transientFailure = false
 
@@ -517,6 +533,12 @@ class PollinationsAdapter(
                                     maxWaitMs = maxOf(maxWaitMs, waitMs)
                                     val waitSec = (waitMs / 1000L).coerceAtLeast(1L)
                                     lastError = "Pollinations rate limit (HTTP 429) on ${route.label} — retry in ${waitSec}s."
+                                }
+                                resp.code in listOf(400, 413, 422) && includeTools &&
+                                    (errLower.contains("tool") || errLower.contains("function") || resp.code == 413) -> {
+                                    includeTools = false
+                                    transientFailure = true
+                                    lastError = "Pollinations rejected tool schema (retrying plain request)…"
                                 }
                                 resp.code in listOf(400, 413, 422) && ProgressiveContextReader.looksLikeContextOverflow(errLower) -> {
                                     sawContextLimit = true
@@ -541,13 +563,18 @@ class PollinationsAdapter(
                         val contentType = resp.header("Content-Type").orEmpty().lowercase()
                         if (!route.useStream || contentType.contains("application/json") || contentType.contains("text/plain")) {
                             val raw = respBody.string().trim()
-                            val (extractedText, extractedReason) = extractNonStreamingParts(raw)
-                            if (extractedReason.isNotBlank()) {
-                                reasoningAcc.append(extractedReason)
-                                emit(NormalizedStreamEvent.Delta(reasoningDelta = extractedReason))
+                            val parsedNonStream = extractNonStreamingResponse(raw)
+                            if (parsedNonStream.reasoning.isNotBlank()) {
+                                reasoningAcc.append(parsedNonStream.reasoning)
+                                emit(NormalizedStreamEvent.Delta(reasoningDelta = parsedNonStream.reasoning))
                             }
-                            if (extractedText.isNotBlank()) {
-                                val (vis, thk) = thinkState.push(extractedText)
+                            parsedNonStream.toolCalls.forEachIndexed { idx, tc ->
+                                toolCallIds[idx] = tc.id
+                                toolCallNames.getOrPut(idx) { StringBuilder() }.append(tc.name)
+                                toolCallArgs.getOrPut(idx) { StringBuilder() }.append(tc.argumentsJson)
+                            }
+                            if (parsedNonStream.text.isNotBlank()) {
+                                val (vis, thk) = thinkState.push(parsedNonStream.text)
                                 val (visF, thkF) = thinkState.flush()
                                 val allThk = thk + thkF
                                 val allVis = vis + visF
@@ -559,7 +586,7 @@ class PollinationsAdapter(
                                     textAcc.append(allVis)
                                     emit(NormalizedStreamEvent.Delta(textDelta = allVis))
                                 }
-                            } else {
+                            } else if (toolCallNames.isEmpty()) {
                                 transientFailure = true
                                 lastError = "Pollinations returned an empty reply."
                             }
@@ -585,6 +612,20 @@ class PollinationsAdapter(
                                             if (reasonChunk.isNotEmpty()) {
                                                 reasoningAcc.append(reasonChunk)
                                                 emit(NormalizedStreamEvent.Delta(reasoningDelta = reasonChunk))
+                                            }
+                                            val tcArr = delta?.optJSONArray("tool_calls") ?: msg?.optJSONArray("tool_calls")
+                                            if (tcArr != null) {
+                                                for (i in 0 until tcArr.length()) {
+                                                    val tc = tcArr.optJSONObject(i) ?: continue
+                                                    val idx = tc.optInt("index", i)
+                                                    val id = tc.optString("id", "").takeIf { it.isNotBlank() && it != "null" }
+                                                    if (id != null) toolCallIds[idx] = id
+                                                    val fn = tc.optJSONObject("function")
+                                                    val fnName = fn?.optString("name", "")?.takeIf { it.isNotBlank() && it != "null" }
+                                                    if (fnName != null) toolCallNames.getOrPut(idx) { StringBuilder() }.append(fnName)
+                                                    val fnArgs = fn?.optString("arguments", "")?.takeIf { it.isNotBlank() && it != "null" }
+                                                    if (fnArgs != null) toolCallArgs.getOrPut(idx) { StringBuilder() }.append(fnArgs)
+                                                }
                                             }
                                             val deltaText = delta?.optString("content", "").orEmpty()
                                             val msgText = msg?.optString("content", "").orEmpty()
@@ -619,15 +660,20 @@ class PollinationsAdapter(
                                 textAcc.append(visFlush)
                                 emit(NormalizedStreamEvent.Delta(textDelta = visFlush))
                             }
-                            if (textAcc.isEmpty() && nonSseBuffer.isNotBlank()) {
-                                val (fallbackText, fallbackReason) = extractNonStreamingParts(nonSseBuffer.toString().trim())
-                                if (fallbackReason.isNotBlank()) {
-                                    reasoningAcc.append(fallbackReason)
-                                    emit(NormalizedStreamEvent.Delta(reasoningDelta = fallbackReason))
+                            if (textAcc.isEmpty() && toolCallNames.isEmpty() && nonSseBuffer.isNotBlank()) {
+                                val fallbackParsed = extractNonStreamingResponse(nonSseBuffer.toString().trim())
+                                if (fallbackParsed.reasoning.isNotBlank()) {
+                                    reasoningAcc.append(fallbackParsed.reasoning)
+                                    emit(NormalizedStreamEvent.Delta(reasoningDelta = fallbackParsed.reasoning))
                                 }
-                                if (fallbackText.isNotBlank()) {
-                                    textAcc.append(fallbackText)
-                                    emit(NormalizedStreamEvent.Delta(textDelta = fallbackText))
+                                fallbackParsed.toolCalls.forEachIndexed { idx, tc ->
+                                    toolCallIds[idx] = tc.id
+                                    toolCallNames.getOrPut(idx) { StringBuilder() }.append(tc.name)
+                                    toolCallArgs.getOrPut(idx) { StringBuilder() }.append(tc.argumentsJson)
+                                }
+                                if (fallbackParsed.text.isNotBlank()) {
+                                    textAcc.append(fallbackParsed.text)
+                                    emit(NormalizedStreamEvent.Delta(textDelta = fallbackParsed.text))
                                 }
                             }
                         }
@@ -639,12 +685,21 @@ class PollinationsAdapter(
                     lastError = "Pollinations unreachable: ${e.localizedMessage ?: e.javaClass.simpleName}"
                 }
 
-                if (textAcc.isNotBlank()) {
+                val resolvedToolCalls = toolCallNames.keys.sorted().mapNotNull { idx ->
+                    val name = toolCallNames[idx]?.toString()?.trim().orEmpty()
+                    if (name.isBlank()) null else StructuredToolCall(
+                        id = toolCallIds[idx] ?: "call_$idx",
+                        name = name,
+                        argumentsJson = toolCallArgs[idx]?.toString().orEmpty().ifBlank { "{}" }
+                    )
+                }
+                if (textAcc.isNotBlank() || resolvedToolCalls.isNotEmpty()) {
                     val full = textAcc.toString()
                     emit(
                         NormalizedStreamEvent.Completed(
                             fullText = full,
                             reasoningTrace = reasoningAcc.toString().trim(),
+                            toolCalls = resolvedToolCalls,
                             estimatedTokens = (full.length / 4).coerceAtLeast(1)
                         )
                     )
@@ -691,8 +746,14 @@ class PollinationsAdapter(
             }
     }
 
-    private fun extractNonStreamingParts(raw: String): Pair<String, String> {
-        if (raw.isBlank()) return "" to ""
+    private data class NonStreamingParsed(
+        val text: String,
+        val reasoning: String,
+        val toolCalls: List<StructuredToolCall> = emptyList()
+    )
+
+    private fun extractNonStreamingResponse(raw: String): NonStreamingParsed {
+        if (raw.isBlank()) return NonStreamingParsed("", "")
         return runCatching {
             val json = JSONObject(raw)
             val choice = json.optJSONArray("choices")?.optJSONObject(0)
@@ -702,16 +763,99 @@ class PollinationsAdapter(
                 msgObj?.optString("reasoning_content", "").orEmpty(),
                 msgObj?.optString("reasoning", "").orEmpty()
             ).firstOrNull { it.isNotBlank() && it != "null" }.orEmpty()
+            val tcArr = msgObj?.optJSONArray("tool_calls")
+            val parsedTools = buildList {
+                if (tcArr != null) {
+                    for (i in 0 until tcArr.length()) {
+                        val tc = tcArr.optJSONObject(i) ?: continue
+                        val fn = tc.optJSONObject("function") ?: continue
+                        val name = fn.optString("name", "").trim()
+                        if (name.isBlank()) continue
+                        add(
+                            StructuredToolCall(
+                                id = tc.optString("id", "").ifBlank { "call_$i" },
+                                name = name,
+                                argumentsJson = fn.optString("arguments", "{}").ifBlank { "{}" }
+                            )
+                        )
+                    }
+                }
+            }
             val text = choice?.optString("text", "").orEmpty()
             val resolvedText = when {
                 msg.isNotBlank() && msg != "null" -> msg
                 text.isNotBlank() && text != "null" -> text
                 else -> ""
             }
-            resolvedText to reason
+            NonStreamingParsed(resolvedText, reason, parsedTools)
         }.getOrElse {
             val plain = if (!raw.startsWith("<") && raw.length <= 64_000) raw else ""
-            plain to ""
+            NonStreamingParsed(plain, "")
+        }
+    }
+
+    companion object {
+        const val MAX_SAFE_REQUEST_CHARS = 14_500
+
+        /**
+         * Ensures the serialized Pollinations `messages` + `tools` JSON fits comfortably below the
+         * public gateway's HTTP 413 body limit by trimming oldest non-final turns, capping long
+         * system/turn text proportionally, and dropping bulky tool schemas only if text still crowds the cap.
+         */
+        fun fitMessagesForCharBudget(
+            messagesJson: JSONArray,
+            toolsArray: JSONArray? = null,
+            maxTotalChars: Int = MAX_SAFE_REQUEST_CHARS
+        ): Pair<JSONArray, JSONArray?> {
+            val cloned = JSONArray(messagesJson.toString())
+            var currentTools: JSONArray? = toolsArray?.let { JSONArray(it.toString()) }
+
+            fun totalSize(): Int = cloned.toString().length + (currentTools?.toString()?.length ?: 0)
+
+            // 1. Drop oldest non-system history turns until last user message remains
+            while (totalSize() > maxTotalChars && cloned.length() > 2) {
+                val firstRole = cloned.optJSONObject(0)?.optString("role")
+                val dropIdx = if (firstRole == "system") 1 else 0
+                if (dropIdx < cloned.length() - 1) {
+                    cloned.remove(dropIdx)
+                } else break
+            }
+
+            // 2. If still oversized, drop bulky optional tools array before sacrificing user text
+            if (totalSize() > maxTotalChars && currentTools != null) {
+                currentTools = null
+            }
+
+            // 3. Trim system prompt and longest text message if still over cap
+            if (totalSize() > maxTotalChars && cloned.length() > 0) {
+                val firstObj = cloned.optJSONObject(0)
+                if (firstObj?.optString("role") == "system") {
+                    val sysText = firstObj.optString("content")
+                    if (sysText.length > 2_400) {
+                        firstObj.put("content", sysText.take(2_400) + "\n...[condensed]")
+                    }
+                }
+            }
+            while (totalSize() > maxTotalChars && cloned.length() > 0) {
+                var longestIdx = -1
+                var longestLen = 0
+                for (i in 0 until cloned.length()) {
+                    val msgObj = cloned.optJSONObject(i) ?: continue
+                    val strVal = msgObj.opt("content") as? String ?: continue
+                    if (strVal.length > longestLen) {
+                        longestLen = strVal.length
+                        longestIdx = i
+                    }
+                }
+                if (longestIdx < 0 || longestLen <= 600) break
+                val targetObj = cloned.getJSONObject(longestIdx)
+                val targetStr = targetObj.getString("content")
+                val overage = (totalSize() - maxTotalChars).coerceAtLeast(250)
+                val keepLen = (targetStr.length - overage - 48).coerceAtLeast(450)
+                targetObj.put("content", targetStr.take(keepLen) + "\n...[trimmed for gateway limit]")
+            }
+
+            return cloned to currentTools
         }
     }
 
