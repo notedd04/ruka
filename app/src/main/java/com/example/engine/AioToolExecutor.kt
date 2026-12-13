@@ -655,7 +655,7 @@ class AioToolExecutor(
                             buildString {
                                 append("[CODESPACES_LIST (@$user, ${list.size})]:\n")
                                 list.forEach { cs ->
-                                    append("- ${cs.displayName} (name=${cs.name}, repo=${cs.repository}, branch=${cs.branch}, state=${cs.state}, machine=${cs.machineName})\n")
+                                    append("- ${cs.displayName} (name=${cs.name}, repo=${cs.repository}, branch=${cs.branch}, state=${cs.state}, machine=${cs.machineName}, web=${cs.webUrl})\n")
                                 }
                             }
                         }
@@ -665,6 +665,239 @@ class AioToolExecutor(
                         ToolExecResult(false, err.localizedMessage ?: "Codespaces error", "[CODESPACES_LIST ERROR]: ${err.localizedMessage}")
                     }
                 )
+            }
+
+            "codespace_ensure" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val branch = args.optString("branch", args.optString("ref")).trim()
+                val machine = args.optString("machine").trim()
+                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
+                container.codespaceWorkspaceManager.ensureCodespace(
+                    ownerSlashRepo = repo,
+                    ref = branch,
+                    preferredMachine = machine,
+                    autoStart = true,
+                    waitMs = 12_000L,
+                    customBridgeUrl = customBridge
+                ).fold(
+                    onSuccess = { out ->
+                        if (out.codespace.repository.endsWith("/${WorkspaceTemplates.WORKSPACE_REPO_NAME}")) {
+                            container.preferencesStore.setWorkspaceRepoState(out.codespace.repository, bootstrapped = true)
+                        }
+                        val cs = out.codespace
+                        val msg = buildString {
+                            append("[CODESPACE_ENSURE action=${out.actionTaken} state=${cs.state} daemonReachable=${out.daemonReachable}]: ")
+                            append("${out.note}\n")
+                            append("name=${cs.name} | display=${cs.displayName} | repo=${cs.repository} | branch=${cs.branch} | machine=${cs.machineName}\n")
+                            append("webUrl=${cs.webUrl} | daemonUrl=${out.daemonUrl}")
+                        }
+                        ToolExecResult(true, "${cs.displayName} (${cs.state})", msg)
+                    },
+                    onFailure = { err ->
+                        ToolExecResult(false, err.localizedMessage ?: "Could not ensure Codespace", "[CODESPACE_ENSURE ERROR]: ${err.localizedMessage}")
+                    }
+                )
+            }
+
+            "codespace_inspect" -> {
+                val name = args.optString("name").trim()
+                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
+                if (name.isBlank()) {
+                    container.remoteComputeManager.refreshCodespaces().fold(
+                        onSuccess = { (user, list) ->
+                            val first = list.firstOrNull()
+                            if (first == null) {
+                                ToolExecResult(true, "No active Codespaces", "[CODESPACE_INSPECT (@$user)]: 0 Codespaces exist yet. Call codespace_ensure to create and start one automatically.")
+                            } else {
+                                val (url, ok) = if (first.state.equals("Available", true)) {
+                                    container.remoteComputeManager.probeCodespaceDaemon(first.name, customBridge)
+                                } else "" to false
+                                ToolExecResult(
+                                    true,
+                                    "${first.displayName} (${first.state})",
+                                    "[CODESPACE_INSPECT]: name=${first.name} display=${first.displayName} repo=${first.repository} branch=${first.branch} state=${first.state} machine=${first.machineName} idleTimeout=${first.idleTimeoutMinutes}m uncommitted=${first.hasUncommittedChanges} ahead=${first.aheadCount} behind=${first.behindCount} daemonReachable=$ok daemonUrl=$url webUrl=${first.webUrl}"
+                                )
+                            }
+                        },
+                        onFailure = { err ->
+                            ToolExecResult(false, err.localizedMessage ?: "Inspect failed", "[CODESPACE_INSPECT ERROR]: ${err.localizedMessage}")
+                        }
+                    )
+                } else {
+                    container.remoteComputeManager.getCodespace(name).fold(
+                        onSuccess = { cs ->
+                            val (url, ok) = if (cs.state.equals("Available", true)) {
+                                container.remoteComputeManager.probeCodespaceDaemon(cs.name, customBridge)
+                            } else "" to false
+                            ToolExecResult(
+                                true,
+                                "${cs.displayName} (${cs.state})",
+                                "[CODESPACE_INSPECT]: name=${cs.name} display=${cs.displayName} repo=${cs.repository} branch=${cs.branch} state=${cs.state} machine=${cs.machineName} idleTimeout=${cs.idleTimeoutMinutes}m uncommitted=${cs.hasUncommittedChanges} ahead=${cs.aheadCount} behind=${cs.behindCount} daemonReachable=$ok daemonUrl=$url webUrl=${cs.webUrl}"
+                            )
+                        },
+                        onFailure = { err ->
+                            ToolExecResult(false, err.localizedMessage ?: "Inspect failed", "[CODESPACE_INSPECT ERROR]: ${err.localizedMessage}")
+                        }
+                    )
+                }
+            }
+
+            "codespace_machines" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val branch = args.optString("branch", args.optString("ref")).trim()
+                if (repo.isBlank()) {
+                    ToolExecResult(false, "Repository missing", "[CODESPACE_MACHINES ERROR]: Provide owner/repo.")
+                } else {
+                    container.remoteComputeManager.listAvailableMachines(repo, branch).fold(
+                        onSuccess = { machines ->
+                            val out = if (machines.isEmpty()) {
+                                "[CODESPACE_MACHINES $repo]: No machine specs returned."
+                            } else {
+                                buildString {
+                                    append("[CODESPACE_MACHINES $repo]:\n")
+                                    machines.forEach { m ->
+                                        append("- ${m.name} (${m.displayName}): ${m.cpus} vCPU, ${m.memoryGb}GB RAM, ${m.storageGb}GB SSD, prebuild=${m.prebuildAvailable}\n")
+                                    }
+                                }
+                            }
+                            ToolExecResult(true, "${machines.size} machine tier(s)", out)
+                        },
+                        onFailure = { err ->
+                            ToolExecResult(false, err.localizedMessage ?: "Machines lookup failed", "[CODESPACE_MACHINES ERROR]: ${err.localizedMessage}")
+                        }
+                    )
+                }
+            }
+
+            "codespace_exec" -> {
+                val taskType = args.optString("task", "shell").trim().ifBlank { "shell" }
+                val payload = args.optString("payload").ifBlank { args.optString("command") }.ifBlank { args.optString("code") }.trim()
+                val name = args.optString("name").trim()
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val cwd = args.optString("cwd").trim()
+                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
+                container.codespaceWorkspaceManager.executeCommandInCodespace(
+                    codespaceName = name,
+                    ownerSlashRepo = repo,
+                    taskType = taskType,
+                    payload = payload,
+                    cwd = cwd,
+                    daemonBridgeUrl = customBridge
+                ).fold(
+                    onSuccess = { out -> ToolExecResult(true, "Executed in Codespace", "[CODESPACE_EXEC]:\n$out") },
+                    onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Codespace exec failed", "[CODESPACE_EXEC ERROR]: ${err.localizedMessage}") }
+                )
+            }
+
+            "codespace_stop" -> {
+                val name = args.optString("name").trim()
+                if (name.isBlank()) {
+                    ToolExecResult(false, "Missing Codespace name", "[CODESPACE_STOP ERROR]: Provide Codespace name.")
+                } else {
+                    container.remoteComputeManager.controlCodespace(name, "stop").fold(
+                        onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_STOP]: $msg") },
+                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Stop failed", "[CODESPACE_STOP ERROR]: ${err.localizedMessage}") }
+                    )
+                }
+            }
+
+            "codespace_export" -> {
+                val name = args.optString("name").trim()
+                val createBranch = args.optBoolean("createBranch", true)
+                if (name.isBlank()) {
+                    ToolExecResult(false, "Missing Codespace name", "[CODESPACE_EXPORT ERROR]: Provide Codespace name.")
+                } else {
+                    container.remoteComputeManager.exportCodespaceChanges(name, createBranch).fold(
+                        onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_EXPORT]: $msg") },
+                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Export failed", "[CODESPACE_EXPORT ERROR]: ${err.localizedMessage}") }
+                    )
+                }
+            }
+
+            "codespace_update" -> {
+                val name = args.optString("name").trim()
+                val displayName = args.optString("displayName", args.optString("display_name")).trim()
+                val machine = args.optString("machine").trim()
+                val timeout = if (args.has("idleTimeoutMinutes")) args.optInt("idleTimeoutMinutes")
+                else if (args.has("idle_timeout_minutes")) args.optInt("idle_timeout_minutes")
+                else null
+                if (name.isBlank()) {
+                    ToolExecResult(false, "Missing Codespace name", "[CODESPACE_UPDATE ERROR]: Provide Codespace name.")
+                } else {
+                    container.remoteComputeManager.updateCodespace(name, machine, displayName, timeout).fold(
+                        onSuccess = { cs ->
+                            ToolExecResult(true, "Updated ${cs.displayName}", "[CODESPACE_UPDATE]: ${cs.name} -> display=${cs.displayName}, machine=${cs.machineName}, idleTimeout=${cs.idleTimeoutMinutes}m")
+                        },
+                        onFailure = { err ->
+                            ToolExecResult(false, err.localizedMessage ?: "Update failed", "[CODESPACE_UPDATE ERROR]: ${err.localizedMessage}")
+                        }
+                    )
+                }
+            }
+
+            "codespace_action" -> {
+                val name = args.optString("name").trim()
+                val action = args.optString("action", "ensure").trim().lowercase()
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val branch = args.optString("ref").ifBlank { args.optString("branch") }.trim()
+                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
+                when (action) {
+                    "ensure", "create", "new" -> {
+                        container.codespaceWorkspaceManager.ensureCodespace(
+                            ownerSlashRepo = repo,
+                            ref = branch,
+                            autoStart = true,
+                            waitMs = 12_000L,
+                            customBridgeUrl = customBridge
+                        ).fold(
+                            onSuccess = { out ->
+                                val cs = out.codespace
+                                ToolExecResult(
+                                    true,
+                                    "${cs.displayName} (${cs.state})",
+                                    "[CODESPACE_ACTION $action]: ${out.note} name=${cs.name} repo=${cs.repository} state=${cs.state} webUrl=${cs.webUrl} daemonUrl=${out.daemonUrl} daemonReachable=${out.daemonReachable}"
+                                )
+                            },
+                            onFailure = { err ->
+                                ToolExecResult(false, err.localizedMessage ?: "Codespace $action failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}")
+                            }
+                        )
+                    }
+                    "inspect" -> {
+                        val targetName = name.ifBlank {
+                            container.remoteComputeManager.refreshCodespaces().getOrNull()?.second?.firstOrNull()?.name.orEmpty()
+                        }
+                        if (targetName.isBlank()) {
+                            ToolExecResult(false, "No Codespace found", "[CODESPACE_ACTION inspect]: No Codespace name found.")
+                        } else {
+                            container.remoteComputeManager.getCodespace(targetName).fold(
+                                onSuccess = { cs ->
+                                    ToolExecResult(true, "${cs.displayName} (${cs.state})", "[CODESPACE_ACTION inspect]: name=${cs.name} repo=${cs.repository} state=${cs.state} machine=${cs.machineName} webUrl=${cs.webUrl}")
+                                },
+                                onFailure = { err ->
+                                    ToolExecResult(false, err.localizedMessage ?: "Inspect failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}")
+                                }
+                            )
+                        }
+                    }
+                    "export" -> {
+                        container.remoteComputeManager.exportCodespaceChanges(name, createBranch = true).fold(
+                            onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_ACTION export]: $msg") },
+                            onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Export failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}") }
+                        )
+                    }
+                    else -> {
+                        val target = name.ifBlank { repo }
+                        container.remoteComputeManager.controlCodespace(target, action).fold(
+                            onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_ACTION $action]: $msg") },
+                            onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Codespace command failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}") }
+                        )
+                    }
+                }
             }
 
             "codespace_task_status" -> {

@@ -248,16 +248,25 @@ class ChatViewModel(
                 }
             }
         }
+        var prevDevMode: Boolean? = null
         viewModelScope.launch {
             container.preferencesStore.preferences.collect { prefs ->
+                val toggledDevMode = prevDevMode != null && prevDevMode != prefs.developerMode
+                prevDevMode = prefs.developerMode
                 currentDeveloperMode = prefs.developerMode
                 currentAioTier = prefs.aioTier
-                if (!hasRestoredPersistedModel) {
+                if (!hasRestoredPersistedModel || (toggledDevMode && prefs.developerMode)) {
                     hasRestoredPersistedModel = true
-                    if (_activeConversationId.value == null) {
-                        _selectedModelId.value = com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(prefs.selectedModelId)
-                        _selectedProviderId.value = ProviderId.entries.firstOrNull { it.id == prefs.selectedProviderId }
-                            ?: ProviderId.GEMINI
+                    val prefProv = ProviderId.entries.firstOrNull { it.id == prefs.selectedProviderId }
+                        ?: ProviderId.GEMINI
+                    val restoredId = if (prefProv == ProviderId.GEMINI) {
+                        com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(prefs.selectedModelId)
+                    } else {
+                        prefs.selectedModelId
+                    }
+                    if (restoredId.isNotBlank()) {
+                        _selectedModelId.value = restoredId
+                        _selectedProviderId.value = prefProv
                     }
                 }
                 container.universalVoiceEngine.setVoiceTuning(prefs.voiceSpeechRate, prefs.voicePitch)
@@ -279,15 +288,7 @@ class ChatViewModel(
     }
 
     fun selectConversation(conversation: ConversationEntity) {
-        val normalizedModelId = com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(conversation.modelId)
-        val provider = ProviderId.entries.firstOrNull { it.id == conversation.providerId }
-            ?: ProviderId.GEMINI
         _activeConversationId.value = conversation.id
-        _selectedModelId.value = normalizedModelId
-        _selectedProviderId.value = provider
-        viewModelScope.launch {
-            container.preferencesStore.setSelectedModel(normalizedModelId, provider.id)
-        }
         _chatError.value = null
         _compactionNotice.value = null
     }
@@ -830,7 +831,7 @@ class ChatViewModel(
             allowPaidFallback = false
         ) ?: currentModel
 
-        if (codingModel.id != currentModel.id || codingModel.providerId != currentModel.providerId) {
+        if (!currentDeveloperMode && (codingModel.id != currentModel.id || codingModel.providerId != currentModel.providerId)) {
             selectModel(codingModel)
         }
 
@@ -847,7 +848,7 @@ class ChatViewModel(
                 attachments = preservedAttachments,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
-                routingNote = if (currentDeveloperMode) "Switched to Coding Engine: ${codingModel.displayName}" else "Retrying with coding engine…",
+                routingNote = if (currentDeveloperMode) "One-shot retry using ${codingModel.displayName} (selector kept on ${currentModel.displayName})" else "Retrying with coding engine…",
                 catalog = effectiveCatalog
             )
         }
@@ -2457,7 +2458,7 @@ class ChatViewModel(
                     reasoning = resolvedReason,
                     citations = doneCites,
                     error = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null) {
-                        if (currentDeveloperMode) "${targetModel.displayName} returned an empty or incomplete reply. Switching models…"
+                        if (currentDeveloperMode) "${targetModel.displayName} returned an empty or incomplete reply."
                         else "Switching engine for a cleaner reply…"
                     } else errMsg,
                     toolCalls = doneToolCalls
@@ -2508,7 +2509,7 @@ class ChatViewModel(
                 }
             }
 
-            // 4b. Automatic capability/tier failover on App Check, 429, high demand, or temporary unavailability
+            // 4b. Automatic tier failover in Casual Mode (strictly disabled in Developer Mode so selected model is always honored)
             val triedModelKeys = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}")
             val excludedProviders = mutableSetOf<ProviderId>()
             val tierCandidates = if (!currentDeveloperMode) {
@@ -2523,7 +2524,7 @@ class ChatViewModel(
             } else {
                 emptyList()
             }
-            val maxFailoverHops = if (currentDeveloperMode) 2 else 5
+            val maxFailoverHops = if (currentDeveloperMode) 0 else 5
             var failoverHops = 0
             while (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null && failoverHops < maxFailoverHops) {
                 val errLower = streamError.lowercase()
@@ -2623,8 +2624,9 @@ class ChatViewModel(
                 }
             }
 
-            // 4c. Automatic non-nano recovery if a cautious nano model emits a false refusal on a benign dev/engineering prompt
-            if (finalContent.isNotBlank() &&
+            // 4c. Automatic non-nano recovery in Casual Mode only (in Developer Mode, never swap away silently)
+            if (!currentDeveloperMode &&
+                finalContent.isNotBlank() &&
                 com.example.ai.RefusalDetector.isFalseRefusal(finalContent, finalReasoning, latestUserMsg)
             ) {
                 val recoveryModel = AioModelCapabilityRouter.selectCodingEngineFallback(
@@ -2675,60 +2677,100 @@ class ChatViewModel(
                 }
             }
 
-            // 5. Autonomous Codespace offload + auto-run READ tools (XML, native tool_calls, and ```aio-action) & synthesize
+            // 5. Multi-step Autonomous Codespace offload + auto-run READ tools (XML, native tool_calls, and ```aio-action) & synthesize
             val preparedAssistantMsgId = "msg_${UUID.randomUUID().toString().take(10)}"
-            if (finalContent.isNotBlank() || activeToolCalls.isNotEmpty()) {
-                val allInvocations = com.example.engine.AioToolRegistry.extractAllToolInvocations(
-                    markdown = finalContent,
-                    nativeToolCalls = activeToolCalls
-                )
-
-                // 5a. Dispatch <offload_codespace> / offload_codespace immediately when emitted
-                val offloadCall = allInvocations.firstOrNull { it.category == com.example.engine.ToolCategory.OFFLOAD }
-                if (offloadCall != null) {
-                    _activeToolStatus.value = "Dispatching to private GitHub workspace…"
-                    val offloadRes = toolExecutor.executeOffloadTool(
-                        invocation = offloadCall,
-                        conversationId = convId,
-                        messageId = preparedAssistantMsgId,
-                        providerId = activeModel.providerId.id,
-                        modelId = activeModel.id
-                    )
-                    _activeToolStatus.value = null
-                    finalContent = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
-                    if (offloadRes.offloadedTask != null) {
-                        val t = offloadRes.offloadedTask
-                        val notice = "**Autonomous Cloud Workspace Active**\nQueued `${t.title}` in private repo `${t.repoFullName}` via ${t.runnerMode.label}. " +
-                            "Live reasoning status, step progress, Playwright verification screenshots, and the finished artifact sync automatically below — even if your phone locks or loses connection."
-                        finalContent = if (finalContent.isBlank()) notice else "$finalContent\n\n$notice"
-                    } else if (!offloadRes.success) {
-                        finalContent = if (finalContent.isBlank()) {
-                            offloadRes.summary
-                        } else {
-                            "$finalContent\n\n> **Cloud Offload Notice:** ${offloadRes.summary}"
-                        }
-                    }
-                    _streamingContent.value = finalContent
+            fun appendTimelineStep(stepText: String) {
+                val clean = stepText.trim().take(72)
+                if (clean.isBlank()) return
+                val tag = "[step: $clean]"
+                if (!reasoningAcc.toString().contains(tag)) {
+                    if (reasoningAcc.isNotEmpty() && !reasoningAcc.endsWith("\n")) reasoningAcc.append('\n')
+                    reasoningAcc.append(tag).append('\n')
+                    _streamingReasoning.value = reasoningAcc.toString().trim()
                 }
+            }
 
-                // 5b. Auto-run safe READ tools & synthesize final grounded answer
-                val readCalls = com.example.engine.AioToolRegistry.extractAllToolInvocations(
-                    markdown = finalContent,
-                    nativeToolCalls = activeToolCalls
+            if (passReasoning.isNotBlank() && reasoningAcc.isBlank()) {
+                reasoningAcc.append(passReasoning.trim())
+                _streamingReasoning.value = reasoningAcc.toString()
+            }
+
+            if (finalContent.isNotBlank() || activeToolCalls.isNotEmpty()) {
+                val executedToolSignatures = hashSetOf<String>()
+                val generatedMediaPaths = mutableListOf<String>()
+                val generatedAudioPaths = mutableListOf<String>()
+                val mediaOnlyToolNames = setOf(
+                    "generate_image", "create_image", "image_generation",
+                    "generate_voice_audio", "text_to_speech", "synthesize_voice",
+                    "generate_music_track", "compose_song", "create_song", "generate_song"
                 )
-                    .filter { it.category == com.example.engine.ToolCategory.READ }
-                    .take(4)
-                if (readCalls.isNotEmpty()) {
-                    val toolOutputs = mutableListOf<String>()
-                    val generatedMediaPaths = mutableListOf<String>()
-                    val generatedAudioPaths = mutableListOf<String>()
-                    val mediaOnlyToolNames = setOf(
-                        "generate_image", "create_image", "image_generation",
-                        "generate_voice_audio", "text_to_speech", "synthesize_voice",
-                        "generate_music_track", "compose_song", "create_song", "generate_song"
+                val loopTurns = requestTurns.takeLast(3).toMutableList()
+                var lastToolOutputsForFallback: List<String> = emptyList()
+                var lastAllMediaOnly = false
+
+                for (toolRound in 0 until 4) {
+                    val roundInvocations = com.example.engine.AioToolRegistry.extractAllToolInvocations(
+                        markdown = finalContent,
+                        nativeToolCalls = activeToolCalls
                     )
-                    val allMediaOnlyTools = readCalls.all { it.toolName in mediaOnlyToolNames }
+
+                    // 5a. Dispatch <offload_codespace> / offload_codespace immediately when emitted
+                    val offloadCall = roundInvocations.firstOrNull {
+                        it.category == com.example.engine.ToolCategory.OFFLOAD &&
+                            executedToolSignatures.add("${it.toolName}:${it.rawJson}")
+                    }
+                    if (offloadCall != null) {
+                        appendTimelineStep(offloadCall.title)
+                        _activeToolStatus.value = "Ensuring Codespace & dispatching task…"
+                        val offloadRes = toolExecutor.executeOffloadTool(
+                            invocation = offloadCall,
+                            conversationId = convId,
+                            messageId = preparedAssistantMsgId,
+                            providerId = activeModel.providerId.id,
+                            modelId = activeModel.id
+                        )
+                        _activeToolStatus.value = null
+                        finalContent = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
+                        if (offloadRes.offloadedTask != null) {
+                            val t = offloadRes.offloadedTask
+                            val csNote = if (t.codespaceName.isNotBlank()) " (Codespace `${t.codespaceName}` active)" else ""
+                            val notice = "**Autonomous Cloud Workspace Active**\nQueued `${t.title}` in private repo `${t.repoFullName}` via ${t.runnerMode.label}$csNote. " +
+                                "Live reasoning status, step progress, Playwright verification screenshots, and the finished artifact sync automatically below — even if your phone locks or loses connection."
+                            finalContent = if (finalContent.isBlank()) notice else "$finalContent\n\n$notice"
+                        } else if (!offloadRes.success) {
+                            finalContent = if (finalContent.isBlank()) {
+                                offloadRes.summary
+                            } else {
+                                "$finalContent\n\n> **Cloud Offload Notice:** ${offloadRes.summary}"
+                            }
+                        }
+                        _streamingContent.value = finalContent
+                    }
+
+                    // 5b. Auto-run safe READ & Codespace lifecycle tools across multi-step loops
+                    val readCalls = roundInvocations
+                        .filter {
+                            it.category == com.example.engine.ToolCategory.READ &&
+                                executedToolSignatures.add("${it.toolName}:${it.rawJson}")
+                        }
+                        .take(5)
+
+                    if (readCalls.isEmpty()) break
+
+                    val toolOutputs = mutableListOf<String>()
+                    lastAllMediaOnly = readCalls.all { it.toolName in mediaOnlyToolNames }
+
                     for (call in readCalls) {
+                        val stepTitle = when (call.toolName) {
+                            "codespace_ensure" -> "Finding or creating Codespace"
+                            "codespace_inspect" -> "Inspecting Codespace status"
+                            "codespace_exec" -> "Executing inside Codespace"
+                            "codespace_machines" -> "Checking Codespace machine tiers"
+                            "github_list_repos" -> "Listing GitHub repositories"
+                            "codespaces_list" -> "Checking connected Codespaces"
+                            else -> call.title
+                        }
+                        appendTimelineStep(stepTitle)
                         _activeToolStatus.value = "Running ${call.title}…"
                         val result = toolExecutor.executeReadTool(call)
                         if (result.needsConsentSender != null && _pendingToolConsent.value == null) {
@@ -2745,24 +2787,44 @@ class ChatViewModel(
                         }
                     }
                     _activeToolStatus.value = null
-                    if (!allMediaOnlyTools) {
-                        val toolCtx = toolOutputs.joinToString("\n\n").take(6_500)
-                        if (toolCtx.isNotBlank()) {
-                            val strippedDraft = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
-                            val followTurns = requestTurns.takeLast(2) + listOf(
-                                ChatTurn("assistant", strippedDraft.ifBlank { "Inspecting real tool output…" }.take(800)),
-                                ChatTurn(
-                                    "user",
-                                    "$toolCtx\n\nUsing the real tool outputs above, write your complete, clear final answer. Do not re-emit raw `<tool_call>` tags or read tool blocks; only emit an external action if user confirmation is required."
-                                )
-                            )
-                            val grounded = runSingleStreamPass(followTurns, emptyList(), streamToUi = true, allowTools = false)
-                            if (grounded.text.isNotBlank()) {
-                                finalContent = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(grounded.text)
-                                citations = mergeCitations(citations, grounded.citations)
-                            }
-                        }
+                    lastToolOutputsForFallback = toolOutputs
+
+                    if (lastAllMediaOnly) break
+
+                    val toolCtx = toolOutputs.joinToString("\n\n").take(7_000)
+                    if (toolCtx.isBlank()) break
+
+                    val strippedDraft = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
+                    loopTurns += ChatTurn("assistant", strippedDraft.ifBlank { "Executing verified workspace step ${toolRound + 1}…" }.take(700))
+                    loopTurns += ChatTurn(
+                        "user",
+                        "$toolCtx\n\nUsing the verified live tool outputs above:\n" +
+                            "- If you need another read/Codespace tool step (e.g. `codespace_ensure` to automatically find/wake/create+start a Codespace, or `codespace_exec`), emit it cleanly now.\n" +
+                            "- Otherwise, write your complete, clear, factual final answer grounded in the real outputs above without re-emitting read tool tags."
+                    )
+                    val allowMoreTools = toolRound < 3
+                    val grounded = runSingleStreamPass(
+                        turns = loopTurns,
+                        passAttachments = emptyList(),
+                        streamToUi = true,
+                        allowTools = allowMoreTools
+                    )
+                    if (grounded.reasoning.isNotBlank() && !reasoningAcc.toString().contains(grounded.reasoning.take(40))) {
+                        if (reasoningAcc.isNotEmpty() && !reasoningAcc.endsWith("\n")) reasoningAcc.append('\n')
+                        reasoningAcc.append(grounded.reasoning.trim())
+                        _streamingReasoning.value = reasoningAcc.toString().trim()
                     }
+                    citations = mergeCitations(citations, grounded.citations)
+                    if (grounded.text.isNotBlank() || grounded.toolCalls.isNotEmpty()) {
+                        finalContent = grounded.text
+                        activeToolCalls = grounded.toolCalls
+                    } else {
+                        activeToolCalls = emptyList()
+                        break
+                    }
+                }
+
+                if (executedToolSignatures.isNotEmpty()) {
                     finalContent = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
                     val injectedParts = mutableListOf<String>()
                     if (generatedMediaPaths.isNotEmpty()) {
@@ -2791,8 +2853,12 @@ class ChatViewModel(
                         } else {
                             "$combinedMedia\n\n$finalContent"
                         }
-                    } else if (allMediaOnlyTools && finalContent.isBlank() && toolOutputs.isNotEmpty()) {
-                        finalContent = toolOutputs.joinToString("\n")
+                    } else if (finalContent.isBlank() && lastToolOutputsForFallback.isNotEmpty()) {
+                        finalContent = if (lastAllMediaOnly) {
+                            lastToolOutputsForFallback.joinToString("\n")
+                        } else {
+                            lastToolOutputsForFallback.joinToString("\n\n")
+                        }
                     }
                     _streamingContent.value = finalContent
                     finalReasoning = reasoningAcc.toString().trim()
@@ -3130,6 +3196,18 @@ class ChatViewModel(
                     }
                 }
 
+                // Record built creation artifact steps into reasoning trace so the Summary timeline displays them cleanly
+                run {
+                    val savedCreationsForTrace = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+                    savedCreationsForTrace.forEach { ext ->
+                        val fname = ext.storageFileName.ifBlank { "${ext.project.title}.html" }
+                        val marker = "[step: Creating $fname]"
+                        if (!finalReasoning.contains(marker)) {
+                            finalReasoning = if (finalReasoning.isBlank()) marker else "$finalReasoning\n$marker"
+                        }
+                    }
+                }
+
                 tokenEstimate = (finalContent.length / 4).coerceAtLeast(1)
                 val citationsJson = JSONArray().apply {
                     citations.forEach { c ->
@@ -3162,13 +3240,17 @@ class ChatViewModel(
                 if (writeConfirmations.isNotEmpty()) {
                     _toolConfirmations.value = _toolConfirmations.value + (assistantMsgId to writeConfirmations)
                 }
-                if (conv != null) {
+                if (conv != null && !currentDeveloperMode) {
                     container.database.conversationDao().upsert(
                         conv.copy(
                             providerId = activeModel.providerId.id,
                             modelId = activeModel.id,
                             updatedAtMillis = savedNow
                         )
+                    )
+                } else if (conv != null) {
+                    container.database.conversationDao().upsert(
+                        conv.copy(updatedAtMillis = savedNow)
                     )
                 }
             } else if (!receivedError) {
@@ -3315,22 +3397,40 @@ class ChatViewModel(
         } else {
             _selectedModelId.value
         }
-        val current = catalog.firstOrNull {
+        val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
+        val current = effectiveCatalog.firstOrNull {
             it.id == normalizedId && it.providerId == rawProvider
         } ?: if (normalizedId.isNotBlank()) {
+            val lowerId = normalizedId.lowercase()
+            val inferredCaps = buildSet {
+                add(ModelCapability.TEXT)
+                add(ModelCapability.STREAMING)
+                add(ModelCapability.CODING)
+                if (rawProvider == ProviderId.GEMINI ||
+                    "vision" in lowerId || "vl" in lowerId || "pixtral" in lowerId ||
+                    "gpt-4" in lowerId || "gpt-5" in lowerId || "claude-3" in lowerId ||
+                    "claude-4" in lowerId || "gemini" in lowerId || "llama-4" in lowerId
+                ) {
+                    add(ModelCapability.VISION)
+                }
+                if (rawProvider == ProviderId.GEMINI && !lowerId.contains("nano")) {
+                    add(ModelCapability.SEARCH_GROUNDING)
+                    add(ModelCapability.REASONING)
+                }
+            }
             CatalogModel(
                 id = normalizedId,
                 providerId = rawProvider,
                 displayName = normalizedId.substringAfterLast('/'),
                 description = "Selected ${rawProvider.displayName} model",
-                contextLength = 128_000,
+                contextLength = if (rawProvider == ProviderId.GEMINI) 1_048_576 else 128_000,
                 promptPricePerMillion = 0.0,
                 completionPricePerMillion = 0.0,
                 isFree = rawProvider == ProviderId.POLLINATIONS || normalizedId.endsWith(":free"),
-                capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING)
+                capabilities = inferredCaps
             )
         } else {
-            catalog.firstOrNull {
+            effectiveCatalog.firstOrNull {
                 it.id == "gemini-4-hydrogen" || it.id == "gemini-3.8-flash" || it.id == "gemini-2.5-flash"
             } ?: CatalogModel(
                 id = "gemini-4-hydrogen",
@@ -3348,22 +3448,7 @@ class ChatViewModel(
         if ((needsVision || needsVideo) &&
             !AioModelCapabilityRouter.supportsMedia(current, needsVision = needsVision, needsVideo = needsVideo)
         ) {
-            val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
-            val fallbackVision = AioModelCapabilityRouter.selectFailoverCandidates(
-                failedModel = current,
-                catalog = effectiveCatalog,
-                connectedProviderIds = latestConnectedProviders,
-                needsVision = needsVision,
-                needsVideo = needsVideo,
-                allowPaidFallback = !current.isFree,
-                isCooldownActive = ::isModelInCooldown,
-                limit = 1
-            ).firstOrNull()
-            if (fallbackVision != null && fallbackVision.id != current.id) {
-                return fallbackVision to "${current.displayName} does not support ${if (needsVideo) "video" else "image"} vision input — routed transparently to ${fallbackVision.displayName}."
-            } else {
-                return current to "No other ${if (needsVideo) "video" else "vision"}-capable model available; connect Gemini or a vision model in Library."
-            }
+            return current to "${current.displayName} may have limited ${if (needsVideo) "video" else "image"} vision support — honoring your selected model."
         }
         return current to null
     }

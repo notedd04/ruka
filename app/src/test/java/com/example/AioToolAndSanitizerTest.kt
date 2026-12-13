@@ -109,4 +109,35 @@ class AioToolAndSanitizerTest {
         assertTrue(leakedThinking.contains("Internal scratchpad reasoning"))
         assertTrue(leakedThinking.contains("Laying out"))
     }
+
+    @Test
+    fun `codespace lifecycle tools auto-execute while destructive delete stays confirmation-gated`() {
+        val ensureCall = AioToolRegistry.parseInvocation("""{"type":"codespace_ensure","repo":"octo/aio-workspace"}""")
+        val execCall = AioToolRegistry.parseInvocation("""{"type":"codespace_exec","task":"shell","payload":"ls -la"}""")
+        val startAction = AioToolRegistry.parseInvocation("""{"type":"codespace_action","action":"start","name":"box-1"}""")
+        val createAction = AioToolRegistry.parseInvocation("""{"type":"codespace_action","action":"create","repo":"octo/aio-workspace"}""")
+        val deleteAction = AioToolRegistry.parseInvocation("""{"type":"codespace_action","action":"delete","name":"box-1"}""")
+
+        assertEquals(ToolCategory.READ, ensureCall?.category)
+        assertEquals(ToolCategory.READ, execCall?.category)
+        assertEquals(ToolCategory.READ, startAction?.category)
+        assertEquals(ToolCategory.READ, createAction?.category)
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, deleteAction?.category)
+
+        val toolsJson = AioToolRegistry.toOpenAiToolsJsonArray(
+            ToolEnvironmentCapabilities(
+                isOnline = true,
+                isGoogleSignedIn = false,
+                hasWorkspaceConsent = false,
+                hasCodespaces = true,
+                hasRemoteBridge = false,
+                workspaceRepoFullName = "octo/aio-workspace"
+            )
+        ).toString()
+        assertTrue(toolsJson.contains("\"codespace_ensure\""))
+        assertTrue(toolsJson.contains("\"codespace_exec\""))
+        assertTrue(toolsJson.contains("\"codespace_inspect\""))
+        assertTrue(toolsJson.contains("\"codespace_stop\""))
+        assertTrue(toolsJson.contains("\"codespace_export\""))
+    }
 }

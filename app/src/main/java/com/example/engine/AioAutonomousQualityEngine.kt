@@ -81,6 +81,15 @@ object AioAutonomousQualityEngine {
         return broken
     }
 
+    private val PLACEHOLDER_COPY_REGEX = Regex(
+        """\b(?:lorem ipsum|coming soon|your text here|placeholder text|not implemented yet)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SCRIPT_CONTENT_REGEX = Regex(
+        """<script\b[^>]*>([\s\S]*?)</script>""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun auditArtifact(htmlContent: String, category: String): QualityGateReport {
         val issues = mutableListOf<String>()
         var score = 5.0f
@@ -89,13 +98,17 @@ object AioAutonomousQualityEngine {
             issues += "Missing standard HTML5 root structure."
             score -= 1.0f
         }
-        if (htmlContent.contains("alert(") || htmlContent.contains("confirm(")) {
-            issues += "Contains blocking alert/confirm modals instead of in-world UI sheets."
+        if (htmlContent.contains("alert(") || htmlContent.contains("confirm(") || htmlContent.contains("prompt(")) {
+            issues += "Contains blocking alert/confirm/prompt modals instead of in-app UI sheets."
             score -= 0.5f
         }
         if (!htmlContent.contains("viewport", true)) {
             issues += "Missing mobile viewport meta tag."
             score -= 0.8f
+        }
+        if (PLACEHOLDER_COPY_REGEX.containsMatchIn(htmlContent)) {
+            issues += "Contains placeholder/stub copy (Lorem Ipsum or 'Coming soon')."
+            score -= 0.7f
         }
         val uiEmojis = detectUiEmojis(htmlContent)
         if (uiEmojis.isNotEmpty()) {
@@ -114,13 +127,19 @@ object AioAutonomousQualityEngine {
             issues += brokenHandlers.first()
             score -= 0.7f
         }
+        val totalScriptChars = SCRIPT_CONTENT_REGEX.findAll(htmlContent)
+            .sumOf { it.groupValues[1].trim().length }
+        if (hasButtons && totalScriptChars < 60 && !category.equals("document", true)) {
+            issues += "Interactive UI controls lack wired JavaScript state and event logic."
+            score -= 0.8f
+        }
         val htmlAudit = ArkAuditEngine.auditHtmlGame(htmlContent)
         htmlAudit.issues.filter { it.severity == AuditSeverity.ERROR }.forEach { err ->
             issues += err.message
             score -= 1.1f
         }
-        if (!htmlContent.contains("var(--aio-vh", true) && !htmlContent.contains("100vh", true)) {
-            issues += "Missing resilient viewport sizing variables for Android 8.1+ WebViews."
+        if (!htmlContent.contains("var(--aio-vh", true) && !htmlContent.contains("100vh", true) && !htmlContent.contains("100dvh", true)) {
+            issues += "Missing resilient viewport sizing variables (--aio-vh / 100dvh) for Android WebViews."
             score -= 0.4f
         }
 
@@ -128,7 +147,7 @@ object AioAutonomousQualityEngine {
         val passes = finalScore >= 4.0f && issues.isEmpty()
 
         val fixPrompt = if (!passes && issues.isNotEmpty()) {
-            "Refactor this ${category.lowercase()} to resolve quality issues: ${issues.joinToString("; ")}. Use Three.js only via bundled importmap or local vendor URLs, avoid JS reserved identifiers, replace emojis with authored inline <svg> vector icons, add safe-area HUD padding, and wire real handlers."
+            "Refactor this ${category.lowercase()} to resolve quality issues: ${issues.joinToString("; ")}. Use Three.js only via bundled importmap or local vendor URLs, avoid JS reserved identifiers, replace emojis with authored inline <svg> vector icons, wire every button and desktop 1120px / mobile 360px responsive grid cleanly, and keep safe-area HUD padding."
         } else null
 
         return QualityGateReport(

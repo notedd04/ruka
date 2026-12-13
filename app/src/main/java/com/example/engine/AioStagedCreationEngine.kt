@@ -239,8 +239,10 @@ object AioStagedCreationEngine {
             append(stages.joinToString(" -> "))
             append(".\n")
             append("Engineering checklist:\n")
-            append("- Keep all HUD headers below `max(16px, env(safe-area-inset-top))` with zero overlap against touch controls.\n")
-            append("- Use crisp inline `<svg>` UI icons (no raw Unicode emoji icons), valid ES5/ES6 JS syntax (no reserved words as variable names, no bare `'three'` imports unless using bundled globals), and mobile 360px responsive fit.\n")
+            append("- Commit to a cohesive, domain-authentic palette & crisp typography scale (avoid generic neon gradients unless explicitly fitting); reserve 1px hairlines and 8px spacing rhythm.\n")
+            append("- Wire every interactive control, multi-screen route/drawer, realistic domain fixture dataset, and `window.AIO` hardware/storage bridge capability when applicable.\n")
+            append("- Keep all fixed headers/HUDs padded safely via `var(--aio-safe-top, env(safe-area-inset-top))`, and test responsive grids across both 360px mobile portrait AND 1120px desktop mode with zero horizontal clipping.\n")
+            append("- Use crisp inline `<svg>` UI icons (zero raw Unicode emoji icons) and valid ES5/ES6 JS syntax (no TS annotations, no reserved variable names).\n")
             append("- CRITICAL OUTPUT RULE: Do your planning quietly. NEVER print stage names, engineering checklists, workflow instructions, or bracket tags like `[[STAGE_DRAFT]]` in your visible reply. Reply with one crisp intro sentence, ONE complete runnable ```aio (or ```html) fence, and one short control guide.")
         }
     }

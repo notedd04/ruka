@@ -140,4 +140,93 @@ class AioUpgradeTest {
             assertFalse(savedSecret == "aio-debug-appcheck-token-2026")
         }
     }
+
+    @Test
+    fun `ensureCodespace auto-wakes stopped codespace and auto-creates when none exists`() {
+        kotlinx.coroutines.runBlocking {
+            val context = org.robolectric.RuntimeEnvironment.getApplication()
+            val vault = com.example.core.security.EncryptedKeyVault(context)
+            vault.saveCustomKey(RemoteComputeManager.GITHUB_PAT_ALIAS, "ghp_test_token_123456")
+
+            var mode = "empty"
+            var wakeCalled = false
+            var createCalled = false
+            val fakeClient = okhttp3.OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val url = req.url.toString()
+                    val method = req.method
+                    fun jsonResp(code: Int, body: String) = okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(code)
+                        .message("OK")
+                        .body(
+                            with(okhttp3.ResponseBody.Companion) {
+                                with(okhttp3.MediaType.Companion) {
+                                    body.toResponseBody("application/json".toMediaType())
+                                }
+                            }
+                        )
+                        .build()
+
+                    when {
+                        url == "https://api.github.com/user" ->
+                            jsonResp(200, """{"login":"octo"}""")
+                        url.startsWith("https://api.github.com/user/repos") ->
+                            jsonResp(200, """[{"full_name":"octo/aio-workspace","private":true,"default_branch":"main","updated_at":"2026-12-12T10:00:00Z"}]""")
+                        url == "https://api.github.com/user/codespaces" -> {
+                            if (mode == "empty") {
+                                jsonResp(200, """{"codespaces":[]}""")
+                            } else {
+                                jsonResp(
+                                    200,
+                                    """{"codespaces":[{"name":"aio-box-stopped","display_name":"AIO Box","state":"Shutdown","repository":{"full_name":"octo/aio-workspace"},"git_status":{"ref":"main"},"machine":{"display_name":"4-core · 16GB RAM"}}]}"""
+                                )
+                            }
+                        }
+                        url == "https://api.github.com/repos/octo/aio-workspace" ->
+                            jsonResp(200, """{"default_branch":"main"}""")
+                        url.startsWith("https://api.github.com/repos/octo/aio-workspace/codespaces/machines") ->
+                            jsonResp(200, """{"machines":[{"name":"standardLinux32gb","display_name":"4 cores, 16 GB RAM","cpus":4,"memory_in_bytes":17179869184,"storage_in_bytes":34359738368}]}""")
+                        url == "https://api.github.com/repos/octo/aio-workspace/codespaces" && method == "POST" -> {
+                            createCalled = true
+                            jsonResp(
+                                201,
+                                """{"name":"aio-new-cs-1","display_name":"New AIO CS","state":"Available","web_url":"https://aio-new-cs-1.github.dev","repository":{"full_name":"octo/aio-workspace"},"git_status":{"ref":"main"},"machine":{"display_name":"4 cores, 16 GB RAM"}}"""
+                            )
+                        }
+                        url == "https://api.github.com/user/codespaces/aio-box-stopped/start" && method == "POST" -> {
+                            wakeCalled = true
+                            jsonResp(200, """{"name":"aio-box-stopped","state":"Available"}""")
+                        }
+                        url == "https://api.github.com/user/codespaces/aio-box-stopped" ->
+                            jsonResp(
+                                200,
+                                """{"name":"aio-box-stopped","display_name":"AIO Box","state":"${if (wakeCalled) "Available" else "Shutdown"}","repository":{"full_name":"octo/aio-workspace"},"git_status":{"ref":"main"},"machine":{"display_name":"4-core · 16GB RAM"}}"""
+                            )
+                        url.endsWith("/health") ->
+                            jsonResp(200, """{"status":"ok"}""")
+                        else -> jsonResp(404, """{"message":"Unhandled $method $url"}""")
+                    }
+                }
+                .build()
+
+            val manager = RemoteComputeManager(vault, fakeClient) { "ghp_test_token_123456" }
+
+            // Case 1: No codespace exists -> auto-creates & starts one without explicit command
+            val createdOutcome = manager.ensureCodespace(waitMs = 0L).getOrThrow()
+            assertTrue(createCalled)
+            assertEquals("created_and_started", createdOutcome.actionTaken)
+            assertEquals("aio-new-cs-1", createdOutcome.codespace.name)
+            assertTrue(createdOutcome.daemonReachable)
+
+            // Case 2: Stopped codespace exists -> wakes it automatically
+            mode = "stopped"
+            val wokeOutcome = manager.ensureCodespace(waitMs = 0L).getOrThrow()
+            assertTrue(wakeCalled)
+            assertEquals("woke_existing", wokeOutcome.actionTaken)
+            assertEquals("Available", wokeOutcome.codespace.state)
+        }
+    }
 }

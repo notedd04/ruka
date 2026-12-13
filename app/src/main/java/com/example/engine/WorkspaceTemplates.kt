@@ -214,6 +214,7 @@ class StateJournal:
             diff = subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=ROOT)
             if diff.returncode != 0:
                 subprocess.run(["git", "commit", "-m", message], cwd=ROOT, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(["git", "pull", "--rebase", "--autostash", "origin", "HEAD"], cwd=ROOT, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 subprocess.run(["git", "push", "origin", "HEAD"], cwd=ROOT, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass
@@ -261,14 +262,33 @@ class StateJournal:
 
 
 def _http_post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any], timeout: int = 120) -> Dict[str, Any]:
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={**headers, "Content-Type": "application/json", "User-Agent": "AIO-Cloud-Runner/1.0"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    encoded = json.dumps(payload).encode("utf-8")
+    last_exc: Optional[Exception] = None
+    for attempt in range(3):
+        req = urllib.request.Request(
+            url,
+            data=encoded,
+            headers={**headers, "Content-Type": "application/json", "User-Agent": "AIO-Cloud-Runner/1.1"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            last_exc = err
+            if err.code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(1.5 * (2 ** attempt))
+                continue
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("HTTP POST failed")
 
 
 def _resolve_provider_chain(preferred_provider: str, preferred_model: str) -> List[Tuple[str, str, str]]:
@@ -676,18 +696,65 @@ class BridgeRunRequest(BaseModel):
     cwd: str = ""
 
 
+class FileWriteRequest(BaseModel):
+    path: str
+    content: str
+
+
+def _safe_workspace_path(rel_path: str) -> Path:
+    candidate = (ROOT / rel_path.strip().lstrip("/")).resolve()
+    root_resolved = ROOT.resolve()
+    if candidate != root_resolved and root_resolved not in candidate.parents:
+        raise HTTPException(status_code=400, detail="Path escapes workspace root")
+    return candidate
+
+
 @app.get("/health")
 def health() -> Dict[str, Any]:
     return {"status": "ok", "runtime": "codespace_daemon", "workspace": str(ROOT)}
 
 
+@app.get("/status")
+def status() -> Dict[str, Any]:
+    tasks_dir = ROOT / "tasks"
+    active_tasks = []
+    if tasks_dir.exists():
+        for st_file in sorted(tasks_dir.glob("*/state.json"))[-10:]:
+            data = read_json(st_file, {})
+            if data:
+                active_tasks.append({
+                    "taskId": data.get("taskId", st_file.parent.name),
+                    "phase": data.get("phase", "UNKNOWN"),
+                    "seq": data.get("seq", 0),
+                })
+    return {
+        "status": "ok",
+        "runtime": "codespace_daemon",
+        "workspace": str(ROOT),
+        "python": sys.version.split()[0],
+        "tasks": active_tasks,
+    }
+
+
+@app.get("/files/read")
+def read_workspace_file(path: str = Query(...)) -> Dict[str, Any]:
+    target = _safe_workspace_path(path)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    return {"path": str(target.relative_to(ROOT)), "content": target.read_text(encoding="utf-8", errors="ignore")[:32000]}
+
+
+@app.post("/files/write")
+def write_workspace_file(req: FileWriteRequest) -> Dict[str, Any]:
+    target = _safe_workspace_path(req.path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(req.content, encoding="utf-8")
+    return {"ok": True, "path": str(target.relative_to(ROOT)), "bytes": len(req.content.encode("utf-8"))}
+
+
 @app.post("/run")
 def run_command(req: BridgeRunRequest) -> Dict[str, Any]:
-    target_cwd = ROOT
-    if req.cwd.strip():
-        candidate = (ROOT / req.cwd.strip().lstrip("/")).resolve()
-        if ROOT.resolve() in candidate.parents or candidate == ROOT.resolve():
-            target_cwd = candidate
+    target_cwd = _safe_workspace_path(req.cwd) if req.cwd.strip() else ROOT
     cmd = [sys.executable, "-c", req.payload] if req.task.strip().lower() == "python" else ["bash", "-lc", req.payload]
     proc = subprocess.run(cmd, cwd=target_cwd, capture_output=True, text=True, timeout=180)
     combined = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()

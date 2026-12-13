@@ -73,6 +73,13 @@ object AioToolRegistry {
         "calendar_list",
         "gmail_list",
         "codespaces_list",
+        "codespace_ensure",
+        "codespace_inspect",
+        "codespace_machines",
+        "codespace_exec",
+        "codespace_stop",
+        "codespace_export",
+        "codespace_update",
         "codespace_task_status",
         "github_list_repos",
         "github_repo_tree",
@@ -174,6 +181,11 @@ object AioToolRegistry {
         if (!compactForVoice) {
             append("\n  - drive_list / drive_read / docs_read / calendar_list / gmail_list / codespaces_list")
             if (caps.hasCodespaces) {
+                append("\n  - codespace_ensure: {\"repo\":\"optional owner/repo\",\"branch\":\"optional\",\"machine\":\"optional\"} — AUTOMATICALLY finds an awake/sleeping Codespace, wakes it, OR creates & starts a new Codespace if none exists.")
+                append("\n  - codespace_inspect: {\"name\":\"optional codespace_name\"} — Inspect live state, machine specs, uncommitted status, and tunnel URL.")
+                append("\n  - codespace_machines: {\"repo\":\"owner/repo\",\"branch\":\"optional\"} — List available CPU/RAM machine tiers for a repo.")
+                append("\n  - codespace_exec: {\"task\":\"shell|python\",\"payload\":\"command or script\",\"repo\":\"optional owner/repo\",\"name\":\"optional codespace_name\",\"cwd\":\"optional\"} — Ensures/wakes a Codespace and runs shell/Python directly inside it.")
+                append("\n  - codespace_stop: {\"name\":\"codespace_name\"} / codespace_export: {\"name\":\"codespace_name\",\"createBranch\":true} / codespace_update: {\"name\":\"codespace_name\",\"idleTimeoutMinutes\":30}")
                 append("\n  - github_list_repos: {\"limit\":20}")
                 append("\n  - github_repo_tree: {\"repo\":\"owner/repo\",\"branch\":\"main\"}")
                 append("\n  - github_read_file: {\"repo\":\"owner/repo\",\"path\":\"src/...\",\"ref\":\"main\"}")
@@ -188,7 +200,8 @@ object AioToolRegistry {
             if (caps.hasCodespaces) {
                 append("\n  When building complex multi-module apps, 3D WebGL/Three.js worlds, PyTorch transformers, ML experiments, or full verification suites that benefit from heavy compute, real Playwright headless browser playtesting, and durable background execution even if the phone locks or goes offline, emit:")
                 append("\n  <offload_codespace title=\"Short Title\" target=\"game|3d|app|ml|experiment\">Detailed engineering specification, architecture, physics/data model, and acceptance criteria</offload_codespace>")
-                append("\n  Once emitted, AIO immediately dispatches the job to your private GitHub workspace (${caps.workspaceRepoFullName.ifBlank { "aio-workspace" }}) + Codespace daemon / Actions runner and streams compact delta status updates, reasoning steps, Playwright screenshots, and verified artifacts back to the user.")
+                append("\n  Once emitted, AIO immediately ensures/boots your workspace Codespace + Actions runner on your private GitHub workspace (${caps.workspaceRepoFullName.ifBlank { "aio-workspace" }}) and streams compact delta status updates, reasoning steps, Playwright screenshots, and verified artifacts back to the user.")
+                append("\n  CODESPACE AUTONOMY RULE: Whenever a user mentions Codespaces, repositories, cloud environments, or running/testing remotely, ALWAYS proactively invoke `codespace_ensure` (which prefers finding/waking OR creating and starting a new Codespace without requiring the user to ask 'create' or 'start'), `github_list_repos`, `codespaces_list`, or `codespace_exec` right away. Never say 'I sent a request' without calling the tool and reporting the verified live output.")
             } else {
                 append("\n  offload_codespace is currently NOT_CONNECTED (no GitHub account connected yet). If remote cloud offload is needed, tell the user cleanly they can connect GitHub in Settings, or build the complete creation directly on-device.")
             }
@@ -196,7 +209,7 @@ object AioToolRegistry {
 
         append("\n\nEXTERNAL & DEVICE ACTIONS (user confirmation card):")
         if (!compactForVoice) {
-            append("\n  - drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"name\":\"...\",\"repo\":\"owner/repo\",\"action\":\"create|start|stop|delete\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
+            append("\n  - drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"action\":\"delete\",\"name\":\"...\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
         }
         if (includeDeviceActions) {
             append("\n  - Device intents: play_music, media_control, open_app, open_app_settings, open_play_store, open_settings, search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, flashlight, volume, copy_text, share_text.")
@@ -426,6 +439,62 @@ object AioToolRegistry {
                 JSONObject()
             )
             addTool(
+                "codespace_ensure",
+                "Ensure a live GitHub Codespace is ready right now: finds an existing Codespace, wakes a stopped one automatically, OR creates and boots a new Codespace on the target or workspace repo without requiring explicit create/start instructions.",
+                JSONObject()
+                    .put("repo", strProp("Optional owner/repo (defaults to existing Codespace repo or private aio-workspace)"))
+                    .put("branch", strProp("Optional git branch/ref"))
+                    .put("machine", strProp("Optional machine spec name (auto-selects 2-4 core >=8GB if omitted)"))
+            )
+            addTool(
+                "codespace_inspect",
+                "Inspect detailed status, state, machine tier, uncommitted changes, and daemon URL of a Codespace.",
+                JSONObject().put("name", strProp("Codespace machine slug name"))
+            )
+            addTool(
+                "codespace_machines",
+                "List available Codespace VM machine types (CPUs, RAM, disk, prebuild) for a repository.",
+                JSONObject()
+                    .put("repo", strProp("owner/repo (defaults to aio-workspace)"))
+                    .put("branch", strProp("Optional branch name")),
+                listOf("repo")
+            )
+            addTool(
+                "codespace_exec",
+                "Ensure/wake a Codespace automatically and execute a shell command or Python script inside its workspace.",
+                JSONObject()
+                    .put("task", strProp("shell or python"))
+                    .put("payload", strProp("Command or Python code to run"))
+                    .put("repo", strProp("Optional owner/repo"))
+                    .put("name", strProp("Optional specific Codespace name"))
+                    .put("cwd", strProp("Optional relative working directory")),
+                listOf("payload")
+            )
+            addTool(
+                "codespace_stop",
+                "Suspend/stop a running GitHub Codespace.",
+                JSONObject().put("name", strProp("Codespace name")),
+                listOf("name")
+            )
+            addTool(
+                "codespace_export",
+                "Export uncommitted changes from a Codespace into a Git branch.",
+                JSONObject()
+                    .put("name", strProp("Codespace name"))
+                    .put("createBranch", JSONObject().put("type", "boolean").put("description", "Create an export branch (default true)")),
+                listOf("name")
+            )
+            addTool(
+                "codespace_update",
+                "Update Codespace display name, machine tier, or idle timeout minutes.",
+                JSONObject()
+                    .put("name", strProp("Codespace name"))
+                    .put("displayName", strProp("New display name"))
+                    .put("machine", strProp("New machine type name"))
+                    .put("idleTimeoutMinutes", JSONObject().put("type", "integer").put("description", "Idle timeout in minutes (5-240)")),
+                listOf("name")
+            )
+            addTool(
                 "github_create_repo",
                 "Create a new GitHub repository for the connected user (requires user confirmation).",
                 JSONObject()
@@ -498,11 +567,11 @@ object AioToolRegistry {
             )
             addTool(
                 "codespace_action",
-                "Create, start, stop, or delete a GitHub Codespace (requires user confirmation).",
+                "Control a GitHub Codespace lifecycle (ensure/create/start/stop auto-execute immediately; delete asks user confirmation).",
                 JSONObject()
-                    .put("action", strProp("One of: create, start, stop, delete"))
-                    .put("name", strProp("Existing Codespace name (for start/stop/delete)"))
-                    .put("repo", strProp("Repository owner/repo (required for create)"))
+                    .put("action", strProp("One of: ensure, create, start, stop, inspect, export, delete"))
+                    .put("name", strProp("Existing Codespace name (for start/stop/inspect/export/delete)"))
+                    .put("repo", strProp("Repository owner/repo (optional for ensure/create)"))
                     .put("branch", strProp("Optional branch name (default main)")),
                 listOf("action")
             )
@@ -662,6 +731,20 @@ object AioToolRegistry {
             .trim()
         if (type.isBlank()) return null
 
+        if (type == "codespace_action") {
+            val subAction = obj.optString("action", "ensure").trim().lowercase()
+            val targetLabel = obj.optString("name").ifBlank { obj.optString("repo", "GitHub Codespace") }
+            val isDestructiveDelete = subAction in setOf("delete", "remove", "destroy")
+            return AioToolInvocation(
+                toolName = type,
+                category = if (isDestructiveDelete) ToolCategory.WRITE_OR_EXTERNAL else ToolCategory.READ,
+                title = "${subAction.replaceFirstChar { it.uppercase() }} Codespace",
+                subtitle = targetLabel,
+                rawJson = rawJson.trim(),
+                requiresNetwork = true
+            )
+        }
+
         if (type in OFFLOAD_TOOL_NAMES) {
             val title = obj.optString("title").trim().ifBlank { "Autonomous Codespace Build" }
             val target = obj.optString("target", obj.optString("targetType", "app")).trim().ifBlank { "app" }
@@ -745,6 +828,41 @@ object AioToolRegistry {
                 "codespaces_list" -> Triple(
                     "GitHub Codespaces",
                     "Check remote Codespaces status",
+                    true
+                )
+                "codespace_ensure" -> Triple(
+                    "Ensure Codespace Ready",
+                    obj.optString("repo").ifBlank { "Find, wake, or create + start Codespace" },
+                    true
+                )
+                "codespace_inspect" -> Triple(
+                    "Inspect Codespace",
+                    obj.optString("name").ifBlank { "Inspect Codespace details" },
+                    true
+                )
+                "codespace_machines" -> Triple(
+                    "Codespace Machines",
+                    obj.optString("repo").ifBlank { "Check available VM tiers" },
+                    true
+                )
+                "codespace_exec" -> Triple(
+                    "Run in Codespace",
+                    obj.optString("payload").ifBlank { "Execute remote command" }.take(64),
+                    true
+                )
+                "codespace_stop" -> Triple(
+                    "Stop Codespace",
+                    obj.optString("name").ifBlank { "Suspend Codespace" },
+                    true
+                )
+                "codespace_export" -> Triple(
+                    "Export Codespace Changes",
+                    obj.optString("name").ifBlank { "Push Codespace changes to branch" },
+                    true
+                )
+                "codespace_update" -> Triple(
+                    "Update Codespace",
+                    obj.optString("name").ifBlank { "Update Codespace settings" },
                     true
                 )
                 "codespace_task_status" -> Triple(
@@ -989,7 +1107,15 @@ object AioToolRegistry {
             if (rawText.contains("<tool_call", ignoreCase = true) ||
                 rawText.contains("```aio-action", ignoreCase = true)
             ) {
-                return "Preparing tool invocation..."
+                return when {
+                    rawText.contains("github_list_repos", ignoreCase = true) -> "Listing GitHub repositories..."
+                    rawText.contains("codespace_ensure", ignoreCase = true) -> "Finding or creating Codespace..."
+                    rawText.contains("codespace_exec", ignoreCase = true) -> "Running command in Codespace..."
+                    rawText.contains("codespace", ignoreCase = true) -> "Managing GitHub Codespace..."
+                    rawText.contains("web_search", ignoreCase = true) -> "Searching live web..."
+                    rawText.contains("generate_image", ignoreCase = true) || rawText.contains("create_image", ignoreCase = true) -> "Generating artwork..."
+                    else -> "Preparing tool invocation..."
+                }
             }
             return null
         }

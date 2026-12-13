@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDone
@@ -43,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +85,7 @@ fun OffloadedTaskCard(
 ) {
     val tokens = LocalAioVisualTokens.current
     var previewScreenshotPath by remember { mutableStateOf<String?>(null) }
+    var showSummarySheet by remember { mutableStateOf(false) }
 
     val phaseColor = when (task.phase) {
         OffloadPhase.VERIFIED -> Color(0xFF34D399)
@@ -219,32 +222,42 @@ fun OffloadedTaskCard(
                 )
             }
 
-            // Offloaded Reasoning Status block
+            // Offloaded Reasoning Status block — taps open full chronological Summary timeline modal
             Surface(
                 color = if (tokens.isDark) Color(0xFF060910) else MaterialTheme.colorScheme.surfaceContainer,
                 border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { showSummarySheet = true }
+                    .testTag("offload_summary_toggle_${task.taskId}")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Psychology,
                         contentDescription = null,
                         tint = phaseColor,
-                        modifier = Modifier
-                            .padding(top = 1.dp)
-                            .size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = task.reasoningSummary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                        contentDescription = "Open cloud task summary",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
@@ -454,6 +467,55 @@ fun OffloadedTaskCard(
                 }
             }
         }
+    }
+
+    if (showSummarySheet) {
+        val timelineNodes = remember(task.steps, task.activity, task.reasoningSummary, task.phase, task.codespaceName) {
+            val list = mutableListOf<TimelineStepNode>()
+            val seen = HashSet<String>()
+            fun push(label: String, style: TimelineNodeStyle = ReasoningStatusParser.classifyNodeStyle(label), active: Boolean = false) {
+                val clean = label.trim()
+                if (clean.isNotBlank() && seen.add(clean.lowercase())) {
+                    list += TimelineStepNode(label = clean, style = style, isActive = active)
+                }
+            }
+            if (task.codespaceName.isNotBlank()) {
+                push("Codespace ${task.codespaceName} connected", TimelineNodeStyle.TOOL)
+            }
+            task.steps.forEach { step ->
+                val isStepActive = step.status.equals("in_progress", ignoreCase = true)
+                push(step.title, ReasoningStatusParser.classifyNodeStyle(step.title), active = isStepActive)
+            }
+            task.activity.forEach { item ->
+                push(item.summary, ReasoningStatusParser.classifyNodeStyle(item.summary))
+            }
+            if (!task.phase.isTerminal) {
+                push(task.phase.label, TimelineNodeStyle.DOT, active = true)
+            }
+            list.ifEmpty {
+                listOf(TimelineStepNode(task.reasoningSummary.ifBlank { task.title }, TimelineNodeStyle.TOOL, isActive = !task.phase.isTerminal))
+            }
+        }
+        val rawTrace = buildString {
+            appendLine(task.reasoningSummary)
+            if (task.activity.isNotEmpty()) {
+                appendLine()
+                task.activity.forEach { item ->
+                    appendLine("[${item.kind.uppercase()}] ${item.summary}")
+                }
+            }
+            if (task.verification.summary.isNotBlank()) {
+                appendLine()
+                appendLine("Verification: ${task.verification.summary}")
+            }
+        }.trim()
+        SummaryTimelineSheet(
+            nodes = timelineNodes,
+            rawTrace = rawTrace,
+            isActive = !task.phase.isTerminal,
+            title = "Summary",
+            onDismiss = { showSummarySheet = false }
+        )
     }
 }
 

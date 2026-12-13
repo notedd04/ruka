@@ -50,6 +50,10 @@ class CodespaceWorkspaceManager(
     private val keyVault: EncryptedKeyVault,
     private val httpClient: OkHttpClient
 ) {
+    private val computeManager: RemoteComputeManager by lazy {
+        RemoteComputeManager(keyVault, httpClient)
+    }
+
     private fun requirePat(): String {
         val pat = keyVault.getCustomKey(RemoteComputeManager.GITHUB_PAT_ALIAS).trim()
         require(pat.isNotBlank()) { "Connect a GitHub token (repo, workflow, codespace) in Settings > Compute first." }
@@ -62,7 +66,7 @@ class CodespaceWorkspaceManager(
             .header("Authorization", "Bearer $pat")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "AIO-Mobile/3.1")
+            .header("User-Agent", "AIO-Mobile/3.2")
         extraHeaders.forEach { (k, v) -> b.header(k, v) }
         return b
     }
@@ -593,43 +597,139 @@ class CodespaceWorkspaceManager(
             }
         }
 
-    suspend fun createOrGetWorkspaceCodespace(repo: PrivateRepoInfo): Result<CodespaceSummary> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val pat = requirePat()
-                val listReq = githubReq("https://api.github.com/repos/${repo.fullName}/codespaces", pat).get().build()
-                httpClient.newCall(listReq).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val existing = RemoteComputeManager.parseCodespacesResponse(resp.body?.string().orEmpty())
-                        existing.firstOrNull()?.let { return@runCatching it }
-                    }
+    suspend fun createOrGetWorkspaceCodespace(
+        repo: PrivateRepoInfo,
+        preferredMachine: String = ""
+    ): Result<CodespaceSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val outcome = computeManager.ensureCodespace(
+                ownerSlashRepo = repo.fullName,
+                ref = repo.defaultBranch,
+                preferredMachine = preferredMachine,
+                autoStart = true,
+                waitMs = 10_000L
+            ).getOrThrow()
+            outcome.codespace
+        }
+    }
+
+    /**
+     * Ensures a usable GitHub Codespace exists and is awake/created automatically.
+     * When [ownerSlashRepo] is blank and no usable Codespace exists yet, bootstraps the private
+     * `aio-workspace` repo first and creates + boots a new Codespace on it.
+     */
+    suspend fun ensureCodespace(
+        ownerSlashRepo: String = "",
+        ref: String = "",
+        preferredMachine: String = "",
+        autoStart: Boolean = true,
+        waitMs: Long = 12_000L,
+        customBridgeUrl: String = ""
+    ): Result<CodespaceEnsureOutcome> = withContext(Dispatchers.IO) {
+        runCatching {
+            var resolvedRepo = ownerSlashRepo.trim().trim('/')
+            if (resolvedRepo.isBlank()) {
+                val existing = computeManager.refreshCodespaces().getOrNull()?.second.orEmpty()
+                val usable = existing.firstOrNull {
+                    !it.state.contains("delet", true) && !it.state.contains("archiv", true) && !it.state.contains("fail", true)
                 }
-                val createBody = JSONObject().apply {
-                    put("ref", repo.defaultBranch)
-                    put("idle_timeout_minutes", 30)
-                }.toString()
-                val createReq = githubReq("https://api.github.com/repos/${repo.fullName}/codespaces", pat)
-                    .post(createBody.toRequestBody(JSON_MEDIA))
-                    .build()
-                httpClient.newCall(createReq).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("Create Codespace HTTP ${resp.code}: ${extractMessage(raw)}")
+                if (usable == null) {
+                    val ws = bootstrapWorkspaceTemplates(forceUpdate = false).getOrNull()
+                    if (ws != null) {
+                        resolvedRepo = ws.fullName
                     }
-                    val obj = JSONObject(raw)
-                    CodespaceSummary(
-                        name = obj.optString("name"),
-                        displayName = obj.optString("display_name").ifBlank { obj.optString("name") },
-                        repository = repo.fullName,
-                        branch = repo.defaultBranch,
-                        state = obj.optString("state", "Starting"),
-                        machineName = obj.optJSONObject("machine")?.optString("display_name").orEmpty(),
-                        webUrl = obj.optString("web_url", RemoteComputeManager.GITHUB_CODESPACES_WEB_URL),
-                        lastUsedAt = obj.optString("last_used_at", "")
-                    )
                 }
             }
+            computeManager.ensureCodespace(
+                ownerSlashRepo = resolvedRepo,
+                ref = ref,
+                preferredMachine = preferredMachine,
+                autoStart = autoStart,
+                waitMs = waitMs,
+                customBridgeUrl = customBridgeUrl
+            ).getOrThrow()
         }
+    }
+
+    suspend fun executeCommandInCodespace(
+        codespaceName: String = "",
+        ownerSlashRepo: String = "",
+        taskType: String = "shell",
+        payload: String,
+        cwd: String = "",
+        daemonBridgeUrl: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(payload.isNotBlank()) { "Command or Python script payload is required." }
+            val cleanName = codespaceName.trim()
+            val outcome = if (cleanName.isNotBlank()) {
+                var cs = computeManager.getCodespace(cleanName).getOrThrow()
+                if (!cs.state.equals("Available", ignoreCase = true)) {
+                    computeManager.controlCodespace(cs.name, "start")
+                    val deadline = System.currentTimeMillis() + 10_000L
+                    while (!cs.state.equals("Available", true) && System.currentTimeMillis() < deadline) {
+                        kotlinx.coroutines.delay(2_000L)
+                        cs = computeManager.getCodespace(cleanName).getOrNull() ?: break
+                    }
+                }
+                val (url, ok) = if (cs.state.equals("Available", true)) {
+                    computeManager.probeCodespaceDaemon(cs.name, daemonBridgeUrl)
+                } else {
+                    (RemoteComputeManager.normalizeHttpUrl(daemonBridgeUrl).trimEnd('/').ifBlank {
+                        "https://${cs.name}-8765.app.github.dev"
+                    }) to false
+                }
+                CodespaceEnsureOutcome(
+                    codespace = cs.copy(daemonUrl = url),
+                    actionTaken = "checked_named",
+                    daemonUrl = url,
+                    daemonReachable = ok,
+                    note = "Codespace ${cs.displayName} (${cs.state})"
+                )
+            } else {
+                ensureCodespace(
+                    ownerSlashRepo = ownerSlashRepo,
+                    autoStart = true,
+                    waitMs = 12_000L,
+                    customBridgeUrl = daemonBridgeUrl
+                ).getOrThrow()
+            }
+
+            if (!outcome.daemonReachable || outcome.daemonUrl.isBlank()) {
+                return@runCatching buildString {
+                    append("Codespace ${outcome.codespace.displayName} (${outcome.codespace.name}) on ${outcome.codespace.repository} ")
+                    append("is currently ${outcome.codespace.state} (${outcome.actionTaken}). ")
+                    if (outcome.codespace.state.equals("Available", ignoreCase = true)) {
+                        append("Direct daemon bridge at ${outcome.daemonUrl} is either booting its devcontainer or requires public port 8765 / a Compute Bridge URL in Settings. ")
+                    } else {
+                        append("It is still waking up/provisioning. ")
+                    }
+                    append("Open in browser: ${outcome.codespace.webUrl} — or emit `<offload_codespace>` to execute autonomously and sync results.")
+                }
+            }
+
+            val body = JSONObject().apply {
+                put("task", taskType.trim().ifBlank { "shell" })
+                put("payload", payload)
+                if (cwd.isNotBlank()) put("cwd", cwd.trim())
+            }.toString()
+            val req = Request.Builder()
+                .url("${outcome.daemonUrl.trimEnd('/')}/run")
+                .header("User-Agent", "AIO-Mobile/3.2")
+                .post(body.toRequestBody(JSON_MEDIA))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Codespace daemon HTTP ${resp.code}: ${raw.take(200)}")
+                }
+                val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                val exitCode = parsed?.optInt("returncode", 0) ?: 0
+                val output = parsed?.optString("output")?.ifBlank { null } ?: raw
+                "Codespace ${outcome.codespace.displayName} (exit=$exitCode):\n$output"
+            }
+        }
+    }
 
     suspend fun syncKeysToGitHubSecrets(
         providersToSync: Set<SecretProviderKey> = SecretProviderKey.entries.toSet()
@@ -743,7 +843,7 @@ class CodespaceWorkspaceManager(
                 put("seq", 1)
                 put("phase", "QUEUED")
                 put("runnerMode", "HYBRID")
-                put("reasoningSummary", "Synced task spec to ${repo.fullName}; starting autonomous runner...")
+                put("reasoningSummary", "Synced task spec to ${repo.fullName}; ensuring cloud Codespace & runner...")
                 put("steps", JSONArray())
                 put("activity", JSONArray())
                 put("screenshots", JSONArray())
@@ -771,21 +871,37 @@ class CodespaceWorkspaceManager(
                 skipIfUnchanged = false
             )
 
-            val cleanDaemon = RemoteComputeManager.normalizeHttpUrl(daemonBridgeUrl).trimEnd('/')
+            // Proactively find, wake, or create+start a Codespace on aio-workspace cleanly
+            val ensured = computeManager.ensureCodespace(
+                ownerSlashRepo = repo.fullName,
+                ref = repo.defaultBranch,
+                autoStart = true,
+                waitMs = 8_000L,
+                customBridgeUrl = daemonBridgeUrl
+            ).getOrNull()
+
+            val cleanDaemon = (ensured?.daemonUrl?.takeIf { ensured.daemonReachable }
+                ?: RemoteComputeManager.normalizeHttpUrl(daemonBridgeUrl)).trimEnd('/')
             var chosenMode = OffloadRunnerMode.GITHUB_ACTIONS
-            var statusReason = "Dispatched to private GitHub Actions fallback runner (${repo.fullName}); continues even if phone locks or powers off."
+            var statusReason = buildString {
+                if (ensured != null) {
+                    append("${ensured.note} ")
+                }
+                append("Dispatched to private GitHub Actions runner (${repo.fullName}); continues even if phone locks or powers off.")
+            }
             if (cleanDaemon.isNotBlank()) {
                 val startedOnDaemon = runCatching {
                     val req = Request.Builder()
                         .url("$cleanDaemon/tasks")
                         .post(specJson.toRequestBody(JSON_MEDIA))
-                        .header("User-Agent", "AIO-Mobile/3.1")
+                        .header("User-Agent", "AIO-Mobile/3.2")
                         .build()
                     httpClient.newCall(req).execute().use { it.isSuccessful }
                 }.getOrDefault(false)
                 if (startedOnDaemon) {
                     chosenMode = OffloadRunnerMode.CODESPACE_DAEMON
-                    statusReason = "Running live on Codespace daemon ($cleanDaemon); synced to ${repo.fullName}."
+                    val csLabel = ensured?.codespace?.displayName ?: "Codespace"
+                    statusReason = "Running live on $csLabel daemon ($cleanDaemon); synced to ${repo.fullName}."
                 }
             }
 
@@ -821,7 +937,8 @@ class CodespaceWorkspaceManager(
                 phase = OffloadPhase.QUEUED,
                 seq = 1L,
                 reasoningSummary = statusReason,
-                workflowRunUrl = "https://github.com/${repo.fullName}/actions/workflows/aio-autonomous-task.yml"
+                workflowRunUrl = "https://github.com/${repo.fullName}/actions/workflows/aio-autonomous-task.yml",
+                codespaceName = ensured?.codespace?.name.orEmpty()
             )
         }
     }

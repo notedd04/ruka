@@ -150,6 +150,63 @@ class ApkSignerAndNativeUpgradeTest {
         assertEquals(ArtifactCategory.MUSIC_AUDIO, target)
     }
 
+    @Test
+    fun `standalone apk bundles offline threejs vendor assets when code references THREE`() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val html = """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script type="module">import * as THREE from 'three'; console.log(THREE.REVISION);</script></body></html>"""
+            val design = AioIconStudioEngine.autoDesignForCreation("Voxel Test", ArkCategory.GAME, html)
+            val layers = AioIconStudioEngine.renderAdaptiveLayers(design, size = 256)
+            val iconBundle = layers.toPngBundle()
+            layers.recycleAll()
+
+            val testOut = File(context.cacheDir, "test_three_bundle.apk").apply { delete() }
+            val result = AioApkBuilderAndSigner.buildSignAndVerifyApk(
+                context = context,
+                title = "Voxel Test",
+                contentHash = "three9999",
+                compiledHtml = html,
+                iconBundle = iconBundle,
+                overrideApkOut = testOut
+            )
+            assertTrue("APK build failed: ${result.exceptionOrNull()?.message}", result.isSuccess)
+            val entryNames = hashSetOf<String>()
+            ZipInputStream(ByteArrayInputStream(testOut.readBytes())).use { zis ->
+                var e = zis.nextEntry
+                while (e != null) {
+                    entryNames += e.name
+                    e = zis.nextEntry
+                }
+            }
+            assertTrue(
+                "Expected offline vendor/three/three.module.min.js inside APK (entries: ${entryNames.filter { it.startsWith("assets/") }})",
+                entryNames.contains("assets/vendor/three/three.module.min.js")
+            )
+            assertTrue(
+                "Expected offline vendor/three/three.min.js inside APK",
+                entryNames.contains("assets/vendor/three/three.min.js")
+            )
+            testOut.delete()
+        }
+    }
+
+    @Test
+    fun `music player synth demo controls work when window AIO is present`() {
+        val html = CreationTemplates.htmlFor(ArkCategory.MUSIC_PLAYER, "Studio Pulse")!!
+        assertTrue(html.contains("function isSynthActive()"))
+        assertTrue(html.contains("function stepList(dir)"))
+        assertFalse(html.contains("if(synthTrack&&!AIO)"))
+    }
+
+    @Test
+    fun `quality engine rejects placeholder copy and dead handlers`() {
+        val badHtml = "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width\"></head><body><button onclick=\"void(0)\">Go</button><p>Lorem ipsum coming soon</p></body></html>"
+        val report = com.example.engine.AioAutonomousQualityEngine.auditArtifact(badHtml, "website")
+        assertFalse(report.passesAllGates)
+        assertTrue(report.brokenHandlerCount > 0)
+        assertTrue(report.issuesFound.any { it.contains("placeholder", ignoreCase = true) })
+    }
+
     private fun ByteArray.containsStringInAnyEncoding(target: String): Boolean {
         val utf8 = target.toByteArray(Charsets.UTF_8)
         val utf16 = target.toByteArray(Charsets.UTF_16LE)

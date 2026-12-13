@@ -170,7 +170,11 @@ class UserPreferencesStore(context: Context) {
             voicePitch = (prefs[KEY_VOICE_PITCH] ?: 1.0f).coerceIn(0.70f, 1.35f),
             systemOverlayEnabled = prefs[KEY_SYSTEM_OVERLAY] ?: true,
             extendedVisuals = prefs[KEY_EXTENDED_VISUALS] ?: true,
-            selectedModelId = com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(storedModelId),
+            selectedModelId = if (storedProviderId == "gemini") {
+                com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(storedModelId)
+            } else {
+                storedModelId
+            },
             selectedProviderId = storedProviderId,
             unstarredRetentionDays = (prefs[KEY_UNSTARRED_RETENTION_DAYS] ?: 14).coerceIn(0, 90),
             customWallpaperPrimaryArgb = prefs[KEY_WALLPAPER_PRIMARY_ARGB] ?: 0L,
@@ -298,11 +302,17 @@ class UserPreferencesStore(context: Context) {
     }
 
     suspend fun setSelectedModel(modelId: String, providerId: String) {
-        val normalizedId = com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(modelId.trim())
-        if (normalizedId.isBlank() || providerId.isBlank()) return
+        val cleanProvider = providerId.trim()
+        val cleanModel = modelId.trim()
+        val normalizedId = if (cleanProvider == "gemini") {
+            com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(cleanModel)
+        } else {
+            cleanModel
+        }
+        if (normalizedId.isBlank() || cleanProvider.isBlank()) return
         store.edit {
             it[KEY_SELECTED_MODEL_ID] = normalizedId
-            it[KEY_SELECTED_PROVIDER_ID] = providerId.trim()
+            it[KEY_SELECTED_PROVIDER_ID] = cleanProvider
         }
     }
 

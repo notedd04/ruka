@@ -85,6 +85,8 @@ object AioApkBuilderAndSigner {
 
             val targetPkg = buildSafePackageName(title, contentHash)
             val cleanLabel = title.trim().ifBlank { "AIO App" }.take(28)
+            val normalizedHtml = ArkEngineBuilder.ensurePlayableHtml(compiledHtml)
+                .ifBlank { compiledHtml }
 
             val entries = readZipEntries(baseBytes)
             val patchedManifest = BinaryManifestPatcher.patchPackageAndLabel(
@@ -101,7 +103,7 @@ object AioApkBuilderAndSigner {
             entries.forEach { (name, entry) ->
                 val data = when (name) {
                     "AndroidManifest.xml" -> patchedManifest
-                    "assets/aio_app.html" -> compiledHtml.toByteArray(Charsets.UTF_8)
+                    "assets/aio_app.html" -> normalizedHtml.toByteArray(Charsets.UTF_8)
                     "res/mipmap-xxxhdpi-v4/ic_launcher_fg.png" -> iconBundle.fgPng
                     "res/mipmap-xxxhdpi-v4/ic_launcher_bg.png" -> iconBundle.bgPng
                     "res/mipmap-xxxhdpi-v4/ic_launcher.png",
@@ -111,6 +113,19 @@ object AioApkBuilderAndSigner {
                 // Keep resources.arsc & PNGs uncompressed (STORED) aligned to 4 bytes
                 val storeRaw = name == "resources.arsc" || name.endsWith(".png", ignoreCase = true)
                 updated[name] = data to storeRaw
+            }
+
+            // Bundle offline Three.js runtime assets inside standalone APKs whenever referenced
+            if (normalizedHtml.contains("vendor/three", ignoreCase = true) ||
+                normalizedHtml.contains("THREE", ignoreCase = false)
+            ) {
+                listVendorAssetPaths(context).forEach { relPath ->
+                    runCatching {
+                        context.assets.open(relPath).use { it.readBytes() }
+                    }.getOrNull()?.let { bytes ->
+                        updated["assets/$relPath"] = bytes to false
+                    }
+                }
             }
 
             // Inject v1 JAR signature files before building final aligned ZIP + v2 block
@@ -350,6 +365,22 @@ object AioApkBuilderAndSigner {
                 ?.sortedByDescending { it.lastModified() } ?: return
             files.drop(keepMax).forEach { runCatching { it.delete() } }
         }
+    }
+
+    private fun listVendorAssetPaths(context: Context): List<String> {
+        val result = mutableListOf<String>()
+        fun walk(dir: String) {
+            val list = runCatching { context.assets.list(dir) }.getOrNull() ?: return
+            if (list.isEmpty()) {
+                if (dir.endsWith(".js") || dir.endsWith(".mjs") || dir.endsWith(".json")) {
+                    result += dir
+                }
+            } else {
+                list.forEach { child -> walk("$dir/$child") }
+            }
+        }
+        walk("vendor/three")
+        return result
     }
 
     // ---------------- Internal ZIP, Signing & Binary AXML Helpers ----------------

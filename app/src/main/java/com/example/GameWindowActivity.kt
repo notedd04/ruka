@@ -194,6 +194,8 @@ class GameWindowActivity : ComponentActivity() {
     private var customVideoView by mutableStateOf<View?>(null)
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var pageIsLight by mutableStateOf(false)
+    @Volatile
+    private var desktopModeFlag: Boolean = false
 
     private var pendingJsCallbackId: String? = null
     private var pendingFileWriteMime: String = "text/plain"
@@ -984,8 +986,14 @@ class GameWindowActivity : ComponentActivity() {
         val dpr = dm.density.coerceAtLeast(1f)
         val pxW = (webView?.width?.takeIf { it > 0 } ?: dm.widthPixels)
         val pxH = (webView?.height?.takeIf { it > 0 } ?: dm.heightPixels)
-        val cssW = (pxW / dpr).roundToInt().coerceAtLeast(1)
-        val cssH = (pxH / dpr).roundToInt().coerceAtLeast(1)
+        val rawCssW = (pxW / dpr).roundToInt().coerceAtLeast(1)
+        val rawCssH = (pxH / dpr).roundToInt().coerceAtLeast(1)
+        val cssW = if (desktopModeFlag) 1120 else rawCssW
+        val cssH = if (desktopModeFlag) {
+            ((pxH.toFloat() / pxW.coerceAtLeast(1).toFloat()) * 1120f).roundToInt().coerceAtLeast(640)
+        } else {
+            rawCssH
+        }
         val orientation = if (cssW >= cssH) "landscape" else "portrait"
         var safeTop = 0
         var safeBottom = 0
@@ -1279,6 +1287,7 @@ class GameWindowActivity : ComponentActivity() {
 
                 fun applyDesktopUserAgent(useDesktop: Boolean) {
                     val wv = activeWebView ?: return
+                    desktopModeFlag = useDesktop
                     isDesktopUserAgent = useDesktop
                     desktopWidePreview = useDesktop
                     wv.settings.userAgentString = if (useDesktop) {
@@ -1288,7 +1297,10 @@ class GameWindowActivity : ComponentActivity() {
                     }
                     wv.settings.useWideViewPort = true
                     wv.settings.loadWithOverviewMode = useDesktop
-                    wv.setInitialScale(0)
+                    val desktopScale = if (useDesktop && wv.width > 0) {
+                        ((wv.width.toFloat() / 1120f) * 100f).toInt().coerceIn(25, 100)
+                    } else 0
+                    wv.setInitialScale(desktopScale)
                     if (isRemoteUrl) {
                         wv.reload()
                     } else {
@@ -1300,22 +1312,27 @@ class GameWindowActivity : ComponentActivity() {
                                   var m = document.querySelector('meta[name=viewport]');
                                   if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
                                   m.setAttribute('content', 'width=1120');
-                                  window.dispatchEvent(new Event('resize'));
+                                  var st = document.getElementById('aio-desktop-width-fix');
+                                  if (!st) { st = document.createElement('style'); st.id = 'aio-desktop-width-fix'; document.head.appendChild(st); }
+                                  st.textContent = 'html,body{width:1120px!important;min-width:1120px!important;max-width:none!important;margin:0!important;overflow-x:hidden!important;}';
                                 })();
                                 """.trimIndent()
                             } else {
                                 """
                                 (function(){
                                   document.documentElement.style.zoom = '';
+                                  var st = document.getElementById('aio-desktop-width-fix');
+                                  if (st) st.remove();
                                   var m = document.querySelector('meta[name=viewport]');
                                   if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
                                   m.setAttribute('content', 'width=device-width,initial-scale=1,viewport-fit=cover');
-                                  window.dispatchEvent(new Event('resize'));
                                 })();
                                 """.trimIndent()
                             },
                             null
                         )
+                        wv.requestLayout()
+                        wv.post { pushNativeViewportToWebView(wv) }
                     }
                     snapshotToast = if (useDesktop) "Desktop Chrome mode" else "Mobile view"
                 }
@@ -1335,10 +1352,10 @@ class GameWindowActivity : ComponentActivity() {
                     }
                 }
 
-                val rootBackdropColor = if (pageIsLight) Color(0xFFF6F7FA) else Color(0xFF05070E)
-                val barSurfaceColor = if (pageIsLight) Color(0xECFFFFFF) else Color(0xE60B101D)
-                val barInkColor = if (pageIsLight) Color(0xFF111827) else Color.White
-                val barBorderColor = if (pageIsLight) Color(0xFF111827).copy(alpha = 0.09f) else Color.White.copy(alpha = 0.10f)
+                val rootBackdropColor = if (pageIsLight) Color(0xFFFDFCFA) else Color(0xFF0A0C12)
+                val barSurfaceColor = if (pageIsLight) Color(0xFFFDFCFA) else Color(0xFF0F131D)
+                val barInkColor = if (pageIsLight) Color(0xFF14151A) else Color(0xFFF3F4F6)
+                val barBorderColor = if (pageIsLight) Color(0xFF14151A).copy(alpha = 0.08f) else Color.White.copy(alpha = 0.09f)
 
                 Column(
                     modifier = Modifier
@@ -1347,37 +1364,28 @@ class GameWindowActivity : ComponentActivity() {
                         .testTag("standalone_app_window")
                 ) {
                     if (isContextualBarMedium && showContextualBar) {
-                        Box(
+                        Surface(
+                            color = barSurfaceColor,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(rootBackdropColor)
-                                .statusBarsPadding()
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("contextual_medium_bar")
                         ) {
-                            Surface(
-                                color = barSurfaceColor,
-                                border = BorderStroke(1.dp, barBorderColor),
-                                shape = RoundedCornerShape(999.dp),
-                                shadowElevation = 2.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("contextual_medium_bar")
-                            ) {
+                            Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     IconButton(
                                         onClick = { finish() },
-                                        modifier = Modifier.size(38.dp)
+                                        modifier = Modifier.size(40.dp)
                                     ) {
                                         Icon(
                                             Icons.Default.Close,
                                             contentDescription = "Close viewer",
-                                            tint = barInkColor.copy(alpha = 0.85f),
+                                            tint = barInkColor.copy(alpha = 0.78f),
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -1385,42 +1393,28 @@ class GameWindowActivity : ComponentActivity() {
                                         IconButton(
                                             onClick = { activeWebView?.goBack() },
                                             enabled = canGoBackState,
-                                            modifier = Modifier.size(34.dp).testTag("webview_nav_back_btn")
+                                            modifier = Modifier.size(36.dp).testTag("webview_nav_back_btn")
                                         ) {
                                             Icon(
                                                 Icons.AutoMirrored.Outlined.ArrowBack,
                                                 contentDescription = "Back",
-                                                tint = barInkColor.copy(alpha = if (canGoBackState) 0.90f else 0.30f),
+                                                tint = barInkColor.copy(alpha = if (canGoBackState) 0.85f else 0.28f),
                                                 modifier = Modifier.size(17.dp)
                                             )
                                         }
                                         IconButton(
                                             onClick = { activeWebView?.goForward() },
                                             enabled = canGoForwardState,
-                                            modifier = Modifier.size(34.dp).testTag("webview_nav_forward_btn")
+                                            modifier = Modifier.size(36.dp).testTag("webview_nav_forward_btn")
                                         ) {
                                             Icon(
                                                 Icons.AutoMirrored.Outlined.ArrowForward,
                                                 contentDescription = "Forward",
-                                                tint = barInkColor.copy(alpha = if (canGoForwardState) 0.90f else 0.30f),
+                                                tint = barInkColor.copy(alpha = if (canGoForwardState) 0.85f else 0.28f),
                                                 modifier = Modifier.size(17.dp)
                                             )
                                         }
                                     }
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (pageIsLight) 0.14f else 0.24f),
-                                        shape = RoundedCornerShape(999.dp)
-                                    ) {
-                                        Text(
-                                            text = artifactCategory.badge,
-                                            fontFamily = JetBrainsMonoFamily,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                    Spacer(Modifier.width(4.dp))
                                     Text(
                                         text = if (artifactCategory == ArtifactCategory.WEBSITE) {
                                             if (isRemoteUrl) gamePath.removePrefix("https://").removePrefix("http://") else "${gameTitle.lowercase().replace(' ', '-')}.aio"
@@ -1428,22 +1422,28 @@ class GameWindowActivity : ComponentActivity() {
                                             gameTitle
                                         },
                                         fontFamily = if (artifactCategory == ArtifactCategory.WEBSITE) JetBrainsMonoFamily else SpaceGroteskFamily,
-                                        fontSize = 12.sp,
-                                        color = barInkColor.copy(alpha = 0.88f),
+                                        fontSize = 12.5.sp,
+                                        color = barInkColor.copy(alpha = 0.82f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(horizontal = 4.dp)
                                     )
                                     if (artifactCategory == ArtifactCategory.WEBSITE) {
-                                        TextButton(
+                                        Surface(
                                             onClick = { applyDesktopUserAgent(!isDesktopUserAgent) },
+                                            color = if (isDesktopUserAgent) barInkColor.copy(alpha = 0.10f) else Color.Transparent,
+                                            border = BorderStroke(0.9.dp, barBorderColor),
+                                            shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.testTag("website_width_toggle_btn")
                                         ) {
                                             Text(
                                                 text = if (isDesktopUserAgent || desktopWidePreview) "Desktop" else "Mobile",
                                                 fontFamily = JetBrainsMonoFamily,
                                                 fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.primary
+                                                color = barInkColor.copy(alpha = 0.86f),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                             )
                                         }
                                         IconButton(
@@ -1460,7 +1460,7 @@ class GameWindowActivity : ComponentActivity() {
                                             },
                                             modifier = Modifier.size(36.dp)
                                         ) {
-                                            Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = barInkColor.copy(alpha = 0.82f), modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = barInkColor.copy(alpha = 0.78f), modifier = Modifier.size(17.dp))
                                         }
                                     } else {
                                         IconButton(
@@ -1474,7 +1474,7 @@ class GameWindowActivity : ComponentActivity() {
                                             },
                                             modifier = Modifier.size(36.dp)
                                         ) {
-                                            Icon(Icons.Default.Share, contentDescription = "Share document", tint = barInkColor.copy(alpha = 0.82f), modifier = Modifier.size(17.dp))
+                                            Icon(Icons.Default.Share, contentDescription = "Share document", tint = barInkColor.copy(alpha = 0.78f), modifier = Modifier.size(17.dp))
                                         }
                                     }
                                     if (!isRemoteUrl && preparedHtml.isNotBlank()) {
@@ -1485,8 +1485,8 @@ class GameWindowActivity : ComponentActivity() {
                                             Icon(
                                                 Icons.Outlined.InstallMobile,
                                                 contentDescription = "Install app as APK or Home shortcut",
-                                                tint = barInkColor.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(18.dp)
+                                                tint = barInkColor.copy(alpha = 0.78f),
+                                                modifier = Modifier.size(17.dp)
                                             )
                                         }
                                     }
@@ -1494,9 +1494,13 @@ class GameWindowActivity : ComponentActivity() {
                                         onClick = { showContextualBar = false },
                                         modifier = Modifier.size(36.dp).testTag("doc_focus_fullscreen_btn")
                                     ) {
-                                        Icon(Icons.Outlined.Fullscreen, contentDescription = "Hide top bar", tint = barInkColor.copy(alpha = 0.80f), modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Outlined.Fullscreen, contentDescription = "Hide top bar", tint = barInkColor.copy(alpha = 0.76f), modifier = Modifier.size(17.dp))
                                     }
                                 }
+                                androidx.compose.material3.HorizontalDivider(
+                                    thickness = 0.75.dp,
+                                    color = barBorderColor
+                                )
                             }
                         }
                     }
@@ -1883,13 +1887,25 @@ class GameWindowActivity : ComponentActivity() {
                                                 """
                                                 (function(){
                                                   try {
-                                                    var cs = getComputedStyle(document.body || document.documentElement);
-                                                    var bg = cs && cs.backgroundColor ? cs.backgroundColor : '';
-                                                    var m = bg.match(/\d+/g);
-                                                    if (!m || m.length < 3) return '0';
-                                                    if (m.length >= 4 && Number(m[3]) === 0) return '0';
-                                                    var lum = (0.299*m[0] + 0.587*m[1] + 0.114*m[2]) / 255;
-                                                    return lum > 0.56 ? '1' : '0';
+                                                    var cands = [
+                                                      document.body,
+                                                      document.documentElement,
+                                                      document.querySelector('#app'),
+                                                      document.querySelector('main'),
+                                                      document.body && document.body.firstElementChild
+                                                    ];
+                                                    for (var i = 0; i < cands.length; i++) {
+                                                      var el = cands[i];
+                                                      if (!el) continue;
+                                                      var bg = getComputedStyle(el).backgroundColor || '';
+                                                      var m = bg.match(/[\d.]+/g);
+                                                      if (!m || m.length < 3) continue;
+                                                      var a = m.length >= 4 ? parseFloat(m[3]) : 1;
+                                                      if (a < 0.08) continue;
+                                                      var lum = (0.299 * parseFloat(m[0]) + 0.587 * parseFloat(m[1]) + 0.114 * parseFloat(m[2])) / 255;
+                                                      return lum > 0.54 ? '1' : '0';
+                                                    }
+                                                    return (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? '1' : '0';
                                                   } catch(_) { return '0'; }
                                                 })();
                                                 """.trimIndent()
@@ -1897,8 +1913,8 @@ class GameWindowActivity : ComponentActivity() {
                                                 val light = res?.contains("1") == true
                                                 pageIsLight = light
                                                 view.setBackgroundColor(
-                                                    if (light) android.graphics.Color.parseColor("#F6F7FA")
-                                                    else android.graphics.Color.parseColor("#05070E")
+                                                    if (light) android.graphics.Color.parseColor("#FDFCFA")
+                                                    else android.graphics.Color.parseColor("#0A0C12")
                                                 )
                                             }
                                             // Auto-capture a real live thumbnail once first frames paint

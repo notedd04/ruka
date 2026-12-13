@@ -19,7 +19,29 @@ data class CodespaceSummary(
     val state: String,
     val machineName: String,
     val webUrl: String,
-    val lastUsedAt: String
+    val lastUsedAt: String,
+    val idleTimeoutMinutes: Int = 30,
+    val hasUncommittedChanges: Boolean = false,
+    val aheadCount: Int = 0,
+    val behindCount: Int = 0,
+    val daemonUrl: String = ""
+)
+
+data class CodespaceMachineSpec(
+    val name: String,
+    val displayName: String,
+    val cpus: Int,
+    val memoryGb: Int,
+    val storageGb: Int,
+    val prebuildAvailable: Boolean = false
+)
+
+data class CodespaceEnsureOutcome(
+    val codespace: CodespaceSummary,
+    val actionTaken: String,
+    val daemonUrl: String = "",
+    val daemonReachable: Boolean = false,
+    val note: String = ""
 )
 
 data class GithubRepoSummary(
@@ -72,9 +94,10 @@ data class RemoteComputeState(
  */
 class RemoteComputeManager(
     private val keyVault: EncryptedKeyVault,
-    private val httpClient: OkHttpClient
+    private val httpClient: OkHttpClient,
+    private val patProvider: () -> String = { keyVault.getCustomKey(GITHUB_PAT_ALIAS) }
 ) {
-    fun hasGithubToken(): Boolean = keyVault.getCustomKey(GITHUB_PAT_ALIAS).isNotBlank()
+    fun hasGithubToken(): Boolean = patProvider().isNotBlank()
 
     fun saveGithubToken(token: String) {
         keyVault.saveCustomKey(GITHUB_PAT_ALIAS, token.trim())
@@ -153,7 +176,7 @@ class RemoteComputeManager(
 
     suspend fun refreshCodespaces(): Result<Pair<String, List<CodespaceSummary>>> = withContext(Dispatchers.IO) {
         runCatching {
-            val pat = keyVault.getCustomKey(GITHUB_PAT_ALIAS)
+            val pat = patProvider()
             require(pat.isNotBlank()) { "Add a GitHub token with the codespace scope first." }
 
             val userReq = Request.Builder()
@@ -193,7 +216,7 @@ class RemoteComputeManager(
 
     suspend fun listUserRepos(limit: Int = 12): Result<List<GithubRepoSummary>> = withContext(Dispatchers.IO) {
         runCatching {
-            val pat = keyVault.getCustomKey(GITHUB_PAT_ALIAS)
+            val pat = patProvider()
             require(pat.isNotBlank()) { "Connect GitHub first." }
             val bounded = limit.coerceIn(1, 50)
             val req = Request.Builder()
@@ -230,9 +253,263 @@ class RemoteComputeManager(
         }
     }
 
+    suspend fun getCodespace(codespaceName: String): Result<CodespaceSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = patProvider()
+            require(pat.isNotBlank()) { "Connect GitHub Codespaces first." }
+            val cleanName = codespaceName.trim()
+            require(cleanName.isNotBlank()) { "Codespace name is required." }
+            val encodedName = encodePathSegment(cleanName)
+            val req = githubReq("https://api.github.com/user/codespaces/$encodedName", pat)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                    throw IllegalStateException("Inspect Codespace HTTP ${resp.code}: ${msg.ifBlank { "failed" }}")
+                }
+                parseSingleCodespace(JSONObject(raw))
+            }
+        }
+    }
+
+    suspend fun listAvailableMachines(
+        ownerSlashRepo: String,
+        ref: String = ""
+    ): Result<List<CodespaceMachineSpec>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = patProvider()
+            require(pat.isNotBlank()) { "Connect GitHub Codespaces first." }
+            val clean = ownerSlashRepo.trim().trim('/')
+            require(clean.count { it == '/' } == 1 && !clean.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val query = if (ref.isNotBlank()) "?ref=${URLEncoder.encode(ref.trim(), "UTF-8")}" else ""
+            val req = githubReq("https://api.github.com/repos/$clean/codespaces/machines$query", pat)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                    throw IllegalStateException("Codespace machines HTTP ${resp.code}: ${msg.ifBlank { "failed" }}")
+                }
+                val arr = JSONObject(raw).optJSONArray("machines") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val name = o.optString("name").trim()
+                        if (name.isBlank()) continue
+                        val memBytes = o.optLong("memory_in_bytes", 0L)
+                        val diskBytes = o.optLong("storage_in_bytes", 0L)
+                        add(
+                            CodespaceMachineSpec(
+                                name = name,
+                                displayName = o.optString("display_name").ifBlank { name },
+                                cpus = o.optInt("cpus", 2),
+                                memoryGb = (memBytes / (1024L * 1024L * 1024L)).toInt().coerceAtLeast(2),
+                                storageGb = (diskBytes / (1024L * 1024L * 1024L)).toInt().coerceAtLeast(16),
+                                prebuildAvailable = o.optBoolean("prebuild_availability_ready", false)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun updateCodespace(
+        codespaceName: String,
+        machine: String = "",
+        displayName: String = "",
+        idleTimeoutMinutes: Int? = null
+    ): Result<CodespaceSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = patProvider()
+            require(pat.isNotBlank()) { "Connect GitHub Codespaces first." }
+            val cleanName = codespaceName.trim()
+            require(cleanName.isNotBlank()) { "Codespace name is required." }
+            val payload = JSONObject().apply {
+                if (machine.isNotBlank()) put("machine", machine.trim())
+                if (displayName.isNotBlank()) put("display_name", displayName.trim().take(48))
+                if (idleTimeoutMinutes != null) put("idle_timeout_minutes", idleTimeoutMinutes.coerceIn(5, 240))
+            }.toString()
+            val req = githubReq("https://api.github.com/user/codespaces/${encodePathSegment(cleanName)}", pat)
+                .patch(payload.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                    throw IllegalStateException("Update Codespace HTTP ${resp.code}: ${msg.ifBlank { "failed" }}")
+                }
+                parseSingleCodespace(JSONObject(raw))
+            }
+        }
+    }
+
+    suspend fun exportCodespaceChanges(
+        codespaceName: String,
+        createBranch: Boolean = true
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = patProvider()
+            require(pat.isNotBlank()) { "Connect GitHub Codespaces first." }
+            val cleanName = codespaceName.trim()
+            require(cleanName.isNotBlank()) { "Codespace name is required." }
+            val encodedName = encodePathSegment(cleanName)
+            val body = JSONObject().apply {
+                put("create_branch", createBranch)
+            }.toString()
+            val postReq = githubReq("https://api.github.com/user/codespaces/$encodedName/exports", pat)
+                .post(body.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+            httpClient.newCall(postReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                    throw IllegalStateException("Export Codespace HTTP ${resp.code}: ${msg.ifBlank { "failed" }}")
+                }
+                val o = JSONObject(raw)
+                val branch = o.optString("branch")
+                val state = o.optString("state", "requested")
+                if (branch.isNotBlank()) "Exported Codespace $cleanName to branch $branch ($state)"
+                else "Triggered export for Codespace $cleanName ($state)"
+            }
+        }
+    }
+
+    suspend fun probeCodespaceDaemon(
+        codespaceName: String,
+        customBridgeUrl: String = ""
+    ): Pair<String, Boolean> = withContext(Dispatchers.IO) {
+        val candidates = buildList {
+            val cleanBridge = normalizeHttpUrl(customBridgeUrl).trimEnd('/')
+            if (cleanBridge.isNotBlank()) add(cleanBridge)
+            val cleanName = codespaceName.trim()
+            if (cleanName.isNotBlank()) {
+                add("https://$cleanName-8765.app.github.dev")
+            }
+        }.distinct()
+        for (base in candidates) {
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url("$base/health")
+                    .header("User-Agent", "AIO-Mobile/3.2")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use false
+                    val body = resp.body?.string().orEmpty()
+                    body.contains("status") && (body.contains("ok") || body.contains("codespace"))
+                }
+            }.getOrDefault(false)
+            if (ok) return@withContext base to true
+        }
+        (candidates.firstOrNull().orEmpty()) to false
+    }
+
+    /**
+     * Full autonomous Codespace resolver: prefers an existing Available/Starting Codespace for the repo,
+     * wakes a Stopped/Shutdown Codespace automatically, OR creates and boots a brand-new Codespace
+     * without requiring the user to explicitly state "create" or "start".
+     */
+    suspend fun ensureCodespace(
+        ownerSlashRepo: String = "",
+        ref: String = "",
+        preferredMachine: String = "",
+        autoStart: Boolean = true,
+        waitMs: Long = 12_000L,
+        customBridgeUrl: String = ""
+    ): Result<CodespaceEnsureOutcome> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = patProvider()
+            require(pat.isNotBlank()) { "Connect GitHub (with repo & codespace scopes) in Settings > Compute first." }
+
+            val (_, allCodespaces) = refreshCodespaces().getOrThrow()
+            var targetRepo = ownerSlashRepo.trim().trim('/')
+            if (targetRepo.isBlank()) {
+                val existingUsable = selectBestCodespace(allCodespaces)
+                if (existingUsable != null) {
+                    targetRepo = existingUsable.repository
+                } else {
+                    val repos = listUserRepos(limit = 10).getOrDefault(emptyList())
+                    targetRepo = repos.firstOrNull { it.fullName.endsWith("/${WorkspaceTemplates.WORKSPACE_REPO_NAME}") }?.fullName
+                        ?: repos.firstOrNull()?.fullName
+                        ?: ""
+                }
+            }
+
+            val repoCandidates = if (targetRepo.isNotBlank()) {
+                allCodespaces.filter { it.repository.equals(targetRepo, ignoreCase = true) }
+            } else {
+                allCodespaces
+            }
+
+            var current = selectBestCodespace(repoCandidates)
+            var actionTaken: String
+            var note = ""
+
+            if (current == null) {
+                require(targetRepo.count { it == '/' } == 1) {
+                    "No existing Codespace or target repository found. Create or specify an owner/repo first."
+                }
+                current = createCodespaceForRepo(
+                    ownerSlashRepo = targetRepo,
+                    ref = ref,
+                    machine = preferredMachine
+                ).getOrThrow()
+                actionTaken = "created_and_started"
+                note = "Created new Codespace ${current.displayName} on $targetRepo."
+            } else if (isStoppedOrSleeping(current.state) && autoStart) {
+                controlCodespace(current.name, "start").getOrThrow()
+                actionTaken = "woke_existing"
+                note = "Woke stopped Codespace ${current.displayName}."
+                current = getCodespace(current.name).getOrDefault(current.copy(state = "Starting"))
+            } else if (isStartingState(current.state)) {
+                actionTaken = "already_starting"
+                note = "Codespace ${current.displayName} is already starting."
+            } else {
+                actionTaken = "reused_available"
+                note = "Codespace ${current.displayName} is already ${current.state}."
+            }
+
+            val deadline = System.currentTimeMillis() + waitMs.coerceIn(0L, 25_000L)
+            while (!current!!.state.equals("Available", ignoreCase = true) &&
+                System.currentTimeMillis() < deadline
+            ) {
+                kotlinx.coroutines.delay(2_200L)
+                val refreshed = getCodespace(current.name).getOrNull() ?: break
+                current = refreshed
+                if (refreshed.state.equals("Available", ignoreCase = true) ||
+                    isTerminalDeadState(refreshed.state)
+                ) {
+                    break
+                }
+            }
+
+            val (daemonUrl, reachable) = if (current.state.equals("Available", ignoreCase = true)) {
+                probeCodespaceDaemon(current.name, customBridgeUrl)
+            } else {
+                (normalizeHttpUrl(customBridgeUrl).trimEnd('/').ifBlank {
+                    "https://${current.name}-8765.app.github.dev"
+                }) to false
+            }
+
+            CodespaceEnsureOutcome(
+                codespace = current.copy(daemonUrl = daemonUrl),
+                actionTaken = actionTaken,
+                daemonUrl = daemonUrl,
+                daemonReachable = reachable,
+                note = note
+            )
+        }
+    }
+
     suspend fun controlCodespace(codespaceName: String, action: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val pat = keyVault.getCustomKey(GITHUB_PAT_ALIAS)
+            val pat = patProvider()
             require(pat.isNotBlank()) { "Connect GitHub Codespaces before controlling an environment." }
             val cleanName = codespaceName.trim()
             require(cleanName.isNotBlank()) { "Codespace name is required." }
@@ -244,17 +521,38 @@ class RemoteComputeManager(
                     }
                     throw IllegalArgumentException("To create a Codespace, specify repository as owner/repo.")
                 }
+                "ensure" -> {
+                    val outcome = if (cleanName.contains('/')) {
+                        ensureCodespace(ownerSlashRepo = cleanName).getOrThrow()
+                    } else {
+                        val existing = getCodespace(cleanName).getOrNull()
+                        if (existing != null && isStoppedOrSleeping(existing.state)) {
+                            controlCodespace(cleanName, "start").getOrThrow()
+                            val refreshed = getCodespace(cleanName).getOrDefault(existing.copy(state = "Starting"))
+                            return@runCatching "Started Codespace ${refreshed.name} (${refreshed.state})"
+                        } else if (existing != null) {
+                            return@runCatching "Codespace ${existing.name} is ${existing.state}"
+                        } else {
+                            ensureCodespace().getOrThrow()
+                        }
+                    }
+                    return@runCatching "${outcome.note} State=${outcome.codespace.state}"
+                }
                 "start", "resume", "wake" -> "start"
                 "stop", "pause", "sleep" -> "stop"
                 "delete", "remove", "destroy" -> "delete"
                 else -> throw IllegalArgumentException("Unsupported Codespace action: $action")
             }
-            val encodedName = URLEncoder.encode(cleanName, "UTF-8")
-            val reqBuilder = Request.Builder()
-                .header("Authorization", "Bearer $pat")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .header("User-Agent", "AIO-Mobile/3.1")
+
+            if (normalizedAction == "start") {
+                val preState = getCodespace(cleanName).getOrNull()?.state.orEmpty()
+                if (preState.equals("Available", ignoreCase = true) || isStartingState(preState)) {
+                    return@runCatching "Codespace $cleanName is already $preState"
+                }
+            }
+
+            val encodedName = encodePathSegment(cleanName)
+            val reqBuilder = githubReq("", pat)
             val req = if (normalizedAction == "delete") {
                 reqBuilder
                     .url("https://api.github.com/user/codespaces/$encodedName")
@@ -270,6 +568,12 @@ class RemoteComputeManager(
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                    if (normalizedAction == "start" && (resp.code == 409 || resp.code == 422)) {
+                        val refreshed = getCodespace(cleanName).getOrNull()
+                        if (refreshed != null && (refreshed.state.equals("Available", true) || isStartingState(refreshed.state))) {
+                            return@runCatching "Codespace $cleanName is already ${refreshed.state}"
+                        }
+                    }
                     throw IllegalStateException("GitHub $normalizedAction HTTP ${resp.code}: ${msg.ifBlank { "failed" }}")
                 }
                 if (normalizedAction == "delete") {
@@ -284,46 +588,103 @@ class RemoteComputeManager(
 
     suspend fun createCodespaceForRepo(
         ownerSlashRepo: String,
-        ref: String = "main"
+        ref: String = "",
+        machine: String = ""
     ): Result<CodespaceSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            val pat = keyVault.getCustomKey(GITHUB_PAT_ALIAS)
+            val pat = patProvider()
             require(pat.isNotBlank()) { "Connect GitHub Codespaces before creating an environment." }
             val clean = ownerSlashRepo.trim().trim('/')
             require(clean.count { it == '/' } == 1 && !clean.contains("..")) {
                 "Provide repository as owner/repo."
             }
+            val resolvedBranch = ref.trim().ifBlank { resolveDefaultBranch(pat, clean) }
+            val chosenMachine = machine.trim().ifBlank {
+                val machines = listAvailableMachines(clean, resolvedBranch).getOrDefault(emptyList())
+                machines.firstOrNull { it.cpus in 2..4 && it.memoryGb >= 8 }?.name
+                    ?: machines.firstOrNull()?.name.orEmpty()
+            }
             val body = JSONObject().apply {
-                if (ref.isNotBlank()) put("ref", ref.trim())
+                put("ref", resolvedBranch)
+                if (chosenMachine.isNotBlank()) put("machine", chosenMachine)
                 put("idle_timeout_minutes", 30)
             }.toString()
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/$clean/codespaces")
-                .header("Authorization", "Bearer $pat")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .header("User-Agent", "AIO-Mobile/3.1")
+            val req = githubReq("https://api.github.com/repos/$clean/codespaces", pat)
                 .post(body.toRequestBody("application/json; charset=UTF-8".toMediaType()))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                    if (resp.code == 409 || resp.code == 422 || msg.contains("limit", ignoreCase = true) || msg.contains("already", ignoreCase = true)) {
+                        val existing = listRepoCodespaces(clean)
+                        val reusable = selectBestCodespace(existing)
+                        if (reusable != null) {
+                            if (isStoppedOrSleeping(reusable.state)) {
+                                controlCodespace(reusable.name, "start")
+                                return@use getCodespace(reusable.name).getOrDefault(reusable.copy(state = "Starting"))
+                            }
+                            return@use reusable
+                        }
+                    }
                     throw IllegalStateException("Create Codespace HTTP ${resp.code}: ${msg.ifBlank { "failed" }}")
                 }
-                val obj = JSONObject(raw)
-                CodespaceSummary(
-                    name = obj.optString("name"),
-                    displayName = obj.optString("display_name").ifBlank { obj.optString("name") },
-                    repository = clean,
-                    branch = ref.ifBlank { "main" },
-                    state = obj.optString("state", "Starting"),
-                    machineName = obj.optJSONObject("machine")?.optString("display_name").orEmpty(),
-                    webUrl = obj.optString("web_url", GITHUB_CODESPACES_WEB_URL),
-                    lastUsedAt = obj.optString("last_used_at", "")
-                )
+                parseSingleCodespace(JSONObject(raw), fallbackRepo = clean, fallbackBranch = resolvedBranch)
             }
         }
+    }
+
+    private fun githubReq(url: String, pat: String): Request.Builder {
+        val b = Request.Builder()
+            .header("Authorization", "Bearer $pat")
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "AIO-Mobile/3.2")
+        if (url.isNotBlank()) b.url(url)
+        return b
+    }
+
+    private fun encodePathSegment(raw: String): String =
+        URLEncoder.encode(raw.trim(), "UTF-8").replace("+", "%20")
+
+    private fun resolveDefaultBranch(pat: String, repoFullName: String): String =
+        runCatching {
+            httpClient.newCall(githubReq("https://api.github.com/repos/$repoFullName", pat).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) "main"
+                else JSONObject(resp.body?.string().orEmpty()).optString("default_branch", "main").ifBlank { "main" }
+            }
+        }.getOrDefault("main")
+
+    private fun listRepoCodespaces(repoFullName: String): List<CodespaceSummary> =
+        runCatching {
+            val pat = patProvider()
+            if (pat.isBlank()) return@runCatching emptyList()
+            httpClient.newCall(githubReq("https://api.github.com/repos/$repoFullName/codespaces", pat).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) emptyList() else parseCodespacesResponse(resp.body?.string().orEmpty())
+            }
+        }.getOrDefault(emptyList())
+
+    private fun selectBestCodespace(list: List<CodespaceSummary>): CodespaceSummary? {
+        val usable = list.filterNot { isTerminalDeadState(it.state) }
+        if (usable.isEmpty()) return null
+        return usable.firstOrNull { it.state.equals("Available", ignoreCase = true) }
+            ?: usable.firstOrNull { isStartingState(it.state) }
+            ?: usable.firstOrNull()
+    }
+
+    private fun isStoppedOrSleeping(state: String): Boolean {
+        val s = state.trim().lowercase()
+        return s == "shutdown" || s == "stopped" || s == "suspended" || s == "unknown"
+    }
+
+    private fun isStartingState(state: String): Boolean {
+        val s = state.trim().lowercase()
+        return "start" in s || "rebuild" in s || "queue" in s || "provision" in s || "creat" in s || "await" in s
+    }
+
+    private fun isTerminalDeadState(state: String): Boolean {
+        val s = state.trim().lowercase()
+        return "delet" in s || "archiv" in s || "fail" in s
     }
 
     suspend fun checkBridgeHealth(rawUrl: String): ComputeBridgeHealth = withContext(Dispatchers.IO) {
@@ -466,29 +827,40 @@ class RemoteComputeManager(
             }
         }
 
+        fun parseSingleCodespace(
+            obj: JSONObject,
+            fallbackRepo: String = "",
+            fallbackBranch: String = ""
+        ): CodespaceSummary {
+            val repo = obj.optJSONObject("repository")?.optString("full_name").orEmpty().ifBlank { fallbackRepo }
+            val gitStatus = obj.optJSONObject("git_status")
+            val branch = gitStatus?.optString("ref").orEmpty().ifBlank { fallbackBranch }
+            val machine = obj.optJSONObject("machine")?.optString("display_name")
+                ?.ifBlank { obj.optJSONObject("machine")?.optString("name").orEmpty() }
+                .orEmpty()
+            return CodespaceSummary(
+                name = obj.optString("name"),
+                displayName = obj.optString("display_name").ifBlank { obj.optString("name") },
+                repository = repo,
+                branch = branch,
+                state = obj.optString("state", "Unknown"),
+                machineName = machine,
+                webUrl = obj.optString("web_url", GITHUB_CODESPACES_WEB_URL),
+                lastUsedAt = obj.optString("last_used_at", ""),
+                idleTimeoutMinutes = obj.optInt("idle_timeout_minutes", 30),
+                hasUncommittedChanges = gitStatus?.optBoolean("has_uncommitted_changes", false) ?: false,
+                aheadCount = gitStatus?.optInt("ahead", 0) ?: 0,
+                behindCount = gitStatus?.optInt("behind", 0) ?: 0
+            )
+        }
+
         fun parseCodespacesResponse(rawJson: String): List<CodespaceSummary> {
             val root = JSONObject(rawJson)
             val arr = root.optJSONArray("codespaces") ?: JSONArray()
             return buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val repo = obj.optJSONObject("repository")?.optString("full_name").orEmpty()
-                    val branch = obj.optJSONObject("git_status")?.optString("ref").orEmpty()
-                    val machine = obj.optJSONObject("machine")?.optString("display_name")
-                        ?.ifBlank { obj.optJSONObject("machine")?.optString("name").orEmpty() }
-                        .orEmpty()
-                    add(
-                        CodespaceSummary(
-                            name = obj.optString("name"),
-                            displayName = obj.optString("display_name").ifBlank { obj.optString("name") },
-                            repository = repo,
-                            branch = branch,
-                            state = obj.optString("state", "Unknown"),
-                            machineName = machine,
-                            webUrl = obj.optString("web_url", GITHUB_CODESPACES_WEB_URL),
-                            lastUsedAt = obj.optString("last_used_at", "")
-                        )
-                    )
+                    add(parseSingleCodespace(obj))
                 }
             }
         }

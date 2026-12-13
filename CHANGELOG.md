@@ -1,3 +1,18 @@
+## 3.2.0 — 2026-12-12 — Standalone APK Rendering Fix, Developer Model Lock, Engineering Craft & UI Polish, Signed Safe Release
+
+### Standalone Exported APK Wrapper & Bundling
+- Rebuilt `aio_wrapper_base.apk` (`WrapperActivity`) with layout-synchronized initial loading, explicit `MATCH_PARENT` `WebView` bounds, edge-to-edge inset injection, offline `vendor/three/...` request interception, luminance backdrop detection, and boot watchdog fallback to eliminate black screens on standalone exported APKs.
+- Updated `AioApkBuilderAndSigner` to normalize HTML through `ArkEngineBuilder.ensurePlayableHtml` and bundle offline `vendor/three` assets into standalone APKs.
+
+### Model Selector Stability & Generation Lock
+- Restricted `normalizeLegacyModelId` to Gemini provider selections in `UserPreferencesStore`, stopped conversation switching from overwriting active model selection, and locked Developer Mode against automatic failover hops or coding-engine pill hijacks.
+
+### Engineering Standards, Music Player & Preview Polish
+- Upgraded `AioCreationCatalog`, `AioStagedCreationEngine`, and `AioAutonomousQualityEngine` for deeper multi-screen web/native-bridged apps, editorial design restraint, Kotlin/Compose guidance, and placeholder/stub detection.
+- Fixed `MUSIC_PLAYER_HTML` demo synth playback, pause/resume offset, next/prev cycling, and scrubbing when `window.AIO` is present.
+- Fixed `GameWindowActivity` Desktop mode 1120px full-width rendering, improved multi-element float luminance sampling, and simplified `contextual_medium_bar`.
+- Streamlined `ChatScreen` tool status indicators into flat inline activity rows (plus Image Creation thumbnail cards) and debloated `CreationsScreen` header/retention layout.
+
 ## 3.1.0 — 2026-12-11 — Autonomous Codespace & Private Workspace Offload, Modern Tool Calling, Runtime/HUD Hardening, Obsidian UI Cleanup & Safe APK Export
 
 ### Autonomous Codespace & Private Workspace Offload

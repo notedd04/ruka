@@ -82,6 +82,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Event
@@ -176,6 +177,7 @@ import com.example.data.local.AioTier
 import com.example.ui.components.AioOrbitalEmblem
 import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.AioTierPickerBottomSheet
+import com.example.ui.components.ArtifactCategory
 import com.example.ui.components.CitationsChipRow
 import com.example.ui.components.DotMatrixDraftCard
 import com.example.ui.components.ErrorBanner
@@ -188,6 +190,7 @@ import com.example.ui.components.PaidApprovalDialog
 import com.example.ui.components.ProviderEmblemIcon
 import com.example.ui.components.ReasoningStatusHeader
 import com.example.ui.components.StudioIconKind
+import com.example.ui.components.ThumbnailLifecycleState
 import com.example.ui.components.parseCitationsJson
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
@@ -1248,32 +1251,51 @@ fun ChatScreen(
                                         reasoningTrace = streamingReasoning,
                                         streamingContent = streamingContent,
                                         isStreaming = true,
+                                        activeToolStatus = activeToolStatus,
                                         messageKey = "active_stream_${messages.size}"
                                     )
 
                                     if (!activeToolStatus.isNullOrBlank()) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                            shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier.testTag("chat_active_tool_status")
+                                        val isImageGenTool = remember(activeToolStatus) {
+                                            val lower = activeToolStatus.lowercase()
+                                            "image" in lower || "art" in lower || "illustration" in lower || "draw" in lower || "paint" in lower
+                                        }
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("chat_active_tool_status")
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 2.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 CircularProgressIndicator(
-                                                    modifier = Modifier.size(13.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = MaterialTheme.colorScheme.primary
+                                                    modifier = Modifier.size(12.dp),
+                                                    strokeWidth = 1.6.dp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                                                 )
                                                 Text(
                                                     text = activeToolStatus,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontWeight = FontWeight.Medium
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                            if (isImageGenTool) {
+                                                DotMatrixDraftCard(
+                                                    progressPercent = 54,
+                                                    draftTitle = "Creating Artwork",
+                                                    kindLabel = "IMAGE",
+                                                    categoryHint = ArtifactCategory.ART_IMAGE,
+                                                    lifecycleHint = ThumbnailLifecycleState.PROVISIONAL
                                                 )
                                             }
                                         }
@@ -2262,9 +2284,9 @@ private fun ChatWelcomeStage(
     val starters = remember {
         listOf(
             StarterItem(
-                prompt = "Build a fast, playable arcade game with crisp touch controls, sound effects, score counter, and restart screen",
-                title = "Arcade Game",
-                icon = Icons.Outlined.SportsEsports
+                prompt = "Build a complete multi-screen productivity and device utility web app with crisp editorial styling, local persistence, and native AIO device integration",
+                title = "Web & Device App",
+                icon = Icons.Outlined.Devices
             ),
             StarterItem(
                 prompt = "Build a clean, practical focus timer and daily task micro-app with local storage",

@@ -1258,4 +1258,37 @@ class ReasoningAndCreationTest {
         val report = com.example.engine.AioStudioBar.evaluate(unstyledSliderArt, com.example.engine.ArkCategory.MOTION_GRAPHIC)
         assertTrue(report.gaps.any { it.title == "Range sliders use browser defaults" })
     }
+
+    @Test
+    fun `ReasoningStatusParser buildTimelineNodes preserves chronological file and codespace steps and appends active Thinking dot`() {
+        val trace = """
+            **Designing the floating feature scenes and backdrops.**
+            Preparing layout layers.
+            [step: Finding or creating Codespace]
+            [step: Executing inside Codespace]
+            [step: Creating aio-trailer-v2.html]
+        """.trimIndent()
+
+        val streamingNodes = ReasoningStatusParser.buildTimelineNodes(
+            reasoningTrace = trace,
+            streamingContent = "",
+            isStreaming = true
+        )
+        assertEquals(5, streamingNodes.size)
+        assertEquals(com.example.ui.components.TimelineNodeStyle.DOT, streamingNodes[0].style)
+        assertEquals(com.example.ui.components.TimelineNodeStyle.TOOL, streamingNodes[1].style)
+        assertEquals(com.example.ui.components.TimelineNodeStyle.TERMINAL, streamingNodes[2].style)
+        assertEquals("Creating aio-trailer-v2.html", streamingNodes[3].label)
+        assertEquals(com.example.ui.components.TimelineNodeStyle.FILE_CREATE, streamingNodes[3].style)
+        assertEquals("Thinking", streamingNodes[4].label)
+        assertTrue(streamingNodes[4].isActive)
+
+        val completedNodes = ReasoningStatusParser.buildTimelineNodes(
+            reasoningTrace = trace,
+            streamingContent = "Done",
+            isStreaming = false
+        )
+        assertEquals(4, completedNodes.size)
+        assertFalse(completedNodes.any { it.label == "Thinking" })
+    }
 }

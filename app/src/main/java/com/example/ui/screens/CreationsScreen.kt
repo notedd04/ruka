@@ -541,6 +541,31 @@ fun CreationsScreen(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val hasExpired = pendingRetentionCleanup != null && !pendingRetentionCleanup.isEmpty
+                IconButton(
+                    onClick = {
+                        if (hasExpired) showReviewExpiredDialog = true else confirmCleanupAll = true
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("creations_cleanup_btn")
+                ) {
+                    Box(contentAlignment = Alignment.TopEnd) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteSweep,
+                            contentDescription = if (hasExpired) "Review expired creations" else "Clean up unstarred creations",
+                            tint = if (hasExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (hasExpired) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.error)
+                            )
+                        }
+                    }
+                }
                 if (isSignedIn && onBackupToDrive != null) {
                     IconButton(
                         onClick = onBackupToDrive,
@@ -644,171 +669,73 @@ fun CreationsScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Studio Obsidian Showcase Header
-                item(key = "creations_hero_showcase") {
-                    VibrantStudioHeroBanner(
-                        title = "Creations",
-                        subtitle = "Launchable apps, sites, documents, audio, and saved builds",
-                        badge = if (allItems.isEmpty()) "Ready" else "${allItems.size} saved",
-                        studioIconKind = StudioIconKind.ARK,
-                        style = StudioGradientStyle.AURORA
-                    )
-                }
-
                 // Compact quick-action bar
                 item(key = "quick_actions") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         FilledTonalButton(
                             onClick = {
                                 onNewCreationPrompt("")
                             },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("creations_new_btn")
                         ) {
-                            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Build", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onNewCreationPrompt("Build a 3D Three.js interactive game with dynamic lighting, procedural PBR materials, responsive mobile touch joystick controls, WebAudio SFX, HUD score, and start/restart flow.")
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1.12f)
-                                .height(48.dp)
-                                .testTag("creations_3d_btn")
-                        ) {
-                            Icon(Icons.Outlined.VideogameAsset, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("3D Game", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New Build", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                         }
                         OutlinedButton(
                             onClick = onOpenMediaForge,
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("creations_media_btn")
                         ) {
-                            Icon(Icons.Outlined.Palette, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Media", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
+                            Icon(Icons.Outlined.Palette, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Media Forge", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
 
-                // Storage & Favourites retention strip
-                item(key = "retention_warning_strip") {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                if (!lastCleanupNotice.isNullOrBlank()) {
+                    item(key = "cleanup_notice_banner") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Star,
-                                    contentDescription = null,
-                                    tint = Color(0xFFFBBF24),
-                                    modifier = Modifier.size(15.dp)
-                                )
                                 Text(
-                                    text = if (unstarredRetentionDays > 0) {
-                                        "Star favorites to save forever · Auto-cleanup ${unstarredRetentionDays}d"
-                                    } else {
-                                        "Star favorites to protect · Manual cleanup"
-                                    },
+                                    text = lastCleanupNotice,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
+                                    color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(
-                                    onClick = { confirmCleanupAll = true },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("creations_cleanup_btn")
+                                IconButton(
+                                    onClick = onDismissCleanupNotice,
+                                    modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.DeleteSweep,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(15.dp)
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Dismiss notice",
+                                        modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Clean up", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
-                                }
-                            }
-                            if (pendingRetentionCleanup != null && !pendingRetentionCleanup.isEmpty) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.40f)),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "${pendingRetentionCleanup.totalItems} unstarred item${if (pendingRetentionCleanup.totalItems == 1) "" else "s"} older than ${pendingRetentionCleanup.retentionDays}d (${CreationRetentionManager.formatBytes(pendingRetentionCleanup.estimatedBytes)}) ready for cleanup. Star to keep forever or Export before deleting.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        TextButton(
-                                            onClick = { showReviewExpiredDialog = true },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.testTag("creations_review_expired_btn")
-                                        ) {
-                                            Text("Review", style = MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
-                                }
-                            }
-                            if (!lastCleanupNotice.isNullOrBlank()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = lastCleanupNotice,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = onDismissCleanupNotice,
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Close,
-                                            contentDescription = "Dismiss notice",
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -823,11 +750,11 @@ fun CreationsScreen(
                                 searchQuery = ""
                                 selectedFilter = CreationFilter.ALL
                             },
-                            onStartGame = {
-                                onNewCreationPrompt("Build a fast, playable arcade game with crisp touch controls, sound effects, score counter, and restart screen.")
-                            },
                             onStartApp = {
-                                onNewCreationPrompt("Build a clean, practical focus timer & daily task micro-app that saves data locally.")
+                                onNewCreationPrompt("Build a complete multi-screen productivity web app with crisp editorial styling, local persistence, and native AIO device integration.")
+                            },
+                            onStartWebsite = {
+                                onNewCreationPrompt("Build a responsive, editorial product or studio website with interactive sections, validated forms, and desktop & mobile layout support.")
                             },
                             onOpenMedia = onOpenMediaForge
                         )
@@ -2078,8 +2005,8 @@ private fun CodeFileCreationRow(
 private fun CreationsEmptyState(
     hasSearchOrFilter: Boolean,
     onResetFilter: () -> Unit,
-    onStartGame: () -> Unit,
     onStartApp: () -> Unit,
+    onStartWebsite: () -> Unit,
     onOpenMedia: () -> Unit
 ) {
     val tokens = LocalAioVisualTokens.current
@@ -2120,7 +2047,7 @@ private fun CreationsEmptyState(
                     text = if (hasSearchOrFilter) {
                         "Try a different filter or search term."
                     } else {
-                        "Everything AIO builds in Chat or Studio — games, apps, websites, decks, images & audio — appears here automatically."
+                        "Everything AIO builds in Chat or Studio — apps, websites, decks, images & audio — appears here automatically."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2137,35 +2064,35 @@ private fun CreationsEmptyState(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = onStartGame,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .testTag("creations_empty_game_btn")
-                    ) {
-                        Icon(Icons.Outlined.VideogameAsset, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Create a Game")
-                    }
-                    OutlinedButton(
                         onClick = onStartApp,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .height(48.dp)
                             .testTag("creations_empty_app_btn")
                     ) {
                         Icon(Icons.Outlined.Apps, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Create an App")
+                        Text("Build an App")
+                    }
+                    OutlinedButton(
+                        onClick = onStartWebsite,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("creations_empty_site_btn")
+                    ) {
+                        Icon(Icons.Outlined.Description, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Design a Website")
                     }
                     OutlinedButton(
                         onClick = onOpenMedia,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .height(48.dp)
                             .testTag("creations_empty_media_btn")
                     ) {
                         Icon(Icons.Outlined.Image, null, modifier = Modifier.size(18.dp))

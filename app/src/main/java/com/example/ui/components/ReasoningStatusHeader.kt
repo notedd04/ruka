@@ -23,27 +23,40 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,18 +99,35 @@ data class ReasoningSummary(
     val hasExpandableTrace: Boolean
 )
 
+enum class TimelineNodeStyle {
+    DOT,
+    FILE_CREATE,
+    TERMINAL,
+    SEARCH,
+    TOOL
+}
+
+data class TimelineStepNode(
+    val label: String,
+    val style: TimelineNodeStyle = TimelineNodeStyle.DOT,
+    val isActive: Boolean = false
+)
+
 /**
- * Pure parser for extracting concise, model-authored activity headings from live or completed
- * reasoning traces and in-flight streaming output so the UI can show a clean collapsed status line:
- *   (icon) "Designing physics loop" ⌄
+ * Pure parser for extracting concise, model-authored activity headings and chronological timeline
+ * steps from live or completed reasoning traces and streaming output.
+ *
+ * Inline collapsed row:
+ *   (icon) "Designing physics loop"  >
+ *
+ * Tapping opens a crisp Summary modal timeline of steps, file creations, and Codespace actions.
  */
 object ReasoningStatusParser {
 
     private val BOLD_HEADER_REGEX = Regex("""\*\*([^*\n]{3,72})\*\*""")
     private val MD_HEADER_REGEX = Regex("""(?m)^\s{0,3}#{1,4}\s+([^\n]{3,72})$""")
-    private val TAG_HEADER_REGEX = Regex("""(?i)\[(?:status|step|activity)\s*:\s*([^\]\n]{3,64})\]""")
+    private val TAG_HEADER_REGEX = Regex("""(?i)\[(?:status|step|activity)\s*:\s*([^\]\n]{3,72})\]""")
     private val NUMBERED_HEADER_REGEX = Regex("""(?m)^\s*\d{1,2}[.)]\s+\*{0,2}([A-Z][^.\n:]{2,56})(?:[:.\n]|\*{2})""")
-    private val FENCE_OPEN_REGEX = Regex("""(?m)^\s*```([a-zA-Z0-9_-]*)""")
     private val JSON_TITLE_REGEX = Regex(""""title"\s*:\s*"([^"\n]{1,42})"""")
     private val AIO_TITLE_REGEX = Regex("""(?m)^(?:@title|title:)[ \t]*([^\n]{1,42})$""")
     private val HTML_TITLE_REGEX = Regex("""<title>([^<\n]{1,42})</title>""", RegexOption.IGNORE_CASE)
@@ -114,7 +144,6 @@ object ReasoningStatusParser {
             cleanHeading(m.groupValues[1])?.let { ordered.add(m.range.first to it) }
         }
         BOLD_HEADER_REGEX.findAll(trace).forEach { m ->
-            // Prefer standalone bold headings (start of line or preceded by blank/newline/bullet)
             val start = m.range.first
             val atLineStart = start == 0 || trace[start - 1] == '\n' ||
                 (start >= 2 && trace.substring((start - 4).coerceAtLeast(0), start).trim().let { it.isEmpty() || it == "-" || it == "*" || it.endsWith(".") })
@@ -167,7 +196,6 @@ object ReasoningStatusParser {
             )
         }
 
-        // Live streaming state analysis — keeps phase monotonic (THINKING -> BUILDING -> VERIFYING -> RESPONDING)
         val isAutoFixing = headings.lastOrNull()?.let { last ->
             last.contains("auto-fix", ignoreCase = true) ||
                 last.contains("repairing", ignoreCase = true) ||
@@ -216,7 +244,6 @@ object ReasoningStatusParser {
             )
         }
 
-        // Pure reasoning phase (no content tokens yet)
         val liveHeading = headings.lastOrNull() ?: firstPhraseFallback(cleanTrace) ?: "Thinking"
         return ReasoningSummary(
             statusLabel = liveHeading,
@@ -224,6 +251,139 @@ object ReasoningStatusParser {
             kind = ActivityKind.THINKING,
             hasExpandableTrace = hasTrace
         )
+    }
+
+    /**
+     * Builds structured chronological timeline nodes for the Summary modal bottom sheet.
+     */
+    fun buildTimelineNodes(
+        reasoningTrace: String,
+        streamingContent: String = "",
+        isStreaming: Boolean = false,
+        activeToolStatus: String? = null
+    ): List<TimelineStepNode> {
+        val cleanTrace = reasoningTrace.trim()
+        val nodes = mutableListOf<TimelineStepNode>()
+        val seen = HashSet<String>()
+
+        fun addStep(rawLabel: String, isActive: Boolean = false, overrideStyle: TimelineNodeStyle? = null) {
+            val clean = rawLabel
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .trimEnd('…')
+                .trim()
+            if (clean.length < 3) return
+            val key = clean.lowercase()
+            if (!seen.add(key)) return
+            nodes += TimelineStepNode(
+                label = clean,
+                style = overrideStyle ?: classifyNodeStyle(clean),
+                isActive = isActive
+            )
+        }
+
+        // 1. Collect chronological [step: ...] and heading markers directly in order of appearance
+        val markerMatches = mutableListOf<Pair<Int, String>>()
+        TAG_HEADER_REGEX.findAll(cleanTrace).forEach { m ->
+            val raw = m.groupValues[1].trim()
+            if (raw.length >= 3) markerMatches += m.range.first to raw
+        }
+        MD_HEADER_REGEX.findAll(cleanTrace).forEach { m ->
+            cleanHeading(m.groupValues[1])?.let { markerMatches += m.range.first to it }
+        }
+        BOLD_HEADER_REGEX.findAll(cleanTrace).forEach { m ->
+            val start = m.range.first
+            val atLineStart = start == 0 || cleanTrace[start - 1] == '\n' ||
+                (start >= 2 && cleanTrace.substring((start - 4).coerceAtLeast(0), start).trim().let {
+                    it.isEmpty() || it == "-" || it == "*" || it.endsWith(".")
+                })
+            val candidate = m.groupValues[1]
+            if (atLineStart || candidate.split(' ').size <= 7) {
+                cleanHeading(candidate)?.let { markerMatches += start to it }
+            }
+        }
+        markerMatches.sortBy { it.first }
+        markerMatches.forEach { (_, text) -> addStep(text) }
+
+        // 2. If few structured headings exist, break prose paragraphs into crisp timeline entries
+        if (nodes.size < 2 && cleanTrace.isNotBlank() && !cleanTrace.startsWith("Reasoning tokens used:", ignoreCase = true)) {
+            val sanitizedTrace = cleanTrace
+                .replace(Regex("""\[\[STAGE_DRAFT:[\s\S]*?(?:\[\[/STAGE_DRAFT]]|$)""", RegexOption.IGNORE_CASE), "")
+                .replace(TAG_HEADER_REGEX, "")
+                .trim()
+            sanitizedTrace.lineSequence()
+                .map { it.trim().removePrefix("- ").removePrefix("* ").replace(Regex("""[*_`#]+"""), "").trim() }
+                .filter { it.length in 10..120 && !it.startsWith("<") && !it.startsWith("{") }
+                .take(18)
+                .forEach { line ->
+                    val sentence = line.substringBefore(". ").trim().trimEnd('.')
+                    if (sentence.length >= 8) {
+                        addStep("$sentence.")
+                    }
+                }
+        }
+
+        // 3. Append active tool or live thinking node while streaming
+        if (isStreaming) {
+            val cleanTool = activeToolStatus
+                ?.replace("Running ", "")
+                ?.trim()
+                ?.trimEnd('…', '.')
+                ?.trim()
+            if (!cleanTool.isNullOrBlank()) {
+                val existingIdx = nodes.indexOfLast { it.label.equals(cleanTool, ignoreCase = true) }
+                if (existingIdx >= 0) {
+                    nodes[existingIdx] = nodes[existingIdx].copy(isActive = true)
+                } else {
+                    addStep(cleanTool, isActive = true)
+                }
+            } else {
+                val fenceState = inspectCreationFenceState(streamingContent)
+                val liveLabel = if (fenceState.insideCreationFence && !fenceState.title.isNullOrBlank()) {
+                    "Creating ${fenceState.title}"
+                } else {
+                    "Thinking"
+                }
+                val liveStyle = if (fenceState.insideCreationFence) TimelineNodeStyle.FILE_CREATE else TimelineNodeStyle.DOT
+                if (nodes.lastOrNull()?.label?.equals(liveLabel, ignoreCase = true) == true) {
+                    nodes[nodes.lastIndex] = nodes.last().copy(isActive = true, style = liveStyle)
+                } else {
+                    nodes += TimelineStepNode(label = liveLabel, style = liveStyle, isActive = true)
+                }
+            }
+        }
+
+        return nodes
+    }
+
+    fun classifyNodeStyle(label: String): TimelineNodeStyle {
+        val lower = label.lowercase()
+        return when {
+            lower.startsWith("creating ") ||
+                lower.startsWith("writing ") ||
+                lower.contains(".html") ||
+                lower.contains(".aio") ||
+                lower.contains(".py") ||
+                lower.contains(".kt") ||
+                lower.contains(".ts") ||
+                lower.contains(".json") -> TimelineNodeStyle.FILE_CREATE
+            lower.contains("executing") ||
+                lower.contains("run in codespace") ||
+                lower.contains("running command") ||
+                lower.contains("playwright") ||
+                lower.contains("shell") ||
+                lower.contains("pytest") -> TimelineNodeStyle.TERMINAL
+            lower.contains("search") ||
+                lower.contains("read webpage") ||
+                lower.contains("reading link") -> TimelineNodeStyle.SEARCH
+            lower.contains("codespace") ||
+                lower.contains("github") ||
+                lower.contains("offload") ||
+                lower.contains("drive") ||
+                lower.contains("calendar") ||
+                lower.contains("gmail") -> TimelineNodeStyle.TOOL
+            else -> TimelineNodeStyle.DOT
+        }
     }
 
     private data class FenceState(
@@ -325,22 +485,23 @@ object ReasoningStatusParser {
 
 /**
  * Sleek, minimal inline reasoning/activity status row:
- *   (icon) "Status / custom activity"  ⌄
+ *   (clock/spinner icon) "Fixing the mouth's teeth and jaw..."  >
  *
  * Strictly collapsed by default during both streaming and finished turns.
- * Expands the full scrollable reasoning trace ONLY when tapped.
+ * Tapping opens a crisp Summary timeline ModalBottomSheet.
  */
 @Composable
 fun ReasoningStatusHeader(
     reasoningTrace: String,
     streamingContent: String = "",
     isStreaming: Boolean = false,
+    activeToolStatus: String? = null,
     messageKey: Any = "stream",
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalAioVisualTokens.current
     val haptic = LocalHapticFeedback.current
-    var expanded by remember(messageKey) { mutableStateOf(false) }
+    var showSummarySheet by remember(messageKey) { mutableStateOf(false) }
 
     val summary = remember(reasoningTrace, streamingContent, isStreaming) {
         ReasoningStatusParser.summarize(
@@ -350,9 +511,19 @@ fun ReasoningStatusHeader(
         )
     }
 
-    if (!isStreaming && !summary.hasExpandableTrace) return
+    val timelineNodes = remember(reasoningTrace, streamingContent, isStreaming, activeToolStatus) {
+        ReasoningStatusParser.buildTimelineNodes(
+            reasoningTrace = reasoningTrace,
+            streamingContent = streamingContent,
+            isStreaming = isStreaming,
+            activeToolStatus = activeToolStatus
+        )
+    }
 
-    val canExpand = summary.hasExpandableTrace
+    val hasAnyTimeline = summary.hasExpandableTrace || timelineNodes.isNotEmpty()
+    if (!isStreaming && !hasAnyTimeline) return
+
+    val canOpenSummary = hasAnyTimeline || isStreaming
     val accent = when (summary.kind) {
         ActivityKind.THINKING -> tokens.glowPrimary
         ActivityKind.BUILDING -> tokens.highlightRim
@@ -361,132 +532,380 @@ fun ReasoningStatusHeader(
         ActivityKind.DONE -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    val expandedPanelAccent = accent.copy(alpha = if (tokens.isDark) 0.42f else 0.34f)
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        // Unboxed editorial status row — zero pill capsule clutter
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(10.dp))
-                .then(
-                    if (canExpand) {
-                        Modifier.clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            expanded = !expanded
-                        }
-                    } else {
-                        Modifier
-                    }
-                )
-                .padding(horizontal = 2.dp, vertical = 6.dp)
-                .testTag(if (isStreaming) "streaming_reasoning_toggle" else "reasoning_status_toggle"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+    val displayStatus = remember(summary, activeToolStatus, isStreaming) {
+        val cleanTool = activeToolStatus?.trim()?.trimEnd('…')?.trim()
+        if (isStreaming && !cleanTool.isNullOrBlank() &&
+            (summary.kind == ActivityKind.THINKING || summary.kind == ActivityKind.RESPONDING)
         ) {
-            ActivityStatusIcon(
-                kind = summary.kind,
-                isStreaming = isStreaming,
-                accent = accent
+            cleanTool
+        } else {
+            summary.statusLabel
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .then(
+                if (canOpenSummary) {
+                    Modifier.clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showSummarySheet = true
+                    }
+                } else {
+                    Modifier
+                }
             )
+            .padding(horizontal = 2.dp, vertical = 6.dp)
+            .testTag(if (isStreaming) "streaming_reasoning_toggle" else "reasoning_status_toggle"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ActivityStatusIcon(
+            kind = summary.kind,
+            isStreaming = isStreaming,
+            accent = accent
+        )
 
-            AnimatedContent(
-                targetState = summary.statusLabel,
-                transitionSpec = {
-                    (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
-                        (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
+        AnimatedContent(
+            targetState = displayStatus,
+            transitionSpec = {
+                (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
+                    (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
+            },
+            label = "reasoning_status_label",
+            modifier = Modifier.weight(1f, fill = false)
+        ) { label ->
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = if (isStreaming) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 13.5.sp,
+                    letterSpacing = 0.1.sp
+                ),
+                color = if (isStreaming) {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.94f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
                 },
-                label = "reasoning_status_label",
-                modifier = Modifier.weight(1f, fill = false)
-            ) { label ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = SpaceGroteskFamily,
-                        fontWeight = if (isStreaming) FontWeight.SemiBold else FontWeight.Medium,
-                        fontSize = 13.sp,
-                        letterSpacing = 0.1.sp
-                    ),
-                    color = if (isStreaming) {
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.94f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (canExpand) {
-                Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
-        AnimatedVisibility(
-            visible = expanded && canExpand,
-            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
-            exit = fadeOut(tween(140)) + shrinkVertically(tween(180))
+        if (canOpenSummary) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = "Open step summary",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+
+    if (showSummarySheet) {
+        SummaryTimelineSheet(
+            nodes = timelineNodes.ifEmpty {
+                listOf(
+                    TimelineStepNode(
+                        label = displayStatus,
+                        style = ReasoningStatusParser.classifyNodeStyle(displayStatus),
+                        isActive = isStreaming
+                    )
+                )
+            },
+            rawTrace = reasoningTrace.trim(),
+            isActive = isStreaming,
+            onDismiss = { showSummarySheet = false }
+        )
+    }
+}
+
+/**
+ * Clean vertical timeline modal bottom sheet (`×  Summary`) displaying step nodes connected by
+ * vertical track lines, file-creation/tool icons, a pulsing bottom active dot, and optional
+ * collapsible technical notes.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SummaryTimelineSheet(
+    nodes: List<TimelineStepNode>,
+    rawTrace: String = "",
+    isActive: Boolean = false,
+    title: String = "Summary",
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalAioVisualTokens.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showRawNotes by remember { mutableStateOf(false) }
+
+    val sheetBg = if (tokens.isDark) Color(0xFF0E1320) else MaterialTheme.colorScheme.surface
+    val activeAccent = if (tokens.isDark) tokens.glowPrimary else Color(0xFFD97757)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBg,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 18.dp)
+                .testTag("summary_timeline_sheet")
         ) {
-            Surface(
-                color = if (tokens.isDark) Color(0xFF0B0F1A).copy(alpha = 0.90f) else MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(
-                    1.dp,
-                    if (tokens.isDark) Color.White.copy(alpha = 0.09f) else MaterialTheme.colorScheme.outlineVariant
-                ),
-                shape = RoundedCornerShape(16.dp),
+            // Centered header bar with left × close button
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("reasoning_trace_panel")
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
             ) {
-                Row(
+                IconButton(
+                    onClick = onDismiss,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp)
+                        .align(Alignment.CenterStart)
+                        .size(48.dp)
+                        .testTag("summary_sheet_close")
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(2.dp)
-                            .heightIn(min = 24.dp, max = 220.dp)
-                            .background(
-                                color = tokens.glowPrimary.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(999.dp)
-                            )
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close summary",
+                        tint = MaterialTheme.colorScheme.onSurface
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Column(
+                }
+
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 10.dp)
+            ) {
+                nodes.forEachIndexed { index, node ->
+                    TimelineNodeRow(
+                        node = node,
+                        showTopLine = index > 0,
+                        showBottomLine = index < nodes.lastIndex,
+                        activeAccent = activeAccent,
+                        isStreamActive = isActive
+                    )
+                }
+
+                if (rawTrace.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(max = 220.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showRawNotes = !showRawNotes }
+                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                            .testTag("summary_toggle_raw_notes"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        if (summary.steps.isNotEmpty()) {
-                            Text(
-                                text = summary.steps.joinToString("  ·  "),
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
-                                lineHeight = 14.sp,
-                                color = tokens.highlightRim.copy(alpha = if (tokens.isDark) 0.90f else 1f)
-                            )
-                        }
                         Text(
-                            text = formatReasoningBody(reasoningTrace.trim(), MaterialTheme.colorScheme.onSurface),
-                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                            text = if (showRawNotes) "Hide detailed notes" else "Show detailed notes",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.Medium
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showRawNotes,
+                        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+                        exit = fadeOut(tween(140)) + shrinkVertically(tween(160))
+                    ) {
+                        Surface(
+                            color = if (tokens.isDark) Color(0xFF070A12) else MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .testTag("reasoning_trace_panel")
+                        ) {
+                            Text(
+                                text = formatReasoningBody(rawTrace, MaterialTheme.colorScheme.onSurface),
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TimelineNodeRow(
+    node: TimelineStepNode,
+    showTopLine: Boolean,
+    showBottomLine: Boolean,
+    activeAccent: Color,
+    isStreamActive: Boolean
+) {
+    val lineColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.24f)
+    val dotColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.30f)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        // Left vertical track column
+        Column(
+            modifier = Modifier
+                .width(22.dp)
+                .fillMaxHeight(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(1.5.dp)
+                    .height(6.dp)
+                    .background(if (showTopLine) lineColor else Color.Transparent)
+            )
+            Spacer(Modifier.height(2.dp))
+            Box(
+                modifier = Modifier.size(18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                when {
+                    node.style == TimelineNodeStyle.FILE_CREATE -> Icon(
+                        imageVector = Icons.Outlined.NoteAdd,
+                        contentDescription = null,
+                        tint = if (node.isActive) activeAccent else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    node.style == TimelineNodeStyle.TERMINAL -> Icon(
+                        imageVector = Icons.Outlined.Terminal,
+                        contentDescription = null,
+                        tint = if (node.isActive) activeAccent else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    node.style == TimelineNodeStyle.SEARCH -> Icon(
+                        imageVector = Icons.Outlined.Public,
+                        contentDescription = null,
+                        tint = if (node.isActive) activeAccent else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    node.style == TimelineNodeStyle.TOOL -> Icon(
+                        imageVector = Icons.Outlined.Build,
+                        contentDescription = null,
+                        tint = if (node.isActive) activeAccent else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    node.isActive && isStreamActive -> PulsingTimelineDot(accent = activeAccent)
+                    else -> Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (node.isActive) activeAccent else dotColor)
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Box(
+                modifier = Modifier
+                    .width(1.5.dp)
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .background(if (showBottomLine) lineColor else Color.Transparent)
+            )
+        }
+
+        // Step label
+        val highlight = node.style != TimelineNodeStyle.DOT || node.isActive
+        Text(
+            text = node.label,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontFamily = SpaceGroteskFamily,
+                fontSize = 15.5.sp,
+                lineHeight = 22.sp,
+                fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal
+            ),
+            color = when {
+                node.isActive -> MaterialTheme.colorScheme.onSurface
+                highlight -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.94f)
+                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+            },
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = 2.dp, bottom = 14.dp)
+        )
+    }
+}
+
+@Composable
+private fun PulsingTimelineDot(accent: Color) {
+    val infinite = rememberInfiniteTransition(label = "timeline_pulse")
+    val alpha by infinite.animateFloat(
+        initialValue = 0.50f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 780, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "timeline_pulse_alpha"
+    )
+    val scaleRadius by infinite.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 780, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "timeline_pulse_radius"
+    )
+    Canvas(modifier = Modifier.size(16.dp)) {
+        drawCircle(
+            color = accent.copy(alpha = 0.22f * alpha),
+            radius = 7.dp.toPx() * scaleRadius
+        )
+        drawCircle(
+            color = accent.copy(alpha = alpha),
+            radius = 4.2.dp.toPx()
+        )
     }
 }
 
@@ -547,7 +966,7 @@ private fun ActivityStatusIcon(
         val icon = when (kind) {
             ActivityKind.BUILDING -> Icons.Outlined.Build
             ActivityKind.RESPONDING -> Icons.Outlined.AutoAwesome
-            else -> Icons.Outlined.Psychology
+            else -> Icons.Outlined.Schedule
         }
         Icon(
             imageVector = icon,

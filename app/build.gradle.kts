@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.aiomobile.vxqrtn"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "3.1.0"
+    versionCode = 6
+    versionName = "3.2.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -131,6 +131,7 @@ dependencies {
   implementation(libs.play.services.auth)
   implementation(libs.firebase.appcheck.recaptcha)
   implementation(libs.firebase.appcheck.debug)
+  implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.kotlinx.serialization.json)
 

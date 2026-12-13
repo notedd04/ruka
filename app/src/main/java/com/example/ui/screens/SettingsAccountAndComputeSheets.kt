@@ -1179,6 +1179,14 @@ fun RemoteComputeHubCard(
 
                         remoteComputeState.codespaces.forEach { cs ->
                             val isActive = cs.state.equals("Available", ignoreCase = true)
+                            val isBooting = cs.state.contains("start", ignoreCase = true) ||
+                                cs.state.contains("rebuild", ignoreCase = true) ||
+                                cs.state.contains("provision", ignoreCase = true)
+                            val badgeColor = when {
+                                isActive -> Color(0xFF34D399)
+                                isBooting -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
@@ -1203,7 +1211,7 @@ fun RemoteComputeHubCard(
                                         }
                                         Spacer(Modifier.width(8.dp))
                                         Surface(
-                                            color = if (isActive) Color(0xFF34D399).copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            color = badgeColor.copy(alpha = 0.14f),
                                             shape = RoundedCornerShape(999.dp)
                                         ) {
                                             Text(
@@ -1212,25 +1220,28 @@ fun RemoteComputeHubCard(
                                                 fontSize = 10.sp,
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                color = if (isActive) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                color = badgeColor,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                             )
                                         }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         OutlinedButton(
-                                            onClick = { onControlCodespace(cs.name, if (isActive) "stop" else "start") },
+                                            onClick = { onControlCodespace(cs.name, if (isActive || isBooting) "stop" else "start") },
                                             enabled = isOnline && !remoteComputeState.isBusy,
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
                                             Icon(
-                                                imageVector = if (isActive) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                                imageVector = if (isActive || isBooting) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Spacer(Modifier.width(4.dp))
-                                            Text(if (isActive) "Stop" else "Start", maxLines = 1, softWrap = false)
+                                            Text(if (isActive || isBooting) "Stop" else "Start", maxLines = 1, softWrap = false)
                                         }
                                         OutlinedButton(
                                             onClick = { openExternalUrl(context, cs.webUrl) },
@@ -1240,6 +1251,14 @@ fun RemoteComputeHubCard(
                                             Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Open", maxLines = 1, softWrap = false)
+                                        }
+                                        Spacer(Modifier.weight(1f))
+                                        TextButton(
+                                            onClick = { onControlCodespace(cs.name, "delete") },
+                                            enabled = isOnline && !remoteComputeState.isBusy,
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Text("Delete", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
