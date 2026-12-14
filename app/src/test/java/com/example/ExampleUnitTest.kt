@@ -201,7 +201,7 @@ class ExampleUnitTest {
     fun `all five theme profiles resolve distinct dark and light visual tokens and color schemes`() {
         assertEquals(5, ThemeProfile.entries.size)
         val darkGlows = mutableSetOf<Long>()
-        val lightBackdrops = mutableSetOf<Long>()
+        val lightPrimaries = mutableSetOf<Long>()
 
         ThemeProfile.entries.forEach { profile ->
             val darkTokens = resolveAioVisualTokens(profile, isDark = true)
@@ -217,11 +217,11 @@ class ExampleUnitTest {
             assertTrue(lightTokens.glowPrimary.alpha > 0f)
 
             darkGlows.add(darkTokens.glowPrimary.value.toLong())
-            lightBackdrops.add(lightTokens.backdropBottom.value.toLong())
+            lightPrimaries.add(lightScheme.primary.value.toLong())
         }
 
         assertEquals(5, darkGlows.size)
-        assertEquals(5, lightBackdrops.size)
+        assertEquals(5, lightPrimaries.size)
     }
 
     @Test

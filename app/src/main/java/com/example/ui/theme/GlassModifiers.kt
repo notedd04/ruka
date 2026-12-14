@@ -44,383 +44,54 @@ import kotlin.math.sin
  * Falls back cleanly to standard matte M3 surface tokens when More Visuals is disabled.
  */
 fun Modifier.aioGlassSurface(
-    shape: Shape = RoundedCornerShape(18.dp),
+    shape: Shape = RoundedCornerShape(12.dp),
     elevated: Boolean = false,
     borderWidth: Dp = 1.dp,
-    cornerRadius: Dp = 18.dp
+    cornerRadius: Dp = 12.dp
 ): Modifier = composed {
-    val extended = LocalExtendedVisuals.current
-    val tokens = LocalAioVisualTokens.current
-
-    if (!extended) {
-        this
-            .clip(shape)
-            .background(
-                if (elevated) MaterialTheme.colorScheme.surfaceContainerHigh
-                else MaterialTheme.colorScheme.surfaceContainerLow,
-                shape
-            )
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-    } else {
-        val fillColor = if (elevated) tokens.glassSurfaceElevated else tokens.glassSurface
-        this
-            .clip(shape)
-            .background(fillColor, shape)
-            .drawBehind {
-                val rPx = cornerRadius.toPx()
-                drawRoundRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.08f else 0.05f),
-                            tokens.glowPrimary.copy(alpha = if (tokens.isDark) 0.03f else 0.03f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.18f, size.height * 0.08f),
-                        radius = size.maxDimension.coerceAtLeast(1f) * 0.85f
-                    ),
-                    cornerRadius = CornerRadius(rPx, rPx)
-                )
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            Color.Transparent,
-                            tokens.neuHighlightLight.copy(alpha = if (elevated) 0.22f else 0.14f),
-                            Color.Transparent
-                        )
-                    ),
-                    start = Offset(14.dp.toPx(), 1.dp.toPx()),
-                    end = Offset((size.width - 14.dp.toPx()).coerceAtLeast(16.dp.toPx()), 1.dp.toPx()),
-                    strokeWidth = 1.dp.toPx()
-                )
-            }
-            .border(
-                width = borderWidth,
-                brush = Brush.linearGradient(
-                    listOf(tokens.glassBorderTop, tokens.glassBorderBottom)
-                ),
-                shape = shape
-            )
-    }
+    this
+        .clip(shape)
+        .background(
+            if (elevated) MaterialTheme.colorScheme.surfaceContainerHigh
+            else MaterialTheme.colorScheme.surfaceContainerLow,
+            shape
+        )
+        .border(borderWidth, MaterialTheme.colorScheme.outlineVariant, shape)
 }
 
-/**
- * Draws a soft luminous ambient aura bloom behind focal surfaces, composer bars,
- * and primary controls ONLY when More Visuals ([LocalExtendedVisuals]) and [enabled] are true.
- */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.aioGlow(
     enabled: Boolean = true,
-    cornerRadius: Dp = 18.dp,
-    glowSpread: Dp = 12.dp,
-    intensity: Float = 0.28f,
+    cornerRadius: Dp = 12.dp,
+    glowSpread: Dp = 0.dp,
+    intensity: Float = 0f,
     secondaryAccent: Boolean = false
-): Modifier = composed {
-    val extended = LocalExtendedVisuals.current
-    val tokens = LocalAioVisualTokens.current
-    val targetAlpha = if (extended && enabled) intensity.coerceIn(0f, 0.7f) else 0f
-    val animAlpha by animateFloatAsState(
-        targetValue = targetAlpha,
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
-        label = "aio_glow_alpha"
-    )
+): Modifier = this
 
-    if (animAlpha <= 0.005f) {
-        this
-    } else {
-        val primaryGlow = if (secondaryAccent) tokens.glowSecondary else tokens.glowPrimary
-        val secondaryGlow = if (secondaryAccent) tokens.glowPrimary else tokens.glowSecondary
-        this.drawBehind {
-            val spread = glowSpread.toPx()
-            val rPx = cornerRadius.toPx() + spread * 0.45f
-            drawRoundRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        primaryGlow.copy(alpha = animAlpha),
-                        secondaryGlow.copy(alpha = animAlpha * 0.65f)
-                    ),
-                    start = Offset(-spread, -spread),
-                    end = Offset(size.width + spread, size.height + spread)
-                ),
-                topLeft = Offset(-spread * 0.45f, -spread * 0.35f),
-                size = Size(size.width + spread * 0.90f, size.height + spread * 0.85f),
-                cornerRadius = CornerRadius(rPx, rPx),
-                style = Stroke(width = spread * 0.85f)
-            )
-            drawRoundRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        primaryGlow.copy(alpha = animAlpha * 0.42f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.5f, size.height * 0.5f),
-                    radius = (size.maxDimension * 0.75f).coerceAtLeast(1f)
-                ),
-                topLeft = Offset(-spread * 0.2f, -spread * 0.2f),
-                size = Size(size.width + spread * 0.4f, size.height + spread * 0.4f),
-                cornerRadius = CornerRadius(rPx, rPx)
-            )
-        }
-    }
-}
-
-/**
- * Gives creation cards, live drafting cards, and lower card chrome the fluid accent rim +
- * warm ambient under-glow when Extended Visuals ([LocalExtendedVisuals]) is enabled.
- * Falls back cleanly to a subtle standard hairline stroke when Extended Visuals is off.
- */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.aioFluidCardAura(
-    cornerRadius: Dp = 22.dp,
+    cornerRadius: Dp = 12.dp,
     accentOverride: Color? = null,
     secondaryOverride: Color? = null,
     activePulse: Boolean = false,
     enabled: Boolean = true,
     highlightLowerEdge: Boolean = false
 ): Modifier = composed {
-    val extended = LocalExtendedVisuals.current
-    val tokens = LocalAioVisualTokens.current
-    val cPrimary = accentOverride ?: tokens.glowPrimary
-    val cSecondary = secondaryOverride ?: tokens.glowSecondary
-
-    if (!extended || !enabled) {
-        val fallbackBorder = if (tokens.isDark) {
-            Color.White.copy(alpha = 0.14f)
-        } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-        }
-        return@composed if (highlightLowerEdge) {
-            this
-                .border(1.dp, fallbackBorder, RoundedCornerShape(cornerRadius))
-                .drawWithContent {
-                    drawContent()
-                    val rPx = cornerRadius.toPx().coerceAtMost(size.minDimension * 0.45f)
-                    val insetX = (rPx * 0.58f).coerceAtLeast(10.dp.toPx())
-                    val endX = (size.width - insetX).coerceAtLeast(insetX + 2f)
-                    val yRim = (size.height - 0.85.dp.toPx()).coerceAtLeast(0f)
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                cPrimary.copy(alpha = if (tokens.isDark) 0.78f else 0.65f),
-                                tokens.highlightRim.copy(alpha = if (tokens.isDark) 0.86f else 0.70f),
-                                cSecondary.copy(alpha = if (tokens.isDark) 0.74f else 0.60f),
-                                Color.Transparent
-                            ),
-                            startX = insetX,
-                            endX = endX
-                        ),
-                        start = Offset(insetX, yRim),
-                        end = Offset(endX, yRim),
-                        strokeWidth = 1.65.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
-        } else {
-            this.border(1.dp, fallbackBorder, RoundedCornerShape(cornerRadius))
-        }
-    }
-
-    val animateFlow = activePulse || highlightLowerEdge
-    val flowPhase = if (animateFlow) {
-        val infinite = rememberInfiniteTransition(label = "fluid_card_aura")
-        infinite.animateFloat(
-            initialValue = 0.15f,
-            targetValue = 0.85f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(
-                    durationMillis = if (activePulse) 2100 else 3800,
-                    easing = FastOutSlowInEasing
-                ),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "aura_flow_phase"
-        ).value
-    } else {
-        0.5f
-    }
-    val pulseAlpha = if (activePulse) {
-        0.74f + 0.26f * flowPhase
-    } else if (highlightLowerEdge) {
-        0.86f
-    } else {
-        0.72f
-    }
-
-    this
-        .drawBehind {
-            val rPx = cornerRadius.toPx()
-            val expand = if (highlightLowerEdge) 10.dp.toPx() else 8.dp.toPx()
-            // Fluid lower-edge and corner wash halo underneath card, anchored to flowing sweep center
-            drawRoundRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        cPrimary.copy(alpha = (if (tokens.isDark) 0.34f else 0.20f) * pulseAlpha),
-                        cSecondary.copy(alpha = (if (tokens.isDark) 0.18f else 0.11f) * pulseAlpha),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * flowPhase, size.height * 0.96f),
-                    radius = (size.maxDimension * 0.88f).coerceAtLeast(1f)
-                ),
-                topLeft = Offset(-expand, -expand * 0.35f),
-                size = Size(size.width + expand * 2f, size.height + expand * 1.95f),
-                cornerRadius = CornerRadius(rPx + expand * 0.5f, rPx + expand * 0.5f)
-            )
-            // Upper-right subtle secondary harmonic glow
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        cSecondary.copy(alpha = (if (tokens.isDark) 0.18f else 0.10f) * pulseAlpha),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.86f, size.height * 0.12f),
-                    radius = (size.minDimension * 0.65f).coerceAtLeast(1f)
-                ),
-                center = Offset(size.width * 0.86f, size.height * 0.12f),
-                radius = (size.minDimension * 0.65f).coerceAtLeast(1f)
-            )
-        }
-        .drawWithContent {
-            drawContent()
-            val w = size.width.coerceAtLeast(2f)
-            val h = size.height.coerceAtLeast(2f)
-            val strokePx = if (highlightLowerEdge) 1.25.dp.toPx() else 1.15.dp.toPx()
-            val halfStroke = strokePx * 0.5f
-            val rPx = (cornerRadius.toPx() - halfStroke).coerceAtLeast(0f)
-
-            // Crisp finite-coordinate gradient rim stroke around the entire card
-            drawRoundRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        cPrimary.copy(alpha = (if (tokens.isDark) 0.50f else 0.34f) * pulseAlpha),
-                        tokens.highlightRim.copy(alpha = (if (tokens.isDark) 0.44f else 0.28f) * pulseAlpha),
-                        cSecondary.copy(alpha = (if (tokens.isDark) 0.64f else 0.42f) * pulseAlpha)
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(w, h)
-                ),
-                topLeft = Offset(halfStroke, halfStroke),
-                size = Size(w - strokePx, h - strokePx),
-                cornerRadius = CornerRadius(rPx, rPx),
-                style = Stroke(width = strokePx)
-            )
-
-            // Signature luminous lower-edge flow accent highlight along the bottom contour
-            val insetX = (rPx * 0.58f).coerceAtLeast(10.dp.toPx()).coerceAtMost(w * 0.35f)
-            val spanW = (w - insetX * 2f).coerceAtLeast(4f)
-            val beamHalf = (spanW * 0.46f).coerceAtLeast(12f)
-            val beamCenter = insetX + spanW * flowPhase
-            val yRim = (h - halfStroke - 0.35.dp.toPx()).coerceAtLeast(0f)
-            val lowerRimAlpha = if (highlightLowerEdge) {
-                (if (tokens.isDark) 0.96f else 0.84f) * pulseAlpha
-            } else {
-                (if (tokens.isDark) 0.56f else 0.42f) * pulseAlpha
-            }
-
-            if (highlightLowerEdge) {
-                // Soft inner upward wash along the lower lip
-                val glowBandH = 10.dp.toPx().coerceAtMost(h * 0.35f)
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            cPrimary.copy(alpha = (if (tokens.isDark) 0.16f else 0.12f) * pulseAlpha),
-                            tokens.highlightRim.copy(alpha = (if (tokens.isDark) 0.22f else 0.15f) * pulseAlpha),
-                            cSecondary.copy(alpha = (if (tokens.isDark) 0.15f else 0.10f) * pulseAlpha),
-                            Color.Transparent
-                        ),
-                        startX = (beamCenter - beamHalf).coerceAtLeast(0f),
-                        endX = (beamCenter + beamHalf).coerceAtMost(w)
-                    ),
-                    start = Offset(insetX, (h - glowBandH * 0.35f).coerceAtLeast(0f)),
-                    end = Offset(w - insetX, (h - glowBandH * 0.35f).coerceAtLeast(0f)),
-                    strokeWidth = glowBandH,
-                    cap = StrokeCap.Round
-                )
-            }
-
-            drawLine(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        cPrimary.copy(alpha = lowerRimAlpha * 0.85f),
-                        tokens.highlightRim.copy(alpha = lowerRimAlpha),
-                        cSecondary.copy(alpha = lowerRimAlpha * 0.85f),
-                        Color.Transparent
-                    ),
-                    startX = (beamCenter - beamHalf).coerceAtLeast(0f),
-                    endX = (beamCenter + beamHalf).coerceAtMost(w)
-                ),
-                start = Offset(insetX, yRim),
-                end = Offset(w - insetX, yRim),
-                strokeWidth = if (highlightLowerEdge) 2.1.dp.toPx() else 1.4.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-        }
+    this.border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(cornerRadius))
 }
 
-/**
- * Full-screen atmospheric backdrop driven by the active [ThemeProfile] and [AioVisualTokens].
- * When [extendedVisuals] ("More Visuals") is true, gently animates dual orbital aurora blooms,
- * subtle diagonal glass veil sheen, and profile depth gradients so switching theme profiles
- * transforms the entire workspace canvas.
- */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun AioAmbientBackdrop(
     extendedVisuals: Boolean,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val tokens = LocalAioVisualTokens.current
-
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                if (extendedVisuals) {
-                    Brush.verticalGradient(listOf(tokens.backdropTop, tokens.backdropBottom))
-                } else {
-                    SolidColor(MaterialTheme.colorScheme.background)
-                }
-            )
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        if (extendedVisuals) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width.coerceAtLeast(1f)
-                val h = size.height.coerceAtLeast(1f)
-                val primaryAlpha = if (tokens.isDark) 0.09f else 0.045f
-                val secondaryAlpha = if (tokens.isDark) 0.06f else 0.035f
-
-                val c1 = Offset(x = w * 0.82f, y = h * 0.14f)
-                val r1 = size.minDimension.coerceAtLeast(1f) * 0.88f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            tokens.ambientOrbPrimary.copy(alpha = primaryAlpha),
-                            tokens.ambientOrbPrimary.copy(alpha = primaryAlpha * 0.28f),
-                            Color.Transparent
-                        ),
-                        center = c1,
-                        radius = r1
-                    ),
-                    center = c1,
-                    radius = r1
-                )
-
-                val c2 = Offset(x = w * 0.20f, y = h * 0.84f)
-                val r2 = size.minDimension.coerceAtLeast(1f) * 0.86f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            tokens.ambientOrbSecondary.copy(alpha = secondaryAlpha),
-                            tokens.ambientOrbSecondary.copy(alpha = secondaryAlpha * 0.25f),
-                            Color.Transparent
-                        ),
-                        center = c2,
-                        radius = r2
-                    ),
-                    center = c2,
-                    radius = r2
-                )
-            }
-        }
         content()
     }
 }

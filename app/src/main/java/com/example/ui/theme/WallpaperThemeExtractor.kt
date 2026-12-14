@@ -102,58 +102,63 @@ object WallpaperThemeExtractor {
         secondarySeedArgb: Int?,
         isDark: Boolean
     ): ColorScheme {
-        val tonal = buildTonalColorScheme(primarySeedArgb, secondarySeedArgb, isDark)
-        val baseHsl = argbToHsl(primarySeedArgb)
-        val hue = baseHsl[0]
-        if (!isDark) {
-            // Crisp neutral porcelain/alabaster surfaces paired with subtle slate-neutral containers (never pink wash)
-            val neutralTint = hslColor(hue, 0.14f, 0.92f)
-            val neutralSecondaryTint = hslColor(hue, 0.10f, 0.94f)
-            return tonal.copy(
-                background = Color(0xFFF8FAFC),
-                onBackground = Color(0xFF0F172A),
-                surface = Color(0xFFFFFFFF),
-                onSurface = Color(0xFF0F172A),
-                surfaceVariant = Color(0xFFF1F5F9),
-                onSurfaceVariant = Color(0xFF475569),
-                surfaceContainerLowest = Color(0xFFFFFFFF),
-                surfaceContainerLow = Color(0xFFF1F5F9),
-                surfaceContainer = Color(0xFFE2E8F0),
-                surfaceContainerHigh = Color(0xFFD8E0EC),
-                surfaceContainerHighest = Color(0xFFCBD5E1),
-                primaryContainer = neutralTint,
-                onPrimaryContainer = ensureWcagForeground(neutralTint, 4.5f),
-                secondaryContainer = neutralSecondaryTint,
-                onSecondaryContainer = ensureWcagForeground(neutralSecondaryTint, 4.5f),
-                outline = Color(0xFFCBD5E1),
-                outlineVariant = Color(0xFFE2E8F0)
+        return enforceNeutralSlateContainers(
+            scheme = buildTonalColorScheme(primarySeedArgb, secondarySeedArgb, isDark),
+            isDark = isDark
+        )
+    }
+
+    private fun enforceNeutralSlateContainers(scheme: ColorScheme, isDark: Boolean): ColorScheme {
+        return if (isDark) {
+            scheme.copy(
+                background = SlateDarkCanvas,
+                onBackground = SlateDarkOnSurface,
+                surface = SlateDarkSurface,
+                onSurface = SlateDarkOnSurface,
+                surfaceVariant = SlateDarkSurface,
+                onSurfaceVariant = SlateDarkOnSurfaceVariant,
+                surfaceContainerLowest = SlateDarkCanvas,
+                surfaceContainerLow = SlateDarkSurface,
+                surfaceContainer = SlateDarkSurface,
+                surfaceContainerHigh = SlateDarkSurfaceElevated,
+                surfaceContainerHighest = SlateDarkSurfaceElevated,
+                primaryContainer = SlateDarkSurfaceElevated,
+                onPrimaryContainer = SlateDarkOnSurface,
+                secondaryContainer = SlateDarkSurfaceElevated,
+                onSecondaryContainer = SlateDarkOnSurface,
+                tertiaryContainer = SlateDarkSurfaceElevated,
+                onTertiaryContainer = SlateDarkOnSurface,
+                outline = SlateDarkDivider,
+                outlineVariant = SlateDarkDivider
+            )
+        } else {
+            scheme.copy(
+                background = SlateLightCanvas,
+                onBackground = SlateLightOnSurface,
+                surface = SlateLightSurface,
+                onSurface = SlateLightOnSurface,
+                surfaceVariant = SlateLightSurfaceLow,
+                onSurfaceVariant = SlateLightOnSurfaceVariant,
+                surfaceContainerLowest = SlateLightSurface,
+                surfaceContainerLow = SlateLightSurfaceLow,
+                surfaceContainer = SlateLightSurface,
+                surfaceContainerHigh = SlateLightSurfaceElevated,
+                surfaceContainerHighest = SlateLightSurfaceElevated,
+                primaryContainer = SlateLightSurfaceElevated,
+                onPrimaryContainer = SlateLightOnSurface,
+                secondaryContainer = SlateLightSurfaceLow,
+                onSecondaryContainer = SlateLightOnSurface,
+                tertiaryContainer = SlateLightSurfaceLow,
+                onTertiaryContainer = SlateLightOnSurface,
+                outline = SlateLightOutline,
+                outlineVariant = SlateLightDivider
             )
         }
-        // Enforce Clean Obsidian Dark base canvases (#05070D / #0A0E17) with subtle avatar tint
-        val obsidianBg = Color(0xFF05070D)
-        val obsidianSurface = Color(0xFF0A0E17)
-        val obsidianLow = hslColor(hue, 0.14f, 0.095f)
-        val obsidianMid = hslColor(hue, 0.16f, 0.125f)
-        val obsidianHigh = hslColor(hue, 0.18f, 0.165f)
-        return tonal.copy(
-            background = obsidianBg,
-            onBackground = Color(0xFFF3F6FC),
-            surface = obsidianSurface,
-            onSurface = Color(0xFFF3F6FC),
-            surfaceVariant = obsidianLow,
-            onSurfaceVariant = Color(0xFF9AA8C4),
-            surfaceContainerLowest = obsidianBg,
-            surfaceContainerLow = obsidianLow,
-            surfaceContainer = obsidianMid,
-            surfaceContainerHigh = obsidianHigh,
-            outline = hslColor(hue, 0.22f, 0.28f),
-            outlineVariant = hslColor(hue, 0.18f, 0.18f)
-        )
     }
 
     /**
      * Resolves both M3 [ColorScheme] and [AioVisualTokens] when Adaptive Wallpaper Colors is enabled.
-     * Falls back cleanly to [fallbackProfile] if neither system colors nor a picked photo exist.
+     * Extracted accents remain strictly scoped to interactive controls (switches, send button, small text).
      */
     fun resolveAdaptiveTheme(
         context: Context,
@@ -166,28 +171,26 @@ object WallpaperThemeExtractor {
         val customP = customPrimaryArgb.takeIf { it != 0L }?.toInt()
         val customS = customSecondaryArgb.takeIf { it != 0L }?.toInt()
 
-        // Explicit custom photo colors always apply cleanly on all API levels
         if (customP != null) {
-            val scheme = buildTonalColorScheme(customP, customS, isDark)
+            val scheme = enforceNeutralSlateContainers(buildTonalColorScheme(customP, customS, isDark), isDark)
             val tokens = deriveVisualTokensForScheme(scheme, fallbackProfile, isDark)
             return scheme to tokens
         }
 
-        // Native Material You on Android 12+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val scheme = runCatching {
+            val rawScheme = runCatching {
                 if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             }.getOrNull()
-            if (scheme != null) {
+            if (rawScheme != null) {
+                val scheme = enforceNeutralSlateContainers(rawScheme, isDark)
                 val tokens = deriveVisualTokensForScheme(scheme, fallbackProfile, isDark)
                 return scheme to tokens
             }
         }
 
-        // Zero-permission Android 8.1–11 WallpaperManager.getWallpaperColors
         val sysP = systemSeeds.first
         if (sysP != null) {
-            val scheme = buildTonalColorScheme(sysP, systemSeeds.second, isDark)
+            val scheme = enforceNeutralSlateContainers(buildTonalColorScheme(sysP, systemSeeds.second, isDark), isDark)
             val tokens = deriveVisualTokensForScheme(scheme, fallbackProfile, isDark)
             return scheme to tokens
         }
@@ -377,7 +380,7 @@ object WallpaperThemeExtractor {
         }
     }
 
-    /** Derives the full atmospheric [AioVisualTokens] from any [ColorScheme] so glass/glow/orbs match. */
+    /** Derives visual tokens from any [ColorScheme] keeping flat Slate backdrops and containers. */
     fun deriveVisualTokensForScheme(
         scheme: ColorScheme,
         baseProfile: ThemeProfile,
@@ -390,47 +393,47 @@ object WallpaperThemeExtractor {
         return if (isDark) {
             base.copy(
                 isDark = true,
-                backdropTop = scheme.background,
-                backdropBottom = blend(scheme.surfaceContainerLow, p, 0.08f),
-                ambientOrbPrimary = p,
-                ambientOrbSecondary = if (colorDistance(p, s) > 0.16f) s else t,
-                glowPrimary = p,
-                glowSecondary = s,
-                highlightRim = blend(p, Color.White, 0.45f),
-                glassSurface = scheme.surfaceContainerLow.copy(alpha = 0.80f),
-                glassSurfaceElevated = scheme.surfaceContainerHigh.copy(alpha = 0.90f),
-                glassBorderTop = blend(p, Color.White, 0.35f).copy(alpha = 0.36f),
-                glassBorderBottom = scheme.outlineVariant.copy(alpha = 0.48f),
-                neuShadowDark = Color(0xFF000000).copy(alpha = 0.86f),
-                neuHighlightLight = blend(p, Color.White, 0.58f).copy(alpha = 0.28f),
-                orbCoreInner = blend(p, Color.White, 0.65f),
-                orbCoreMid = p,
-                orbCoreOuter = scheme.background,
-                voiceBackdrop = scheme.background,
-                freeBadge = p,
-                paidBadge = s
-            )
-        } else {
-            base.copy(
-                isDark = false,
-                backdropTop = blend(Color(0xFFF8FAFC), p, 0.025f),
-                backdropBottom = blend(Color(0xFFF1F5F9), s, 0.03f),
+                backdropTop = SlateDarkCanvas,
+                backdropBottom = SlateDarkCanvas,
                 ambientOrbPrimary = p,
                 ambientOrbSecondary = if (colorDistance(p, s) > 0.16f) s else t,
                 glowPrimary = p,
                 glowSecondary = s,
                 highlightRim = p,
-                glassSurface = Color.White.copy(alpha = 0.88f),
-                glassSurfaceElevated = Color(0xFFFFFFFF).copy(alpha = 0.96f),
-                glassBorderTop = Color.White.copy(alpha = 0.95f),
-                glassBorderBottom = scheme.outlineVariant.copy(alpha = 0.72f),
-                neuShadowDark = Color(0xFF94A3B8).copy(alpha = 0.28f),
-                neuHighlightLight = Color.White.copy(alpha = 0.96f),
-                orbCoreInner = blend(p, Color.White, 0.72f),
+                glassSurface = SlateDarkSurface,
+                glassSurfaceElevated = SlateDarkSurfaceElevated,
+                glassBorderTop = SlateDarkDivider,
+                glassBorderBottom = SlateDarkDivider,
+                neuShadowDark = Color(0xFF010409).copy(alpha = 0.72f),
+                neuHighlightLight = Color.White.copy(alpha = 0.08f),
+                orbCoreInner = Color(0xFFE6EDF3),
                 orbCoreMid = p,
-                orbCoreOuter = Color(0xFF0F172A),
+                orbCoreOuter = SlateDarkCanvas,
+                voiceBackdrop = SlateDarkCanvas,
                 freeBadge = p,
-                paidBadge = s
+                paidBadge = SlateDarkOnSurfaceVariant
+            )
+        } else {
+            base.copy(
+                isDark = false,
+                backdropTop = SlateLightCanvas,
+                backdropBottom = SlateLightCanvas,
+                ambientOrbPrimary = p,
+                ambientOrbSecondary = if (colorDistance(p, s) > 0.16f) s else t,
+                glowPrimary = p,
+                glowSecondary = s,
+                highlightRim = p,
+                glassSurface = SlateLightSurface,
+                glassSurfaceElevated = SlateLightSurfaceLow,
+                glassBorderTop = SlateLightDivider,
+                glassBorderBottom = SlateLightOutline,
+                neuShadowDark = Color(0xFF94A3B8).copy(alpha = 0.20f),
+                neuHighlightLight = Color.White.copy(alpha = 0.90f),
+                orbCoreInner = Color(0xFFE2E8F0),
+                orbCoreMid = p,
+                orbCoreOuter = SlateLightOnSurface,
+                freeBadge = p,
+                paidBadge = SlateLightOnSurfaceVariant
             )
         }
     }

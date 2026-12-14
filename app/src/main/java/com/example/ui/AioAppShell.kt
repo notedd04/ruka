@@ -364,6 +364,8 @@ fun AioAppShell(
     val voiceCallState by chatViewModel.voiceCallState.collectAsStateWithLifecycle()
     val compareResults by chatViewModel.compareResults.collectAsStateWithLifecycle()
     val toolConfirmations by chatViewModel.toolConfirmations.collectAsStateWithLifecycle()
+    val activeConfirmationMessageId by chatViewModel.activeConfirmationMessageId.collectAsStateWithLifecycle()
+    val roadmapState by chatViewModel.roadmapState.collectAsStateWithLifecycle()
     val activeToolStatus by chatViewModel.activeToolStatus.collectAsStateWithLifecycle()
     val pendingToolConsent by chatViewModel.pendingToolConsent.collectAsStateWithLifecycle()
     val conversationOffloadTasks by chatViewModel.conversationOffloadTasks.collectAsStateWithLifecycle()
@@ -395,10 +397,11 @@ fun AioAppShell(
     ) { result ->
         val wasTool = pendingConsentIsTool
         pendingConsentIsTool = false
+        val granted = result.resultCode == Activity.RESULT_OK
         if (wasTool) {
-            chatViewModel.clearPendingToolConsent()
+            chatViewModel.onToolConsentCompleted(granted = granted)
         }
-        if (result.resultCode == Activity.RESULT_OK) {
+        if (granted) {
             mainViewModel.onWorkspaceConsentResult(result.data)
         } else {
             mainViewModel.onWorkspaceConsentResult(null)
@@ -419,7 +422,7 @@ fun AioAppShell(
         runCatching {
             workspaceConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
         }.onFailure {
-            chatViewModel.clearPendingToolConsent()
+            chatViewModel.onToolConsentCompleted(granted = false)
         }
     }
 
@@ -586,6 +589,8 @@ fun AioAppShell(
                                 compactionNotice = compactionNotice,
                                 isOnline = networkStatus.isOnline,
                                 toolConfirmations = toolConfirmations,
+                                activeConfirmationMessageId = activeConfirmationMessageId,
+                                roadmapState = roadmapState,
                                 activeToolStatus = activeToolStatus,
                                 pendingAttachments = pendingAttachments,
                                 customInstructions = customInstructions,
@@ -728,7 +733,8 @@ fun AioAppShell(
                                 onDismissHighDemand = { chatViewModel.dismissHighDemandPause() },
                                 audioPlaybackState = chatAudioPlaybackState,
                                 onTogglePlayAudio = { chatViewModel.togglePlayAudioFile(it) },
-                                onSeekAudio = { chatViewModel.seekAudio(it) }
+                                onSeekAudio = { chatViewModel.seekAudio(it) },
+                                onLoadPastedArtifact = { artId -> chatViewModel.loadPastedArtifactContent(artId) }
                             )
                         }
 
@@ -904,6 +910,7 @@ fun AioAppShell(
                                 },
                                 onDeleteWorkspace = { mainViewModel.deleteWorkspace(it) },
                                 onSetDeveloperMode = { mainViewModel.setDeveloperMode(it) },
+                                onSetAutoApproveActions = { mainViewModel.setAutoApproveActions(it) },
                                 githubDevicePrompt = githubDevicePrompt,
                                 githubDeviceStatus = githubDeviceStatus,
                                 onStartGithubDeviceFlow = { mainViewModel.startGithubDeviceFlow(it) },
@@ -997,7 +1004,8 @@ fun AioAppShell(
 
                 if (showBottomNav) {
                     HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.4f else 0.7f)
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
                     )
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
@@ -1007,9 +1015,9 @@ fun AioAppShell(
                         modifier = Modifier.testTag("aio_bottom_nav")
                     ) {
                         val navColors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = if (tokens.isDark) 0.16f else 0.12f),
+                            selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                            selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                            indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )

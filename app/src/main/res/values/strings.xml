@@ -37,4 +37,8 @@
     <string name="onboarding_signin_cta">Continue with Google</string>
     <string name="onboarding_signin_local">Continue without signing in</string>
     <string name="chat_signin_pill">Sign in</string>
+    <string name="pasted_text_chip_title">Pasted Source</string>
+    <string name="settings_auto_approve_title">Auto-Approve Actions</string>
+    <string name="settings_auto_approve_subtitle">Allow the agent to chain workspace and file tools autonomously without pausing between steps. OS permissions, OAuth, and system intents still ask first.</string>
+    <string name="roadmap_focusing_prefix">Focusing on: %1$s</string>
 </resources>

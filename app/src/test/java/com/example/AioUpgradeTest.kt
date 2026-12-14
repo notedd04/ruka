@@ -118,7 +118,7 @@ class AioUpgradeTest {
             avatarPrimaryArgb = 0xFF38BDF8L,
             avatarSecondaryArgb = 0xFFA855F7L
         )
-        assertEquals(Color(0xFF05070D), scheme.background)
+        assertEquals(Color(0xFF0D1117), scheme.background)
         assertTrue(WallpaperThemeExtractor.wcagContrastRatio(scheme.onPrimary, scheme.primary) >= 4.5f)
         assertTrue(WallpaperThemeExtractor.wcagContrastRatio(scheme.onBackground, scheme.background) >= 7.0f)
     }

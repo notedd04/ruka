@@ -621,7 +621,7 @@ fun GoogleWorkspaceHubCard(
                         )
                     },
                     enabled = !isSigningIn,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -645,7 +645,7 @@ fun GoogleWorkspaceHubCard(
                         Button(
                             onClick = { onRequestWorkspaceConsent(null) },
                             enabled = isOnline,
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("settings_grant_workspace_btn")
@@ -658,9 +658,9 @@ fun GoogleWorkspaceHubCard(
                     OutlinedButton(
                         onClick = onBackupWorkspacesToDrive,
                         enabled = isOnline,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = 36.dp)
                             .testTag("settings_drive_backup_btn")
                     ) {
                         Icon(Icons.Outlined.Backup, null, Modifier.size(16.dp))
@@ -670,7 +670,7 @@ fun GoogleWorkspaceHubCard(
                     Button(
                         onClick = onTriggerCloudSync,
                         enabled = isOnline && syncStatus !is SyncStatusUi.Syncing,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("settings_sync_now_btn")
@@ -685,13 +685,13 @@ fun GoogleWorkspaceHubCard(
                     }
                     OutlinedButton(
                         onClick = {
-                            signOutGoogle(credentialManager, scope) {
+                            signOutGoogle(credentialManager, scope, context = context) {
                                 onSignOutClearCache()
                             }
                         },
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = 36.dp)
                             .testTag("settings_signout_btn")
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(16.dp))
@@ -712,9 +712,9 @@ fun GoogleWorkspaceHubCard(
                         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
                         saveLocalBackupLauncher.launch("aio-workspaces-$stamp.json")
                     },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 36.dp)
                         .testTag("settings_local_backup_btn")
                 ) {
                     Icon(Icons.Outlined.Download, null, Modifier.size(16.dp))
@@ -723,9 +723,9 @@ fun GoogleWorkspaceHubCard(
                 }
                 OutlinedButton(
                     onClick = { restoreLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 36.dp)
                         .testTag("settings_local_restore_btn")
                 ) {
                     Icon(Icons.Outlined.FileOpen, null, Modifier.size(16.dp))
@@ -740,9 +740,9 @@ fun GoogleWorkspaceHubCard(
                             onError = onWorkspaceActionFeedback
                         )
                     },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 36.dp)
                         .testTag("settings_share_backup_btn")
                 ) {
                     Icon(Icons.Outlined.Share, null, Modifier.size(16.dp))
@@ -1025,7 +1025,7 @@ fun RemoteComputeHubCard(
                                 githubPatDraft = ""
                             },
                             enabled = githubPatDraft.isNotBlank(),
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -1039,13 +1039,13 @@ fun RemoteComputeHubCard(
                         // Private aio-workspace repository & sealed-box secret sync controls
                         val repoStatus = remoteComputeState.workspaceRepo
                         Surface(
-                            color = if (tokens.isDark) Color(0xFF070A12) else MaterialTheme.colorScheme.surfaceContainerLowest,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(
                                 1.dp,
-                                if (repoStatus.bootstrapped) MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                if (repoStatus.bootstrapped) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant
                             ),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1450,7 +1450,7 @@ fun RemoteComputeHubCard(
                     Button(
                         onClick = { onPingRemoteBridge(bridgeUrlDraft) },
                         enabled = !remoteComputeState.isBusy,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -1532,13 +1532,13 @@ fun GoogleAccountEcosystemSheet(
                         }
                         OutlinedButton(
                             onClick = {
-                                signOutGoogle(credentialManager, scope) {
+                                signOutGoogle(credentialManager, scope, context = context) {
                                     onSignOutClearCache()
                                     onDismiss()
                                 }
                             },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))

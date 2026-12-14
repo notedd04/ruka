@@ -89,13 +89,15 @@ object AioApkBuilderAndSigner {
                 .ifBlank { compiledHtml }
 
             val entries = readZipEntries(baseBytes)
-            val patchedManifest = BinaryManifestPatcher.patchPackageAndLabel(
+            val requiredPermissions = detectRequiredPermissions(normalizedHtml)
+            val patchedManifest = BinaryManifestPatcher.patchPackageLabelAndPermissions(
                 manifestBytes = entries["AndroidManifest.xml"]?.data
                     ?: error("Base APK template missing AndroidManifest.xml"),
                 oldPackage = PLACEHOLDER_PACKAGE,
                 newPackage = targetPkg,
                 oldLabel = PLACEHOLDER_LABEL,
-                newLabel = cleanLabel
+                newLabel = cleanLabel,
+                requiredPermissions = requiredPermissions
             )
 
             // Replace payload HTML + adaptive & legacy icon entries
@@ -154,6 +156,66 @@ object AioApkBuilderAndSigner {
                 verificationNote = verified.second
             )
         }
+    }
+
+    /**
+     * Scans exported HTML/JS creation code for `aio.*` / `AIOBridge` / Web API capabilities and
+     * maps them to Play-policy-compliant Android `<uses-permission>` declarations.
+     * Broad storage permissions (`READ_EXTERNAL_STORAGE`, `READ_MEDIA_*`) are never requested.
+     */
+    fun detectRequiredPermissions(sourceCode: String): List<String> {
+        if (sourceCode.isBlank()) return emptyList()
+        val permissions = linkedSetOf<String>()
+        val lower = sourceCode.lowercase()
+
+        if (lower.contains("aio.camera") ||
+            lower.contains("requestpermission('camera'") ||
+            lower.contains("requestpermission(\"camera\"") ||
+            lower.contains("navigator.mediadevices.getusermedia") ||
+            lower.contains("video: true")
+        ) {
+            permissions += "android.permission.CAMERA"
+        }
+
+        if (lower.contains("aio.location") ||
+            lower.contains("navigator.geolocation") ||
+            lower.contains("callnative('location'") ||
+            lower.contains("callnative(\"location\"") ||
+            lower.contains("requestpermission('location'") ||
+            lower.contains("requestpermission(\"location\"")
+        ) {
+            permissions += "android.permission.ACCESS_FINE_LOCATION"
+            permissions += "android.permission.ACCESS_COARSE_LOCATION"
+        }
+
+        if (lower.contains("aio.notify") ||
+            lower.contains("notifyshow") ||
+            lower.contains("notification.requestpermission") ||
+            lower.contains("requestpermission('notifications'") ||
+            lower.contains("requestpermission(\"notifications\"")
+        ) {
+            permissions += "android.permission.POST_NOTIFICATIONS"
+        }
+
+        if (lower.contains("aio.audio") ||
+            lower.contains("aio.mic") ||
+            lower.contains("aio.media") ||
+            lower.contains("requestpermission('mic'") ||
+            lower.contains("requestpermission(\"mic\"") ||
+            lower.contains("requestpermission('audio'") ||
+            lower.contains("requestpermission(\"audio\"") ||
+            lower.contains("audio: true")
+        ) {
+            permissions += "android.permission.RECORD_AUDIO"
+            permissions += "android.permission.MODIFY_AUDIO_SETTINGS"
+        }
+
+        if (lower.contains("aio.device.flashlight") || lower.contains("deviceflashlight")) {
+            permissions += "android.permission.CAMERA"
+            permissions += "android.permission.FLASHLIGHT"
+        }
+
+        return permissions.toList()
     }
 
     fun getOrReadAioFingerprint(context: Context): String {
@@ -732,31 +794,56 @@ object AioApkBuilderAndSigner {
  */
 internal object BinaryManifestPatcher {
 
+    private const val CHUNK_STRING_POOL = 0x0001
+    private const val CHUNK_XML = 0x0003
+    private const val CHUNK_RES_MAP = 0x0180
+    private const val CHUNK_START_ELEMENT = 0x0102
+    private const val CHUNK_END_ELEMENT = 0x0103
+    private const val ATTR_TYPE_STRING = 0x03
+    private const val ANDROID_NS_URI = "http://schemas.android.com/apk/res/android"
+    private const val ANDROID_ATTR_NAME_RES_ID = 0x01010003
+
     fun patchPackageAndLabel(
         manifestBytes: ByteArray,
         oldPackage: String,
         newPackage: String,
         oldLabel: String,
         newLabel: String
+    ): ByteArray = patchPackageLabelAndPermissions(
+        manifestBytes = manifestBytes,
+        oldPackage = oldPackage,
+        newPackage = newPackage,
+        oldLabel = oldLabel,
+        newLabel = newLabel,
+        requiredPermissions = emptyList()
+    )
+
+    fun patchPackageLabelAndPermissions(
+        manifestBytes: ByteArray,
+        oldPackage: String,
+        newPackage: String,
+        oldLabel: String,
+        newLabel: String,
+        requiredPermissions: List<String>
     ): ByteArray {
         require(manifestBytes.size >= 40) { "Truncated AXML manifest" }
         val buf = ByteBuffer.wrap(manifestBytes).order(ByteOrder.LITTLE_ENDIAN)
         val xmlType = buf.short.toInt() and 0xFFFF
         val xmlHeaderSize = buf.short.toInt() and 0xFFFF
-        val xmlTotalSize = buf.int
-        require(xmlType == 0x0003) { "Invalid AXML header" }
+        buf.int // xmlTotalSize
+        require(xmlType == CHUNK_XML) { "Invalid AXML header" }
 
         val poolStart = xmlHeaderSize
         buf.position(poolStart)
         val poolType = buf.short.toInt() and 0xFFFF
         val poolHeaderSize = buf.short.toInt() and 0xFFFF
         val poolChunkSize = buf.int
-        require(poolType == 0x0001) { "Expected string pool chunk" }
+        require(poolType == CHUNK_STRING_POOL) { "Expected string pool chunk" }
 
         val stringCount = buf.int
         val styleCount = buf.int
         val origFlags = buf.int
-        val flags = origFlags and 0x0001.inv() // Clear SORTED_FLAG since replaced strings may alter sort order
+        val flags = origFlags and 0x0001.inv() // Clear SORTED_FLAG since replaced/appended strings may alter sort order
         val stringsStart = buf.int
         val stylesStart = buf.int
         val isUtf8 = (origFlags and 0x0100) != 0
@@ -773,14 +860,25 @@ internal object BinaryManifestPatcher {
             }
         }
 
-        // Preserve style tail bytes verbatim if present
         val oldStylesBytes = if (styleCount > 0 && stylesStart > 0) {
             manifestBytes.copyOfRange(poolStart + stylesStart, poolStart + poolChunkSize)
         } else ByteArray(0)
 
-        // Rebuild encoded string data & offsets
+        val tailStart = poolStart + poolChunkSize
+        val tailBytes = manifestBytes.copyOfRange(tailStart, manifestBytes.size)
+        val patchedTailBytes = if (requiredPermissions.isNotEmpty()) {
+            injectUsesPermissionChunks(
+                tailBytes = tailBytes,
+                strings = decodedStrings,
+                requiredPermissions = requiredPermissions
+            )
+        } else {
+            tailBytes
+        }
+
+        val newStringCount = decodedStrings.size
         val encodedOut = ByteArrayOutputStream()
-        val newStringOffsets = IntArray(stringCount)
+        val newStringOffsets = IntArray(newStringCount)
         decodedStrings.forEachIndexed { i, str ->
             newStringOffsets[i] = encodedOut.size()
             writeEncodedString(encodedOut, str, isUtf8)
@@ -788,28 +886,27 @@ internal object BinaryManifestPatcher {
         while (encodedOut.size() % 4 != 0) encodedOut.write(0)
         val newStringsBytes = encodedOut.toByteArray()
 
-        val headerPlusOffsetsSize = 28 + (stringCount * 4) + (styleCount * 4)
+        val headerPlusOffsetsSize = 28 + (newStringCount * 4) + (styleCount * 4)
         val newStringsStart = headerPlusOffsetsSize
         val newStylesStart = if (styleCount > 0) newStringsStart + newStringsBytes.size else 0
         val newPoolChunkSize = headerPlusOffsetsSize + newStringsBytes.size + oldStylesBytes.size
-        val tailAfterPool = manifestBytes.copyOfRange(poolStart + poolChunkSize, manifestBytes.size)
-        val newXmlTotalSize = xmlHeaderSize + newPoolChunkSize + tailAfterPool.size
+        val newXmlTotalSize = xmlHeaderSize + newPoolChunkSize + patchedTailBytes.size
 
         val out = ByteArrayOutputStream(newXmlTotalSize)
         fun writeU16(v: Int) = out.write(ByteBuffer.allocate(2).order(ByteOrder.LITTLE_ENDIAN).putShort(v.toShort()).array())
         fun writeI32(v: Int) = out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array())
 
-        // AXML header + any bytes before poolStart
-        writeU16(0x0003)
+        // AXML header
+        writeU16(CHUNK_XML)
         writeU16(xmlHeaderSize)
         writeI32(newXmlTotalSize)
         if (xmlHeaderSize > 8) out.write(manifestBytes, 8, xmlHeaderSize - 8)
 
         // Rebuilt RES_STRING_POOL_TYPE
-        writeU16(0x0001)
+        writeU16(CHUNK_STRING_POOL)
         writeU16(poolHeaderSize)
         writeI32(newPoolChunkSize)
-        writeI32(stringCount)
+        writeI32(newStringCount)
         writeI32(styleCount)
         writeI32(flags)
         writeI32(newStringsStart)
@@ -818,8 +915,237 @@ internal object BinaryManifestPatcher {
         styleOffsets.forEach { writeI32(it) }
         out.write(newStringsBytes)
         out.write(oldStylesBytes)
-        out.write(tailAfterPool)
+        out.write(patchedTailBytes)
         return out.toByteArray()
+    }
+
+    /**
+     * Reads all declared `<uses-permission android:name="...">` entries from a binary AXML manifest.
+     */
+    fun inspectManifestPermissions(manifestBytes: ByteArray): List<String> {
+        val strings = readStringPool(manifestBytes) ?: return emptyList()
+        val buf = ByteBuffer.wrap(manifestBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val xmlHeaderSize = buf.getShort(2).toInt() and 0xFFFF
+        var pos = xmlHeaderSize
+        val permissions = mutableListOf<String>()
+        while (pos + 8 <= manifestBytes.size) {
+            val ctype = buf.getShort(pos).toInt() and 0xFFFF
+            val csize = buf.getInt(pos + 4)
+            if (csize < 8 || pos + csize > manifestBytes.size) break
+            if (ctype == CHUNK_START_ELEMENT && csize >= 36) {
+                val elNameIdx = buf.getInt(pos + 20)
+                val elName = strings.getOrNull(elNameIdx)
+                if (elName == "uses-permission") {
+                    val attrStart = (buf.getShort(pos + 24).toInt() and 0xFFFF) + 16
+                    val attrSize = buf.getShort(pos + 26).toInt() and 0xFFFF
+                    val attrCount = buf.getShort(pos + 28).toInt() and 0xFFFF
+                    for (a in 0 until attrCount) {
+                        val ao = pos + attrStart + a * attrSize
+                        if (ao + 20 > pos + csize) break
+                        val aNameIdx = buf.getInt(ao + 4)
+                        val aRawIdx = buf.getInt(ao + 8)
+                        val aData = buf.getInt(ao + 16)
+                        if (strings.getOrNull(aNameIdx) == "name") {
+                            val perm = strings.getOrNull(if (aRawIdx >= 0) aRawIdx else aData)
+                            if (!perm.isNullOrBlank()) permissions += perm
+                        }
+                    }
+                }
+            }
+            pos += csize
+        }
+        return permissions
+    }
+
+    /**
+     * Reads `(packageName, applicationLabel)` from a binary AXML manifest.
+     */
+    fun inspectManifestPackageAndLabel(manifestBytes: ByteArray): Pair<String?, String?> {
+        val strings = readStringPool(manifestBytes) ?: return null to null
+        val buf = ByteBuffer.wrap(manifestBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val xmlHeaderSize = buf.getShort(2).toInt() and 0xFFFF
+        var pos = xmlHeaderSize
+        var pkg: String? = null
+        var label: String? = null
+        while (pos + 8 <= manifestBytes.size) {
+            val ctype = buf.getShort(pos).toInt() and 0xFFFF
+            val csize = buf.getInt(pos + 4)
+            if (csize < 8 || pos + csize > manifestBytes.size) break
+            if (ctype == CHUNK_START_ELEMENT && csize >= 36) {
+                val elName = strings.getOrNull(buf.getInt(pos + 20))
+                val attrStart = (buf.getShort(pos + 24).toInt() and 0xFFFF) + 16
+                val attrSize = buf.getShort(pos + 26).toInt() and 0xFFFF
+                val attrCount = buf.getShort(pos + 28).toInt() and 0xFFFF
+                for (a in 0 until attrCount) {
+                    val ao = pos + attrStart + a * attrSize
+                    if (ao + 20 > pos + csize) break
+                    val aName = strings.getOrNull(buf.getInt(ao + 4))
+                    val aRaw = buf.getInt(ao + 8)
+                    val aType = buf.get(ao + 15).toInt() and 0xFF
+                    val aData = buf.getInt(ao + 16)
+                    if (elName == "manifest" && aName == "package" && aType == ATTR_TYPE_STRING) {
+                        pkg = strings.getOrNull(if (aRaw >= 0) aRaw else aData)
+                    } else if (elName == "application" && aName == "label" && aType == ATTR_TYPE_STRING) {
+                        label = strings.getOrNull(if (aRaw >= 0) aRaw else aData)
+                    }
+                }
+            }
+            pos += csize
+        }
+        return pkg to label
+    }
+
+    private fun readStringPool(manifestBytes: ByteArray): List<String>? {
+        if (manifestBytes.size < 40) return null
+        val buf = ByteBuffer.wrap(manifestBytes).order(ByteOrder.LITTLE_ENDIAN)
+        if ((buf.getShort(0).toInt() and 0xFFFF) != CHUNK_XML) return null
+        val poolStart = buf.getShort(2).toInt() and 0xFFFF
+        if (poolStart + 28 > manifestBytes.size) return null
+        if ((buf.getShort(poolStart).toInt() and 0xFFFF) != CHUNK_STRING_POOL) return null
+        val sc = buf.getInt(poolStart + 8)
+        val flags = buf.getInt(poolStart + 16)
+        val stringsStart = buf.getInt(poolStart + 20)
+        val isUtf8 = (flags and 0x0100) != 0
+        val base = poolStart + stringsStart
+        return List(sc) { i ->
+            val off = buf.getInt(poolStart + 28 + i * 4)
+            decodeStringAt(manifestBytes, base + off, isUtf8)
+        }
+    }
+
+    private fun injectUsesPermissionChunks(
+        tailBytes: ByteArray,
+        strings: MutableList<String>,
+        requiredPermissions: List<String>
+    ): ByteArray {
+        val buf = ByteBuffer.wrap(tailBytes).order(ByteOrder.LITTLE_ENDIAN)
+        val existingPerms = HashSet<String>()
+        var resIdMapCount = 0
+        var nameAttrIdx = -1
+        var androidNsIdx = strings.indexOf(ANDROID_NS_URI)
+        var usesPermissionIdx = strings.indexOf("uses-permission")
+        var insertOffset = -1
+        var manifestEndOffset = -1
+
+        var pos = 0
+        while (pos + 8 <= tailBytes.size) {
+            val ctype = buf.getShort(pos).toInt() and 0xFFFF
+            val csize = buf.getInt(pos + 4)
+            if (csize < 8 || pos + csize > tailBytes.size) break
+            when (ctype) {
+                CHUNK_RES_MAP -> {
+                    resIdMapCount = (csize - 8) / 4
+                    for (r in 0 until resIdMapCount) {
+                        if (buf.getInt(pos + 8 + r * 4) == ANDROID_ATTR_NAME_RES_ID) {
+                            nameAttrIdx = r
+                            break
+                        }
+                    }
+                }
+                CHUNK_START_ELEMENT -> {
+                    val elName = strings.getOrNull(buf.getInt(pos + 20))
+                    if (elName == "uses-permission" && csize >= 36) {
+                        val attrStart = (buf.getShort(pos + 24).toInt() and 0xFFFF) + 16
+                        val attrSize = buf.getShort(pos + 26).toInt() and 0xFFFF
+                        val attrCount = buf.getShort(pos + 28).toInt() and 0xFFFF
+                        for (a in 0 until attrCount) {
+                            val ao = pos + attrStart + a * attrSize
+                            if (ao + 20 > pos + csize) break
+                            val aNameIdx = buf.getInt(ao + 4)
+                            val aRawIdx = buf.getInt(ao + 8)
+                            val aData = buf.getInt(ao + 16)
+                            if (strings.getOrNull(aNameIdx) == "name") {
+                                strings.getOrNull(if (aRawIdx >= 0) aRawIdx else aData)?.let {
+                                    existingPerms += it
+                                }
+                            }
+                        }
+                    } else if (elName == "application" && insertOffset < 0) {
+                        insertOffset = pos
+                    }
+                }
+                CHUNK_END_ELEMENT -> {
+                    val elName = strings.getOrNull(buf.getInt(pos + 20))
+                    if (elName == "manifest" && manifestEndOffset < 0) {
+                        manifestEndOffset = pos
+                    }
+                }
+            }
+            pos += csize
+        }
+
+        if (nameAttrIdx < 0) {
+            val fallbackNameIdx = strings.indexOf("name")
+            if (fallbackNameIdx in 0 until resIdMapCount) {
+                nameAttrIdx = fallbackNameIdx
+            }
+        }
+        val effectiveInsert = if (insertOffset >= 0) insertOffset else manifestEndOffset
+        if (effectiveInsert < 0 || nameAttrIdx < 0 || androidNsIdx < 0) {
+            return tailBytes
+        }
+
+        val toInject = requiredPermissions
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it !in existingPerms }
+            .distinct()
+        if (toInject.isEmpty()) return tailBytes
+
+        if (usesPermissionIdx < 0) {
+            usesPermissionIdx = strings.size
+            strings += "uses-permission"
+        }
+
+        val injectedOut = ByteArrayOutputStream(toInject.size * 80)
+        toInject.forEach { perm ->
+            var permIdx = strings.indexOf(perm)
+            if (permIdx < 0) {
+                permIdx = strings.size
+                strings += perm
+            }
+            // RES_XML_START_ELEMENT_TYPE (56 bytes)
+            val startBuf = ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN)
+            startBuf.putShort(CHUNK_START_ELEMENT.toShort())
+            startBuf.putShort(16.toShort())
+            startBuf.putInt(56)
+            startBuf.putInt(0) // lineNumber
+            startBuf.putInt(-1) // comment
+            startBuf.putInt(-1) // ns
+            startBuf.putInt(usesPermissionIdx) // name
+            startBuf.putShort(20.toShort()) // attrStart (relative to header end 16 -> 36)
+            startBuf.putShort(20.toShort()) // attrSize
+            startBuf.putShort(1.toShort()) // attrCount
+            startBuf.putShort(0.toShort()) // idIndex
+            startBuf.putShort(0.toShort()) // classIndex
+            startBuf.putShort(0.toShort()) // styleIndex
+            // Attribute: android:name="<perm>"
+            startBuf.putInt(androidNsIdx)
+            startBuf.putInt(nameAttrIdx)
+            startBuf.putInt(permIdx) // rawValue
+            startBuf.putShort(8.toShort()) // Res_value.size
+            startBuf.put(0.toByte()) // res0
+            startBuf.put(ATTR_TYPE_STRING.toByte()) // dataType
+            startBuf.putInt(permIdx) // data
+            injectedOut.write(startBuf.array())
+
+            // RES_XML_END_ELEMENT_TYPE (24 bytes)
+            val endBuf = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+            endBuf.putShort(CHUNK_END_ELEMENT.toShort())
+            endBuf.putShort(16.toShort())
+            endBuf.putInt(24)
+            endBuf.putInt(0)
+            endBuf.putInt(-1)
+            endBuf.putInt(-1)
+            endBuf.putInt(usesPermissionIdx)
+            injectedOut.write(endBuf.array())
+        }
+
+        val injectedBytes = injectedOut.toByteArray()
+        return ByteArrayOutputStream(tailBytes.size + injectedBytes.size).apply {
+            write(tailBytes, 0, effectiveInsert)
+            write(injectedBytes)
+            write(tailBytes, effectiveInsert, tailBytes.size - effectiveInsert)
+        }.toByteArray()
     }
 
     private fun decodeStringAt(bytes: ByteArray, offset: Int, isUtf8: Boolean): String {

@@ -6,6 +6,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -65,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -485,10 +487,10 @@ object ReasoningStatusParser {
 
 /**
  * Sleek, minimal inline reasoning/activity status row:
- *   (clock/spinner icon) "Fixing the mouth's teeth and jaw..."  >
+ *   (clock/spinner icon) "Designing physics loop"  >
  *
  * Strictly collapsed by default during both streaming and finished turns.
- * Tapping opens a crisp Summary timeline ModalBottomSheet.
+ * Tapping expands/collapses an inline monospace accordion panel directly below.
  */
 @Composable
 fun ReasoningStatusHeader(
@@ -501,7 +503,7 @@ fun ReasoningStatusHeader(
 ) {
     val tokens = LocalAioVisualTokens.current
     val haptic = LocalHapticFeedback.current
-    var showSummarySheet by remember(messageKey) { mutableStateOf(false) }
+    var isExpanded by remember(messageKey) { mutableStateOf(false) }
 
     val summary = remember(reasoningTrace, streamingContent, isStreaming) {
         ReasoningStatusParser.summarize(
@@ -543,72 +545,85 @@ fun ReasoningStatusHeader(
         }
     }
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(10.dp))
-            .then(
-                if (canOpenSummary) {
-                    Modifier.clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showSummarySheet = true
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 90f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "reasoning_chevron_rotation"
+    )
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(8.dp))
+                .then(
+                    if (canOpenSummary) {
+                        Modifier.clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            isExpanded = !isExpanded
+                        }
+                    } else {
+                        Modifier
                     }
-                } else {
-                    Modifier
-                }
+                )
+                .padding(horizontal = 2.dp, vertical = 6.dp)
+                .testTag(if (isStreaming) "streaming_reasoning_toggle" else "reasoning_status_toggle"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ActivityStatusIcon(
+                kind = summary.kind,
+                isStreaming = isStreaming,
+                accent = accent
             )
-            .padding(horizontal = 2.dp, vertical = 6.dp)
-            .testTag(if (isStreaming) "streaming_reasoning_toggle" else "reasoning_status_toggle"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        ActivityStatusIcon(
-            kind = summary.kind,
-            isStreaming = isStreaming,
-            accent = accent
-        )
 
-        AnimatedContent(
-            targetState = displayStatus,
-            transitionSpec = {
-                (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
-                    (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
-            },
-            label = "reasoning_status_label",
-            modifier = Modifier.weight(1f, fill = false)
-        ) { label ->
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontFamily = SpaceGroteskFamily,
-                    fontWeight = if (isStreaming) FontWeight.SemiBold else FontWeight.Medium,
-                    fontSize = 13.5.sp,
-                    letterSpacing = 0.1.sp
-                ),
-                color = if (isStreaming) {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.94f)
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
+            AnimatedContent(
+                targetState = displayStatus,
+                transitionSpec = {
+                    (fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
+                        (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 })
                 },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+                label = "reasoning_status_label",
+                modifier = Modifier.weight(1f, fill = false)
+            ) { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = if (isStreaming) FontWeight.SemiBold else FontWeight.Medium,
+                        fontSize = 13.5.sp,
+                        letterSpacing = 0.1.sp
+                    ),
+                    color = if (isStreaming) {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.94f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.88f)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (canOpenSummary) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                    contentDescription = if (isExpanded) "Collapse thinking steps" else "Expand thinking steps",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .size(17.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
+                )
+            }
         }
 
-        if (canOpenSummary) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                contentDescription = "Open step summary",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                modifier = Modifier.size(17.dp)
-            )
-        }
-    }
-
-    if (showSummarySheet) {
-        SummaryTimelineSheet(
-            nodes = timelineNodes.ifEmpty {
+        AnimatedVisibility(
+            visible = isExpanded && canOpenSummary,
+            enter = fadeIn(tween(160)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(130)) + shrinkVertically(tween(150))
+        ) {
+            val cleanRaw = reasoningTrace.trim()
+            val effectiveNodes = timelineNodes.ifEmpty {
                 listOf(
                     TimelineStepNode(
                         label = displayStatus,
@@ -616,11 +631,67 @@ fun ReasoningStatusHeader(
                         isActive = isStreaming
                     )
                 )
-            },
-            rawTrace = reasoningTrace.trim(),
-            isActive = isStreaming,
-            onDismiss = { showSummarySheet = false }
-        )
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(10.dp),
+                shadowElevation = 0.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 6.dp)
+                    .testTag("reasoning_inline_accordion")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    effectiveNodes.forEach { node ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Text(
+                                text = if (node.isActive && isStreaming) "▸" else "•",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (node.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = node.label,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = if (node.isActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    if (cleanRaw.isNotBlank()) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        )
+                        Text(
+                            text = formatReasoningBody(cleanRaw, MaterialTheme.colorScheme.onSurface),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 16.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reasoning_trace_panel")
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

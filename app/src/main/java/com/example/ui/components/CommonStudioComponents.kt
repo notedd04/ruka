@@ -189,9 +189,9 @@ fun ErrorBanner(
                 ) {
                     OutlinedButton(
                         onClick = onAction,
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 36.dp)
                             .testTag("error_banner_action_btn")
                     ) {
                         Text(
@@ -215,11 +215,10 @@ fun EmptyStudioState(
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val tokens = LocalAioVisualTokens.current
     Surface(
-        color = if (tokens.isDark) tokens.glassSurface else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)),
-        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -228,8 +227,9 @@ fun EmptyStudioState(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.size(52.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -255,8 +255,10 @@ fun EmptyStudioState(
                 Spacer(Modifier.height(4.dp))
                 OutlinedButton(
                     onClick = onAction,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.testTag("empty_state_action_button")
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .testTag("empty_state_action_button")
                 ) {
                     Text(actionLabel)
                 }
@@ -307,7 +309,10 @@ fun PaidApprovalDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                modifier = Modifier.testTag("confirm_paid_model_button")
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_paid_model_button")
             ) {
                 Text("Proceed")
             }
@@ -423,7 +428,7 @@ fun ModelPickerBottomSheet(
                     }
                 } else null,
                 singleLine = true,
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("picker_search_input")
@@ -499,21 +504,16 @@ fun ModelPickerBottomSheet(
                     val isSelected = model.id == selectedModelId && model.providerId == selectedProviderId
                     val isConnected = model.providerId in connectedProviderIds
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = when {
-                            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            tokens.isDark -> tokens.glassSurface
-                            else -> MaterialTheme.colorScheme.surfaceContainerLow
-                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
                         contentColor = MaterialTheme.colorScheme.onSurface,
-                        border = when {
-                            isSelected -> BorderStroke(1.3.dp, MaterialTheme.colorScheme.primary)
-                            tokens.isDark -> BorderStroke(0.85.dp, MaterialTheme.colorScheme.outlineVariant)
-                            else -> BorderStroke(0.85.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
-                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable {
                                 onSelectModel(model)
                                 onDismiss()
@@ -666,20 +666,16 @@ fun AioTierPickerBottomSheet(
             com.example.data.local.AioTier.entries.forEach { tier ->
                 val isSelected = tier == selectedTier
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = when {
-                        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        tokens.isDark -> tokens.glassSurface
-                        else -> MaterialTheme.colorScheme.surfaceContainerLow
-                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(
-                        width = if (isSelected) 1.4.dp else 0.9.dp,
+                        width = 1.dp,
                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable {
                             onSelectTier(tier)
                             onDismiss()

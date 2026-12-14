@@ -119,7 +119,10 @@ class AioToolExecutor(
         )
     }
 
-    suspend fun executeReadTool(invocation: AioToolInvocation): ToolExecResult {
+    suspend fun executeReadTool(
+        invocation: AioToolInvocation,
+        conversationId: String = ""
+    ): ToolExecResult {
         if (invocation.requiresNetwork && !container.networkMonitor.refresh().isOnline) {
             return ToolExecResult(
                 success = false,
@@ -165,6 +168,77 @@ class AioToolExecutor(
                         summary = "Read ${page.title}",
                         outputForModel = "[READ_URL ${page.url} — ${page.title}]:\n${page.bodyText}"
                     )
+                }
+            }
+
+            "read_local_source" -> {
+                val target = args.optString("target", "active_creation_source").trim().lowercase()
+                val artifactId = args.optString("artifact_id").ifBlank { args.optString("artifactId") }.trim()
+                val reqStart = args.optInt("start_line", args.optInt("startLine", 1)).coerceAtLeast(1)
+                val reqEnd = args.optInt("end_line", args.optInt("endLine", reqStart + 119)).coerceAtLeast(reqStart)
+
+                val resolved: Triple<String, String, String>? = withContext(Dispatchers.IO) {
+                    if (target == "pasted_text" || artifactId.isNotBlank()) {
+                        val dao = container.database.localSourceArtifactDao()
+                        val art = if (artifactId.isNotBlank()) {
+                            dao.getById(artifactId)
+                        } else if (conversationId.isNotBlank()) {
+                            dao.latestByConversation(conversationId)
+                        } else null
+                        art?.let { Triple(it.id, it.label, it.content) }
+                    } else {
+                        val fromHistory = if (conversationId.isNotBlank()) {
+                            val msgs = container.database.messageDao().listByConversation(conversationId)
+                                .map { com.example.ai.ChatTurn(if (it.role == "assistant") "assistant" else "user", it.content) }
+                            CreationSourceTracker.findLatestInHistory(msgs)?.let {
+                                Triple(it.contentHash, it.title, it.rawSource)
+                            }
+                        } else null
+                        fromHistory ?: container.database.devFileDao().listAll()
+                            .firstOrNull { it.path.startsWith("creations/") }
+                            ?.let { Triple(it.id, it.path, it.content) }
+                    }
+                }
+
+                if (resolved == null) {
+                    ToolExecResult(
+                        success = false,
+                        summary = "Local source artifact not found",
+                        outputForModel = "[READ_LOCAL_SOURCE ERROR]: No matching source found for target='$target' artifact_id='$artifactId'."
+                    )
+                } else {
+                    val (resolvedId, label, fullContent) = resolved
+                    val lines = fullContent.replace("\r\n", "\n").lines()
+                    val totalLines = lines.size.coerceAtLeast(1)
+                    if (reqStart > totalLines) {
+                        ToolExecResult(
+                            success = true,
+                            summary = "Reached EOF of $label ($totalLines lines)",
+                            outputForModel = "[READ_LOCAL_SOURCE id=$resolvedId label=\"$label\" totalLines=$totalLines]: Requested start_line=$reqStart is past EOF. [EOF - reached end of file at line $totalLines]"
+                        )
+                    } else {
+                        val maxSpan = 200
+                        val clampedEnd = minOf(reqEnd, reqStart + maxSpan - 1, totalLines)
+                        val body = buildString {
+                            append("[READ_LOCAL_SOURCE id=").append(resolvedId)
+                                .append(" label=\"").append(label)
+                                .append("\" lines=").append(reqStart).append('-').append(clampedEnd)
+                                .append(" of ").append(totalLines).append("]:\n")
+                            for (lineIdx in (reqStart - 1) until clampedEnd) {
+                                append(lineIdx + 1).append(" | ").append(lines[lineIdx]).append('\n')
+                            }
+                            if (clampedEnd >= totalLines) {
+                                append("[EOF - reached end of file at line ").append(totalLines).append("]")
+                            } else {
+                                append("[More lines available: L").append(clampedEnd + 1).append('-').append(totalLines).append("]")
+                            }
+                        }
+                        ToolExecResult(
+                            success = true,
+                            summary = "Read $label L$reqStart–$clampedEnd/$totalLines",
+                            outputForModel = body
+                        )
+                    }
                 }
             }
 

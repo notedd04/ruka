@@ -54,6 +54,7 @@ object AioToolRegistry {
     val READ_TOOL_NAMES: Set<String> = setOf(
         "web_search",
         "read_url",
+        "read_local_source",
         "device_diagnostics",
         "creations_list",
         "generate_image",
@@ -148,6 +149,17 @@ object AioToolRegistry {
 
     fun isOffloadTool(toolName: String): Boolean = toolName.lowercase().trim() in OFFLOAD_TOOL_NAMES
 
+    private val OS_GATED_TOOL_NAMES: Set<String> = (
+        DeviceActionHelper.KNOWN_ACTION_TYPES - setOf("device_diagnostics", "copy_text")
+        ) + setOf("maps_directions", "install_apk", "request_permission")
+
+    /**
+     * Returns true when executing this tool opens an Android OS runtime permission, system intent,
+     * chooser, or APK installer prompt — which must ALWAYS prompt the user even when Auto-Approve is ON.
+     */
+    fun requiresOsPromptGate(toolName: String): Boolean =
+        toolName.lowercase().trim() in OS_GATED_TOOL_NAMES
+
     fun buildUnifiedToolManifest(
         caps: ToolEnvironmentCapabilities,
         compactForVoice: Boolean = false,
@@ -172,6 +184,7 @@ object AioToolRegistry {
         append("\n\nREAD & SYNTHESIS TOOLS (auto-executed, verified real outputs fed back silently):")
         append("\n  - web_search: {\"query\":\"...\"}")
         append("\n  - read_url: {\"url\":\"https://...\"}")
+        append("\n  - read_local_source: {\"target\":\"active_creation_source|pasted_text\",\"artifact_id\":\"optional id\",\"start_line\":1,\"end_line\":120} — Bounded line-range reader (max 200 lines/call) for large pasted files or the active creation.")
         append("\n  - generate_image: {\"prompt\":\"...\",\"aspectRatio\":\"1:1\"}")
         append("\n  - generate_voice_audio: {\"text\":\"Spoken script\",\"voice\":\"Aoede\"}")
         append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Mood & instruments\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"}")
@@ -248,6 +261,16 @@ object AioToolRegistry {
             "Fetch and read readable text from a public URL.",
             JSONObject().put("url", strProp("HTTP/HTTPS URL")),
             listOf("url")
+        )
+        addTool(
+            "read_local_source",
+            "Read a bounded line slice (max 200 lines per call) from the active creation source or an attached large pasted text artifact. Never re-read the same line range.",
+            JSONObject()
+                .put("target", strProp("One of: active_creation_source, pasted_text"))
+                .put("artifact_id", strProp("Optional pasted artifact ID from <document id=\"...\" />"))
+                .put("start_line", JSONObject().put("type", "integer").put("description", "1-based starting line number"))
+                .put("end_line", JSONObject().put("type", "integer").put("description", "1-based inclusive end line number (max 200 lines ahead of start_line)")),
+            listOf("target", "start_line", "end_line")
         )
         addTool(
             "generate_image",
@@ -770,6 +793,16 @@ object AioToolRegistry {
                     obj.optString("url").take(64),
                     true
                 )
+                "read_local_source" -> {
+                    val tgt = obj.optString("target", "active_creation_source").trim().ifBlank { "active_creation_source" }
+                    val sLine = obj.optInt("start_line", 1).coerceAtLeast(1)
+                    val eLine = obj.optInt("end_line", sLine + 119).coerceAtLeast(sLine)
+                    Triple(
+                        "Read Local Source",
+                        "$tgt · L$sLine–$eLine",
+                        false
+                    )
+                }
                 "device_diagnostics" -> Triple(
                     "Device Diagnostics",
                     "Read live RAM, storage, battery, and network telemetry",
@@ -1085,6 +1118,7 @@ object AioToolRegistry {
             out = stripAllToolAndDraftMarkup(out, keepWriteConfirmations = keepWriteConfirmations)
             out = OPEN_TOOL_TAIL_REGEX.replace(out, "")
             out = OPEN_ACTION_FENCE_TAIL_REGEX.replace(out, "")
+            out = com.example.ai.PromptInjectionBuilder.stripRoadmapJsonBlocks(out)
             val parts = out.split("```")
             val rebuilt = StringBuilder()
             parts.forEachIndexed { idx, segment ->

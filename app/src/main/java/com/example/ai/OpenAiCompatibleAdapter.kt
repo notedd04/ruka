@@ -527,12 +527,34 @@ class AnthropicAdapter(
             })
         }
 
+        val anthropicTools = request.toolsSchemaJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching {
+                val openAiArr = JSONArray(raw)
+                JSONArray().apply {
+                    for (i in 0 until openAiArr.length()) {
+                        val fn = openAiArr.optJSONObject(i)?.optJSONObject("function") ?: continue
+                        val name = fn.optString("name").trim()
+                        if (name.isBlank()) continue
+                        put(JSONObject().apply {
+                            put("name", name)
+                            put("description", fn.optString("description").trim())
+                            put(
+                                "input_schema",
+                                fn.optJSONObject("parameters") ?: JSONObject().put("type", "object").put("properties", JSONObject())
+                            )
+                        })
+                    }
+                }.takeIf { it.length() > 0 }
+            }.getOrNull()
+        }
+
         val payload = JSONObject().apply {
             put("model", request.model.id)
-            put("max_tokens", 4096)
+            put("max_tokens", 8192)
             put("stream", true)
             if (request.systemPrompt.isNotBlank()) put("system", request.systemPrompt)
             put("messages", msgs)
+            if (anthropicTools != null) put("tools", anthropicTools)
         }
 
         val req = Request.Builder()
@@ -544,6 +566,10 @@ class AnthropicAdapter(
             .build()
 
         val textAcc = StringBuilder()
+        val reasonAcc = StringBuilder()
+        val toolCallIds = mutableMapOf<Int, String>()
+        val toolCallNames = mutableMapOf<Int, String>()
+        val toolCallArgs = mutableMapOf<Int, StringBuilder>()
         try {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
@@ -565,11 +591,43 @@ class AnthropicAdapter(
                         try {
                             val obj = JSONObject(data)
                             when (obj.optString("type")) {
+                                "content_block_start" -> {
+                                    val idx = obj.optInt("index", -1)
+                                    val block = obj.optJSONObject("content_block")
+                                    if (idx >= 0 && block?.optString("type") == "tool_use") {
+                                        val tcId = block.optString("id")
+                                        val tcName = block.optString("name")
+                                        if (tcName.isNotBlank()) {
+                                            toolCallIds[idx] = tcId
+                                            toolCallNames[idx] = tcName
+                                            toolCallArgs[idx] = StringBuilder()
+                                        }
+                                    }
+                                }
                                 "content_block_delta" -> {
-                                    val deltaText = obj.optJSONObject("delta")?.optString("text", "").orEmpty()
-                                    if (deltaText.isNotEmpty()) {
-                                        textAcc.append(deltaText)
-                                        emit(NormalizedStreamEvent.Delta(deltaText))
+                                    val idx = obj.optInt("index", -1)
+                                    val delta = obj.optJSONObject("delta")
+                                    when (delta?.optString("type")) {
+                                        "thinking_delta" -> {
+                                            val thinkingText = delta.optString("thinking", "")
+                                            if (thinkingText.isNotEmpty()) {
+                                                reasonAcc.append(thinkingText)
+                                                emit(NormalizedStreamEvent.Delta("", thinkingText))
+                                            }
+                                        }
+                                        "input_json_delta" -> {
+                                            val partial = delta.optString("partial_json", "")
+                                            if (partial.isNotEmpty() && idx >= 0) {
+                                                toolCallArgs.getOrPut(idx) { StringBuilder() }.append(partial)
+                                            }
+                                        }
+                                        else -> {
+                                            val deltaText = delta?.optString("text", "").orEmpty()
+                                            if (deltaText.isNotEmpty()) {
+                                                textAcc.append(deltaText)
+                                                emit(NormalizedStreamEvent.Delta(deltaText))
+                                            }
+                                        }
                                     }
                                 }
                                 "error" -> {
@@ -584,13 +642,24 @@ class AnthropicAdapter(
                     }
                 }
             }
-            if (textAcc.isBlank()) {
+            val parsedCalls = toolCallNames.keys.sorted().mapNotNull { idx ->
+                val name = toolCallNames[idx]?.trim().orEmpty()
+                if (name.isBlank()) null
+                else StructuredToolCall(
+                    id = toolCallIds[idx].orEmpty(),
+                    name = name,
+                    argumentsJson = toolCallArgs[idx]?.toString().orEmpty().ifBlank { "{}" }
+                )
+            }
+            if (textAcc.isBlank() && parsedCalls.isEmpty()) {
                 emit(NormalizedStreamEvent.Error("Anthropic returned an empty response. Please retry."))
             } else {
                 emit(
                     NormalizedStreamEvent.Completed(
                         fullText = textAcc.toString(),
-                        estimatedTokens = (textAcc.length / 4).coerceAtLeast(1)
+                        reasoningTrace = reasonAcc.toString(),
+                        estimatedTokens = (textAcc.length / 4).coerceAtLeast(1),
+                        toolCalls = parsedCalls
                     )
                 )
             }

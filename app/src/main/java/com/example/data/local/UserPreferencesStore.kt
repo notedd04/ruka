@@ -89,6 +89,7 @@ data class AppPreferences(
     val githubCodespacesUser: String = "",
     val hasSeenSignInPrompt: Boolean = false,
     val developerMode: Boolean = false,
+    val autoApproveActions: Boolean = false,
     val aioTier: AioTier = AioTier.HIGH,
     val requirePaidApproval: Boolean = true,
     val activeWorkspaceId: String = "ws_aio_dev",
@@ -159,6 +160,7 @@ class UserPreferencesStore(context: Context) {
             githubCodespacesUser = prefs[KEY_GITHUB_CODESPACES_USER] ?: "",
             hasSeenSignInPrompt = prefs[KEY_HAS_SEEN_SIGN_IN_PROMPT] ?: false,
             developerMode = prefs[KEY_DEVELOPER_MODE] ?: false,
+            autoApproveActions = prefs[KEY_AUTO_APPROVE_ACTIONS] ?: false,
             aioTier = aioTier,
             requirePaidApproval = prefs[KEY_PAID_APPROVAL] ?: true,
             activeWorkspaceId = prefs[KEY_ACTIVE_WORKSPACE] ?: "ws_aio_dev",
@@ -254,6 +256,10 @@ class UserPreferencesStore(context: Context) {
 
     suspend fun setDeveloperMode(enabled: Boolean) {
         store.edit { it[KEY_DEVELOPER_MODE] = enabled }
+    }
+
+    suspend fun setAutoApproveActions(enabled: Boolean) {
+        store.edit { it[KEY_AUTO_APPROVE_ACTIONS] = enabled }
     }
 
     suspend fun setAioTier(tier: AioTier) {
@@ -359,6 +365,7 @@ class UserPreferencesStore(context: Context) {
         val KEY_GITHUB_CODESPACES_USER = stringPreferencesKey("github_codespaces_user")
         val KEY_HAS_SEEN_SIGN_IN_PROMPT = booleanPreferencesKey("has_seen_sign_in_prompt")
         val KEY_DEVELOPER_MODE = booleanPreferencesKey("developer_mode_enabled")
+        val KEY_AUTO_APPROVE_ACTIONS = booleanPreferencesKey("auto_approve_actions")
         val KEY_AIO_TIER = stringPreferencesKey("aio_intelligence_tier")
         val KEY_PAID_APPROVAL = booleanPreferencesKey("require_paid_approval")
         val KEY_ACTIVE_WORKSPACE = stringPreferencesKey("active_workspace_id")

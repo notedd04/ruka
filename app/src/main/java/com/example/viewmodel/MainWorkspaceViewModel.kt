@@ -69,6 +69,10 @@ class MainWorkspaceViewModel(
         viewModelScope.launch { container.preferencesStore.setDeveloperMode(enabled) }
     }
 
+    fun setAutoApproveActions(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesStore.setAutoApproveActions(enabled) }
+    }
+
     fun setAioTier(tier: com.example.data.local.AioTier) {
         viewModelScope.launch { container.preferencesStore.setAioTier(tier) }
     }
@@ -731,6 +735,7 @@ class MainWorkspaceViewModel(
     fun clearCachedGoogleProfileOnSignOut() {
         viewModelScope.launch {
             container.preferencesStore.clearCachedGoogleProfile()
+            com.example.engine.AioAuthEventBus.clearWebAuthData(container.appContext)
             refreshWorkspaceStatus()
         }
     }

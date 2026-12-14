@@ -276,3 +276,24 @@ interface OffloadedTaskDao {
     suspend fun deleteById(taskId: String)
 }
 
+@Dao
+interface LocalSourceArtifactDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: LocalSourceArtifactEntity)
+
+    @Query("SELECT * FROM local_source_artifacts WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): LocalSourceArtifactEntity?
+
+    @Query("SELECT * FROM local_source_artifacts WHERE conversationId = :conversationId ORDER BY createdAtMillis DESC")
+    suspend fun listByConversation(conversationId: String): List<LocalSourceArtifactEntity>
+
+    @Query("SELECT * FROM local_source_artifacts WHERE conversationId = :conversationId ORDER BY createdAtMillis DESC LIMIT 1")
+    suspend fun latestByConversation(conversationId: String): LocalSourceArtifactEntity?
+
+    @Query("DELETE FROM local_source_artifacts WHERE conversationId = :conversationId")
+    suspend fun deleteByConversation(conversationId: String)
+
+    @Query("DELETE FROM local_source_artifacts WHERE conversationId IN (SELECT id FROM conversations WHERE workspaceId = :workspaceId)")
+    suspend fun deleteByWorkspace(workspaceId: String)
+}
+

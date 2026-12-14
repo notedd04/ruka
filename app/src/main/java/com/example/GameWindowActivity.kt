@@ -46,7 +46,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
-import android.webkit.JavascriptInterface
+import android.webkit.CookieManager
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -58,8 +58,12 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -152,11 +156,13 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.engine.AioAuthEventBus
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.MediaLibraryManager
 import com.example.engine.MediaPlaybackBus
 import com.example.engine.MediaPlaybackService
 import com.example.engine.PendingCreationFixBus
+import com.example.engine.WebViewBridgeSecurity
 import com.example.ui.components.AppInstallWizardDialog
 import com.example.ui.components.ArtifactCategory
 import com.example.ui.components.ArtifactClassifier
@@ -200,6 +206,7 @@ class GameWindowActivity : ComponentActivity() {
     private var pendingJsCallbackId: String? = null
     private var pendingFileWriteMime: String = "text/plain"
     private var pendingFileWritePayload: String = ""
+    private val pendingReplyProxies = ConcurrentHashMap<String, JavaScriptReplyProxy>()
 
     private val sensorManager by lazy { getSystemService(Context.SENSOR_SERVICE) as? SensorManager }
     private val activeSensors = ConcurrentHashMap<String, Pair<Int, Long>>()
@@ -223,11 +230,31 @@ class GameWindowActivity : ComponentActivity() {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
 
-    private fun resolveJsPromise(callbackId: String?, valueLiteral: String) {
+    private fun postBridgeReply(replyProxy: JavaScriptReplyProxy?, id: String, ok: Boolean, result: Any? = null, error: String? = null) {
+        if (id.isBlank()) return
+        val payload = WebViewBridgeSecurity.buildReplyPayload(id = id, ok = ok, result = result, error = error)
+        if (replyProxy != null) {
+            runOnUiThread {
+                runCatching { replyProxy.postMessage(payload) }
+            }
+        }
+    }
+
+    private fun resolveJsPromise(callbackId: String?, value: Any?) {
         val cid = callbackId?.takeIf { it.isNotBlank() } ?: return
+        val proxy = pendingReplyProxies.remove(cid)
+        if (proxy != null) {
+            postBridgeReply(proxy, cid, ok = true, result = value)
+            return
+        }
+        val literal = when (value) {
+            null, JSONObject.NULL -> "null"
+            is Boolean, is Number, is JSONObject, is JSONArray -> value.toString()
+            else -> JSONObject.quote(value.toString())
+        }
         runOnUiThread {
             activeWebView?.evaluateJavascript(
-                "window.__aioResolvePromise && window.__aioResolvePromise(${JSONObject.quote(cid)}, $valueLiteral);",
+                "window.__aioResolvePromise && window.__aioResolvePromise(${JSONObject.quote(cid)}, $literal);",
                 null
             )
         }
@@ -238,7 +265,7 @@ class GameWindowActivity : ComponentActivity() {
     ) { granted ->
         val cid = pendingJsCallbackId
         pendingJsCallbackId = null
-        resolveJsPromise(cid, granted.toString())
+        resolveJsPromise(cid, granted)
     }
 
     private val pickVisualMediaLauncher = registerForActivityResult(
@@ -247,12 +274,12 @@ class GameWindowActivity : ComponentActivity() {
         val cid = pendingJsCallbackId
         pendingJsCallbackId = null
         if (uri == null) {
-            resolveJsPromise(cid, "null")
+            resolveJsPromise(cid, null)
             return@registerForActivityResult
         }
         ioExecutor.execute {
             val dataUrl = encodePickedImageDataUrl(uri)
-            resolveJsPromise(cid, if (dataUrl != null) JSONObject.quote(dataUrl) else "null")
+            resolveJsPromise(cid, dataUrl)
         }
     }
 
@@ -262,12 +289,12 @@ class GameWindowActivity : ComponentActivity() {
         val cid = pendingJsCallbackId
         pendingJsCallbackId = null
         if (uri == null) {
-            resolveJsPromise(cid, "null")
+            resolveJsPromise(cid, null)
             return@registerForActivityResult
         }
         ioExecutor.execute {
             val json = readBridgeDocumentJson(uri)
-            resolveJsPromise(cid, json?.toString() ?: "null")
+            resolveJsPromise(cid, json)
         }
     }
 
@@ -279,7 +306,7 @@ class GameWindowActivity : ComponentActivity() {
         val payload = pendingFileWritePayload
         pendingFileWritePayload = ""
         if (uri == null) {
-            resolveJsPromise(cid, "false")
+            resolveJsPromise(cid, false)
             return@registerForActivityResult
         }
         ioExecutor.execute {
@@ -291,7 +318,7 @@ class GameWindowActivity : ComponentActivity() {
                 }
                 contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
             }.getOrDefault(false)
-            resolveJsPromise(cid, saved.toString())
+            resolveJsPromise(cid, saved)
         }
     }
 
@@ -398,389 +425,360 @@ class GameWindowActivity : ComponentActivity() {
         }
     }
 
-    private inner class AioNativeRuntimeBridge(
-        private val onError: (String) -> Unit
+    private fun bridgePrefs(scope: String = currentAppScope) =
+        getSharedPreferences("aio_creation_$scope", Context.MODE_PRIVATE)
+
+    private fun handleWebBridgeMessage(
+        rawMessage: String?,
+        sourceOrigin: Uri,
+        replyProxy: JavaScriptReplyProxy,
+        onError: (String) -> Unit
     ) {
-        private fun prefs() = getSharedPreferences("aio_creation_$currentAppScope", Context.MODE_PRIVATE)
-
-        @JavascriptInterface
-        fun reportError(message: String) {
-            if (message.isNotBlank()) onError(message.take(360))
-        }
-
-        @JavascriptInterface
-        fun haptic(style: String?) {
-            val normalized = (style ?: "light").trim().lowercase()
-            runOnUiThread {
-                triggerNativeHaptic(normalized)
+        if (!WebViewBridgeSecurity.isAllowedBridgeOrigin(sourceOrigin)) return
+        val parsed = WebViewBridgeSecurity.parseBridgeMessage(rawMessage) ?: return
+        val id = parsed.id
+        val args = parsed.args
+        when (parsed.method) {
+            "reportError" -> {
+                val msg = args.optString("message", "").trim()
+                if (msg.isNotEmpty()) onError(msg.take(360))
+                postBridgeReply(replyProxy, id, true, true)
             }
-        }
-
-        @JavascriptInterface
-        fun setOrientation(mode: String?) {
-            val normalized = (mode ?: "auto").trim().lowercase()
-            runOnUiThread {
-                applyRequestedOrientation(normalized)
+            "haptic" -> {
+                val normalized = args.optString("style", "light").trim().lowercase()
+                runOnUiThread { triggerNativeHaptic(normalized) }
+                postBridgeReply(replyProxy, id, true, true)
             }
-        }
-
-        @JavascriptInterface
-        fun keepScreenOn(enabled: Boolean) {
-            runOnUiThread {
-                if (enabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            "setOrientation" -> {
+                val normalized = args.optString("mode", "auto").trim().lowercase()
+                runOnUiThread { applyRequestedOrientation(normalized) }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "keepScreenOn" -> {
+                val enabled = args.optBoolean("enabled", false)
+                runOnUiThread {
+                    if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "saveData" -> {
+                val k = args.optString("key", "").trim()
+                val v = args.optString("value", "")
+                val ok = if (k.isEmpty() || k.length > 128 || v.length > 2_000_000) {
+                    false
                 } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    runCatching {
+                        bridgePrefs().edit().putString(k, v).apply()
+                        true
+                    }.getOrDefault(false)
                 }
+                postBridgeReply(replyProxy, id, true, ok)
             }
-        }
-
-        @JavascriptInterface
-        fun saveData(key: String?, value: String?): Boolean {
-            val k = key?.trim().orEmpty()
-            if (k.isEmpty() || k.length > 128) return false
-            val v = value ?: ""
-            if (v.length > 2_000_000) return false
-            return runCatching {
-                prefs().edit().putString(k, v).apply()
-                true
-            }.getOrDefault(false)
-        }
-
-        @JavascriptInterface
-        fun loadData(key: String?): String {
-            val k = key?.trim().orEmpty()
-            if (k.isEmpty()) return ""
-            return runCatching { prefs().getString(k, "") ?: "" }.getOrDefault("")
-        }
-
-        @JavascriptInterface
-        fun hasData(key: String?): Boolean {
-            val k = key?.trim().orEmpty()
-            if (k.isEmpty()) return false
-            return runCatching { prefs().contains(k) }.getOrDefault(false)
-        }
-
-        @JavascriptInterface
-        fun removeData(key: String?): Boolean {
-            val k = key?.trim().orEmpty()
-            if (k.isEmpty()) return false
-            return runCatching {
-                prefs().edit().remove(k).apply()
-                true
-            }.getOrDefault(false)
-        }
-
-        @JavascriptInterface
-        fun listKeys(): String = runCatching {
-            val arr = JSONArray()
-            prefs().all.keys.sorted().forEach { arr.put(it) }
-            arr.toString()
-        }.getOrDefault("[]")
-
-        @JavascriptInterface
-        fun getViewport(): String = buildViewportJson(activeWebView)
-
-        @JavascriptInterface
-        fun toast(message: String?) {
-            val clean = message?.trim().orEmpty().take(120)
-            if (clean.isEmpty()) return
-            runOnUiThread {
-                toastSink?.invoke(clean)
+            "loadData" -> {
+                val k = args.optString("key", "").trim()
+                val result = if (k.isEmpty()) "" else runCatching { bridgePrefs().getString(k, "") ?: "" }.getOrDefault("")
+                postBridgeReply(replyProxy, id, true, result)
             }
-        }
-
-        @JavascriptInterface
-        fun share(title: String?, text: String?) {
-            val body = text?.trim().orEmpty()
-            if (body.isEmpty()) return
-            val subject = title?.trim().orEmpty().ifBlank { currentTitle }
-            runOnUiThread {
-                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, subject)
-                    putExtra(Intent.EXTRA_TEXT, body)
-                }
-                runCatching { startActivity(Intent.createChooser(sendIntent, "Share $subject")) }
+            "hasData" -> {
+                val k = args.optString("key", "").trim()
+                val result = if (k.isEmpty()) false else runCatching { bridgePrefs().contains(k) }.getOrDefault(false)
+                postBridgeReply(replyProxy, id, true, result)
             }
-        }
-
-        @JavascriptInterface
-        fun receiveBlobDownload(filename: String?, dataUrl: String?) {
-            val data = dataUrl?.trim().orEmpty()
-            if (!data.startsWith("data:", ignoreCase = true)) return
-            val safeName = filename?.trim().orEmpty().ifBlank { "aio_export.bin" }
-            runOnUiThread {
-                pendingDownloadDataUrl = data
-                runCatching { createDownloadDocumentLauncher.launch(safeName) }
-                    .onFailure {
-                        pendingDownloadDataUrl = null
-                        toastSink?.invoke("Download unavailable")
+            "removeData" -> {
+                val k = args.optString("key", "").trim()
+                val ok = if (k.isEmpty()) false else runCatching {
+                    bridgePrefs().edit().remove(k).apply()
+                    true
+                }.getOrDefault(false)
+                postBridgeReply(replyProxy, id, true, ok)
+            }
+            "listKeys" -> {
+                val arr = runCatching {
+                    JSONArray().apply {
+                        bridgePrefs().all.keys.sorted().forEach { put(it) }
                     }
+                }.getOrDefault(JSONArray())
+                postBridgeReply(replyProxy, id, true, arr)
             }
-        }
-
-        @JavascriptInterface
-        fun close() {
-            runOnUiThread { finish() }
-        }
-
-        // ---- window.AIO v2 Media Library & Background Playback ----
-
-        @JavascriptInterface
-        fun mediaScanLibrary(cbId: String?) {
-            ioExecutor.execute {
-                val json = MediaLibraryManager.scanDeviceAudioJson(this@GameWindowActivity)
-                resolveJsPromise(cbId, json)
+            "getViewport" -> {
+                val vp = runCatching { JSONObject(buildViewportJson(activeWebView)) }.getOrNull() ?: JSONObject()
+                postBridgeReply(replyProxy, id, true, vp)
             }
-        }
-
-        @JavascriptInterface
-        fun mediaSearchOnline(cbId: String?, query: String?) {
-            val q = query.orEmpty()
-            ioExecutor.execute {
-                val json = MediaLibraryManager.searchOnlineTracksJson(q)
-                resolveJsPromise(cbId, json)
+            "toast" -> {
+                val clean = args.optString("message", "").trim().take(120)
+                if (clean.isNotEmpty()) runOnUiThread { toastSink?.invoke(clean) }
+                postBridgeReply(replyProxy, id, true, clean.isNotEmpty())
             }
-        }
-
-        @JavascriptInterface
-        fun mediaHasPermission(): Boolean =
-            MediaLibraryManager.hasAudioPermission(this@GameWindowActivity)
-
-        @JavascriptInterface
-        fun mediaRequestPermission(cbId: String?) {
-            requestRuntimePermissionForJs(MediaLibraryManager.audioReadPermission(), cbId)
-        }
-
-        @JavascriptInterface
-        fun mediaSetQueueAndPlay(queueJson: String?, startIndex: Int) {
-            val q = queueJson?.takeIf { it.isNotBlank() } ?: return
-            runOnUiThread {
-                MediaPlaybackService.setQueueAndPlay(this@GameWindowActivity, q, startIndex)
-            }
-        }
-
-        @JavascriptInterface
-        fun mediaTogglePlayPause() {
-            runOnUiThread {
-                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_PLAY_PAUSE)
-            }
-        }
-
-        @JavascriptInterface
-        fun mediaPause() {
-            runOnUiThread {
-                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_PAUSE)
-            }
-        }
-
-        @JavascriptInterface
-        fun mediaResume() {
-            runOnUiThread {
-                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_RESUME)
-            }
-        }
-
-        @JavascriptInterface
-        fun mediaNext() {
-            runOnUiThread {
-                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_NEXT)
-            }
-        }
-
-        @JavascriptInterface
-        fun mediaPrev() {
-            runOnUiThread {
-                MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_PREV)
-            }
-        }
-
-        @JavascriptInterface
-        fun mediaSeekTo(positionMs: Long) {
-            runOnUiThread {
-                MediaPlaybackService.seekTo(this@GameWindowActivity, positionMs)
-            }
-        }
-
-        @JavascriptInterface
-        fun mediaSetShuffle(enabled: Boolean) {
-            runOnUiThread {
-                MediaPlaybackService.setShuffle(this@GameWindowActivity, enabled)
-            }
-        }
-
-        @JavascriptInterface
-        fun mediaSetRepeat(mode: String?) {
-            runOnUiThread {
-                MediaPlaybackService.setRepeat(this@GameWindowActivity, mode ?: "off")
-            }
-        }
-
-        @JavascriptInterface
-        fun mediaGetState(): String = MediaPlaybackBus.state.value.toJsonString()
-
-        // ---- window.AIO v2 Sensors & Hardware Telemetry ----
-
-        @JavascriptInterface
-        fun sensorsStart(type: String?, intervalMs: Int): Boolean {
-            val key = type?.trim()?.lowercase().orEmpty()
-            val androidType = sensorTypeForKey(key) ?: return false
-            val mgr = sensorManager ?: return false
-            val sensor = mgr.getDefaultSensor(androidType) ?: return false
-            val clampedMs = intervalMs.coerceIn(16, 2000).toLong()
-            activeSensors[key] = androidType to clampedMs
-            runOnUiThread {
-                mgr.registerListener(sensorListener, sensor, SensorManager.SENSOR_DELAY_GAME)
-            }
-            return true
-        }
-
-        @JavascriptInterface
-        fun sensorsStop(type: String?) {
-            val key = type?.trim()?.lowercase().orEmpty()
-            if (key.isBlank() || key == "all") {
-                activeSensors.clear()
-                runOnUiThread { sensorManager?.unregisterListener(sensorListener) }
-                return
-            }
-            val removed = activeSensors.remove(key) ?: return
-            val mgr = sensorManager ?: return
-            val sensor = mgr.getDefaultSensor(removed.first) ?: return
-            runOnUiThread { mgr.unregisterListener(sensorListener, sensor) }
-        }
-
-        @JavascriptInterface
-        fun deviceFlashlight(enabled: Boolean): Boolean = runCatching {
-            val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@runCatching false
-            val camId = cm.cameraIdList.firstOrNull { id ->
-                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            } ?: return@runCatching false
-            cm.setTorchMode(camId, enabled)
-            true
-        }.getOrDefault(false)
-
-        @JavascriptInterface
-        fun deviceAdjustVolume(direction: String?): Int = runCatching {
-            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching -1
-            when (direction?.trim()?.lowercase()) {
-                "up" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-                "down" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-                "mute" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
-                "unmute" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
-            }
-            am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        }.getOrDefault(-1)
-
-        @JavascriptInterface
-        fun deviceGetDiagnostics(): String = buildDeviceDiagnosticsJson()
-
-        // ---- window.AIO v2 Notifications, Alarms, Timers, Files, Pickers & Clipboard ----
-
-        @JavascriptInterface
-        fun notifyShow(title: String?, body: String?): Boolean {
-            val t = title?.trim().orEmpty().ifBlank { currentTitle }
-            val b = body?.trim().orEmpty()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(this@GameWindowActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                return false
-            }
-            runOnUiThread { postAppNotification(t, b) }
-            return true
-        }
-
-        @JavascriptInterface
-        fun notifySetAlarm(hour: Int, minute: Int, label: String?) {
-            runOnUiThread {
-                val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-                    putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
-                    putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
-                    putExtra(AlarmClock.EXTRA_MESSAGE, label?.ifBlank { currentTitle } ?: currentTitle)
-                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            "share" -> {
+                val body = args.optString("text", "").trim()
+                val subject = args.optString("title", "").trim().ifBlank { currentTitle }
+                if (body.isNotEmpty()) {
+                    runOnUiThread {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, subject)
+                            putExtra(Intent.EXTRA_TEXT, body)
+                        }
+                        runCatching { startActivity(Intent.createChooser(sendIntent, "Share $subject")) }
+                    }
                 }
-                runCatching { startActivity(intent) }
+                postBridgeReply(replyProxy, id, true, body.isNotEmpty())
             }
-        }
-
-        @JavascriptInterface
-        fun notifySetTimer(seconds: Int, label: String?) {
-            runOnUiThread {
-                val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
-                    putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceIn(1, 86400))
-                    putExtra(AlarmClock.EXTRA_MESSAGE, label?.ifBlank { currentTitle } ?: currentTitle)
-                    putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            "receiveBlobDownload" -> {
+                val data = args.optString("dataUrl", "").trim()
+                val safeName = args.optString("filename", "").trim().ifBlank { "aio_export.bin" }
+                if (data.startsWith("data:", ignoreCase = true)) {
+                    runOnUiThread {
+                        pendingDownloadDataUrl = data
+                        runCatching { createDownloadDocumentLauncher.launch(safeName) }
+                            .onFailure {
+                                pendingDownloadDataUrl = null
+                                toastSink?.invoke("Download unavailable")
+                            }
+                    }
                 }
-                runCatching { startActivity(intent) }
+                postBridgeReply(replyProxy, id, true, data.startsWith("data:", ignoreCase = true))
             }
-        }
-
-        @JavascriptInterface
-        fun pickImage(cbId: String?) {
-            runOnUiThread {
-                pendingJsCallbackId = cbId
-                runCatching {
-                    pickVisualMediaLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                }.onFailure {
-                    pendingJsCallbackId = null
-                    resolveJsPromise(cbId, "null")
+            "close" -> {
+                postBridgeReply(replyProxy, id, true, true)
+                runOnUiThread { finish() }
+            }
+            "mediaScanLibrary" -> {
+                ioExecutor.execute {
+                    val json = MediaLibraryManager.scanDeviceAudioJson(this@GameWindowActivity)
+                    val parsedJson = runCatching { JSONObject(json) }.getOrNull() ?: JSONObject()
+                    postBridgeReply(replyProxy, id, true, parsedJson)
                 }
             }
-        }
-
-        @JavascriptInterface
-        fun filesSave(cbId: String?, filename: String?, mime: String?, content: String?) {
-            val cleanName = filename?.trim().orEmpty().ifBlank { "export.txt" }
-            pendingFileWriteMime = mime?.trim().orEmpty().ifBlank { "text/plain" }
-            pendingFileWritePayload = content.orEmpty()
-            runOnUiThread {
-                pendingJsCallbackId = cbId
-                runCatching { saveBridgeDocumentLauncher.launch(cleanName) }
-                    .onFailure {
+            "mediaSearchOnline" -> {
+                val q = args.optString("query", "")
+                ioExecutor.execute {
+                    val json = MediaLibraryManager.searchOnlineTracksJson(q)
+                    val parsedJson = runCatching { JSONObject(json) }.getOrNull() ?: JSONObject()
+                    postBridgeReply(replyProxy, id, true, parsedJson)
+                }
+            }
+            "mediaHasPermission" -> {
+                postBridgeReply(replyProxy, id, true, MediaLibraryManager.hasAudioPermission(this@GameWindowActivity))
+            }
+            "mediaRequestPermission" -> {
+                if (id.isNotBlank()) pendingReplyProxies[id] = replyProxy
+                requestRuntimePermissionForJs(MediaLibraryManager.audioReadPermission(), id)
+            }
+            "mediaSetQueueAndPlay" -> {
+                val q = args.optString("queueJson", "")
+                val startIdx = args.optInt("startIndex", 0)
+                if (q.isNotBlank()) {
+                    runOnUiThread { MediaPlaybackService.setQueueAndPlay(this@GameWindowActivity, q, startIdx) }
+                }
+                postBridgeReply(replyProxy, id, true, q.isNotBlank())
+            }
+            "mediaTogglePlayPause" -> {
+                runOnUiThread { MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_PLAY_PAUSE) }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "mediaPause" -> {
+                runOnUiThread { MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_PAUSE) }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "mediaResume" -> {
+                runOnUiThread { MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_RESUME) }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "mediaNext" -> {
+                runOnUiThread { MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_NEXT) }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "mediaPrev" -> {
+                runOnUiThread { MediaPlaybackService.sendAction(this@GameWindowActivity, MediaPlaybackService.ACTION_PREV) }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "mediaSeekTo" -> {
+                val posMs = args.optLong("positionMs", 0L)
+                runOnUiThread { MediaPlaybackService.seekTo(this@GameWindowActivity, posMs) }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "mediaSetShuffle" -> {
+                val enabled = args.optBoolean("enabled", false)
+                runOnUiThread { MediaPlaybackService.setShuffle(this@GameWindowActivity, enabled) }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "mediaSetRepeat" -> {
+                val mode = args.optString("mode", "off")
+                runOnUiThread { MediaPlaybackService.setRepeat(this@GameWindowActivity, mode) }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "mediaGetState" -> {
+                val stateJson = runCatching { JSONObject(MediaPlaybackBus.state.value.toJsonString()) }.getOrNull() ?: JSONObject()
+                postBridgeReply(replyProxy, id, true, stateJson)
+            }
+            "sensorsStart" -> {
+                val key = args.optString("type", "").trim().lowercase()
+                val intervalMs = args.optInt("intervalMs", 50)
+                val androidType = sensorTypeForKey(key)
+                val mgr = sensorManager
+                val sensor = if (androidType != null) mgr?.getDefaultSensor(androidType) else null
+                val ok = if (androidType != null && mgr != null && sensor != null) {
+                    val clampedMs = intervalMs.coerceIn(16, 2000).toLong()
+                    activeSensors[key] = androidType to clampedMs
+                    runOnUiThread {
+                        mgr.registerListener(sensorListener, sensor, SensorManager.SENSOR_DELAY_GAME)
+                    }
+                    true
+                } else false
+                postBridgeReply(replyProxy, id, true, ok)
+            }
+            "sensorsStop" -> {
+                val key = args.optString("type", "all").trim().lowercase()
+                if (key.isBlank() || key == "all") {
+                    activeSensors.clear()
+                    runOnUiThread { sensorManager?.unregisterListener(sensorListener) }
+                } else {
+                    val removed = activeSensors.remove(key)
+                    val mgr = sensorManager
+                    val sensor = removed?.let { mgr?.getDefaultSensor(it.first) }
+                    if (mgr != null && sensor != null) {
+                        runOnUiThread { mgr.unregisterListener(sensorListener, sensor) }
+                    }
+                }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "deviceFlashlight" -> {
+                val enabled = args.optBoolean("enabled", false)
+                val ok = runCatching {
+                    val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@runCatching false
+                    val camId = cm.cameraIdList.firstOrNull { cid ->
+                        cm.getCameraCharacteristics(cid).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                    } ?: return@runCatching false
+                    cm.setTorchMode(camId, enabled)
+                    true
+                }.getOrDefault(false)
+                postBridgeReply(replyProxy, id, true, ok)
+            }
+            "deviceAdjustVolume" -> {
+                val direction = args.optString("direction", "up").trim().lowercase()
+                val level = runCatching {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching -1
+                    when (direction) {
+                        "up" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                        "down" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                        "mute" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                        "unmute" -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+                    }
+                    am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                }.getOrDefault(-1)
+                postBridgeReply(replyProxy, id, true, level)
+            }
+            "deviceGetDiagnostics" -> {
+                val diag = runCatching { JSONObject(buildDeviceDiagnosticsJson()) }.getOrNull() ?: JSONObject()
+                postBridgeReply(replyProxy, id, true, diag)
+            }
+            "notifyShow" -> {
+                val t = args.optString("title", "").trim().ifBlank { currentTitle }
+                val b = args.optString("body", "").trim()
+                val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ContextCompat.checkSelfPermission(this@GameWindowActivity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                } else true
+                if (allowed) runOnUiThread { postAppNotification(t, b) }
+                postBridgeReply(replyProxy, id, true, allowed)
+            }
+            "notifySetAlarm" -> {
+                val hour = args.optInt("hour", 7)
+                val minute = args.optInt("minute", 0)
+                val label = args.optString("label", "").ifBlank { currentTitle }
+                runOnUiThread {
+                    val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                        putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
+                        putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
+                        putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                        putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    }
+                    runCatching { startActivity(intent) }
+                }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "notifySetTimer" -> {
+                val seconds = args.optInt("seconds", 60)
+                val label = args.optString("label", "").ifBlank { currentTitle }
+                runOnUiThread {
+                    val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+                        putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceIn(1, 86400))
+                        putExtra(AlarmClock.EXTRA_MESSAGE, label)
+                        putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    }
+                    runCatching { startActivity(intent) }
+                }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "pickImage" -> {
+                if (id.isNotBlank()) pendingReplyProxies[id] = replyProxy
+                runOnUiThread {
+                    pendingJsCallbackId = id
+                    runCatching {
+                        pickVisualMediaLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }.onFailure {
                         pendingJsCallbackId = null
-                        resolveJsPromise(cbId, "false")
+                        resolveJsPromise(id, null)
                     }
+                }
             }
-        }
-
-        @JavascriptInterface
-        fun filesOpen(cbId: String?, acceptMime: String?) {
-            val m = acceptMime?.trim().orEmpty().ifBlank { "*/*" }
-            runOnUiThread {
-                pendingJsCallbackId = cbId
-                runCatching { openBridgeDocumentLauncher.launch(arrayOf(m)) }
-                    .onFailure {
-                        pendingJsCallbackId = null
-                        resolveJsPromise(cbId, "null")
-                    }
+            "filesSave" -> {
+                val cleanName = args.optString("filename", "").trim().ifBlank { "export.txt" }
+                pendingFileWriteMime = args.optString("mime", "").trim().ifBlank { "text/plain" }
+                pendingFileWritePayload = args.optString("content", "")
+                if (id.isNotBlank()) pendingReplyProxies[id] = replyProxy
+                runOnUiThread {
+                    pendingJsCallbackId = id
+                    runCatching { saveBridgeDocumentLauncher.launch(cleanName) }
+                        .onFailure {
+                            pendingJsCallbackId = null
+                            resolveJsPromise(id, false)
+                        }
+                }
             }
-        }
-
-        @JavascriptInterface
-        fun clipboardCopy(text: String?) {
-            val t = text.orEmpty()
-            runOnUiThread {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
-                cm.setPrimaryClip(ClipData.newPlainText(currentTitle, t))
+            "filesOpen" -> {
+                val m = args.optString("acceptMime", args.optString("accept", "")).trim().ifBlank { "*/*" }
+                if (id.isNotBlank()) pendingReplyProxies[id] = replyProxy
+                runOnUiThread {
+                    pendingJsCallbackId = id
+                    runCatching { openBridgeDocumentLauncher.launch(arrayOf(m)) }
+                        .onFailure {
+                            pendingJsCallbackId = null
+                            resolveJsPromise(id, null)
+                        }
+                }
             }
-        }
-
-        @JavascriptInterface
-        fun clipboardRead(): String = runCatching {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching ""
-            cm.primaryClip?.getItemAt(0)?.coerceToText(this@GameWindowActivity)?.toString().orEmpty()
-        }.getOrDefault("")
-
-        @JavascriptInterface
-        fun requestPermission(cbId: String?, aliasOrPermission: String?) {
-            val perm = resolvePermissionAlias(aliasOrPermission.orEmpty())
-            if (perm == null) {
-                resolveJsPromise(cbId, "false")
-                return
+            "clipboardCopy" -> {
+                val t = args.optString("text", "")
+                runOnUiThread {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
+                    cm.setPrimaryClip(ClipData.newPlainText(currentTitle, t))
+                }
+                postBridgeReply(replyProxy, id, true, true)
             }
-            requestRuntimePermissionForJs(perm, cbId)
+            "clipboardRead" -> {
+                val txt = runCatching {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runCatching ""
+                    cm.primaryClip?.getItemAt(0)?.coerceToText(this@GameWindowActivity)?.toString().orEmpty()
+                }.getOrDefault("")
+                postBridgeReply(replyProxy, id, true, txt)
+            }
+            "requestPermission" -> {
+                val rawPerm = args.optString("permission", "")
+                val perm = resolvePermissionAlias(rawPerm)
+                if (perm == null) {
+                    postBridgeReply(replyProxy, id, true, false)
+                } else {
+                    if (id.isNotBlank()) pendingReplyProxies[id] = replyProxy
+                    requestRuntimePermissionForJs(perm, id)
+                }
+            }
+            else -> {
+                postBridgeReply(replyProxy, id, ok = false, error = "Unsupported bridge method: ${parsed.method}")
+            }
         }
     }
 
@@ -795,7 +793,7 @@ class GameWindowActivity : ComponentActivity() {
 
     private fun requestRuntimePermissionForJs(permission: String, cbId: String?) {
         if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
-            resolveJsPromise(cbId, "true")
+            resolveJsPromise(cbId, true)
             return
         }
         runOnUiThread {
@@ -803,7 +801,7 @@ class GameWindowActivity : ComponentActivity() {
             runCatching { permissionRequestLauncher.launch(permission) }
                 .onFailure {
                     pendingJsCallbackId = null
-                    resolveJsPromise(cbId, "false")
+                    resolveJsPromise(cbId, false)
                 }
         }
     }
@@ -1171,9 +1169,17 @@ class GameWindowActivity : ComponentActivity() {
                         if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrElse { "" } else ""
                     } else ""
                 }
-                val preparedHtml = remember(loadKey, rawHtml) {
+                val resolvedScope = remember(loadKey, appHash, gameTitle) {
+                    appHash.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank {
+                        gameTitle.hashCode().toUInt().toString(16)
+                    }
+                }
+                val preparedHtml = remember(loadKey, rawHtml, resolvedScope) {
                     if (rawHtml.isNotBlank()) {
-                        injectWindowRuntimeBridge(ArkEngineBuilder.ensurePlayableHtml(rawHtml))
+                        injectWindowRuntimeBridge(
+                            html = ArkEngineBuilder.ensurePlayableHtml(rawHtml),
+                            scopeName = resolvedScope
+                        )
                     } else ""
                 }
                 val artifactCategory = remember(loadKey, rawCategoryExtra, rawHtml) {
@@ -1187,12 +1193,10 @@ class GameWindowActivity : ComponentActivity() {
                 val isContextualBarMedium = artifactCategory == ArtifactCategory.WEBSITE ||
                     artifactCategory == ArtifactCategory.DOCUMENT
 
-                LaunchedEffect(loadKey, preparedHtml, thumbPath, appHash) {
+                LaunchedEffect(loadKey, preparedHtml, thumbPath, resolvedScope) {
                     currentTitle = gameTitle
                     currentThumbPath = thumbPath
-                    currentAppScope = appHash.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank {
-                        gameTitle.hashCode().toUInt().toString(16)
-                    }
+                    currentAppScope = resolvedScope
                     extractDeclaredOrientation(preparedHtml)?.let { declared ->
                         applyRequestedOrientation(declared)
                     }
@@ -1236,6 +1240,24 @@ class GameWindowActivity : ComponentActivity() {
                         val wv = activeWebView ?: return@collect
                         val js = "window.__aioOnMediaState && window.__aioOnMediaState(${snap.toJsonString()});"
                         wv.evaluateJavascript(js, null)
+                    }
+                }
+
+                LaunchedEffect(activeWebView) {
+                    AioAuthEventBus.signOutEvents.collect {
+                        runCatching {
+                            val cm = CookieManager.getInstance()
+                            cm.removeAllCookies(null)
+                            cm.flush()
+                        }
+                        runCatching { WebStorage.getInstance().deleteAllData() }
+                        activeWebView?.let { wv ->
+                            wv.clearCache(true)
+                            wv.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('aio_signed_out'));",
+                                null
+                            )
+                        }
                     }
                 }
 
@@ -1575,8 +1597,8 @@ class GameWindowActivity : ComponentActivity() {
                                                       fetch($safeJsUrl).then(function(r){return r.blob();}).then(function(b){
                                                         var fr = new FileReader();
                                                         fr.onloadend = function(){
-                                                          if (window.__aioNativeBridge && window.__aioNativeBridge.receiveBlobDownload) {
-                                                            window.__aioNativeBridge.receiveBlobDownload($safeJsName, String(fr.result || ''));
+                                                          if (window.AIOBridge && window.AIOBridge.callNative) {
+                                                            window.AIOBridge.callNative('receiveBlobDownload', { filename: $safeJsName, dataUrl: String(fr.result || '') });
                                                           }
                                                         };
                                                         fr.readAsDataURL(b);
@@ -1618,9 +1640,17 @@ class GameWindowActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    if (!isRemoteUrl) {
-                                        addJavascriptInterface(
-                                            AioNativeRuntimeBridge { msg ->
+                                    if (!isRemoteUrl && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                                        WebViewCompat.addWebMessageListener(
+                                            this,
+                                            "__aioNativeBridgePort",
+                                            WebViewBridgeSecurity.ALLOWED_ORIGIN_RULES
+                                        ) { _, message, sourceOrigin, _, replyProxy ->
+                                            handleWebBridgeMessage(
+                                                rawMessage = message.data,
+                                                sourceOrigin = sourceOrigin,
+                                                replyProxy = replyProxy
+                                            ) { msg ->
                                                 runOnUiThread {
                                                     val lower = msg.lowercase()
                                                     val benign = lower.contains("resizeobserver loop") ||
@@ -1632,9 +1662,8 @@ class GameWindowActivity : ComponentActivity() {
                                                     }
                                                     if (runtimeLogs.size < 80) runtimeLogs.add("ERR: $msg")
                                                 }
-                                            },
-                                            "__aioNativeBridge"
-                                        )
+                                            }
+                                        }
                                     }
 
                                     webChromeClient = object : WebChromeClient() {
@@ -1791,6 +1820,7 @@ class GameWindowActivity : ComponentActivity() {
                                             if (request.isForMainFrame) {
                                                 val urlStr = targetUri.toString()
                                                 val isLocalSandbox = urlStr.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) ||
+                                                    WebViewBridgeSecurity.isAllowedBridgeOrigin(targetUri) ||
                                                     scheme == "about" || scheme == "data" || scheme == "blob"
                                                 if (!isLocalSandbox) {
                                                     if (scheme == "http" || scheme == "https") {
@@ -2706,9 +2736,12 @@ class GameWindowActivity : ComponentActivity() {
         customViewCallback?.onCustomViewHidden()
         customViewCallback = null
         customVideoView = null
+        pendingReplyProxies.clear()
         activeWebView?.apply {
             stopLoading()
-            removeJavascriptInterface("__aioNativeBridge")
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                runCatching { WebViewCompat.removeWebMessageListener(this, "__aioNativeBridgePort") }
+            }
             destroy()
         }
         activeWebView = null
@@ -2761,9 +2794,19 @@ class GameWindowActivity : ComponentActivity() {
         }
     }
 
-    private fun injectWindowRuntimeBridge(html: String): String {
+    private fun injectWindowRuntimeBridge(html: String, scopeName: String = currentAppScope): String {
         if (html.contains("window.__AIO_BRIDGE_READY__")) return html
         val initialVpJson = buildViewportJson(activeWebView)
+        val initialPrefsJson = runCatching {
+            val obj = JSONObject()
+            bridgePrefs(scopeName).all.forEach { (k, v) ->
+                if (v is String && v.length <= 250_000) obj.put(k, v)
+            }
+            obj.toString()
+        }.getOrDefault("{}")
+        val initialDiagnosticsJson = runCatching { buildDeviceDiagnosticsJson() }.getOrDefault("{}")
+        val initialMediaPerm = runCatching { MediaLibraryManager.hasAudioPermission(this) }.getOrDefault(false)
+        val initialMediaStateJson = runCatching { MediaPlaybackBus.state.value.toJsonString() }.getOrDefault("{\"isPlaying\":false,\"currentTrack\":null}")
         val bridgeScript = """
             <script>
             (function(){
@@ -2771,6 +2814,11 @@ class GameWindowActivity : ComponentActivity() {
               window.__AIO_BRIDGE_READY__ = true;
               var initVp = $initialVpJson;
               window.__AIO_VIEWPORT__ = initVp;
+              var _prefsCache = $initialPrefsJson || {};
+              var _diagnosticsCache = $initialDiagnosticsJson || {};
+              var _mediaHasPerm = ${if (initialMediaPerm) "true" else "false"};
+              var _mediaStateCache = $initialMediaStateJson || { isPlaying: false, currentTrack: null };
+              var _clipCache = '';
               try {
                 var rootEl = document.documentElement;
                 if (rootEl && initVp.width > 0 && initVp.height > 0) {
@@ -2782,99 +2830,27 @@ class GameWindowActivity : ComponentActivity() {
                 }
               } catch(_) {}
 
-              function b() { return window.__aioNativeBridge || null; }
-              var aioApi = {
-                isNative: true,
-                haptic: function(style) {
-                  try { var nb = b(); if (nb && nb.haptic) nb.haptic(String(style || 'light')); } catch(_) {}
-                },
-                setOrientation: function(mode) {
-                  try { var nb = b(); if (nb && nb.setOrientation) nb.setOrientation(String(mode || 'auto')); } catch(_) {}
-                },
-                keepScreenOn: function(enabled) {
-                  try { var nb = b(); if (nb && nb.keepScreenOn) nb.keepScreenOn(!!enabled); } catch(_) {}
-                },
-                saveData: function(key, value) {
-                  var serialized = (typeof value === 'string') ? value : JSON.stringify(value);
-                  try {
-                    var nb = b();
-                    if (nb && nb.saveData) return !!nb.saveData(String(key), String(serialized));
-                  } catch(_) {}
-                  try { window.localStorage.setItem(String(key), String(serialized)); return true; } catch(_) { return false; }
-                },
-                loadData: function(key, fallback) {
-                  try {
-                    var nb = b();
-                    if (nb && nb.hasData && nb.loadData) {
-                      if (!nb.hasData(String(key))) return (fallback === undefined ? null : fallback);
-                      return nb.loadData(String(key));
-                    }
-                  } catch(_) {}
-                  try {
-                    var v = window.localStorage.getItem(String(key));
-                    return v === null ? (fallback === undefined ? null : fallback) : v;
-                  } catch(_) { return (fallback === undefined ? null : fallback); }
-                },
-                loadJson: function(key, fallback) {
-                  var raw = aioApi.loadData(key, null);
-                  if (raw === null || raw === '') return (fallback === undefined ? null : fallback);
-                  try { return JSON.parse(raw); } catch(_) { return (fallback === undefined ? null : fallback); }
-                },
-                removeData: function(key) {
-                  try { var nb = b(); if (nb && nb.removeData) nb.removeData(String(key)); } catch(_) {}
-                  try { window.localStorage.removeItem(String(key)); } catch(_) {}
-                },
-                listKeys: function() {
-                  try {
-                    var nb = b();
-                    if (nb && nb.listKeys) return JSON.parse(nb.listKeys() || '[]');
-                  } catch(_) {}
-                  return [];
-                },
-                getViewport: function() {
-                  try {
-                    var nb = b();
-                    if (nb && nb.getViewport) {
-                      var parsed = JSON.parse(nb.getViewport());
-                      if (parsed && parsed.width > 0) {
-                        window.__AIO_VIEWPORT__ = parsed;
-                        return parsed;
-                      }
-                    }
-                  } catch(_) {}
-                  return window.__AIO_VIEWPORT__ || {
-                    width: window.innerWidth || 360,
-                    height: window.innerHeight || 720,
-                    dpr: window.devicePixelRatio || 1,
-                    orientation: (window.innerWidth >= window.innerHeight) ? 'landscape' : 'portrait',
-                    safeTop: 0,
-                    safeBottom: 0
-                  };
-                },
-                toast: function(msg) {
-                  try { var nb = b(); if (nb && nb.toast) nb.toast(String(msg || '')); } catch(_) {}
-                },
-                share: function(title, text) {
-                  try { var nb = b(); if (nb && nb.share) nb.share(String(title || ''), String(text || '')); } catch(_) {}
-                },
-                close: function() {
-                  try { var nb = b(); if (nb && nb.close) nb.close(); } catch(_) {}
-                }
-              };
-
               var _cbSeq = 0, _pending = {}, _mediaListeners = [], _sensorListeners = {};
-              function makePromise(fn) {
-                return new Promise(function(resolve) {
-                  var id = 'cb_' + (++_cbSeq) + '_' + Date.now();
-                  _pending[id] = resolve;
-                  try { fn(id); } catch(_) { delete _pending[id]; resolve(null); }
-                });
+              var _port = window.__aioNativeBridgePort || null;
+              if (_port) {
+                _port.onmessage = function(ev) {
+                  try {
+                    var msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+                    if (msg && msg.id && _pending[msg.id]) {
+                      var resolve = _pending[msg.id];
+                      delete _pending[msg.id];
+                      resolve(msg.ok ? msg.result : null);
+                    }
+                  } catch(_) {}
+                };
               }
+
               window.__aioResolvePromise = function(id, val) {
                 var r = _pending[id];
                 if (r) { delete _pending[id]; try { r(val); } catch(_) {} }
               };
               window.__aioOnMediaState = function(stateObj) {
+                _mediaStateCache = stateObj || _mediaStateCache;
                 for (var i = 0; i < _mediaListeners.length; i++) {
                   try { _mediaListeners[i](stateObj); } catch(_) {}
                 }
@@ -2886,52 +2862,137 @@ class GameWindowActivity : ComponentActivity() {
                 }
               };
 
+              function callNative(method, args) {
+                return new Promise(function(resolve) {
+                  var port = window.__aioNativeBridgePort || _port;
+                  if (!port || typeof port.postMessage !== 'function') {
+                    resolve(null);
+                    return;
+                  }
+                  var id = 'cb_' + (++_cbSeq) + '_' + Date.now();
+                  _pending[id] = resolve;
+                  try {
+                    var parsedArgs = (typeof args === 'string') ? (args ? JSON.parse(args) : {}) : (args || {});
+                    port.postMessage(JSON.stringify({ id: id, method: String(method || ''), args: parsedArgs }));
+                  } catch(_) {
+                    delete _pending[id];
+                    resolve(null);
+                  }
+                });
+              }
+
+              window.AIOBridge = {
+                isAvailable: !!_port,
+                callNative: callNative
+              };
+
+              var aioApi = {
+                isNative: true,
+                callNative: callNative,
+                haptic: function(style) {
+                  callNative('haptic', { style: String(style || 'light') });
+                },
+                setOrientation: function(mode) {
+                  callNative('setOrientation', { mode: String(mode || 'auto') });
+                },
+                keepScreenOn: function(enabled) {
+                  callNative('keepScreenOn', { enabled: !!enabled });
+                },
+                saveData: function(key, value) {
+                  var k = String(key);
+                  var serialized = (typeof value === 'string') ? value : JSON.stringify(value);
+                  _prefsCache[k] = String(serialized);
+                  callNative('saveData', { key: k, value: String(serialized) });
+                  try { window.localStorage.setItem(k, String(serialized)); return true; } catch(_) { return true; }
+                },
+                loadData: function(key, fallback) {
+                  var k = String(key);
+                  if (Object.prototype.hasOwnProperty.call(_prefsCache, k)) {
+                    return _prefsCache[k];
+                  }
+                  try {
+                    var v = window.localStorage.getItem(k);
+                    return v === null ? (fallback === undefined ? null : fallback) : v;
+                  } catch(_) { return (fallback === undefined ? null : fallback); }
+                },
+                loadJson: function(key, fallback) {
+                  var raw = aioApi.loadData(key, null);
+                  if (raw === null || raw === '') return (fallback === undefined ? null : fallback);
+                  try { return JSON.parse(raw); } catch(_) { return (fallback === undefined ? null : fallback); }
+                },
+                removeData: function(key) {
+                  var k = String(key);
+                  delete _prefsCache[k];
+                  callNative('removeData', { key: k });
+                  try { window.localStorage.removeItem(k); } catch(_) {}
+                },
+                listKeys: function() {
+                  return Object.keys(_prefsCache).sort();
+                },
+                getViewport: function() {
+                  callNative('getViewport', {}).then(function(vp){
+                    if (vp && vp.width > 0) window.__AIO_VIEWPORT__ = vp;
+                  });
+                  return window.__AIO_VIEWPORT__ || {
+                    width: window.innerWidth || 360,
+                    height: window.innerHeight || 720,
+                    dpr: window.devicePixelRatio || 1,
+                    orientation: (window.innerWidth >= window.innerHeight) ? 'landscape' : 'portrait',
+                    safeTop: 0,
+                    safeBottom: 0
+                  };
+                },
+                toast: function(msg) {
+                  callNative('toast', { message: String(msg || '') });
+                },
+                share: function(title, text) {
+                  callNative('share', { title: String(title || ''), text: String(text || '') });
+                },
+                close: function() {
+                  callNative('close', {});
+                }
+              };
+
               aioApi.media = {
                 hasPermission: function() {
-                  var nb = b(); return !!(nb && nb.mediaHasPermission && nb.mediaHasPermission());
+                  callNative('mediaHasPermission', {}).then(function(ok){ _mediaHasPerm = !!ok; });
+                  return _mediaHasPerm;
                 },
                 requestPermission: function() {
-                  return makePromise(function(id) {
-                    var nb = b();
-                    if (nb && nb.mediaRequestPermission) nb.mediaRequestPermission(id);
-                    else window.__aioResolvePromise(id, false);
+                  return callNative('mediaRequestPermission', {}).then(function(ok){
+                    _mediaHasPerm = !!ok;
+                    return _mediaHasPerm;
                   });
                 },
                 scanLibrary: function() {
-                  return makePromise(function(id) {
-                    var nb = b();
-                    if (nb && nb.mediaScanLibrary) nb.mediaScanLibrary(id);
-                    else window.__aioResolvePromise(id, { permissionGranted: false, tracks: [] });
+                  return callNative('mediaScanLibrary', {}).then(function(res){
+                    return res || { permissionGranted: false, tracks: [] };
                   });
                 },
                 searchOnline: function(query) {
-                  return makePromise(function(id) {
-                    var nb = b();
-                    if (nb && nb.mediaSearchOnline) nb.mediaSearchOnline(id, String(query || ''));
-                    else window.__aioResolvePromise(id, { tracks: [] });
+                  return callNative('mediaSearchOnline', { query: String(query || '') }).then(function(res){
+                    return res || { tracks: [] };
                   });
                 },
                 setQueue: function(tracks, startIndex) {
-                  var nb = b();
-                  if (nb && nb.mediaSetQueueAndPlay) nb.mediaSetQueueAndPlay(JSON.stringify(tracks || []), Number(startIndex || 0));
+                  callNative('mediaSetQueueAndPlay', { queueJson: JSON.stringify(tracks || []), startIndex: Number(startIndex || 0) });
                 },
                 play: function(track) {
                   aioApi.media.setQueue([track], 0);
                 },
-                toggle: function() { var nb = b(); if (nb && nb.mediaTogglePlayPause) nb.mediaTogglePlayPause(); },
-                pause: function() { var nb = b(); if (nb && nb.mediaPause) nb.mediaPause(); },
-                resume: function() { var nb = b(); if (nb && nb.mediaResume) nb.mediaResume(); },
-                next: function() { var nb = b(); if (nb && nb.mediaNext) nb.mediaNext(); },
-                prev: function() { var nb = b(); if (nb && nb.mediaPrev) nb.mediaPrev(); },
-                seekTo: function(ms) { var nb = b(); if (nb && nb.mediaSeekTo) nb.mediaSeekTo(Math.round(Number(ms || 0))); },
-                setShuffle: function(on) { var nb = b(); if (nb && nb.mediaSetShuffle) nb.mediaSetShuffle(!!on); },
-                setRepeat: function(mode) { var nb = b(); if (nb && nb.mediaSetRepeat) nb.mediaSetRepeat(String(mode || 'off')); },
+                toggle: function() { callNative('mediaTogglePlayPause', {}); },
+                pause: function() { callNative('mediaPause', {}); },
+                resume: function() { callNative('mediaResume', {}); },
+                next: function() { callNative('mediaNext', {}); },
+                prev: function() { callNative('mediaPrev', {}); },
+                seekTo: function(ms) { callNative('mediaSeekTo', { positionMs: Math.round(Number(ms || 0)) }); },
+                setShuffle: function(on) { callNative('mediaSetShuffle', { enabled: !!on }); },
+                setRepeat: function(mode) { callNative('mediaSetRepeat', { mode: String(mode || 'off') }); },
                 getState: function() {
-                  try {
-                    var nb = b();
-                    if (nb && nb.mediaGetState) return Promise.resolve(JSON.parse(nb.mediaGetState()));
-                  } catch(_) {}
-                  return Promise.resolve({ isPlaying: false, currentTrack: null });
+                  return callNative('mediaGetState', {}).then(function(res){
+                    if (res) _mediaStateCache = res;
+                    return res || _mediaStateCache || { isPlaying: false, currentTrack: null };
+                  });
                 },
                 onStateChange: function(fn) {
                   if (typeof fn === 'function') _mediaListeners.push(fn);
@@ -2943,23 +3004,26 @@ class GameWindowActivity : ComponentActivity() {
                   var k = String(type || 'accelerometer').toLowerCase();
                   if (typeof intervalMs === 'function') { fn = intervalMs; intervalMs = 50; }
                   if (typeof fn === 'function') (_sensorListeners[k] = _sensorListeners[k] || []).push(fn);
-                  var nb = b();
-                  return !!(nb && nb.sensorsStart && nb.sensorsStart(k, Number(intervalMs || 50)));
+                  callNative('sensorsStart', { type: k, intervalMs: Number(intervalMs || 50) });
+                  return true;
                 },
                 stop: function(type) {
                   var k = String(type || 'all').toLowerCase();
                   if (k === 'all') _sensorListeners = {}; else delete _sensorListeners[k];
-                  var nb = b();
-                  if (nb && nb.sensorsStop) nb.sensorsStop(k);
+                  callNative('sensorsStop', { type: k });
                 }
               };
 
               aioApi.device = {
-                flashlight: function(on) { var nb = b(); return !!(nb && nb.deviceFlashlight && nb.deviceFlashlight(!!on)); },
-                adjustVolume: function(dir) { var nb = b(); return nb && nb.deviceAdjustVolume ? nb.deviceAdjustVolume(String(dir || 'up')) : -1; },
+                flashlight: function(on) {
+                  return callNative('deviceFlashlight', { enabled: !!on });
+                },
+                adjustVolume: function(dir) {
+                  return callNative('deviceAdjustVolume', { direction: String(dir || 'up') });
+                },
                 getDiagnostics: function() {
-                  try { var nb = b(); if (nb && nb.deviceGetDiagnostics) return JSON.parse(nb.deviceGetDiagnostics()); } catch(_) {}
-                  return {};
+                  callNative('deviceGetDiagnostics', {}).then(function(d){ if (d) _diagnosticsCache = d; });
+                  return _diagnosticsCache || {};
                 },
                 haptic: aioApi.haptic,
                 setOrientation: aioApi.setOrientation,
@@ -2967,67 +3031,67 @@ class GameWindowActivity : ComponentActivity() {
               };
 
               aioApi.notify = {
-                show: function(title, body) { var nb = b(); return !!(nb && nb.notifyShow && nb.notifyShow(String(title || ''), String(body || ''))); },
-                setAlarm: function(hr, min, label) { var nb = b(); if (nb && nb.notifySetAlarm) nb.notifySetAlarm(Number(hr || 0), Number(min || 0), String(label || '')); },
-                setTimer: function(sec, label) { var nb = b(); if (nb && nb.notifySetTimer) nb.notifySetTimer(Number(sec || 60), String(label || '')); }
+                show: function(title, body) {
+                  callNative('notifyShow', { title: String(title || ''), body: String(body || '') });
+                  return true;
+                },
+                setAlarm: function(hr, min, label) {
+                  callNative('notifySetAlarm', { hour: Number(hr || 0), minute: Number(min || 0), label: String(label || '') });
+                },
+                setTimer: function(sec, label) {
+                  callNative('notifySetTimer', { seconds: Number(sec || 60), label: String(label || '') });
+                }
               };
 
               aioApi.pickImage = function() {
-                return makePromise(function(id) {
-                  var nb = b();
-                  if (nb && nb.pickImage) nb.pickImage(id); else window.__aioResolvePromise(id, null);
-                });
+                return callNative('pickImage', {});
               };
 
               aioApi.files = {
                 save: function(name, mime, content) {
-                  return makePromise(function(id) {
-                    var nb = b();
-                    if (nb && nb.filesSave) nb.filesSave(id, String(name || 'export.txt'), String(mime || 'text/plain'), String(content || ''));
-                    else window.__aioResolvePromise(id, false);
-                  });
+                  return callNative('filesSave', {
+                    filename: String(name || 'export.txt'),
+                    mime: String(mime || 'text/plain'),
+                    content: String(content || '')
+                  }).then(function(ok){ return !!ok; });
                 },
                 open: function(accept) {
-                  return makePromise(function(id) {
-                    var nb = b();
-                    if (nb && nb.filesOpen) nb.filesOpen(id, String(accept || '*/*'));
-                    else window.__aioResolvePromise(id, null);
-                  });
+                  return callNative('filesOpen', { acceptMime: String(accept || '*/*') });
                 }
               };
 
               aioApi.clipboard = {
-                copy: function(text) { var nb = b(); if (nb && nb.clipboardCopy) nb.clipboardCopy(String(text || '')); },
-                read: function() { var nb = b(); return (nb && nb.clipboardRead) ? nb.clipboardRead() : ''; }
+                copy: function(text) {
+                  var t = String(text || '');
+                  _clipCache = t;
+                  callNative('clipboardCopy', { text: t });
+                },
+                read: function() {
+                  callNative('clipboardRead', {}).then(function(txt){ if (typeof txt === 'string') _clipCache = txt; });
+                  return _clipCache;
+                }
               };
 
               aioApi.requestPermission = function(perm) {
-                return makePromise(function(id) {
-                  var nb = b();
-                  if (nb && nb.requestPermission) nb.requestPermission(id, String(perm || ''));
-                  else window.__aioResolvePromise(id, false);
-                });
+                return callNative('requestPermission', { permission: String(perm || '') }).then(function(ok){ return !!ok; });
               };
 
               window.AIO = aioApi;
 
-              // Route navigator.vibrate cleanly through native Android Vibrator so WebView haptics always work
               try {
                 if (typeof navigator !== 'undefined') {
                   var nativeVib = function(pattern) {
-                    var nb = b();
-                    if (!nb || !nb.haptic) return false;
                     if (typeof pattern === 'number') {
                       if (pattern <= 0) return true;
-                      nb.haptic(String(Math.round(pattern)));
+                      aioApi.haptic(String(Math.round(pattern)));
                       return true;
                     }
                     if (Array.isArray(pattern) && pattern.length > 0) {
                       var ms = Number(pattern[0]) || 18;
-                      nb.haptic(String(Math.round(ms)));
+                      aioApi.haptic(String(Math.round(ms)));
                       return true;
                     }
-                    nb.haptic('light');
+                    aioApi.haptic('light');
                     return true;
                   };
                   Object.defineProperty(navigator, 'vibrate', { value: nativeVib, configurable: true });
@@ -3036,17 +3100,13 @@ class GameWindowActivity : ComponentActivity() {
 
               window.addEventListener('error', function(e){
                 try {
-                  var nb = b();
-                  if (nb && nb.reportError) {
-                    nb.reportError((e.message || 'Script error') + ' (L' + (e.lineno || 0) + ')');
-                  }
+                  callNative('reportError', { message: (e.message || 'Script error') + ' (L' + (e.lineno || 0) + ')' });
                 } catch(_) {}
               });
               window.addEventListener('unhandledrejection', function(e){
                 try {
                   var r = e.reason ? (e.reason.message || String(e.reason)) : 'Promise rejected';
-                  var nb = b();
-                  if (nb && nb.reportError) nb.reportError(r);
+                  callNative('reportError', { message: r });
                 } catch(_) {}
               });
             })();

@@ -1,0 +1,87 @@
+package com.example
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.example.ai.AgenticPhase
+import com.example.ai.AgenticRoadmapState
+import com.example.ui.components.DotMatrixDraftCard
+import com.example.ui.components.ReasoningStatusHeader
+import com.example.ui.theme.ThemeProfile
+import com.example.ui.theme.ThemeProvider
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class TrdV12UiComponentsTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `dot matrix draft card renders 5 phase roadmap progress and focusing step`() {
+        composeRule.setContent {
+            ThemeProvider(
+                themeProfile = ThemeProfile.COBALT_OBSIDIAN,
+                moreVisualsEnabled = false,
+                renderAmbientBackdrop = false
+            ) {
+                DotMatrixDraftCard(
+                    progressPercent = 48,
+                    draftTitle = "Orbital Physics",
+                    kindLabel = "GAME",
+                    roadmapState = AgenticRoadmapState(
+                        phase = AgenticPhase.ROADMAP,
+                        progressPercent = 52,
+                        focusingOnStep = "Wiring physics collision loop"
+                    )
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("creation_draft_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("creation_draft_progress_pill").assertIsDisplayed()
+        composeRule.onNodeWithText("52%").assertIsDisplayed()
+        composeRule.onNodeWithTag("roadmap_focusing_label").assertIsDisplayed()
+        composeRule.onNodeWithText("Focusing on: Wiring physics collision loop").assertIsDisplayed()
+        composeRule.onNodeWithText("Scope").assertIsDisplayed()
+        composeRule.onNodeWithText("Verify").assertIsDisplayed()
+    }
+
+    @Test
+    fun `reasoning status header toggles inline monospace accordion without modal`() {
+        composeRule.setContent {
+            ThemeProvider(
+                themeProfile = ThemeProfile.COBALT_OBSIDIAN,
+                moreVisualsEnabled = false,
+                renderAmbientBackdrop = false
+            ) {
+                ReasoningStatusHeader(
+                    reasoningTrace = "Step 1: Checking local files\nStep 2: Patching manifest",
+                    streamingContent = "",
+                    isStreaming = false,
+                    activeToolStatus = null
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("reasoning_status_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("reasoning_inline_accordion").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("reasoning_status_toggle").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("reasoning_inline_accordion").assertIsDisplayed()
+        composeRule.onNodeWithTag("reasoning_trace_panel").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("reasoning_status_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reasoning_inline_accordion").assertDoesNotExist()
+    }
+}

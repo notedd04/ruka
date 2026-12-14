@@ -65,15 +65,19 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.VideogameAsset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -99,6 +103,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -106,6 +111,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -266,6 +272,11 @@ private data class SourceEditorState(
     val devFile: DevFileEntity?
 )
 
+private data class IndexedCreationsState(
+    val items: List<UnifiedCreationItem> = emptyList(),
+    val hasCompletedInitialLoad: Boolean = false
+)
+
 @Composable
 fun CreationsScreen(
     devFiles: List<DevFileEntity>,
@@ -322,6 +333,8 @@ fun CreationsScreen(
     var confirmCleanupAll by remember { mutableStateOf(false) }
     var showReviewExpiredDialog by remember { mutableStateOf(false) }
 
+    var fabMenuExpanded by remember { mutableStateOf(false) }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -332,12 +345,10 @@ fun CreationsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Index and compile creation metadata off the main thread so tab switches never stutter
-    val allItems by produceState<List<UnifiedCreationItem>>(
-        initialValue = emptyList(),
-        keys = arrayOf(devFiles, creationMessages, creativeAssets, starredCreationIds)
-    ) {
-        value = withContext(Dispatchers.Default) {
+    // Preserve previous items across updates so toggling a star never triggers an empty-list flash.
+    var indexedState by remember { mutableStateOf(IndexedCreationsState()) }
+    LaunchedEffect(devFiles, creationMessages, creativeAssets, starredCreationIds) {
+        val computed = withContext(Dispatchers.Default) {
             val out = mutableListOf<UnifiedCreationItem>()
             val seenHashes = HashSet<String>()
 
@@ -456,8 +467,10 @@ fun CreationsScreen(
 
             out.sortedWith(compareByDescending<UnifiedCreationItem> { it.starred }.thenByDescending { it.timestampMillis })
         }
+        indexedState = IndexedCreationsState(items = computed, hasCompletedInitialLoad = true)
     }
 
+    val allItems = indexedState.items
     val filteredItems = remember(allItems, selectedFilter, searchQuery) {
         val q = searchQuery.trim()
         allItems.filter { item ->
@@ -505,12 +518,64 @@ fun CreationsScreen(
         runCatching { context.startActivity(Intent.createChooser(sendIntent, "Share $title")) }
     }
 
-    Column(
+    val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
+
+    Scaffold(
         modifier = modifier
             .fillMaxSize()
+            .testTag("creations_screen"),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        floatingActionButton = {
+            Box {
+                FloatingActionButton(
+                    onClick = { fabMenuExpanded = true },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    elevation = FloatingActionButtonDefaults.elevation(
+                        defaultElevation = 2.dp,
+                        pressedElevation = 4.dp
+                    ),
+                    modifier = Modifier.testTag("creations_fab_new")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = "New creation"
+                    )
+                }
+                DropdownMenu(
+                    expanded = fabMenuExpanded,
+                    onDismissRequest = { fabMenuExpanded = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("New Build") },
+                        leadingIcon = { Icon(Icons.Outlined.Apps, contentDescription = null) },
+                        onClick = {
+                            fabMenuExpanded = false
+                            onNewCreationPrompt("")
+                        },
+                        modifier = Modifier.testTag("creations_fab_menu_new_build")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Media Forge") },
+                        leadingIcon = { Icon(Icons.Outlined.Palette, contentDescription = null) },
+                        onClick = {
+                            fabMenuExpanded = false
+                            onOpenMediaForge()
+                        },
+                        modifier = Modifier.testTag("creations_fab_menu_media_forge")
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(innerPadding)
             .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.statusBars)
-            .testTag("creations_screen")
     ) {
         // Calm, restrained top header
         Row(
@@ -613,7 +678,7 @@ fun CreationsScreen(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 6.dp)
@@ -621,7 +686,7 @@ fun CreationsScreen(
             )
         }
 
-        // Single horizontal filter pill strip (LazyRow prevents right-edge clipping of "Sites & Docs")
+        // Single horizontal filter pill strip
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -633,11 +698,11 @@ fun CreationsScreen(
                 val selected = selectedFilter == bucket
                 Surface(
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(999.dp),
+                    border = if (selected) null else BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { selectedFilter = bucket }
                         .testTag("creations_filter_${bucket.name.lowercase()}")
                 ) {
@@ -654,64 +719,42 @@ fun CreationsScreen(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        HorizontalDivider(
+            thickness = hairlineThickness,
+            color = MaterialTheme.colorScheme.outlineVariant
+        )
 
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
+            if (!indexedState.hasCompletedInitialLoad) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(24.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 840.dp)
                     .align(Alignment.TopCenter),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 92.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Compact quick-action bar
-                item(key = "quick_actions") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        FilledTonalButton(
-                            onClick = {
-                                onNewCreationPrompt("")
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("creations_new_btn")
-                        ) {
-                            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("New Build", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-                        }
-                        OutlinedButton(
-                            onClick = onOpenMediaForge,
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("creations_media_btn")
-                        ) {
-                            Icon(Icons.Outlined.Palette, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Media Forge", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                }
-
                 if (!lastCleanupNotice.isNullOrBlank()) {
                     item(key = "cleanup_notice_banner") {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -750,13 +793,7 @@ fun CreationsScreen(
                                 searchQuery = ""
                                 selectedFilter = CreationFilter.ALL
                             },
-                            onStartApp = {
-                                onNewCreationPrompt("Build a complete multi-screen productivity web app with crisp editorial styling, local persistence, and native AIO device integration.")
-                            },
-                            onStartWebsite = {
-                                onNewCreationPrompt("Build a responsive, editorial product or studio website with interactive sections, validated forms, and desktop & mobile layout support.")
-                            },
-                            onOpenMedia = onOpenMediaForge
+                            hairlineThickness = hairlineThickness
                         )
                     }
                 } else {
@@ -773,7 +810,11 @@ fun CreationsScreen(
                                     onLaunch = { launchInteractive(item) },
                                     onToggleStar = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onToggleStarInteractive(item.title, item.language, item.rawSource, item.contentHash)
+                                        if (item.devFile != null) {
+                                            onToggleStarDevFile(item.devFile.id)
+                                        } else {
+                                            onToggleStarInteractive(item.title, item.language, item.rawSource, item.contentHash)
+                                        }
                                     },
                                     onImproveInChat = {
                                         onOpenInChatToImprove(
@@ -851,6 +892,10 @@ fun CreationsScreen(
                                         devFile = item.devFile
                                     )
                                 },
+                                onToggleStar = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleStarDevFile(item.devFile.id)
+                                },
                                 onShare = { shareText(item.title, item.devFile.content) },
                                 onDelete = { confirmDeleteDevFile = item.devFile }
                             )
@@ -858,7 +903,9 @@ fun CreationsScreen(
                     }
                 }
             }
+            }
         }
+    }
     }
 
     // Lightbox dialog for generated images
@@ -1427,7 +1474,8 @@ fun CreationsScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
                             onClick = {
@@ -1441,10 +1489,11 @@ fun CreationsScreen(
                                     "Improve \"$title\" — upgrade visuals, controls, audio, and fix any issues while preserving existing features."
                                 )
                             },
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(36.dp)
                         ) {
                             Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
@@ -1456,7 +1505,7 @@ fun CreationsScreen(
                                 Toast.makeText(context, "Saved changes", Toast.LENGTH_SHORT).show()
                                 sourceEditorState = null
                             },
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
@@ -1521,25 +1570,15 @@ private fun InteractiveCreationCard(
         if (loaded != null) thumb = loaded
     }
 
-    val cardShape = RoundedCornerShape(22.dp)
-    val extendedVisuals = LocalExtendedVisuals.current
+    val cardShape = RoundedCornerShape(14.dp)
+    val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
     Surface(
         shape = cardShape,
-        color = palette.bgDeep,
-        border = if (extendedVisuals) null else BorderStroke(
-            1.dp,
-            if (tokens.isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-        ),
-        shadowElevation = if (tokens.isDark) 8.dp else 2.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .aioFluidCardAura(
-                cornerRadius = 22.dp,
-                accentOverride = palette.accentPrimary,
-                secondaryOverride = palette.accentSecondary,
-                enabled = extendedVisuals,
-                highlightLowerEdge = true
-            )
             .testTag("creations_card_${item.contentHash}")
     ) {
         Box(
@@ -1764,21 +1803,15 @@ private fun MediaCreationCard(
         extractPaletteFromHtml("", item.title.hashCode(), tokens.glowPrimary, tokens.glowSecondary)
     }
 
-    val cardShape = RoundedCornerShape(22.dp)
-    val extendedVisuals = LocalExtendedVisuals.current
+    val cardShape = RoundedCornerShape(14.dp)
+    val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
     Surface(
         shape = cardShape,
-        color = palette.bgDeep,
-        border = if (extendedVisuals) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .aioFluidCardAura(
-                cornerRadius = 22.dp,
-                accentOverride = palette.accentPrimary,
-                secondaryOverride = palette.accentSecondary,
-                enabled = extendedVisuals,
-                highlightLowerEdge = true
-            )
             .testTag("creations_media_card_${item.asset.id}")
     ) {
         Box(
@@ -1913,19 +1946,20 @@ private fun MediaCreationCard(
 private fun CodeFileCreationRow(
     item: UnifiedCreationItem.CodeFile,
     onOpen: () -> Unit,
+    onToggleStar: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val tokens = LocalAioVisualTokens.current
     var menuExpanded by remember { mutableStateOf(false) }
+    val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (tokens.isDark) Color(0xFF0C101A) else MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onOpen)
     ) {
         Row(
@@ -1937,7 +1971,7 @@ private fun CodeFileCreationRow(
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.size(38.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -1966,11 +2000,38 @@ private fun CodeFileCreationRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            IconButton(
+                onClick = onToggleStar,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("creations_code_star_${item.devFile.id}")
+            ) {
+                Icon(
+                    imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                    contentDescription = if (item.starred) "Remove star" else "Star file to keep permanently",
+                    tint = if (item.starred) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
             Box {
-                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Outlined.MoreVert, contentDescription = "File options")
                 }
                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (item.starred) "Remove star" else "Star · Keep permanently") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                contentDescription = null,
+                                tint = if (item.starred) Color(0xFFFBBF24) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onToggleStar()
+                        }
+                    )
                     DropdownMenuItem(
                         text = { Text("Edit Code") },
                         leadingIcon = { Icon(Icons.Outlined.Code, null) },
@@ -2005,103 +2066,58 @@ private fun CodeFileCreationRow(
 private fun CreationsEmptyState(
     hasSearchOrFilter: Boolean,
     onResetFilter: () -> Unit,
-    onStartApp: () -> Unit,
-    onStartWebsite: () -> Unit,
-    onOpenMedia: () -> Unit
+    hairlineThickness: Dp
 ) {
-    val tokens = LocalAioVisualTokens.current
-    val surfaceBg = if (tokens.isDark) Color(0xFF0A0E18) else MaterialTheme.colorScheme.surfaceContainerLow
     Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = surfaceBg,
-        border = BorderStroke(
-            1.dp,
-            if (tokens.isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-        ),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 8.dp)
+            .testTag("creations_empty_state")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(
-                    imageVector = if (hasSearchOrFilter) Icons.Outlined.Search else Icons.Outlined.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(30.dp)
-                )
-                Text(
-                    text = if (hasSearchOrFilter) "No matching creations" else "Nothing saved yet",
-                    fontFamily = SpaceGroteskFamily,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = if (hasSearchOrFilter) {
-                        "Try a different filter or search term."
-                    } else {
-                        "Everything AIO builds in Chat or Studio — apps, websites, decks, images & audio — appears here automatically."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                )
-                Spacer(Modifier.height(4.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (hasSearchOrFilter) Icons.Outlined.Search else Icons.Outlined.AutoAwesome,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(28.dp)
+            )
+            Text(
+                text = if (hasSearchOrFilter) "No matching creations" else "No creations saved yet",
+                fontFamily = SpaceGroteskFamily,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = if (hasSearchOrFilter) {
+                    "Try a different filter or search term."
+                } else {
+                    "Tap + to start a new build or generate media."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
             if (hasSearchOrFilter) {
-                OutlinedButton(onClick = onResetFilter, shape = RoundedCornerShape(12.dp)) {
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = onResetFilter,
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.height(36.dp)
+                ) {
                     Text("Show All")
                 }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onStartApp,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("creations_empty_app_btn")
-                    ) {
-                        Icon(Icons.Outlined.Apps, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Build an App")
-                    }
-                    OutlinedButton(
-                        onClick = onStartWebsite,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("creations_empty_site_btn")
-                    ) {
-                        Icon(Icons.Outlined.Description, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Design a Website")
-                    }
-                    OutlinedButton(
-                        onClick = onOpenMedia,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("creations_empty_media_btn")
-                    ) {
-                        Icon(Icons.Outlined.Image, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Generate Image or Voice")
-                    }
-                }
             }
-        }
         }
     }
 }

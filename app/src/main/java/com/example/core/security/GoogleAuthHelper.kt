@@ -275,6 +275,7 @@ fun onGoogleSignInClicked(
 fun signOutGoogle(
     credentialManager: CredentialManager?,
     scope: CoroutineScope,
+    context: Context? = null,
     onBeforeFirebaseSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {}
 ) {
@@ -287,6 +288,7 @@ fun signOutGoogle(
                 Log.w(TAG, "Failed to clear credential state: ${e.message}")
             } finally {
                 runCatching { Firebase.auth.signOut() }
+                com.example.engine.AioAuthEventBus.clearWebAuthData(context)
                 onSignOutComplete()
             }
         }

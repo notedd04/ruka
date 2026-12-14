@@ -7,13 +7,14 @@ import android.graphics.Canvas
 import android.os.Build
 import android.view.View
 import android.webkit.ConsoleMessage
-import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.ui.components.CreationThumbnailStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -102,20 +103,15 @@ object OffscreenCreationInspector {
     private const val NARROW_CHECK_WIDTH_PX = 360
     private const val NARROW_CHECK_HEIGHT_PX = 640
 
-    private class ErrorCollectorBridge(
-        private val errors: CopyOnWriteArrayList<String>
-    ) {
-        @JavascriptInterface
-        fun report(msg: String?) {
-            val clean = msg?.trim().orEmpty().take(240)
-            val lower = clean.lowercase()
-            val benign = lower.contains("resizeobserver loop") ||
-                lower.contains("favicon") ||
-                lower.contains("audiocontext was not allowed to start") ||
-                lower.contains("play() request was interrupted")
-            if (!benign && clean.isNotEmpty() && errors.size < 12 && clean !in errors) {
-                errors.add(clean)
-            }
+    private fun recordInspectError(errors: CopyOnWriteArrayList<String>, msg: String?) {
+        val clean = msg?.trim().orEmpty().take(240)
+        val lower = clean.lowercase()
+        val benign = lower.contains("resizeobserver loop") ||
+            lower.contains("favicon") ||
+            lower.contains("audiocontext was not allowed to start") ||
+            lower.contains("play() request was interrupted")
+        if (!benign && clean.isNotEmpty() && errors.size < 12 && clean !in errors) {
+            errors.add(clean)
         }
     }
 
@@ -174,7 +170,16 @@ object OffscreenCreationInspector {
                             settings.safeBrowsingEnabled = false
                         }
 
-                        addJavascriptInterface(ErrorCollectorBridge(errors), "__aioInspect")
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                            WebViewCompat.addWebMessageListener(
+                                this,
+                                "__aioInspectPort",
+                                WebViewBridgeSecurity.ALLOWED_ORIGIN_RULES
+                            ) { _, message, sourceOrigin, _, _ ->
+                                if (!WebViewBridgeSecurity.isAllowedBridgeOrigin(sourceOrigin)) return@addWebMessageListener
+                                recordInspectError(errors, message.data)
+                            }
+                        }
 
                         webChromeClient = object : WebChromeClient() {
                             override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
@@ -646,15 +651,15 @@ object OffscreenCreationInspector {
                 close: function(){}
               };
               window.addEventListener('error', function(e){
-                if (window.__aioInspect && e) {
+                if (window.__aioInspectPort && window.__aioInspectPort.postMessage && e) {
                   var msg = (e.message || 'Error') + (e.lineno ? ' (L' + e.lineno + ')' : '');
-                  window.__aioInspect.report(msg);
+                  window.__aioInspectPort.postMessage(msg);
                 }
               });
               window.addEventListener('unhandledrejection', function(e){
-                if (window.__aioInspect && e) {
+                if (window.__aioInspectPort && window.__aioInspectPort.postMessage && e) {
                   var reason = e.reason ? (e.reason.message || String(e.reason)) : 'Unhandled promise rejection';
-                  window.__aioInspect.report('Promise: ' + reason);
+                  window.__aioInspectPort.postMessage('Promise: ' + reason);
                 }
               });
             })();

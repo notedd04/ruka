@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -163,6 +164,10 @@ fun AccountConnectionsScreen(
                 size = 38.dp
             )
         }
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant
+        )
 
         LazyColumn(
             modifier = Modifier
@@ -299,9 +304,10 @@ fun AccountConnectionsScreen(
                                         clipboard.setText(AnnotatedString(sha1))
                                         Toast.makeText(context, "Copied AIO SHA-1", Toast.LENGTH_SHORT).show()
                                     },
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                     modifier = Modifier
-                                        .heightIn(min = 48.dp)
+                                        .heightIn(min = 36.dp)
                                         .testTag("account_copy_sha1_btn")
                                 ) {
                                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))

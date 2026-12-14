@@ -40,7 +40,13 @@ data class MessageEntity(
     val citationsJson: String = "[]",
     val attachmentsSummary: String = "",
     val tokenCount: Int = 0,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val isPastedText: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "")
+    val pastedArtifactId: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val pastedLineCount: Int = 0
 )
 
 @Entity(tableName = "knowledge_nodes")
@@ -198,5 +204,20 @@ data class OffloadedTaskEntity(
     val errorMessage: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "local_source_artifacts",
+    indices = [androidx.room.Index(value = ["conversationId", "createdAtMillis"])]
+)
+data class LocalSourceArtifactEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val label: String,
+    val language: String,
+    val content: String,
+    val lineCount: Int,
+    val charCount: Int,
+    val createdAtMillis: Long = System.currentTimeMillis()
 )
 

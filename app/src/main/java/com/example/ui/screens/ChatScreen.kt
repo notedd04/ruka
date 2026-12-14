@@ -114,6 +114,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -162,10 +163,12 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.google.firebase.auth.FirebaseUser
 import java.io.File
+import com.example.ai.AgenticRoadmapState
 import com.example.ai.CatalogModel
 import com.example.ai.ChatAttachment
 import com.example.ai.ProviderId
 import com.example.data.local.ConversationEntity
+import com.example.data.local.LocalSourceArtifactEntity
 import com.example.data.local.MessageEntity
 import com.example.engine.AioStagedCreationEngine
 import com.example.engine.AioToolInvocation
@@ -355,6 +358,8 @@ fun ChatScreen(
     compactionNotice: String? = null,
     isOnline: Boolean = true,
     toolConfirmations: Map<String, List<AioToolInvocation>> = emptyMap(),
+    activeConfirmationMessageId: String? = null,
+    roadmapState: AgenticRoadmapState? = null,
     activeToolStatus: String? = null,
     pendingAttachments: List<ChatAttachment>,
     customInstructions: String,
@@ -419,6 +424,7 @@ fun ChatScreen(
     audioPlaybackState: com.example.engine.AudioPlaybackState = com.example.engine.AudioPlaybackState(),
     onTogglePlayAudio: (String) -> Unit = {},
     onSeekAudio: (Int) -> Unit = {},
+    onLoadPastedArtifact: suspend (String) -> LocalSourceArtifactEntity? = { null },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -444,6 +450,7 @@ fun ChatScreen(
     var renamingConv by remember { mutableStateOf<ConversationEntity?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var previewingAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    var previewingPastedArtifact by remember { mutableStateOf<LocalSourceArtifactEntity?>(null) }
     var celebratingReleaseSummary by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(toolConfirmations) {
@@ -647,17 +654,17 @@ fun ChatScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Surface(
-                        color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color.White.copy(alpha = 0.94f),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
-                            0.9.dp,
+                            1.dp,
                             MaterialTheme.colorScheme.outlineVariant
                         ),
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .widthIn(min = 112.dp, max = 260.dp)
                             .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable {
                                 if (developerMode) showModelPicker = true else showTierPicker = true
                             }
@@ -756,12 +763,12 @@ fun ChatScreen(
                         }
                     } else {
                         Surface(
-                            color = if (tokens.isDark) Color(0xFF101624) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.44f)),
-                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(onClick = onOpenSignIn)
                                 .testTag("chat_account_btn")
                         ) {
@@ -853,6 +860,10 @@ fun ChatScreen(
                     }
                 }
             }
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
 
             if (chatError != null) {
                 val isAppCheckOrTokenError = remember(chatError, developerMode) {
@@ -950,17 +961,8 @@ fun ChatScreen(
                         var showUserActions by remember { mutableStateOf(false) }
 
                         if (isUser) {
-                            // Volumetric smoked-glass right-aligned user bubble with specular edge
-                            val userBubbleBg = if (tokens.isDark) {
-                                Color(0xFF181A24)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            }
-                            val userBubbleText = if (tokens.isDark) {
-                                Color(0xFFF3F5FB)
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
+                            val userBubbleBg = MaterialTheme.colorScheme.surfaceContainerLow
+                            val userBubbleText = MaterialTheme.colorScheme.onSurface
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -971,13 +973,13 @@ fun ChatScreen(
                                 Surface(
                                     color = userBubbleBg,
                                     border = BorderStroke(
-                                        0.8.dp,
-                                        if (tokens.isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant
                                     ),
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .widthIn(max = 318.dp)
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .combinedClickable(
                                             onClick = { showUserActions = !showUserActions },
                                             onLongClick = {
@@ -994,17 +996,60 @@ fun ChatScreen(
                                             Text(
                                                 text = "Attached: ${msg.attachmentsSummary}",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = tokens.highlightRim
+                                                color = MaterialTheme.colorScheme.primary
                                             )
                                         }
-                                        Text(
-                                            text = msg.content,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontSize = 14.5.sp,
-                                                lineHeight = 20.sp
-                                            ),
-                                            color = userBubbleText
-                                        )
+                                        if (msg.isPastedText && msg.pastedArtifactId.isNotBlank()) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        attachmentScope.launch {
+                                                            previewingPastedArtifact = onLoadPastedArtifact(msg.pastedArtifactId)
+                                                        }
+                                                    }
+                                                    .testTag("chat_pasted_text_chip")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.AttachFile,
+                                                        contentDescription = stringResource(R.string.pasted_text_chip_title),
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = stringResource(R.string.pasted_text_chip_title),
+                                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Text(
+                                                            text = "${msg.pastedLineCount} lines · Tap to inspect source",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            Text(
+                                                text = msg.content,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontSize = 14.5.sp,
+                                                    lineHeight = 20.sp
+                                                ),
+                                                color = userBubbleText
+                                            )
+                                        }
                                     }
                                 }
                                 AnimatedVisibility(visible = showUserActions) {
@@ -1053,10 +1098,10 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.Top
                             ) {
                                 Surface(
-                                    color = if (tokens.isDark) Color(0xFF0E111A) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     border = BorderStroke(
                                         1.dp,
-                                        if (tokens.isDark) Color.White.copy(alpha = 0.14f) else MaterialTheme.colorScheme.outlineVariant
+                                        MaterialTheme.colorScheme.outlineVariant
                                     ),
                                     shape = CircleShape,
                                     modifier = Modifier
@@ -1065,7 +1110,7 @@ fun ChatScreen(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         AioOrbitalEmblem(
-                                            tint = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            tint = MaterialTheme.colorScheme.onSurface,
                                             accent = tokens.highlightRim,
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -1145,9 +1190,9 @@ fun ChatScreen(
                                     if (showCodingEngineRetry) {
                                         OutlinedButton(
                                             onClick = { onRetryCodingEngine(msg) },
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier
-                                                .heightIn(min = 48.dp)
+                                                .heightIn(min = 36.dp)
                                                 .testTag("retry_coding_engine_btn")
                                         ) {
                                             Icon(
@@ -1318,7 +1363,14 @@ fun ChatScreen(
                                             streamingReasoning.contains("offload_codespace", ignoreCase = true) ||
                                             streamingContent.contains("<tool_call", ignoreCase = true)
                                     }
-                                    if (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank()) {
+                                    if (roadmapState != null) {
+                                        DotMatrixDraftCard(
+                                            progressPercent = roadmapState.progressPercent,
+                                            draftTitle = roadmapState.focusingOnStep,
+                                            kindLabel = roadmapState.phase.label.uppercase(),
+                                            roadmapState = roadmapState
+                                        )
+                                    } else if (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank()) {
                                         val stagedSnapshot = remember(streamingReasoning, streamingContent, earlyIntendedCategory, latestPromptForDraft) {
                                             AioStagedCreationEngine.assessLiveProgress(
                                                 reasoningTrace = streamingReasoning,
@@ -1337,6 +1389,18 @@ fun ChatScreen(
                                         }
                                     }
 
+                                    val liveConfirmations = remember(activeConfirmationMessageId, toolConfirmations) {
+                                        activeConfirmationMessageId?.let { toolConfirmations[it].orEmpty() }.orEmpty()
+                                    }
+                                    liveConfirmations.forEach { invocation ->
+                                        AioToolConfirmationCard(
+                                            invocation = invocation,
+                                            isOnline = isOnline,
+                                            onApprove = { activeConfirmationMessageId?.let { onApproveTool(it, invocation.id) } },
+                                            onSkip = { activeConfirmationMessageId?.let { onSkipTool(it, invocation.id) } }
+                                        )
+                                    }
+
                                     if (streamingContent.isNotBlank()) {
                                         val isAutoVerifying = remember(streamingReasoning) {
                                             streamingReasoning.contains("Auto-fixing code issues", ignoreCase = true) &&
@@ -1350,6 +1414,7 @@ fun ChatScreen(
                                             onToggleStarCreation = onToggleStarCreation,
                                             onOpenArkInStudio = onOpenArkInStudio,
                                             onSendFollowUp = onSendMessage,
+                                            hideInlineDeviceActionCards = liveConfirmations.isNotEmpty(),
                                             audioPlaybackState = audioPlaybackState,
                                             onTogglePlayAudio = onTogglePlayAudio,
                                             onSeekAudio = onSeekAudio
@@ -1505,12 +1570,12 @@ fun ChatScreen(
                 exit = fadeOut() + shrinkVertically()
             ) {
                 Surface(
-                    color = if (tokens.isDark) Color(0xFF0E131E) else MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(
-                        width = 0.9.dp,
-                        color = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
                     ),
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp)
@@ -1655,9 +1720,9 @@ fun ChatScreen(
                         ) {
                             Button(
                                 onClick = onRetryHighDemand,
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
-                                    .heightIn(min = 44.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("high_demand_retry_btn")
                             ) {
                                 Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
@@ -1667,9 +1732,9 @@ fun ChatScreen(
                             AioTier.entries.filter { it != highDemandPause.tier }.forEach { altTier ->
                                 OutlinedButton(
                                     onClick = { onSwitchTierAndRetry(altTier) },
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier
-                                        .heightIn(min = 44.dp)
+                                        .heightIn(min = 36.dp)
                                         .testTag("high_demand_switch_${altTier.name.lowercase()}")
                                 ) {
                                     Text("Try ${altTier.label}")
@@ -1680,10 +1745,10 @@ fun ChatScreen(
                 }
             }
 
-            // Crisp monolithic floating composer pill
-            val cardBg = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color(0xFFFFFFFF)
+            // Crisp flat Slate composer container
+            val cardBg = MaterialTheme.colorScheme.surfaceContainerLow
             val cardBorderColor = if (isComposerHighlighted) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                MaterialTheme.colorScheme.primary
             } else {
                 MaterialTheme.colorScheme.outlineVariant
             }
@@ -1722,11 +1787,11 @@ fun ChatScreen(
 
             Surface(
                 color = cardBg,
-                contentColor = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onSurface,
-                shape = RoundedCornerShape(28.dp),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, cardBorderColor),
                 tonalElevation = 0.dp,
-                shadowElevation = if (!tokens.isDark) 2.dp else 0.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 760.dp)
@@ -1881,12 +1946,11 @@ fun ChatScreen(
                         ) { mode ->
                             when (mode) {
                                 2 -> {
-                                    // Ref-1 bright white circle with crisp dark square Stop glyph
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .clip(CircleShape)
+                                            .clip(RoundedCornerShape(8.dp))
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 onStopGeneration()
@@ -1894,28 +1958,28 @@ fun ChatScreen(
                                             .testTag("chat_stop_button")
                                     ) {
                                         Surface(
-                                            color = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.primary,
-                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier.size(38.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Box(
                                                     modifier = Modifier
                                                         .size(11.dp)
-                                                        .clip(RoundedCornerShape(2.5.dp))
-                                                        .background(if (tokens.isDark) Color(0xFF070912) else MaterialTheme.colorScheme.onPrimary)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(MaterialTheme.colorScheme.surface)
                                                 )
                                             }
                                         }
                                     }
                                 }
                                 1 -> {
-                                    // Ref-1 crisp outlined circle with forward arrow
+                                    // Primary PFP/theme accent scoped exclusively to the send button
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .clip(CircleShape)
+                                            .clip(RoundedCornerShape(8.dp))
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 dispatchPrompt(composerInput)
@@ -1923,19 +1987,15 @@ fun ChatScreen(
                                             .testTag("chat_send_button")
                                     ) {
                                         Surface(
-                                            color = if (tokens.isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.primaryContainer,
-                                            border = BorderStroke(
-                                                1.2.dp,
-                                                if (tokens.isDark) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.primary
-                                            ),
-                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier.size(38.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
                                                     imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
                                                     contentDescription = stringResource(R.string.cd_send_message),
-                                                    tint = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
@@ -1943,12 +2003,11 @@ fun ChatScreen(
                                     }
                                 }
                                 else -> {
-                                    // Glowing Voice Call circle
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .clip(CircleShape)
+                                            .clip(RoundedCornerShape(8.dp))
                                             .clickable {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 triggerMicOrPermission(forVoiceCall = true)
@@ -1956,18 +2015,18 @@ fun ChatScreen(
                                             .testTag("chat_live_voice_btn")
                                     ) {
                                         Surface(
-                                            color = if (tokens.isDark) Color.White.copy(alpha = 0.06f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                             border = BorderStroke(
-                                                1.2.dp,
-                                                if (tokens.isDark) tokens.glowPrimary.copy(alpha = 0.68f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant
                                             ),
-                                            shape = CircleShape,
+                                            shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier.size(38.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 AioStudioIcon(
                                                     kind = StudioIconKind.VOICE_WAVE,
-                                                    tint = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.primary,
+                                                    tint = MaterialTheme.colorScheme.onSurface,
                                                     accent = tokens.highlightRim,
                                                     modifier = Modifier.size(19.dp)
                                                 )
@@ -2176,6 +2235,49 @@ fun ChatScreen(
             },
             confirmButton = {
                 TextButton(onClick = { previewingAttachment = null }) { Text("Close") }
+            }
+        )
+    }
+
+    previewingPastedArtifact?.let { artifact ->
+        AlertDialog(
+            onDismissRequest = { previewingPastedArtifact = null },
+            title = {
+                Text(
+                    text = artifact.label,
+                    fontFamily = SpaceGroteskFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${artifact.lineCount} lines · ${artifact.charCount} chars · Stored locally for bounded retrieval",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                    ) {
+                        Text(
+                            text = artifact.content.take(24_000),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(10.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { previewingPastedArtifact = null }) { Text("Close") }
             }
         )
     }
@@ -2391,16 +2493,16 @@ private fun ChatWelcomeStage(
                     pair.forEachIndexed { colIdx, starter ->
                         val idx = rowIdx * 2 + colIdx
                         Surface(
-                            color = if (tokens.isDark) Color(0xFF0D111B) else MaterialTheme.colorScheme.surfaceContainerLow,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(
-                                0.85.dp,
-                                if (tokens.isDark) Color.White.copy(alpha = 0.09f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant
                             ),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onSelectStarter(starter.prompt) }
                                 .testTag("chat_starter_card_$idx")
                         ) {
@@ -2421,7 +2523,7 @@ private fun ChatWelcomeStage(
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium
                                     ),
-                                    color = if (tokens.isDark) Color.White.copy(alpha = 0.88f) else MaterialTheme.colorScheme.onSurface,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

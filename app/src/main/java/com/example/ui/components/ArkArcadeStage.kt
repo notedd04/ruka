@@ -69,6 +69,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -99,6 +100,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.engine.AioAuthEventBus
 import com.example.engine.ArkCategory
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.ArkProject
@@ -159,6 +161,16 @@ fun ArkWebStageView(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        AioAuthEventBus.signOutEvents.collect {
+            runCatching {
+                wv.clearCache(true)
+                wv.evaluateJavascript("window.dispatchEvent(new CustomEvent('aio_signed_out'));", null)
+            }
+        }
     }
 
     if (rendererCrashed) {

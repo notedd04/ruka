@@ -4,18 +4,23 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,19 +30,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.ai.AgenticPhase
+import com.example.ai.AgenticRoadmapState
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
-import com.example.ui.theme.aioFluidCardAura
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -131,9 +135,8 @@ fun detectStreamingDraftInfo(lang: String, partialBody: String): StreamingDraftI
 }
 
 /**
- * Editorial 4:3 live-creation card shown while AIO builds an artifact:
- * animated category artwork, top-down progress reveal with glowing scanline,
- * twinkling 4-point sparkles, celebratory burst on finish, and Extended Visuals fluid accent aura.
+ * Compact 5-phase agentic roadmap & build progress card (`Scope` → `Visualization` →
+ * `Roadmap` → `Execution` → `Verification`) with a clean `0–100%` bar and active step focus.
  */
 @Composable
 fun DotMatrixDraftCard(
@@ -144,212 +147,168 @@ fun DotMatrixDraftCard(
     isVerifying: Boolean = false,
     modifier: Modifier = Modifier,
     categoryHint: ArtifactCategory? = null,
-    lifecycleHint: ThumbnailLifecycleState? = null
+    lifecycleHint: ThumbnailLifecycleState? = null,
+    roadmapState: AgenticRoadmapState? = null
 ) {
-    val tokens = LocalAioVisualTokens.current
-    val extendedVisuals = LocalExtendedVisuals.current
     val resolvedCategory = remember(categoryHint, kindLabel, draftTitle) {
         categoryHint ?: ArtifactClassifier.classify(title = draftTitle, rawKind = kindLabel).category
     }
-    val resolvedState = remember(lifecycleHint, isVerifying, isFinalizing, resolvedCategory, progressPercent) {
+    val effectivePct = if (isFinalizing) {
+        100
+    } else {
+        (roadmapState?.progressPercent ?: progressPercent).coerceIn(2, 99)
+    }
+    val effectivePhase = remember(roadmapState, isFinalizing, isVerifying, effectivePct) {
         when {
-            lifecycleHint != null -> lifecycleHint
-            isVerifying -> ThumbnailLifecycleState.REGENERATING
-            isFinalizing -> ThumbnailLifecycleState.FINAL
-            resolvedCategory == ArtifactCategory.GENERAL_AIO && progressPercent < 25 -> ThumbnailLifecycleState.GENERAL
-            resolvedCategory == ArtifactCategory.GENERAL_AIO -> ThumbnailLifecycleState.CLASSIFYING
-            progressPercent < 40 -> ThumbnailLifecycleState.CATEGORY_ASSIGNED
-            else -> ThumbnailLifecycleState.PROVISIONAL
+            roadmapState != null -> roadmapState.phase
+            isFinalizing || isVerifying -> AgenticPhase.VERIFICATION
+            effectivePct < 22 -> AgenticPhase.SCOPE
+            effectivePct < 42 -> AgenticPhase.VISUALIZATION
+            effectivePct < 60 -> AgenticPhase.ROADMAP
+            else -> AgenticPhase.EXECUTION
         }
     }
-
-    val spec = remember(resolvedCategory, resolvedState) {
-        ThumbnailRegistry.specFor(resolvedCategory, resolvedState)
-    }
-
-    val targetReveal = when {
-        isFinalizing -> 1f
-        isVerifying -> 0.94f
-        else -> (progressPercent.coerceIn(4, 98) / 100f)
-    }
-    val revealFraction by animateFloatAsState(
-        targetValue = targetReveal,
-        animationSpec = tween(durationMillis = 360, easing = LinearEasing),
-        label = "draft_top_down_reveal"
+    val animatedFraction by animateFloatAsState(
+        targetValue = (effectivePct / 100f).coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 280, easing = LinearEasing),
+        label = "roadmap_progress_fraction"
     )
-
-    val shape = RoundedCornerShape(22.dp)
-    val borderStrokeColor = if (tokens.isDark) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
-    }
-
-    val pctDisplay = if (isFinalizing) 100 else progressPercent.coerceIn(1, 99)
-    val statusReadout = "$pctDisplay%"
-    val headline = draftTitle.trim().takeIf {
-        it.isNotBlank() &&
-            !it.equals("Making your creation", ignoreCase = true) &&
-            !it.startsWith("Drafting ", ignoreCase = true)
+    val focusStep = remember(roadmapState, draftTitle, effectivePhase, isFinalizing, isVerifying, resolvedCategory) {
+        roadmapState?.focusingOnStep?.trim()?.takeIf { it.isNotBlank() }
+            ?: draftTitle.trim().takeIf {
+                it.isNotBlank() &&
+                    !it.equals("Making your creation", ignoreCase = true) &&
+                    !it.startsWith("Drafting ", ignoreCase = true)
+            }
+            ?: when {
+                isFinalizing -> "Finalizing package & runtime"
+                isVerifying -> "Inspecting DOM & runtime checks"
+                else -> "${effectivePhase.label} · ${resolvedCategory.label}"
+            }
     }
 
     Surface(
-        color = if (tokens.isDark) Color(0xFF0B0E17) else MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = shape,
-        border = BorderStroke(1.dp, borderStrokeColor),
-        shadowElevation = if (tokens.isDark) 10.dp else 3.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 520.dp)
-            .aioFluidCardAura(
-                cornerRadius = 22.dp,
-                accentOverride = spec.accent,
-                secondaryOverride = spec.secondary,
-                activePulse = true,
-                enabled = extendedVisuals,
-                highlightLowerEdge = true
-            )
+            .widthIn(max = 560.dp)
             .testTag("creation_draft_card")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            val coverShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(4f / 3f)
-                    .clip(coverShape)
-                    .background(if (tokens.isDark) Color(0xFF070910) else Color(0xFF0E1424))
-                    .subtleCardShine(
-                        seedKey = "$draftTitle-$kindLabel",
-                        shineBurstKey = if (isFinalizing) 1 else 0
-                    )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                ThumbnailRenderer(
-                    category = resolvedCategory,
-                    lifecycleState = resolvedState,
-                    seedKey = draftTitle,
-                    formatTag = kindLabel,
-                    animated = true,
-                    modifier = Modifier.fillMaxSize()
+                Text(
+                    text = kindLabel.ifBlank { resolvedCategory.label }.uppercase(),
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 10.5.sp,
+                    letterSpacing = 0.8.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                Text(
+                    text = "$effectivePct%",
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("creation_draft_progress_pill")
+                )
+            }
 
-                // Top-down materialization curtain + glowing horizontal scanline + 2.dp flush bottom track
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    if (w <= 2f || h <= 2f) return@Canvas
-
-                    val revealY = (h * revealFraction).coerceIn(0f, h)
-                    if (revealFraction < 0.995f) {
-                        // Unrevealed lower canvas veil with subtle hairline drafting slats
-                        drawRect(
-                            color = if (tokens.isDark) Color(0xD407090F) else Color(0xCC0D1322),
-                            topLeft = Offset(0f, revealY),
-                            size = Size(w, h - revealY)
-                        )
-                        val pitch = 11.dp.toPx()
-                        var yLine = ((revealY / pitch).toInt() + 1) * pitch
-                        while (yLine < h) {
-                            drawLine(
-                                color = Color.White.copy(alpha = 0.045f),
-                                start = Offset(0f, yLine),
-                                end = Offset(w, yLine),
-                                strokeWidth = 1f
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AgenticPhase.entries.forEach { phase ->
+                    val isDone = isFinalizing || phase.index < effectivePhase.index
+                    val isCurrent = !isFinalizing && phase.index == effectivePhase.index
+                    val shortPhaseName = when (phase) {
+                        AgenticPhase.SCOPE -> "Scope"
+                        AgenticPhase.VISUALIZATION -> "Visual"
+                        AgenticPhase.ROADMAP -> "Roadmap"
+                        AgenticPhase.EXECUTION -> "Build"
+                        AgenticPhase.VERIFICATION -> "Verify"
+                    }
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        when {
+                            isDone -> Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(11.dp)
                             )
-                            yLine += pitch
+                            isCurrent -> Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                            else -> Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.outlineVariant)
+                            )
                         }
-
-                        // Soft scanline bloom at the live reveal edge
-                        val bandHalf = 10.dp.toPx()
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    spec.accent.copy(alpha = 0.26f),
-                                    Color.White.copy(alpha = 0.48f),
-                                    spec.accent.copy(alpha = 0.18f),
-                                    Color.Transparent
-                                ),
-                                startY = (revealY - bandHalf).coerceAtLeast(0f),
-                                endY = (revealY + bandHalf).coerceAtMost(h)
-                            ),
-                            topLeft = Offset(0f, (revealY - bandHalf).coerceAtLeast(0f)),
-                            size = Size(w, bandHalf * 2f)
-                        )
-                        drawLine(
-                            color = Color.White.copy(alpha = 0.78f),
-                            start = Offset(0f, revealY),
-                            end = Offset(w, revealY),
-                            strokeWidth = 1.2.dp.toPx()
+                        Text(
+                            text = shortPhaseName,
+                            fontFamily = SpaceGroteskFamily,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            color = when {
+                                isCurrent -> MaterialTheme.colorScheme.primary
+                                isDone -> MaterialTheme.colorScheme.onSurface
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            }
                         )
                     }
-
-                    // Flush 2.dp bottom progress edge track (exact gallery parity)
-                    val trackH = 2.dp.toPx()
-                    drawRect(
-                        color = Color.White.copy(alpha = 0.10f),
-                        topLeft = Offset(0f, h - trackH),
-                        size = Size(w, trackH)
-                    )
-                    drawRect(
-                        brush = Brush.horizontalGradient(listOf(spec.accent, spec.secondary)),
-                        topLeft = Offset(0f, h - trackH),
-                        size = Size(w * revealFraction, trackH)
-                    )
                 }
-
-                // Editorial 4-point twinkling sparkles while building + celebratory burst when ready
-                TwinklingSparkleOverlay(
-                    active = !isFinalizing,
-                    burstKey = if (isFinalizing) 1 else 0,
-                    seedKey = draftTitle.ifBlank { resolvedCategory.name },
-                    accent = spec.accent,
-                    modifier = Modifier.fillMaxSize()
-                )
             }
 
-            Column(
+            LinearProgressIndicator(
+                progress = { animatedFraction },
+                color = MaterialTheme.colorScheme.onSurface,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                strokeCap = StrokeCap.Round,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = resolvedCategory.label.uppercase(),
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.5.sp,
-                        letterSpacing = 0.9.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = statusReadout,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 10.5.sp,
-                        letterSpacing = 0.6.sp,
-                        color = spec.accent,
-                        modifier = Modifier.testTag("creation_draft_progress_pill")
-                    )
-                }
-                if (headline != null) {
-                    Text(
-                        text = headline,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontFamily = SpaceGroteskFamily,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+                    .height(4.dp)
+            )
+
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+            Text(
+                text = stringResource(R.string.roadmap_focusing_prefix, focusStep),
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("roadmap_focusing_label")
+            )
         }
     }
 }

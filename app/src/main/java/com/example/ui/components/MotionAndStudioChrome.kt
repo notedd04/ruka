@@ -190,6 +190,7 @@ fun AioPrismMonogram(
  * Uses active ThemeProfile [LocalAioVisualTokens] for translucent glass backdrop,
  * glowing dual-orb corner aura, specular top edge, and sculpted [NeumorphicGlassIconBadge].
  */
+@Suppress("UNUSED_PARAMETER")
 @Composable
 fun VibrantStudioHeroBanner(
     title: String,
@@ -203,17 +204,14 @@ fun VibrantStudioHeroBanner(
     leadingBadgeContent: (@Composable () -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null
 ) {
-    val tokens = LocalAioVisualTokens.current
     val accentColor = MaterialTheme.colorScheme.primary
-    val containerColor = if (tokens.isDark) tokens.glassSurface else MaterialTheme.colorScheme.surfaceContainerLow
+    val containerColor = MaterialTheme.colorScheme.surfaceContainerLow
 
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(
-            1.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (tokens.isDark) 0.72f else 0.85f)
-        ),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -227,13 +225,7 @@ fun VibrantStudioHeroBanner(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0.0f to containerColor.copy(alpha = if (tokens.isDark) 0.94f else 0.96f),
-                                0.58f to containerColor.copy(alpha = if (tokens.isDark) 0.78f else 0.86f),
-                                1.0f to containerColor.copy(alpha = if (tokens.isDark) 0.42f else 0.58f)
-                            )
-                        )
+                        .background(containerColor.copy(alpha = 0.88f))
                 )
             }
             Row(
@@ -245,8 +237,8 @@ fun VibrantStudioHeroBanner(
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(11.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -611,35 +603,29 @@ fun StudioCard(
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    val extended = LocalExtendedVisuals.current
-    val tokens = LocalAioVisualTokens.current
-    val primary = MaterialTheme.colorScheme.primary
-    val containerColor = when {
-        highlighted -> if (tokens.isDark) tokens.glassSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerHigh
-        extended -> if (tokens.isDark) tokens.glassSurface else MaterialTheme.colorScheme.surfaceContainerLow
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    val containerColor = if (highlighted) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
     }
-    val borderColor = when {
-        highlighted -> primary.copy(alpha = if (tokens.isDark) 0.56f else 0.48f)
-        tokens.isDark -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
-        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+    val borderColor = if (highlighted) {
+        MaterialTheme.colorScheme.outline
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
     }
 
     Surface(
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(
-            width = if (highlighted) 1.25.dp else 0.75.dp,
-            color = borderColor
-        ),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(width = 1.dp, color = borderColor),
         tonalElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
             .then(
                 if (onClick != null) {
                     Modifier
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable(onClick = onClick)
                 } else {
                     Modifier
@@ -660,15 +646,11 @@ fun SegmentedPillRow(
     testTagPrefix: String,
     modifier: Modifier = Modifier
 ) {
-    val tokens = LocalAioVisualTokens.current
     Surface(
-        color = if (tokens.isDark) tokens.glassSurface else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)
-        ),
-        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(10.dp),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -682,31 +664,14 @@ fun SegmentedPillRow(
             val isDense = items.size >= 4
             items.forEachIndexed { idx, (tagSuffix, label) ->
                 val selected = idx == selectedIndex
-                val bgAlpha by animateFloatAsState(
-                    targetValue = if (selected) 1f else 0f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "pill_alpha"
-                )
-                val selectedContainer = if (tokens.isDark) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f * bgAlpha)
-                } else {
-                    MaterialTheme.colorScheme.primary.copy(alpha = bgAlpha)
-                }
-                val selectedTextColor = if (tokens.isDark) {
-                    tokens.highlightRim
-                } else {
-                    MaterialTheme.colorScheme.onPrimary
-                }
                 Surface(
-                    color = if (selected) selectedContainer else Color.Transparent,
-                    border = if (selected && tokens.isDark) {
-                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
-                    } else null,
-                    shape = RoundedCornerShape(999.dp),
+                    color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
+                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                    shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(999.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .clickable { onSelect(idx) }
                         .testTag("${testTagPrefix}_$tagSuffix")
                 ) {
@@ -718,11 +683,11 @@ fun SegmentedPillRow(
                                 letterSpacing = 0.sp
                             ),
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) selectedTextColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = if (isDense) 4.dp else 6.dp, vertical = 10.dp)
+                            modifier = Modifier.padding(horizontal = if (isDense) 4.dp else 6.dp, vertical = 8.dp)
                         )
                     }
                 }

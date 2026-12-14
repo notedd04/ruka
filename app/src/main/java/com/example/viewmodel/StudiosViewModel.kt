@@ -60,17 +60,28 @@ class StudiosViewModel(
 
     // Development & Ark Toolkit
     val devFiles: StateFlow<List<DevFileEntity>> = container.database.devFileDao().observeAll()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     // Backfills creations authored in older chats into the unified Creations gallery
     val creationCandidateMessages: StateFlow<List<MessageEntity>> = container.database.messageDao()
         .observeCreationCandidateMessages()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val starredCreationIds: StateFlow<Set<String>> = container.database.devFileDao()
-        .observeStarredIds()
-        .map { it.toSet() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+    val starredCreationIds: StateFlow<Set<String>> = devFiles
+        .map { files ->
+            withContext(Dispatchers.Default) {
+                buildSet {
+                    files.asSequence()
+                        .filter { it.isStarred }
+                        .forEach { file ->
+                            add(file.id)
+                            val hash = computeRunnableCreationHash(file)
+                            if (hash != null) add("creation_$hash")
+                        }
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     val creationCheckpoints: StateFlow<Map<String, List<CreationCheckpointEntity>>> =
         container.database.creationCheckpointDao()
@@ -303,31 +314,95 @@ class StudiosViewModel(
         cpDao.pruneOldVersions(creationId, keepCount = 12)
     }
 
+    private fun computeRunnableCreationHash(file: DevFileEntity): String? {
+        val ext = file.path.substringAfterLast('.', "").lowercase()
+        val lang = file.language.lowercase()
+        val isRunnable = ext in setOf("aio", "html", "htm", "svg") ||
+            lang in setOf("aio", "aio-ark", "html", "htm", "svg") ||
+            com.example.engine.AioFormat.isAioSource(file.content) ||
+            file.content.contains("<!doctype html", ignoreCase = true) ||
+            file.content.contains("<html", ignoreCase = true)
+        if (!isRunnable) return null
+        val baseName = file.path.substringAfterLast('/')
+            .substringBeforeLast('.')
+            .replace('_', ' ')
+            .trim()
+            .ifBlank { "Untitled App" }
+        val langHint = file.language.ifBlank { file.path.substringAfterLast('.', "html") }
+        val project = runCatching {
+            com.example.engine.ArkEngineBuilder.buildHtmlBundle(
+                kindRaw = "auto",
+                title = baseName,
+                subtitle = "",
+                rawCode = file.content,
+                langHint = langHint
+            )
+        }.getOrNull() ?: return null
+        return com.example.engine.CreationLibraryHelper.sha256Short(project.htmlContent)
+    }
+
     fun toggleStarDevFile(id: String) {
         viewModelScope.launch {
-            val current = container.database.devFileDao().getById(id) ?: return@launch
-            container.database.devFileDao().setStarred(id, !current.isStarred)
+            val dao = container.database.devFileDao()
+            val current = dao.getById(id) ?: return@launch
+            val newStarred = !current.isStarred
+            dao.setStarred(id, newStarred)
+            val hash = withContext(Dispatchers.Default) { computeRunnableCreationHash(current) }
+            if (hash != null) {
+                val all = dao.listAll()
+                withContext(Dispatchers.Default) {
+                    all.filter { candidate ->
+                        candidate.id != id &&
+                            (candidate.id == "creation_$hash" || computeRunnableCreationHash(candidate) == hash)
+                    }
+                }.forEach { twin ->
+                    dao.setStarred(twin.id, newStarred)
+                }
+            }
             refreshPendingRetentionCleanup()
         }
     }
 
     /**
      * Toggles permanent favourite state for a creation card (from Chat or Creations gallery).
-     * If not yet saved in dev_files, saves it first so the full source is permanently preserved.
+     * Synchronizes both `file_<id>` Studio records and `creation_<hash>` chat records so
+     * starring/unstarring from either surface persists consistently without duplicates.
      */
     fun toggleStarCreation(
         workspaceId: String,
         contentHash: String,
         title: String,
         rawSource: String,
-        language: String = "html"
+        language: String = "html",
+        linkedDevFileId: String? = null
     ) {
         viewModelScope.launch {
             val dao = container.database.devFileDao()
             val storageId = "creation_$contentHash"
-            val existing = dao.getById(storageId)
-            if (existing != null) {
-                dao.setStarred(storageId, !existing.isStarred)
+            val byStorageId = dao.getById(storageId)
+            val byLinkedId = linkedDevFileId?.takeIf { it.isNotBlank() }?.let { dao.getById(it) }
+            val allFiles = dao.listAll()
+            val matchingTwins = withContext(Dispatchers.Default) {
+                allFiles.filter { candidate ->
+                    candidate.id == storageId ||
+                        (linkedDevFileId != null && candidate.id == linkedDevFileId) ||
+                        computeRunnableCreationHash(candidate) == contentHash
+                }
+            }
+            val currentlyStarred = (byStorageId?.isStarred == true) ||
+                (byLinkedId?.isStarred == true) ||
+                matchingTwins.any { it.isStarred }
+            val targetStarred = !currentlyStarred
+
+            if (matchingTwins.isNotEmpty() || byStorageId != null || byLinkedId != null) {
+                val updatedIds = buildSet {
+                    if (byStorageId != null) add(byStorageId.id)
+                    if (byLinkedId != null) add(byLinkedId.id)
+                    matchingTwins.forEach { add(it.id) }
+                }
+                updatedIds.forEach { targetId ->
+                    dao.setStarred(targetId, targetStarred)
+                }
             } else {
                 val slug = title.lowercase()
                     .replace(Regex("[^a-z0-9]+"), "_")
@@ -343,7 +418,7 @@ class StudiosViewModel(
                         language = ext,
                         content = rawSource,
                         updatedAtMillis = System.currentTimeMillis(),
-                        isStarred = true
+                        isStarred = targetStarred
                     )
                 )
             }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +47,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -200,6 +202,7 @@ fun SettingsScreen(
     onCreateWorkspace: (name: String, systemInstructions: String) -> Unit = { _, _ -> },
     onDeleteWorkspace: (String) -> Unit = {},
     onSetDeveloperMode: (Boolean) -> Unit = {},
+    onSetAutoApproveActions: (Boolean) -> Unit = {},
     githubDevicePrompt: GithubDeviceCodePrompt? = null,
     githubDeviceStatus: String? = null,
     onStartGithubDeviceFlow: (String) -> Unit = {},
@@ -394,8 +397,11 @@ fun SettingsScreen(
                         }
                         OutlinedButton(
                             onClick = { showModelPicker = true },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("settings_change_model_btn")
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("settings_change_model_btn")
                         ) {
                             Text("Change")
                         }
@@ -643,6 +649,10 @@ fun SettingsScreen(
                         }
                     }
 
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -688,6 +698,10 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_extended_visuals_switch")
                         )
                     }
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -707,6 +721,10 @@ fun SettingsScreen(
                             modifier = Modifier.testTag("settings_dynamic_color_switch")
                         )
                     }
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -737,8 +755,11 @@ fun SettingsScreen(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("settings_pick_wallpaper_photo_btn")
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("settings_pick_wallpaper_photo_btn")
                         ) {
                             Icon(Icons.Outlined.Image, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -764,8 +785,11 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = onReplayIntro,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.testTag("settings_replay_intro_btn")
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("settings_replay_intro_btn")
                     ) {
                         Icon(Icons.Outlined.PlayCircle, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
@@ -814,8 +838,11 @@ fun SettingsScreen(
                     ) {
                         OutlinedButton(
                             onClick = { confirmWipeUnstarred = true },
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("settings_clean_unstarred_btn")
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("settings_clean_unstarred_btn")
                         ) {
                             Icon(Icons.Outlined.DeleteSweep, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -1033,8 +1060,11 @@ fun SettingsScreen(
                     ) {
                         OutlinedButton(
                             onClick = onAuditionVoice,
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("settings_test_aio_voice_btn")
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("settings_test_aio_voice_btn")
                         ) {
                             Icon(Icons.Outlined.PlayCircle, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -1057,6 +1087,11 @@ fun SettingsScreen(
                             }
                         }
                     }
+
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1081,8 +1116,8 @@ fun SettingsScreen(
                     val overlayTokens = LocalAioVisualTokens.current
                     Surface(
                         color = overlayTokens.glassSurfaceElevated,
-                        border = BorderStroke(1.dp, overlayTokens.glassBorderTop),
-                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1114,8 +1149,11 @@ fun SettingsScreen(
                             }
                             OutlinedButton(
                                 onClick = onOpenOverlayPermission,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("settings_overlay_permission_btn")
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .testTag("settings_overlay_permission_btn")
                             ) {
                                 Text(if (canDrawSystemOverlay) "Manage" else "Allow")
                             }
@@ -1169,8 +1207,11 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = onOpenAccountPage,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.testTag("settings_open_account_page_btn")
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("settings_open_account_page_btn")
                     ) {
                         Text("Manage")
                     }
@@ -1202,8 +1243,11 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = { showWorkspacesDialog = true },
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.testTag("settings_workspace_manage_btn")
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("settings_workspace_manage_btn")
                     ) {
                         Text("Manage")
                     }
@@ -1211,33 +1255,66 @@ fun SettingsScreen(
             }
         }
 
-        // Developer Mode toggle (unlocks raw model catalog, API keys, and advanced compute controls)
+        // Developer Mode toggle (unlocks raw model catalog, API keys, auto-approve actions, and advanced compute controls)
         item {
             StudioCard {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = "Developer Mode",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontFamily = SpaceGroteskFamily
-                        )
-                        Text(
-                            text = "Unlock direct model selection, custom API keys, and cloud compute diagnostics.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "Developer Mode",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontFamily = SpaceGroteskFamily
+                            )
+                            Text(
+                                text = "Unlock direct model selection, custom API keys, and cloud compute diagnostics.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.developerMode,
+                            onCheckedChange = onSetDeveloperMode,
+                            modifier = Modifier.testTag("settings_developer_mode_switch")
                         )
                     }
-                    Switch(
-                        checked = preferences.developerMode,
-                        onCheckedChange = onSetDeveloperMode,
-                        modifier = Modifier.testTag("settings_developer_mode_switch")
-                    )
+                    if (preferences.developerMode) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = stringResource(R.string.settings_auto_approve_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = SpaceGroteskFamily
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_auto_approve_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = preferences.autoApproveActions,
+                                onCheckedChange = onSetAutoApproveActions,
+                                modifier = Modifier.testTag("settings_auto_approve_switch")
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1294,8 +1371,11 @@ fun SettingsScreen(
                         ).forEach { pid ->
                             OutlinedButton(
                                 onClick = { onOpenProviderSetup(pid) },
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("settings_setup_provider_${pid.id}")
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .testTag("settings_setup_provider_${pid.id}")
                             ) {
                                 Text("Setup ${pid.displayName}")
                             }
@@ -1304,8 +1384,8 @@ fun SettingsScreen(
                     keyStatuses.forEach { st ->
                         Surface(
                             color = providerTokens.glassSurfaceElevated,
-                            border = BorderStroke(1.dp, providerTokens.glassBorderTop),
-                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1327,8 +1407,11 @@ fun SettingsScreen(
                                             editingKey = st.providerKey
                                             keyDraft = ""
                                         },
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier.testTag("edit_key_${st.providerKey.name.lowercase()}")
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .testTag("edit_key_${st.providerKey.name.lowercase()}")
                                     ) {
                                         Icon(Icons.Outlined.Key, null, Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
@@ -1395,8 +1478,11 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = onOpenAccountPage,
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.testTag("settings_compute_open_account_btn")
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("settings_compute_open_account_btn")
                     ) {
                         Text("Open")
                     }

@@ -26,7 +26,8 @@ import kotlinx.coroutines.withContext
         CreativeAssetEntity::class,
         ExtensionEntity::class,
         ProactiveJobEntity::class,
-        OffloadedTaskEntity::class
+        OffloadedTaskEntity::class,
+        LocalSourceArtifactEntity::class
     ],
     version = AioDatabase.CURRENT_VERSION,
     exportSchema = true
@@ -43,9 +44,10 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun creativeAssetDao(): CreativeAssetDao
     abstract fun extensionDao(): ExtensionDao
     abstract fun offloadedTaskDao(): OffloadedTaskDao
+    abstract fun localSourceArtifactDao(): LocalSourceArtifactDao
 
     companion object {
-        const val CURRENT_VERSION = 5
+        const val CURRENT_VERSION = 6
         const val DB_NAME = "aio_mobile_studio.db"
         private const val MAX_BACKUPS = 3
 
@@ -119,13 +121,39 @@ abstract class AioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE messages ADD COLUMN isPastedText INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE messages ADD COLUMN pastedArtifactId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN pastedLineCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `local_source_artifacts` (
+                        `id` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `language` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `lineCount` INTEGER NOT NULL,
+                        `charCount` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_local_source_artifacts_conversationId_createdAtMillis` ON `local_source_artifacts` (`conversationId`, `createdAtMillis`)"
+                )
+            }
+        }
+
         /**
          * Every schema change from here on must add a [Migration] to this list and a matching
          * schema JSON (exported to app/schemas). Destructive fallback is deliberately NOT enabled
          * for any version except the unreleased-schema v1, whose layout was never exported and
          * cannot be migrated safely; it is backed up first (see [backupBeforeUpgrade]).
          */
-        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 
         @Volatile
         private var INSTANCE: AioDatabase? = null
@@ -186,6 +214,7 @@ abstract class AioDatabase : RoomDatabase() {
 suspend fun AioDatabase.deleteWorkspaceCascade(workspaceId: String): List<String> =
     withTransaction {
         val mediaPaths = creativeAssetDao().filePathsForWorkspace(workspaceId)
+        localSourceArtifactDao().deleteByWorkspace(workspaceId)
         messageDao().deleteByWorkspace(workspaceId)
         conversationDao().deleteByWorkspace(workspaceId)
         knowledgeDao().deleteEdgesByWorkspace(workspaceId)
@@ -199,6 +228,7 @@ suspend fun AioDatabase.deleteWorkspaceCascade(workspaceId: String): List<String
     }
 
 suspend fun AioDatabase.deleteConversationCascade(conversationId: String) = withTransaction {
+    localSourceArtifactDao().deleteByConversation(conversationId)
     messageDao().deleteByConversation(conversationId)
     conversationDao().deleteById(conversationId)
 }
@@ -263,50 +293,7 @@ object SeedDataInitializer {
                 )
             )
 
-            // Seed starter Ark & .aio Language files
-            db.devFileDao().upsert(
-                DevFileEntity(
-                    id = "file_ark_ts_game",
-                    workspaceId = "ws_ark_studio",
-                    path = "neon_orbital_pulse.ts",
-                    language = "ts",
-                    content = com.example.engine.ArkSdkCatalog.DEFAULT_TS_ARCADE_SOURCE,
-                    updatedAtMillis = now + 500
-                )
-            )
-            db.devFileDao().upsert(
-                DevFileEntity(
-                    id = "file_ark_game",
-                    workspaceId = "ws_ark_studio",
-                    path = "cobalt_pulse_dodge.html",
-                    language = "html",
-                    content = com.example.engine.ArkEngineBuilder.generateDefaultProject(
-                        category = com.example.engine.ArkCategory.GAME,
-                        title = "Cobalt Pulse Dodge"
-                    ).htmlContent,
-                    updatedAtMillis = now
-                )
-            )
-            db.devFileDao().upsert(
-                DevFileEntity(
-                    id = "file_pointscape_demo",
-                    workspaceId = "ws_ark_studio",
-                    path = "pointscape_3d_field.html",
-                    language = "html",
-                    content = com.example.engine.GameShowcasePreset.POINTSCAPE_ROOM.htmlContent,
-                    updatedAtMillis = now
-                )
-            )
-            db.devFileDao().upsert(
-                DevFileEntity(
-                    id = "file_pointscape_corridor",
-                    workspaceId = "ws_ark_studio",
-                    path = "pointscape_corridor_pt.html",
-                    language = "html",
-                    content = com.example.engine.GameShowcasePreset.POINTSCAPE_PT_HORROR.htmlContent,
-                    updatedAtMillis = now
-                )
-            )
+            // Residual starter Ark templates removed per user request for clean creations gallery
 
             // Seed starter Knowledge Graph linking AIO Architecture & zero-cost guardrails
             db.knowledgeDao().upsertNode(
