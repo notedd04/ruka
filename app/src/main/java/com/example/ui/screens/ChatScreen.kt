@@ -2238,6 +2238,16 @@ fun ChatScreen(
             },
             confirmButton = {
                 TextButton(onClick = { previewingAttachment = null }) { Text("Close") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(snippet))
+                        android.widget.Toast.makeText(context, "Copied attachment to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("Copy")
+                }
             }
         )
     }
@@ -2281,6 +2291,16 @@ fun ChatScreen(
             },
             confirmButton = {
                 TextButton(onClick = { previewingPastedArtifact = null }) { Text("Close") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(artifact.content))
+                        android.widget.Toast.makeText(context, "Copied pasted source to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("Copy")
+                }
             }
         )
     }
