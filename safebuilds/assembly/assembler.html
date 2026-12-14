@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AIO Mobile v4.0 - APK Assembler</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #0f172a;
+            color: #f8fafc;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .container {
+            background-color: #1e293b;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.3);
+            max-width: 600px;
+            width: 100%;
+            border: 1px solid #334155;
+        }
+        h1 {
+            color: #38bdf8;
+            font-size: 24px;
+            margin-top: 0;
+            margin-bottom: 10px;
+        }
+        p {
+            color: #94a3b8;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+        .section {
+            margin-top: 20px;
+            padding: 15px;
+            background-color: #0f172a;
+            border-radius: 8px;
+            border: 1px solid #334155;
+        }
+        button {
+            background-color: #0284c7;
+            color: white;
+            border: none;
+            padding: 12px 20px;
+            font-size: 16px;
+            font-weight: 600;
+            border-radius: 6px;
+            cursor: pointer;
+            width: 100%;
+            transition: background-color 0.2s;
+            margin-top: 10px;
+        }
+        button:hover {
+            background-color: #0369a1;
+        }
+        button:disabled {
+            background-color: #475569;
+            cursor: not-allowed;
+        }
+        input[type="file"] {
+            display: none;
+        }
+        .file-label {
+            display: block;
+            background-color: #334155;
+            color: #f8fafc;
+            padding: 10px 15px;
+            border-radius: 6px;
+            cursor: pointer;
+            text-align: center;
+            margin-top: 8px;
+            font-size: 14px;
+            border: 1px dashed #64748b;
+        }
+        .file-label:hover {
+            background-color: #475569;
+        }
+        .status {
+            margin-top: 15px;
+            font-weight: 500;
+            font-size: 14px;
+            color: #38bdf8;
+            text-align: center;
+        }
+        .progress-bar {
+            width: 100%;
+            background-color: #334155;
+            border-radius: 4px;
+            height: 8px;
+            margin-top: 10px;
+            overflow: hidden;
+            display: none;
+        }
+        .progress-fill {
+            height: 100%;
+            background-color: #22c55e;
+            width: 0%;
+            transition: width 0.2s;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>AIO Mobile v4.0 Assembler</h1>
+        <p>GitHub limits file uploads to 100MB and flags raw APK binaries. AIO Mobile v4.0 has been securely split into 3 parts with <code>.apk.txt</code> extensions. Use this offline assembler to merge them back into a working APK.</p>
+
+        <div class="section">
+            <h3>Option A: Auto-Assemble (If hosted locally or on GitHub Pages)</h3>
+            <p>Automatically fetches <code>aio_v4.part1.apk.txt</code>, <code>aio_v4.part2.apk.txt</code>, and <code>aio_v4.part3.apk.txt</code> from the same folder.</p>
+            <button id="autoAssembleBtn" onclick="autoAssemble()">Assemble APK Automatically</button>
+        </div>
+
+        <div class="section">
+            <h3>Option B: Manual File Selection (100% Offline)</h3>
+            <p>Select the three part files from your device if running offline.</p>
+            
+            <label class="file-label" for="part1File">Select Part 1 (aio_v4.part1.apk.txt)</label>
+            <input type="file" id="part1File" onchange="updateFileLabel('part1File')">
+            
+            <label class="file-label" for="part2File">Select Part 2 (aio_v4.part2.apk.txt)</label>
+            <input type="file" id="part2File" onchange="updateFileLabel('part2File')">
+            
+            <label class="file-label" for="part3File">Select Part 3 (aio_v4.part3.apk.txt)</label>
+            <input type="file" id="part3File" onchange="updateFileLabel('part3File')">
+
+            <button id="manualAssembleBtn" onclick="manualAssemble()" style="margin-top: 15px;" disabled>Assemble from Selected Files</button>
+        </div>
+
+        <div class="progress-bar" id="progressBar">
+            <div class="progress-fill" id="progressFill"></div>
+        </div>
+        <div class="status" id="statusText">Ready</div>
+    </div>
+
+    <script>
+        function updateFileLabel(inputId) {
+            const input = document.getElementById(inputId);
+            const label = document.querySelector(`label[for="${inputId}"]`);
+            if (input.files.length > 0) {
+                label.textContent = "✓ " + input.files[0].name;
+                label.style.borderColor = "#22c55e";
+                label.style.backgroundColor = "#064e3b";
+            }
+            
+            const p1 = document.getElementById('part1File').files[0];
+            const p2 = document.getElementById('part2File').files[0];
+            const p3 = document.getElementById('part3File').files[0];
+            
+            document.getElementById('manualAssembleBtn').disabled = !(p1 && p2 && p3);
+        }
+
+        async function autoAssemble() {
+            const status = document.getElementById('statusText');
+            const bar = document.getElementById('progressBar');
+            const fill = document.getElementById('progressFill');
+            bar.style.display = 'block';
+            
+            try {
+                status.textContent = "Downloading part 1/3...";
+                fill.style.width = "10%";
+                const r1 = await fetch('aio_v4.part1.apk.txt');
+                if (!r1.ok) throw new Error("Failed to load part 1");
+                const b1 = await r1.arrayBuffer();
+                
+                status.textContent = "Downloading part 2/3...";
+                fill.style.width = "40%";
+                const r2 = await fetch('aio_v4.part2.apk.txt');
+                if (!r2.ok) throw new Error("Failed to load part 2");
+                const b2 = await r2.arrayBuffer();
+                
+                status.textContent = "Downloading part 3/3...";
+                fill.style.width = "70%";
+                const r3 = await fetch('aio_v4.part3.apk.txt');
+                if (!r3.ok) throw new Error("Failed to load part 3");
+                const b3 = await r3.arrayBuffer();
+                
+                status.textContent = "Merging parts...";
+                fill.style.width = "90%";
+                
+                const combined = new Blob([b1, b2, b3], { type: 'application/vnd.android.package-archive' });
+                triggerDownload(combined);
+                
+                fill.style.width = "100%";
+                status.textContent = "Assembly complete! Downloading 'aio V4.0.apk'...";
+            } catch (err) {
+                status.textContent = "Error: " + err.message + ". Try Option B (Manual Selection).";
+                fill.style.backgroundColor = "#ef4444";
+            }
+        }
+
+        async function manualAssemble() {
+            const status = document.getElementById('statusText');
+            const bar = document.getElementById('progressBar');
+            const fill = document.getElementById('progressFill');
+            bar.style.display = 'block';
+            
+            try {
+                status.textContent = "Reading selected files...";
+                fill.style.width = "30%";
+                
+                const p1 = document.getElementById('part1File').files[0];
+                const p2 = document.getElementById('part2File').files[0];
+                const p3 = document.getElementById('part3File').files[0];
+                
+                const b1 = await p1.arrayBuffer();
+                const b2 = await p2.arrayBuffer();
+                const b3 = await p3.arrayBuffer();
+                
+                status.textContent = "Merging parts into APK...";
+                fill.style.width = "80%";
+                
+                const combined = new Blob([b1, b2, b3], { type: 'application/vnd.android.package-archive' });
+                triggerDownload(combined);
+                
+                fill.style.width = "100%";
+                status.textContent = "Assembly complete! Downloading 'aio V4.0.apk'...";
+            } catch (err) {
+                status.textContent = "Error: " + err.message;
+                fill.style.backgroundColor = "#ef4444";
+            }
+        }
+
+        function triggerDownload(blob) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = "aio V4.0.apk";
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+    </script>
+</body>
+</html>
