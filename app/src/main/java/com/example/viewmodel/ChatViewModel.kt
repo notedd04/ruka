@@ -2644,7 +2644,7 @@ class ChatViewModel(
             } else {
                 emptyList()
             }
-            val maxFailoverHops = if (currentDeveloperMode) 0 else 5
+            val maxFailoverHops = 5
             var failoverHops = 0
             while (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null && failoverHops < maxFailoverHops) {
                 val errLower = streamError.lowercase()
@@ -2661,7 +2661,7 @@ class ChatViewModel(
                     "503" in errLower || "504" in errLower || "unavailable" in errLower ||
                     "timed out" in errLower || "timeout" in errLower || "incomplete reply" in errLower ||
                     "switching engine" in errLower || "empty" in errLower
-                val canFailoverInCasual = !currentDeveloperMode && !ProgressiveContextReader.looksLikeContextOverflow(streamError)
+                val canFailoverInCasual = !ProgressiveContextReader.looksLikeContextOverflow(streamError)
                 if (!isRateLimitErr && !isAppCheckOrAuthErr && !isTempUnavailable && !canFailoverInCasual) break
 
                 if (isRateLimitErr) {
@@ -2700,7 +2700,8 @@ class ChatViewModel(
                     includeVerbatimSourceInPrompt = !hasCachedActiveTarget
                 )
                 _compactionNotice.value = if (currentDeveloperMode) {
-                    "Switched to ${nextModel.displayName} (${nextModel.providerId.displayName})"
+                    val reason = if (isAppCheckOrAuthErr) "Attestation (403)" else if (isRateLimitErr) "Rate Limit (429)" else "Unavailable"
+                    "Recovered from $reason: Switched to ${nextModel.displayName} (${nextModel.providerId.displayName})"
                 } else {
                     null
                 }

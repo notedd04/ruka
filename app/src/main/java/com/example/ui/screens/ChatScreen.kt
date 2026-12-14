@@ -1038,6 +1038,26 @@ fun ChatScreen(
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                     }
+                                                    IconButton(
+                                                        onClick = {
+                                                            attachmentScope.launch {
+                                                                val art = onLoadPastedArtifact(msg.pastedArtifactId)
+                                                                val textToCopy = art?.content ?: msg.content
+                                                                clipboard.setText(AnnotatedString(textToCopy))
+                                                                android.widget.Toast.makeText(context, "Copied pasted source (${msg.pastedLineCount} lines)", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        },
+                                                        modifier = Modifier
+                                                            .size(28.dp)
+                                                            .testTag("chat_pasted_chip_copy_btn")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Outlined.ContentCopy,
+                                                            contentDescription = "Copy pasted source",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         } else {
@@ -1548,15 +1568,31 @@ fun ChatScreen(
                                 label = { Text(chipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 leadingIcon = { Icon(Icons.Outlined.AttachFile, null, Modifier.size(15.dp)) },
                                 trailingIcon = {
-                                    IconButton(
-                                        onClick = { onRemoveAttachment(idx) },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Close,
-                                            contentDescription = "Remove ${att.name}",
-                                            modifier = Modifier.size(14.dp)
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                val snippet = att.textSnippet.orEmpty()
+                                                clipboard.setText(AnnotatedString(snippet))
+                                                android.widget.Toast.makeText(context, "Copied ${att.name}", android.widget.Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.size(24.dp).testTag("chat_attachment_copy_btn_$idx")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.ContentCopy,
+                                                contentDescription = "Copy ${att.name}",
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onRemoveAttachment(idx) },
+                                            modifier = Modifier.size(24.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "Remove ${att.name}",
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
                                     }
                                 },
                                 modifier = Modifier.testTag("chat_attachment_chip_$idx")
