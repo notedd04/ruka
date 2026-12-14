@@ -1232,7 +1232,10 @@ class AioToolExecutor(
 
     suspend fun executeWriteOrExternalTool(
         invocation: AioToolInvocation,
-        workspaceBackupJsonProvider: suspend () -> String
+        workspaceBackupJsonProvider: suspend () -> String,
+        projectId: String = "ws_aio_dev",
+        conversationId: String = "",
+        attachments: List<com.example.ai.ChatAttachment> = emptyList()
     ): ToolExecResult {
         if (invocation.requiresNetwork && !container.networkMonitor.refresh().isOnline) {
             return ToolExecResult(false, "Offline — connect to internet before running ${invocation.title}.")
@@ -1271,6 +1274,139 @@ class AioToolExecutor(
                                 }
                             }
                         )
+                    }
+                }
+            }
+
+            "drive_upload" -> {
+                val tokenOutcome = acquireToken(listOf(GoogleWorkspaceScopes.DRIVE_FILE))
+                when (tokenOutcome) {
+                    is WorkspaceAuthOutcome.NeedsConsent -> ToolExecResult(
+                        success = false,
+                        summary = "Grant Drive permission to upload files",
+                        needsConsentSender = tokenOutcome.intentSender
+                    )
+                    is WorkspaceAuthOutcome.Unavailable -> ToolExecResult(false, tokenOutcome.reason)
+                    is WorkspaceAuthOutcome.Authorized -> {
+                        var fileName = args.optString("fileName")
+                            .ifBlank { args.optString("name") }
+                            .trim()
+                        val sourcePath = args.optString("source_path")
+                            .ifBlank { args.optString("file_path") }
+                            .ifBlank { args.optString("path") }
+                            .trim()
+                        val inlineText = args.optString("content")
+                            .ifBlank { args.optString("text") }
+                        val base64Raw = args.optString("base64_content")
+                            .ifBlank { args.optString("base64") }
+                            .trim()
+                        val description = args.optString("description").trim()
+                        var mimeType = args.optString("mimeType")
+                            .ifBlank { args.optString("mime_type") }
+                            .trim()
+
+                        var resolvedBytes: ByteArray? = null
+                        if (base64Raw.isNotBlank()) {
+                            resolvedBytes = runCatching {
+                                android.util.Base64.decode(
+                                    base64Raw.substringAfter("base64,"),
+                                    android.util.Base64.DEFAULT
+                                )
+                            }.getOrNull()
+                        }
+                        if (resolvedBytes == null && inlineText.isNotBlank()) {
+                            resolvedBytes = inlineText.toByteArray(Charsets.UTF_8)
+                        }
+                        if (resolvedBytes == null && sourcePath.isNotBlank()) {
+                            val matchingAtt = attachments.firstOrNull {
+                                it.name.equals(sourcePath, ignoreCase = true) ||
+                                    it.name.equals(sourcePath.substringAfterLast('/'), ignoreCase = true)
+                            }
+                            if (matchingAtt != null) {
+                                resolvedBytes = matchingAtt.bytes ?: matchingAtt.textSnippet?.toByteArray(Charsets.UTF_8)
+                                if (fileName.isBlank()) fileName = matchingAtt.name
+                                if (mimeType.isBlank()) mimeType = matchingAtt.mimeType
+                            }
+                        }
+                        if (resolvedBytes == null && sourcePath.isNotBlank()) {
+                            val cached = runCatching {
+                                container.projectFileCacheRepository.getCached(projectId, sourcePath)
+                            }.getOrNull()
+                            if (cached != null) {
+                                resolvedBytes = cached.content.toByteArray(Charsets.UTF_8)
+                                if (fileName.isBlank()) fileName = cached.path.substringAfterLast('/')
+                            }
+                        }
+                        if (resolvedBytes == null && sourcePath.isNotBlank()) {
+                            val safeFile = runCatching {
+                                val candidate = File(sourcePath).canonicalFile
+                                val filesRoot = container.appContext.filesDir.canonicalFile
+                                val cacheRoot = container.appContext.cacheDir.canonicalFile
+                                if ((candidate.path.startsWith(filesRoot.path + File.separator) ||
+                                        candidate.path.startsWith(cacheRoot.path + File.separator)) &&
+                                    candidate.exists() && candidate.isFile
+                                ) candidate else null
+                            }.getOrNull()
+                            if (safeFile != null) {
+                                resolvedBytes = safeFile.readBytes()
+                                if (fileName.isBlank()) fileName = safeFile.name
+                            }
+                        }
+                        if (resolvedBytes == null && attachments.isNotEmpty()) {
+                            val chosen = attachments.firstOrNull {
+                                fileName.isNotBlank() && it.name.equals(fileName, ignoreCase = true)
+                            } ?: attachments.lastOrNull()
+                            if (chosen != null) {
+                                resolvedBytes = chosen.bytes ?: chosen.textSnippet?.toByteArray(Charsets.UTF_8)
+                                if (fileName.isBlank()) fileName = chosen.name
+                                if (mimeType.isBlank()) mimeType = chosen.mimeType
+                            }
+                        }
+                        if (resolvedBytes == null && conversationId.isNotBlank()) {
+                            val latestArt = runCatching {
+                                container.database.localSourceArtifactDao().latestByConversation(conversationId)
+                            }.getOrNull()
+                            if (latestArt != null) {
+                                resolvedBytes = latestArt.content.toByteArray(Charsets.UTF_8)
+                                if (fileName.isBlank()) fileName = latestArt.label
+                            }
+                        }
+
+                        val finalName = fileName.ifBlank {
+                            sourcePath.substringAfterLast('/').ifBlank { "aio-upload.txt" }
+                        }
+                        val finalMime = mimeType.ifBlank { inferMimeTypeFromFileName(finalName) }
+                        if (resolvedBytes == null || resolvedBytes.isEmpty()) {
+                            ToolExecResult(
+                                false,
+                                "No file content found to upload — attach a file or pass content / source_path."
+                            )
+                        } else {
+                            GoogleWorkspaceClient.uploadDriveFile(
+                                accessToken = tokenOutcome.accessToken,
+                                httpClient = container.httpClient,
+                                fileName = finalName,
+                                bytes = resolvedBytes,
+                                mimeType = finalMime,
+                                description = description
+                            ).fold(
+                                onSuccess = { f ->
+                                    val linkNote = if (f.webViewLink.isNotBlank()) " (${f.webViewLink})" else ""
+                                    ToolExecResult(true, "Uploaded ${f.name} to Google Drive$linkNote")
+                                },
+                                onFailure = { e ->
+                                    val msg = e.localizedMessage ?: "Drive upload failed"
+                                    if (GoogleWorkspaceClient.isApiActivationOrVerification403(msg)) {
+                                        ToolExecResult(
+                                            false,
+                                            "Drive API blocked (403) — enable Google Drive API or re-grant Drive permission in Settings > Google Account."
+                                        )
+                                    } else {
+                                        ToolExecResult(false, msg)
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1643,6 +1779,26 @@ class AioToolExecutor(
             }
         }
         return samples.size >= 2
+    }
+
+    private fun inferMimeTypeFromFileName(fileName: String): String {
+        return when (fileName.substringAfterLast('.', "").lowercase()) {
+            "html", "htm" -> "text/html"
+            "aio", "txt", "md", "log", "kt", "java", "py", "js", "ts", "css", "xml" -> "text/plain"
+            "json" -> "application/json"
+            "csv" -> "text/csv"
+            "pdf" -> "application/pdf"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "svg" -> "image/svg+xml"
+            "zip" -> "application/zip"
+            "wav" -> "audio/wav"
+            "mp3" -> "audio/mpeg"
+            "mp4" -> "video/mp4"
+            else -> "application/octet-stream"
+        }
     }
 
     private suspend fun acquireToken(scopes: List<String>): WorkspaceAuthOutcome {

@@ -442,9 +442,18 @@ class ChatViewModel(
             detail = "Running…"
         )
         viewModelScope.launch {
+            val activeConvId = _activeConversationId.value.orEmpty()
+            val activeProjectId = conversations.value.firstOrNull { it.id == activeConvId }?.workspaceId
+                ?: runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }.getOrDefault("ws_aio_dev")
+            val convAttachments = synchronized(attachmentsByUserMsgId) {
+                attachmentsByUserMsgId.values.flatten().takeLast(6)
+            }
             var result = toolExecutor.executeWriteOrExternalTool(
                 invocation = target,
-                workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() }
+                workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
+                projectId = activeProjectId,
+                conversationId = activeConvId,
+                attachments = convAttachments
             )
             if (result.needsConsentSender != null) {
                 val consentDeferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
@@ -455,7 +464,10 @@ class ChatViewModel(
                 if (granted) {
                     result = toolExecutor.executeWriteOrExternalTool(
                         invocation = target,
-                        workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() }
+                        workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
+                        projectId = activeProjectId,
+                        conversationId = activeConvId,
+                        attachments = convAttachments
                     )
                 } else {
                     updateToolInvocationStatus(
@@ -571,18 +583,18 @@ class ChatViewModel(
     private fun matchDirectDeviceCommandJson(text: String): String? {
         val trimmed = text.trim()
         // Never intercept long messages or requests asking to build/code/explain something
-        if (trimmed.length > 72 || trimmed.contains('?')) return null
+        if (trimmed.length > 96) return null
         val lower = trimmed.lowercase()
         val isBuildOrQuestion = Regex("\\b(build|create|make|code|write|design|develop|explain|how|why|what|app|game|website|script|html|tutorial)\\b")
             .containsMatchIn(lower)
         if (isBuildOrQuestion) return null
 
         return when {
-            Regex("\\b(turn on|switch on|enable|start)\\b.*\\b(flashlight|torch)\\b|\\b(flashlight|torch)\\b.*\\b(on)\\b").containsMatchIn(lower) ->
+            Regex("\\b(turn on|switch on|enable|start)\\b.*\\b(flashlight|flash\\s+light|torch)\\b|\\b(flashlight|flash\\s+light|torch)\\b.*\\b(on)\\b").containsMatchIn(lower) ->
                 """{"type":"flashlight","state":"on"}"""
-            Regex("\\b(turn off|switch off|disable|stop)\\b.*\\b(flashlight|torch)\\b|\\b(flashlight|torch)\\b.*\\b(off)\\b").containsMatchIn(lower) ->
+            Regex("\\b(turn off|switch off|disable|stop)\\b.*\\b(flashlight|flash\\s+light|torch)\\b|\\b(flashlight|flash\\s+light|torch)\\b.*\\b(off)\\b").containsMatchIn(lower) ->
                 """{"type":"flashlight","state":"off"}"""
-            Regex("\\b(toggle|flash)\\b.*\\b(flashlight|torch)\\b").containsMatchIn(lower) || lower == "flashlight" || lower == "torch" ->
+            Regex("\\b(toggle|flash)\\b.*\\b(flashlight|flash\\s+light|torch)\\b").containsMatchIn(lower) || lower == "flashlight" || lower == "torch" ->
                 """{"type":"flashlight","state":"toggle"}"""
             Regex("\\b(volume up|turn up( the)? volume|louder|increase( the)? volume)\\b").containsMatchIn(lower) ->
                 """{"type":"volume","direction":"up"}"""
@@ -652,9 +664,10 @@ class ChatViewModel(
                 nowMillis = now
             )
 
-            // Large Paste & Text-Attachment Interception (> 15,000 chars persisted in Room)
+            // Large Paste & Text-Attachment Interception (> 15,000 chars persisted & deduplicated in Room)
             val threshold = com.example.ai.PromptInjectionBuilder.PASTE_INTERCEPT_THRESHOLD_CHARS
             val artifactDao = container.database.localSourceArtifactDao()
+            val existingConvArtifacts = runCatching { artifactDao.listByConversation(convId) }.getOrDefault(emptyList())
             val interceptedDescriptors = mutableListOf<com.example.ai.PastedArtifactDescriptor>()
             val effectiveAttachments = mutableListOf<ChatAttachment>()
 
@@ -662,30 +675,36 @@ class ChatViewModel(
                 val snippet = att.textSnippet
                 if (!snippet.isNullOrBlank() && snippet.length > threshold) {
                     val lines = snippet.replace("\r\n", "\n").lines()
-                    val artId = "paste_${UUID.randomUUID().toString().take(10)}"
-                    val lang = att.name.substringAfterLast('.', "txt").lowercase()
-                    artifactDao.upsert(
-                        com.example.data.local.LocalSourceArtifactEntity(
-                            id = artId,
-                            conversationId = convId,
-                            label = att.name,
-                            language = lang,
-                            content = snippet,
-                            lineCount = lines.size,
-                            charCount = snippet.length,
-                            createdAtMillis = now
+                    val existingMatch = existingConvArtifacts.firstOrNull {
+                        it.charCount == snippet.length && it.content == snippet
+                    }
+                    val artId = existingMatch?.id ?: "paste_${UUID.randomUUID().toString().take(10)}"
+                    val artLabel = existingMatch?.label ?: att.name
+                    val lang = existingMatch?.language ?: att.name.substringAfterLast('.', "txt").lowercase()
+                    if (existingMatch == null) {
+                        artifactDao.upsert(
+                            com.example.data.local.LocalSourceArtifactEntity(
+                                id = artId,
+                                conversationId = convId,
+                                label = artLabel,
+                                language = lang,
+                                content = snippet,
+                                lineCount = lines.size,
+                                charCount = snippet.length,
+                                createdAtMillis = now
+                            )
                         )
-                    )
+                    }
                     interceptedDescriptors += com.example.ai.PastedArtifactDescriptor(
                         artifactId = artId,
-                        label = att.name,
+                        label = artLabel,
                         language = lang,
                         lineCount = lines.size,
                         previewExcerpt = lines.take(25).joinToString("\n")
                     )
                     // Keep lightweight attachment reference without raw multi-MB body
                     effectiveAttachments += att.copy(
-                        textSnippet = "<document id=\"$artId\" source=\"pasted_text\" label=\"${att.name}\" lines=\"${lines.size}\" />"
+                        textSnippet = "<document id=\"$artId\" source=\"pasted_text\" label=\"$artLabel\" lines=\"${lines.size}\" />"
                     )
                 } else {
                     effectiveAttachments += att
@@ -699,21 +718,27 @@ class ChatViewModel(
 
             if (trimmed.length > threshold) {
                 val lines = trimmed.replace("\r\n", "\n").lines()
-                val artId = "paste_${UUID.randomUUID().toString().take(10)}"
-                val detectedName = ProgressiveContextReader.detectPasteFilename(trimmed, interceptedDescriptors.size + 1)
-                val lang = detectedName.substringAfterLast('.', "txt").lowercase()
-                artifactDao.upsert(
-                    com.example.data.local.LocalSourceArtifactEntity(
-                        id = artId,
-                        conversationId = convId,
-                        label = detectedName,
-                        language = lang,
-                        content = trimmed,
-                        lineCount = lines.size,
-                        charCount = trimmed.length,
-                        createdAtMillis = now
+                val existingMatch = existingConvArtifacts.firstOrNull {
+                    it.charCount == trimmed.length && it.content == trimmed
+                }
+                val artId = existingMatch?.id ?: "paste_${UUID.randomUUID().toString().take(10)}"
+                val detectedName = existingMatch?.label
+                    ?: ProgressiveContextReader.detectPasteFilename(trimmed, interceptedDescriptors.size + 1)
+                val lang = existingMatch?.language ?: detectedName.substringAfterLast('.', "txt").lowercase()
+                if (existingMatch == null) {
+                    artifactDao.upsert(
+                        com.example.data.local.LocalSourceArtifactEntity(
+                            id = artId,
+                            conversationId = convId,
+                            label = detectedName,
+                            language = lang,
+                            content = trimmed,
+                            lineCount = lines.size,
+                            charCount = trimmed.length,
+                            createdAtMillis = now
+                        )
                     )
-                )
+                }
                 interceptedDescriptors += com.example.ai.PastedArtifactDescriptor(
                     artifactId = artId,
                     label = detectedName,
@@ -3066,16 +3091,20 @@ class ChatViewModel(
                                 val parsedRoadmap = com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(rawSoFar)
                                 val hasCodeFence = rawSoFar.contains("```aio", ignoreCase = true) ||
                                     rawSoFar.contains("```html", ignoreCase = true) ||
-                                    rawSoFar.contains("<!doctype", ignoreCase = true)
+                                    rawSoFar.contains("<!doctype", ignoreCase = true) ||
+                                    rawSoFar.contains("\n@kind ", ignoreCase = true) ||
+                                    rawSoFar.trimStart().startsWith("@kind ", ignoreCase = true) ||
+                                    rawSoFar.contains("<ui>", ignoreCase = true)
                                 val currentRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
                                 if (hasCodeFence) {
                                     val activeStep = parsedRoadmap.getOrNull(1)
                                         ?: parsedRoadmap.firstOrNull()
                                         ?: currentRm.focusingOnStep.takeIf { it.isNotBlank() }
                                         ?: "Writing interactive source"
+                                    val dynamicProgress = (64 + (rawSoFar.length / 450)).coerceIn(64, 92)
                                     _roadmapState.value = currentRm.copy(
                                         phase = com.example.ai.AgenticPhase.EXECUTION,
-                                        progressPercent = maxOf(currentRm.progressPercent, 64),
+                                        progressPercent = maxOf(currentRm.progressPercent, dynamicProgress),
                                         focusingOnStep = activeStep,
                                         steps = parsedRoadmap.ifEmpty { currentRm.steps },
                                         activeStepIndex = if (parsedRoadmap.size > 1) 1 else 0
@@ -3361,9 +3390,15 @@ class ChatViewModel(
                     accumulatedToolConfirmations += runningCard
                     _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to accumulatedToolConfirmations.toList())
 
+                    val convAttachments = synchronized(attachmentsByUserMsgId) {
+                        attachmentsByUserMsgId.values.flatten().takeLast(6)
+                    }
                     var writeRes = toolExecutor.executeWriteOrExternalTool(
                         invocation = call,
-                        workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() }
+                        workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
+                        projectId = projectId,
+                        conversationId = convId,
+                        attachments = convAttachments
                     )
                     if (writeRes.needsConsentSender != null) {
                         val consentDeferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
@@ -3374,7 +3409,10 @@ class ChatViewModel(
                         if (granted) {
                             writeRes = toolExecutor.executeWriteOrExternalTool(
                                 invocation = call,
-                                workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() }
+                                workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
+                                projectId = projectId,
+                                conversationId = convId,
+                                attachments = convAttachments
                             )
                         }
                     }
@@ -3438,7 +3476,11 @@ class ChatViewModel(
                 break
             }
 
-            val toolCtx = toolOutputs.joinToString("\n\n").take(7_000)
+            val maxToolCtxChars = maxOf(
+                10_000,
+                ProgressiveContextReader.effectiveSafeInputChars(activeModel) / 2
+            ).coerceAtMost(24_000)
+            val toolCtx = toolOutputs.joinToString("\n\n").take(maxToolCtxChars)
             if (toolCtx.isBlank()) {
                 toolCallPending = false
                 break
@@ -3449,12 +3491,17 @@ class ChatViewModel(
             val syntaxAlert = if (roundHasSyntaxError) {
                 "- CRITICAL: The patch above reported a syntax/validation error! Inspect the affected line numbers and fix it immediately with `apply_patch` before wrapping up.\n"
             } else ""
+            val completionHint = if (patchedFilePaths.isNotEmpty()) {
+                "- Otherwise, summarize what changed cleanly without rewriting the whole existing file."
+            } else {
+                "- Otherwise, fulfill the user's request directly now using the retrieved contents (never ask the user which range to read)."
+            }
             loopTurns += ChatTurn(
                 "user",
                 "$toolCtx\n\nUsing the verified live tool outputs above:\n" +
                     syntaxAlert +
-                    "- If you need another tool step (avoiding identical unchanged reads on `read_file` / `read_local_source`), emit it cleanly now.\n" +
-                    "- Otherwise, summarize what changed cleanly without rewriting the whole existing file."
+                    "- If you need another line slice or tool step (avoiding identical duplicate reads), emit it directly now without asking the user.\n" +
+                    completionHint
             )
             toolRound++
             val allowMoreTools = toolRound < maxAgenticRounds
@@ -3583,11 +3630,26 @@ class ChatViewModel(
             }
         }
 
-        // 5c. Staged reasoning enforcement, draft harvesting & heavy-reasoner synthesis guard
+        val userAskedForReview = CreationSourceTracker.isExplicitReviewOrAuditRequest(latestUserMsg)
+        if (finalContent.isNotBlank()) {
+            val normalizedCreationMd = withContext(Dispatchers.Default) {
+                com.example.engine.CreationLibraryHelper.normalizeAndDedupeCreationMarkdown(finalContent)
+            }
+            if (normalizedCreationMd != finalContent) {
+                finalContent = normalizedCreationMd
+                _streamingContent.value = finalContent
+            }
+        }
+
+        // 5c. Staged reasoning enforcement ONLY if no playable creation was produced yet OR user asked to review/audit
         val combinedReasoningForDrafts = reasoningAcc.toString().ifBlank { finalReasoning }
+        val preEnforcementCreations = withContext(Dispatchers.Default) {
+            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
+        }
         if (detectedCategory != null && finalContent.isNotBlank() &&
             patchedFilePaths.isEmpty() &&
-            !finalContent.contains("Autonomous Cloud Workspace Active")
+            !finalContent.contains("Autonomous Cloud Workspace Active") &&
+            (preEnforcementCreations.isEmpty() || userAskedForReview)
         ) {
             val harvestedDrafts = withContext(Dispatchers.Default) {
                 AioStagedCreationEngine.extractStageDrafts(combinedReasoningForDrafts + "\n" + finalContent)
@@ -3643,30 +3705,31 @@ class ChatViewModel(
                 finalContent,
                 keepWriteConfirmations = true
             )
-            if (preWriteCleaned != finalContent) {
-                finalContent = preWriteCleaned
+            val dedupedCleaned = withContext(Dispatchers.Default) {
+                com.example.engine.CreationLibraryHelper.normalizeAndDedupeCreationMarkdown(preWriteCleaned)
+            }
+            if (dedupedCleaned != finalContent) {
+                finalContent = dedupedCleaned
                 _streamingContent.value = finalContent
             }
         }
         if (finalContent.isBlank()) return
 
-        // 6. Automatic single-pass static-lint self-heal (parsed on Default dispatcher)
+        // 6. Local static lint check (extra LLM repair pass runs ONLY if user explicitly asked for review/fix)
         val initialCreations = withContext(Dispatchers.Default) {
             com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
-        }
-        if (initialCreations.isNotEmpty()) {
-            val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
-            _roadmapState.value = curRm.copy(
-                phase = com.example.ai.AgenticPhase.VERIFICATION,
-                progressPercent = 86,
-                focusingOnStep = "Running static lint & syntax verification",
-                activeStepIndex = curRm.steps.lastIndex.coerceAtLeast(0)
-            )
         }
         val brokenCreation = initialCreations.firstOrNull { creation ->
             creation.project.repairPrompt != null || creation.isTruncatedFence
         }
-        if (brokenCreation != null) {
+        if (brokenCreation != null && (userAskedForReview || brokenCreation.isTruncatedFence)) {
+            val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
+            _roadmapState.value = curRm.copy(
+                phase = com.example.ai.AgenticPhase.VERIFICATION,
+                progressPercent = 94,
+                focusingOnStep = "Repairing syntax issues",
+                activeStepIndex = curRm.steps.lastIndex.coerceAtLeast(0)
+            )
             val originalErrors = com.example.engine.CreationLibraryHelper.errorCount(brokenCreation)
             val healPrompt = brokenCreation.project.repairPrompt ?: buildString {
                 append("Your previous creation was cut off before the closing fence. Return the COMPLETE, finished, self-contained file inside a single ")
@@ -3721,19 +3784,19 @@ class ChatViewModel(
             }
         }
 
-        // 7. Offscreen WebView render
+        // 7. Offscreen WebView render & LLM visual review ONLY when explicitly requested by the user
         val postLintCreations = withContext(Dispatchers.Default) {
             com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
         }
         val primaryCreation = postLintCreations.firstOrNull()
-        if (primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
+        if (userAskedForReview && primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
             val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
             _roadmapState.value = curRm.copy(
                 phase = com.example.ai.AgenticPhase.VERIFICATION,
-                progressPercent = 94,
-                focusingOnStep = "Verifying layout & WebView render"
+                progressPercent = 96,
+                focusingOnStep = "Reviewing layout & WebView render"
             )
-            _compactionNotice.value = "Playtesting \"${primaryCreation.project.title}\" in WebView…"
+            _compactionNotice.value = "Reviewing \"${primaryCreation.project.title}\" in WebView…"
             val report = runCatching {
                 OffscreenCreationInspector.inspectAndCapture(
                     context = container.appContext,

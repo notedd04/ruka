@@ -48,7 +48,7 @@ class ProjectFileCacheRepository(
     companion object {
         const val LARGE_FILE_LINES_THRESHOLD = 180
         const val LARGE_FILE_CHARS_THRESHOLD = 7_500
-        const val MAX_RANGE_LINES = 200
+        const val MAX_RANGE_LINES = 300
 
         fun sha256Hex(content: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -243,9 +243,31 @@ class ProjectFileCacheRepository(
                 }
             }
 
+        val seenArtifactHashes = linkedMapOf<String, String>()
+        val existingArtifactsByHash = db.fileCacheDao().listByProject(projectId)
+            .filter { it.path.startsWith("artifacts/") }
+            .groupBy { it.contentHash }
+        existingArtifactsByHash.forEach { (hash, group) ->
+            val sorted = group.sortedBy { it.lastModifiedAt }
+            sorted.firstOrNull()?.let { seenArtifactHashes.putIfAbsent(hash, it.path) }
+            sorted.drop(1).forEach { dup ->
+                db.fileCacheDao().deleteByPath(dup.path)
+            }
+        }
+
+        var latestArtifactPath: String? = null
         pastedArtifacts.take(6).forEach { art ->
-            val path = "artifacts/${art.id}_${art.label}"
-            cacheFile(projectId, path, art.content, nowMillis = art.createdAtMillis)
+            val normalizedArt = normalizeNewlines(art.content)
+            val artHash = sha256Hex(normalizedArt)
+            val existingCanonicalPath = seenArtifactHashes[artHash]
+            if (existingCanonicalPath != null) {
+                if (latestArtifactPath == null) latestArtifactPath = existingCanonicalPath
+            } else {
+                val path = "artifacts/${art.id}_${art.label}"
+                cacheFile(projectId, path, normalizedArt, nowMillis = art.createdAtMillis)
+                seenArtifactHashes[artHash] = path
+                if (latestArtifactPath == null) latestArtifactPath = path
+            }
         }
 
         if (activeCreation != null) {
@@ -266,6 +288,8 @@ class ProjectFileCacheRepository(
                 cacheFile(projectId, targetPath, normalizedActive)
             }
             activePath = targetPath
+        } else if (latestArtifactPath != null) {
+            activePath = latestArtifactPath
         }
         activePath
     }

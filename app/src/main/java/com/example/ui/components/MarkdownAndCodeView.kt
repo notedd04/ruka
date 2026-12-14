@@ -200,6 +200,7 @@ fun MarkdownMessageContent(
     isStreaming: Boolean = false,
     isVerifying: Boolean = false,
     hideInlineDeviceActionCards: Boolean = false,
+    suppressStreamingDraftCard: Boolean = false,
     starredCreationIds: Set<String> = emptySet(),
     onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
     onOpenArkInStudio: (ArkProject) -> Unit = {},
@@ -208,8 +209,8 @@ fun MarkdownMessageContent(
     onTogglePlayAudio: (String) -> Unit = {},
     onSeekAudio: (Int) -> Unit = {}
 ) {
-    val blocks = remember(markdown, isStreaming, isVerifying) {
-        parseMarkdownBlocks(markdown, isStreaming, isVerifying)
+    val blocks = remember(markdown, isStreaming, isVerifying, suppressStreamingDraftCard) {
+        parseMarkdownBlocks(markdown, isStreaming, isVerifying, suppressStreamingDraftCard)
     }
     Column(
         modifier = modifier,
@@ -1724,15 +1725,22 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
 }
 
 
+private val LEAKED_CSS_RULE_REGEX = Regex(
+    """^(?:[.#@:a-zA-Z][\w\s,.:>+~*#()\[\]"'=-]*\{[\s\S]*?:[\s\S]*?\}|@(?:keyframes|media)\b[\s\S]*\{)""",
+    RegexOption.MULTILINE
+)
+
 internal fun parseMarkdownBlocks(
     raw: String,
     isStreaming: Boolean = false,
-    isVerifying: Boolean = false
+    isVerifying: Boolean = false,
+    suppressStreamingDraftCard: Boolean = false
 ): List<MarkdownBlock> {
     val lines = raw.replace("\r\n", "\n").lines()
     val result = mutableListOf<MarkdownBlock>()
     val imageLineRegex = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
     val audioLineRegex = Regex("""^!?\[([^\]]*)]\((aio-audio://[^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
+    var emittedCreationOrDraft = false
     var i = 0
     while (i < lines.size) {
         val line = lines[i]
@@ -1781,7 +1789,10 @@ internal fun parseMarkdownBlocks(
                     } else {
                         val draft = detectStreamingDraftInfo(lang, body)
                         if (draft != null) {
-                            result.add(MarkdownBlock.StreamingDraftBlock(draft.copy(isVerifying = isVerifying)))
+                            emittedCreationOrDraft = true
+                            if (!suppressStreamingDraftCard) {
+                                result.add(MarkdownBlock.StreamingDraftBlock(draft.copy(isVerifying = isVerifying)))
+                            }
                         } else {
                             result.add(MarkdownBlock.CodeFence(lang, body))
                         }
@@ -1789,20 +1800,23 @@ internal fun parseMarkdownBlocks(
                 } else if (isStreaming) {
                     val special = tryParseSpecialFence(lang, body)
                     if (special is MarkdownBlock.ArkBlock) {
-                        val mappedCategory = ArtifactClassifier.fromArkCategory(special.project.category)
-                        result.add(
-                            MarkdownBlock.StreamingDraftBlock(
-                                StreamingDraftInfo(
-                                    title = special.project.title,
-                                    kindLabel = mappedCategory.badge,
-                                    progressPercent = 99,
-                                    isFinalizing = !isVerifying,
-                                    isVerifying = isVerifying,
-                                    category = mappedCategory,
-                                    lifecycleState = if (isVerifying) ThumbnailLifecycleState.REGENERATING else ThumbnailLifecycleState.PROVISIONAL
+                        emittedCreationOrDraft = true
+                        if (!suppressStreamingDraftCard) {
+                            val mappedCategory = ArtifactClassifier.fromArkCategory(special.project.category)
+                            result.add(
+                                MarkdownBlock.StreamingDraftBlock(
+                                    StreamingDraftInfo(
+                                        title = special.project.title,
+                                        kindLabel = mappedCategory.badge,
+                                        progressPercent = if (isVerifying) 96 else 92,
+                                        isFinalizing = false,
+                                        isVerifying = isVerifying,
+                                        category = mappedCategory,
+                                        lifecycleState = if (isVerifying) ThumbnailLifecycleState.REGENERATING else ThumbnailLifecycleState.PROVISIONAL
+                                    )
                                 )
                             )
-                        )
+                        }
                     } else if (special != null) {
                         result.add(special)
                     } else if (!isToolJsonFence) {
@@ -1811,12 +1825,39 @@ internal fun parseMarkdownBlocks(
                 } else {
                     val special = tryParseSpecialFence(lang, body)
                     if (special != null) {
+                        if (special is MarkdownBlock.ArkBlock) emittedCreationOrDraft = true
                         result.add(special)
                     } else if (!isToolJsonFence) {
                         result.add(MarkdownBlock.CodeFence(lang, body))
                     }
                 }
                 i++
+            }
+            com.example.engine.CreationLibraryHelper.looksLikeUnfencedCreationStart(lines, i) -> {
+                val span = com.example.engine.CreationLibraryHelper.scanUnfencedSpan(lines, i)
+                val langHint = if (span.isAio) "aio" else "html"
+                if (isStreaming) {
+                    if (!suppressStreamingDraftCard && !emittedCreationOrDraft) {
+                        val draft = detectStreamingDraftInfo(langHint, span.rawBody)
+                        if (draft != null) {
+                            result.add(MarkdownBlock.StreamingDraftBlock(draft.copy(isVerifying = isVerifying)))
+                        }
+                    }
+                    emittedCreationOrDraft = true
+                } else {
+                    val cleanBody = com.example.engine.CreationLibraryHelper.sanitizeCreationPayload(span.rawBody)
+                    if (!emittedCreationOrDraft) {
+                        val promoted = tryParseSpecialFence(langHint, cleanBody)
+                        if (promoted is MarkdownBlock.ArkBlock) {
+                            result.add(promoted)
+                            emittedCreationOrDraft = true
+                        } else if (cleanBody.isNotBlank()) {
+                            result.add(MarkdownBlock.CodeFence(langHint, cleanBody))
+                        }
+                    }
+                    // When a creation card was already emitted, suppress trailing raw @kind/<ui>/<style> leak
+                }
+                i = span.endLineInclusive + 1
             }
             trimmed.startsWith("$$") -> {
                 val sb = StringBuilder(trimmed.removePrefix("$$").removeSuffix("$$"))
@@ -1903,7 +1944,10 @@ internal fun parseMarkdownBlocks(
                 val paraTrim = paraText.trim()
                 val isRawToolJsonPara = paraTrim.startsWith("{") && paraTrim.endsWith("}") &&
                     AioToolRegistry.parseInvocation(paraTrim) != null
-                if (!isRawToolJsonPara) {
+                val isLeakedCssPara = emittedCreationOrDraft &&
+                    LEAKED_CSS_RULE_REGEX.findAll(paraTrim).count() >= 2 &&
+                    paraTrim.contains(';')
+                if (!isRawToolJsonPara && !isLeakedCssPara) {
                     result.add(MarkdownBlock.Paragraph(paraText))
                 }
             }

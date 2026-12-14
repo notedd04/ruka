@@ -143,7 +143,7 @@ object PromptInjectionBuilder {
                 append(patchConstraintLine).append("\n")
                 append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
                 append("- ").append(autoApproveRule).append("\n")
-                append("- Use bounded `read_file` / `read_local_source` line slices (max 200 lines per call) when inspecting large files; pass `known_hash` to skip unchanged files.\n")
+                append("- AUTONOMOUS READ RULE: `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` are silent, auto-executed read tools — NEVER ask the user for permission or ask which line range to inspect. Call `read_file` directly (up to 300 lines/call; pass `known_hash` if unchanged) and when the user asks to present/preview/run an attached or pasted HTML/AIO file, read its slices and output the complete playable fence immediately.\n")
                 append("</constraints>\n\n")
 
                 append("<instructions>\n")
@@ -203,7 +203,7 @@ object PromptInjectionBuilder {
                 append(patchConstraintLine).append("\n")
                 append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
                 append("- ").append(autoApproveRule).append("\n")
-                append("- When inspecting large files with `read_file` or `read_local_source`, pass `known_hash` if cached, inspect only relevant lines/symbols, and never request identical line ranges twice.\n")
+                append("- AUTONOMOUS READ RULE: `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation — NEVER ask the user 'which range' or 'should I pull it?'. Call `read_file` immediately (up to 300 lines/call; pass `known_hash` if unchanged) and when the user asks to present/preview/run a pasted HTML/AIO file, read it and emit the complete playable fence right away.\n")
                 append("</constraints>\n\n")
 
                 if (stagedWorkflowInstruction.isNotBlank()) append(stagedWorkflowInstruction).append("\n\n")

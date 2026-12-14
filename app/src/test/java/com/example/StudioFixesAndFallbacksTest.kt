@@ -304,4 +304,159 @@ class StudioFixesAndFallbacksTest {
         assertNotNull(picked)
         assertEquals("qwen/qwen3-coder:free", picked!!.id)
     }
+
+    @Test
+    fun `explicit review gating skips auto review on build prompts and triggers only when explicitly asked`() {
+        assertFalse(
+            com.example.engine.CreationSourceTracker.isExplicitReviewOrAuditRequest(
+                "Build a responsive landing page for a modern local business with interactive sections"
+            )
+        )
+        assertFalse(
+            com.example.engine.CreationSourceTracker.isExplicitReviewOrAuditRequest(
+                "Create a neon arcade shooter game"
+            )
+        )
+        assertTrue(
+            com.example.engine.CreationSourceTracker.isExplicitReviewOrAuditRequest(
+                "Review the app layout and fix rendering overlaps"
+            )
+        )
+        assertTrue(
+            com.example.engine.CreationSourceTracker.isExplicitReviewOrAuditRequest(
+                "Inspect the UI preview and fix any visual issues"
+            )
+        )
+    }
+
+    @Test
+    fun `unfenced creation blocks, leaked css, and prompt heading leaks are handled cleanly`() {
+        val leakedHeadingParsed = com.example.ui.components.ReasoningStatusParser.extractHeadings(
+            "**One short control guide**\nPlanning layout & architecture"
+        )
+        assertTrue(leakedHeadingParsed.none { it.contains("One short control guide", ignoreCase = true) })
+
+        val unfencedCreation = """
+            Here is your landing page:
+
+            @kind website
+            @title Meridian Studio
+            @subtitle Neighborhood coffee & design
+            <ui>
+            <style>
+            .primaryBtn { background: #B45309; color: #FFFFFF; }
+            </style>
+            <main><button class="primaryBtn">Visit</button></main>
+            </ui>
+        """.trimIndent()
+        val parsedUnfenced = parseMarkdownBlocks(raw = unfencedCreation, isStreaming = false)
+        assertTrue("Expected unfenced @kind/<ui> block to render as ArkBlock", parsedUnfenced.any { it is MarkdownBlock.ArkBlock })
+        assertTrue(
+            "Expected no leaked CSS paragraph",
+            parsedUnfenced.filterIsInstance<MarkdownBlock.Paragraph>().none { it.text.contains(".primaryBtn") }
+        )
+
+        val duplicateDump = """
+            ```aio
+            @kind website
+            @title Meridian Studio
+            <ui><main><h1>Meridian Studio</h1></main></ui>
+            ```
+
+            @kind website
+            @title Meridian Studio
+            @subtitle Duplicate leak
+            <ui>
+            .primaryBtn { color: #fff; }
+        """.trimIndent()
+        val deduped = com.example.engine.CreationLibraryHelper.normalizeAndDedupeCreationMarkdown(duplicateDump)
+        assertFalse("Trailing duplicate @kind should be stripped", deduped.substringAfterLast("```").contains("@kind website"))
+        assertFalse("Trailing duplicate CSS should be stripped", deduped.substringAfterLast("```").contains(".primaryBtn"))
+
+        // Streaming closed fence never reports 100% premature completion
+        val streamingClosed = parseMarkdownBlocks(
+            raw = "```aio\n@kind website\n@title Test\n<ui><main>Hi</main></ui>\n```",
+            isStreaming = true,
+            suppressStreamingDraftCard = false
+        )
+        val draftCard = streamingClosed.filterIsInstance<MarkdownBlock.StreamingDraftBlock>().firstOrNull()
+        assertNotNull(draftCard)
+        assertTrue("Streaming draft card must stay < 100%", draftCard!!.info.progressPercent < 100)
+        assertFalse(draftCard.info.isFinalizing)
+
+        // When unified roadmap card is visible, suppress duplicate streaming draft card
+        val suppressedBlocks = parseMarkdownBlocks(
+            raw = "Building...\n```aio\n@kind website\n@title Test\n<ui><main>Hi",
+            isStreaming = true,
+            suppressStreamingDraftCard = true
+        )
+        assertTrue(suppressedBlocks.none { it is MarkdownBlock.StreamingDraftBlock })
+    }
+
+    @Test
+    fun `tool schemas expose device_action flashlight and drive_upload and parseInvocation unwraps cleanly`() {
+        val caps = com.example.engine.ToolEnvironmentCapabilities(
+            isOnline = true,
+            isGoogleSignedIn = true,
+            hasWorkspaceConsent = true,
+            hasCodespaces = false,
+            hasRemoteBridge = false
+        )
+        val toolsArr = com.example.engine.AioToolRegistry.toOpenAiToolsJsonArray(caps)
+        val names = buildList {
+            for (i in 0 until toolsArr.length()) {
+                add(toolsArr.optJSONObject(i)?.optJSONObject("function")?.optString("name").orEmpty())
+            }
+        }
+        assertTrue("Expected device_action in OpenAI tools schema", "device_action" in names)
+        assertTrue("Expected drive_upload in OpenAI tools schema", "drive_upload" in names)
+
+        val flashInv = com.example.engine.AioToolRegistry.parseInvocation(
+            """{"type":"device_action","action":"flashlight","state":"on"}"""
+        )
+        assertNotNull(flashInv)
+        assertEquals("flashlight", flashInv!!.toolName)
+        assertEquals(com.example.engine.ToolCategory.WRITE_OR_EXTERNAL, flashInv.category)
+
+        val driveInv = com.example.engine.AioToolRegistry.parseInvocation(
+            """{"type":"drive_upload","fileName":"report.html","content":"<h1>Hi</h1>"}"""
+        )
+        assertNotNull(driveInv)
+        assertEquals("drive_upload", driveInv!!.toolName)
+        assertEquals(com.example.engine.ToolCategory.WRITE_OR_EXTERNAL, driveInv.category)
+    }
+
+    @Test
+    fun `project file cache deduplicates identical pasted artifacts and promotes active artifact path`() = kotlinx.coroutines.runBlocking {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.AioDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val cacheRepo = com.example.engine.ProjectFileCacheRepository(db)
+            val htmlSource = "<!doctype html><html><body><h1>Demo</h1></body></html>"
+            val p1 = com.example.data.local.LocalSourceArtifactEntity(
+                id = "paste_one",
+                conversationId = "conv_1",
+                label = "pasted_code_1.html",
+                language = "html",
+                content = htmlSource,
+                lineCount = 1,
+                charCount = htmlSource.length,
+                createdAtMillis = 100L
+            )
+            val p2 = p1.copy(id = "paste_two", createdAtMillis = 200L)
+            val activePath = cacheRepo.syncProjectSources(
+                projectId = "ws_aio_dev",
+                activeCreation = null,
+                savedDevFiles = emptyList(),
+                pastedArtifacts = listOf(p2, p1)
+            )
+            val cachedArtifacts = cacheRepo.listProjectFiles("ws_aio_dev").filter { it.path.startsWith("artifacts/") }
+            assertEquals("Duplicate pasted content should cache once", 1, cachedArtifacts.size)
+            assertEquals(cachedArtifacts.first().path, activePath)
+        } finally {
+            db.close()
+        }
+    }
 }

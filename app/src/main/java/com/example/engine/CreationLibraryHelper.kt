@@ -143,7 +143,152 @@ object CreationLibraryHelper {
         return true
     }
 
-    fun extractCreationsFromMarkdown(markdown: String): List<ExtractedCreation> {
+    private val UNFENCED_CREATION_START_REGEX = Regex(
+        """^\s*(?:@kind\b|@title\b|<!doctype\s+html|<html\b|<ui\b|<style\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val UNFENCED_CREATION_END_PROSE_REGEX = Regex(
+        """^\s*(?:##+\s|\*\*[A-Z][^*]{2,40}\*\*|Here(?:'s| is)\s|To run\s|Controls?:|Features?:|Note:)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    internal data class UnfencedSpan(
+        val startLine: Int,
+        val endLineInclusive: Int,
+        val rawBody: String,
+        val isAio: Boolean
+    )
+
+    internal fun looksLikeUnfencedCreationStart(lines: List<String>, idx: Int): Boolean {
+        if (idx !in lines.indices) return false
+        val trimmed = lines[idx].trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("```")) return false
+        if (trimmed.startsWith("@kind ", ignoreCase = true) || trimmed.equals("@kind", ignoreCase = true)) {
+            return true
+        }
+        val window = lines.subList(idx, minOf(lines.size, idx + 12)).joinToString("\n")
+        if (trimmed.startsWith("@title ", ignoreCase = true)) {
+            return window.contains("@kind", ignoreCase = true) ||
+                window.contains("<ui", ignoreCase = true) ||
+                window.contains("<style", ignoreCase = true) ||
+                window.contains("<logic", ignoreCase = true)
+        }
+        if (trimmed.startsWith("<!doctype html", ignoreCase = true) ||
+            trimmed.startsWith("<html", ignoreCase = true)
+        ) {
+            return true
+        }
+        if (trimmed.equals("<ui>", ignoreCase = true) || trimmed.startsWith("<ui ", ignoreCase = true)) {
+            return window.contains("</ui>", ignoreCase = true) ||
+                window.contains("<style", ignoreCase = true) ||
+                window.contains("<logic", ignoreCase = true) ||
+                window.contains("<div", ignoreCase = true)
+        }
+        if (trimmed.equals("<style>", ignoreCase = true) || trimmed.startsWith("<style ", ignoreCase = true)) {
+            return window.contains("{") && window.contains(":")
+        }
+        return false
+    }
+
+    internal fun scanUnfencedSpan(lines: List<String>, startIdx: Int): UnfencedSpan {
+        var end = startIdx
+        var sawHtmlClose = false
+        var sawLogicClose = false
+        val sb = StringBuilder()
+        var j = startIdx
+        while (j < lines.size) {
+            val curTrim = lines[j].trim()
+            if (curTrim.startsWith("```")) break
+            if ((sawHtmlClose || sawLogicClose) &&
+                curTrim.isNotEmpty() &&
+                UNFENCED_CREATION_END_PROSE_REGEX.containsMatchIn(curTrim)
+            ) {
+                break
+            }
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(lines[j])
+            end = j
+            if (curTrim.contains("</html>", ignoreCase = true)) sawHtmlClose = true
+            if (curTrim.contains("</logic>", ignoreCase = true)) sawLogicClose = true
+            j++
+        }
+        val rawBody = sb.toString().trim()
+        val isAio = AioFormat.isAioSource(rawBody) ||
+            rawBody.contains("@kind", ignoreCase = true) ||
+            rawBody.contains("<ui>", ignoreCase = true) ||
+            rawBody.contains("<logic>", ignoreCase = true)
+        return UnfencedSpan(
+            startLine = startIdx,
+            endLineInclusive = end,
+            rawBody = rawBody,
+            isAio = isAio
+        )
+    }
+
+    /**
+     * Wraps standalone unfenced creation source (`@kind...`, `<!DOCTYPE html>...`) in proper fences
+     * and strips duplicate trailing raw dumps when a fenced creation was already delivered.
+     */
+    fun normalizeAndDedupeCreationMarkdown(markdown: String): String {
+        if (markdown.isBlank()) return markdown
+        val fencedCreations = extractFencedCreationsOnly(markdown)
+        val lines = markdown.replace("\r\n", "\n").lines()
+        val outLines = mutableListOf<String>()
+        var i = 0
+        var hasFenced = fencedCreations.isNotEmpty()
+        while (i < lines.size) {
+            val t = lines[i].trim()
+            if (t.startsWith("```")) {
+                outLines += lines[i]
+                i++
+                while (i < lines.size) {
+                    outLines += lines[i]
+                    if (lines[i].trim().startsWith("```")) {
+                        i++
+                        break
+                    }
+                    i++
+                }
+                continue
+            }
+            if (looksLikeUnfencedCreationStart(lines, i)) {
+                val span = scanUnfencedSpan(lines, i)
+                val body = sanitizeCreationPayload(span.rawBody)
+                val looksSubstantial = body.length >= 48 && (
+                    body.contains("<ui", ignoreCase = true) ||
+                        body.contains("<style", ignoreCase = true) ||
+                        body.contains("<logic", ignoreCase = true) ||
+                        body.contains("<html", ignoreCase = true) ||
+                        body.contains("<!doctype", ignoreCase = true) ||
+                        body.contains("@kind", ignoreCase = true)
+                    )
+                if (looksSubstantial) {
+                    val maxFencedLen = fencedCreations.maxOfOrNull { it.rawSource.length } ?: 0
+                    val matchesFencedTitle = fencedCreations.any { fc ->
+                        fc.project.title.isNotBlank() && body.contains(fc.project.title, ignoreCase = true)
+                    }
+                    if (hasFenced && (matchesFencedTitle || (maxFencedLen >= 400 && maxFencedLen >= (body.length * 0.6).toInt()))) {
+                        // Already emitted a complete fenced creation in this reply: drop leaked duplicate raw dump
+                        i = span.endLineInclusive + 1
+                        continue
+                    } else if (body.length >= 120 || body.contains("</logic>", ignoreCase = true) || body.contains("</html>", ignoreCase = true)) {
+                        val lang = if (span.isAio) "aio" else "html"
+                        outLines += "```$lang"
+                        outLines += body
+                        outLines += "```"
+                        hasFenced = true
+                        i = span.endLineInclusive + 1
+                        continue
+                    }
+                }
+            }
+            outLines += lines[i]
+            i++
+        }
+        return outLines.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+    }
+
+    private fun extractFencedCreationsOnly(markdown: String): List<ExtractedCreation> {
         if (markdown.isBlank()) return emptyList()
         val lines = markdown.replace("\r\n", "\n").lines()
         val out = mutableListOf<ExtractedCreation>()
@@ -181,7 +326,6 @@ object CreationLibraryHelper {
                     )
                     val envelopeCode = AioCreationCatalog.parseEnvelope(source)?.code ?: source
                     val isAio = AioFormat.isAioSource(envelopeCode)
-                    // Hash compiled HTML to match CreationThumbnailStore keys used by cards & GameWindowActivity
                     val hash = sha256Short(project.htmlContent)
                     out += ExtractedCreation(
                         fenceLang = cleanLang.ifBlank { if (isAio) "aio" else "html" },
@@ -194,6 +338,59 @@ object CreationLibraryHelper {
                         contentHash = hash
                     )
                 }
+            }
+            i++
+        }
+        return out
+    }
+
+    fun extractCreationsFromMarkdown(markdown: String): List<ExtractedCreation> {
+        if (markdown.isBlank()) return emptyList()
+        val fenced = extractFencedCreationsOnly(markdown)
+        if (fenced.isNotEmpty()) return fenced
+
+        // Fallback: harvest unfenced complete creation if model omitted triple-backtick fences
+        val lines = markdown.replace("\r\n", "\n").lines()
+        val out = mutableListOf<ExtractedCreation>()
+        var i = 0
+        while (i < lines.size) {
+            if (lines[i].trim().startsWith("```")) {
+                i++
+                while (i < lines.size && !lines[i].trim().startsWith("```")) i++
+                i++
+                continue
+            }
+            if (looksLikeUnfencedCreationStart(lines, i)) {
+                val span = scanUnfencedSpan(lines, i)
+                val source = sanitizeCreationPayload(span.rawBody)
+                val langHint = if (span.isAio) "aio" else "html"
+                if (looksLikeCreationFence(langHint, source)) {
+                    val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
+                        .find(source)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                        .ifBlank { if (span.isAio) "AIO Creation" else "Interactive App" }
+                    val project = ArkEngineBuilder.buildHtmlBundle(
+                        kindRaw = "auto",
+                        title = extractedTitle,
+                        subtitle = "",
+                        rawCode = source,
+                        langHint = langHint
+                    )
+                    val isAio = AioFormat.isAioSource(source)
+                    val hash = sha256Short(project.htmlContent)
+                    out += ExtractedCreation(
+                        fenceLang = langHint,
+                        rawSource = source,
+                        isAioScript = isAio,
+                        isTruncatedFence = !(source.contains("</html>", ignoreCase = true) || source.contains("</logic>", ignoreCase = true)),
+                        startLine = span.startLine,
+                        endLineInclusive = span.endLineInclusive,
+                        project = project,
+                        contentHash = hash
+                    )
+                    break
+                }
+                i = span.endLineInclusive + 1
+                continue
             }
             i++
         }

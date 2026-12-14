@@ -351,27 +351,48 @@ object GoogleWorkspaceClient {
         httpClient: OkHttpClient,
         fileName: String,
         jsonPayload: String
+    ): Result<DriveFileSummary> = uploadDriveFile(
+        accessToken = accessToken,
+        httpClient = httpClient,
+        fileName = fileName.trim().ifBlank { "aio-backup.json" },
+        bytes = jsonPayload.toByteArray(Charsets.UTF_8),
+        mimeType = "application/json"
+    )
+
+    suspend fun uploadDriveFile(
+        accessToken: String,
+        httpClient: OkHttpClient,
+        fileName: String,
+        bytes: ByteArray,
+        mimeType: String = "application/octet-stream",
+        description: String = ""
     ): Result<DriveFileSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanName = fileName.trim().ifBlank { "aio-backup.json" }
+            val cleanName = fileName.trim().ifBlank { "aio-upload.txt" }
+            val cleanMime = mimeType.trim().ifBlank { "application/octet-stream" }
             val boundary = "aio_drive_boundary_${System.currentTimeMillis()}"
             val metadataJson = JSONObject().apply {
                 put("name", cleanName)
-                put("mimeType", "application/json")
+                put("mimeType", cleanMime)
+                if (description.isNotBlank()) put("description", description.trim())
             }.toString()
-            val multipartBody = buildString {
+            val headerPart = buildString {
                 append("--").append(boundary).append("\r\n")
                 append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
                 append(metadataJson).append("\r\n")
                 append("--").append(boundary).append("\r\n")
-                append("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-                append(jsonPayload).append("\r\n")
-                append("--").append(boundary).append("--")
+                append("Content-Type: ").append(cleanMime).append("\r\n\r\n")
+            }.toByteArray(Charsets.UTF_8)
+            val footerPart = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
+            val payloadStream = java.io.ByteArrayOutputStream(headerPart.size + bytes.size + footerPart.size).apply {
+                write(headerPart)
+                write(bytes)
+                write(footerPart)
             }
             val req = Request.Builder()
                 .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,webViewLink")
                 .header("Authorization", "Bearer $accessToken")
-                .post(multipartBody.toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
+                .post(payloadStream.toByteArray().toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
@@ -382,7 +403,7 @@ object GoogleWorkspaceClient {
                 DriveFileSummary(
                     id = obj.optString("id"),
                     name = obj.optString("name", cleanName),
-                    mimeType = obj.optString("mimeType", "application/json"),
+                    mimeType = obj.optString("mimeType", cleanMime),
                     modifiedTime = obj.optString("modifiedTime", ""),
                     webViewLink = obj.optString("webViewLink", "")
                 )

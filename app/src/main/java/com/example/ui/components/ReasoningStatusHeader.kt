@@ -466,6 +466,15 @@ object ReasoningStatusParser {
             .trimEnd(':', '.', '-', '—')
             .trim()
         if (cleaned.length < 3) return null
+        val lower = cleaned.lowercase()
+        val isPromptInstructionLeak = lower == "one short control guide" ||
+            lower.startsWith("one crisp intro") ||
+            lower.startsWith("critical output rule") ||
+            lower.startsWith("engineering checklist") ||
+            lower.startsWith("silent staged architecture") ||
+            lower.startsWith("final synthesis rule") ||
+            lower.startsWith("autonomous read rule")
+        if (isPromptInstructionLeak) return null
         if (cleaned.length > 48) {
             val cut = cleaned.take(48).substringBeforeLast(' ', cleaned.take(48))
             return "$cut…"

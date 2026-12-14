@@ -1355,7 +1355,9 @@ fun ChatScreen(
                                     val hasStreamingCreationFence = remember(streamingContent) {
                                         streamingContent.contains("```aio", ignoreCase = true) ||
                                             streamingContent.contains("```html", ignoreCase = true) ||
-                                            streamingContent.contains("<!doctype", ignoreCase = true)
+                                            streamingContent.contains("<!doctype", ignoreCase = true) ||
+                                            streamingContent.contains("@kind ", ignoreCase = true) ||
+                                            streamingContent.contains("<ui>", ignoreCase = true)
                                     }
                                     val isOffloadOrToolStreaming = remember(streamingContent, streamingReasoning, activeToolStatus) {
                                         !activeToolStatus.isNullOrBlank() ||
@@ -1410,6 +1412,7 @@ fun ChatScreen(
                                             markdown = streamingContent,
                                             isStreaming = true,
                                             isVerifying = isAutoVerifying,
+                                            suppressStreamingDraftCard = roadmapState != null,
                                             starredCreationIds = starredCreationIds,
                                             onToggleStarCreation = onToggleStarCreation,
                                             onOpenArkInStudio = onOpenArkInStudio,

@@ -84,6 +84,22 @@ object CreationSourceTracker {
         DEVICE_ACTION_HINT_REGEX.containsMatchIn(text) ||
             DeviceActionHelper.needsDiagnosticsContext(text)
 
+    private val EXPLICIT_REVIEW_OR_AUDIT_REGEX = Regex(
+        """\b(?:review|audit|inspect|critique|evaluate|qa|playtest|diagnose|troubleshoot)\s+(?:the\s+|this\s+|my\s+)?(?:app|game|site|website|page|creation|ui|layout|render|rendering|screen|visuals|screenshot|code|build)\b|\b(?:check|verify|test)\s+(?:the\s+|this\s+|my\s+)?(?:layout|ui|render|rendering|visuals|screenshot|overflow|overlap|blank\s+screen|white\s+screen)\b|\b(?:fix|debug|repair)\s+(?:the\s+|this\s+)?(?:layout|ui|visual|render|rendering|overlap|overflow|clipping|blank\s+screen|white\s+screen|screenshot)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Returns true ONLY when the user explicitly asks AIO to review, audit, playtest, inspect
+     * visuals/layout, or debug a rendering bug. Ordinary build/edit requests skip automatic
+     * post-generation LLM review passes so generation finishes immediately without hanging at 99%.
+     */
+    fun isExplicitReviewOrAuditRequest(prompt: String): Boolean {
+        val trimmed = prompt.trim()
+        if (trimmed.isBlank()) return false
+        return EXPLICIT_REVIEW_OR_AUDIT_REGEX.containsMatchIn(trimmed)
+    }
+
     fun classifyPromptIntent(
         prompt: String,
         hasInThreadCreation: Boolean,

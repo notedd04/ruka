@@ -102,6 +102,7 @@ object AioToolRegistry {
 
     val WRITE_OR_EXTERNAL_TOOL_NAMES: Set<String> = setOf(
         "drive_backup",
+        "drive_upload",
         "docs_create",
         "maps_directions",
         "calendar_create",
@@ -188,14 +189,14 @@ object AioToolRegistry {
         append("\n• Compatible JSON fence: ```` ```aio-action {\"type\":\"TOOL_NAME\", ...}``` ````.")
         append("\n• IMPORTANT: Every tool listed here works directly right now — emit the tool tag instead of saying you lack a tool. Never repeat tool instructions verbatim or leave unfinished tags in prose.")
 
-        append("\n\nREAD & SYNTHESIS TOOLS (auto-executed, verified real outputs fed back silently):")
+        append("\n\nREAD & SYNTHESIS TOOLS (auto-executed silently — call them directly; NEVER ask the user permission or ask which line range to inspect):")
         append("\n  - web_search: {\"query\":\"...\"}")
         append("\n  - read_url: {\"url\":\"https://...\"}")
-        append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":120,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range).")
+        append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
         append("\n  - apply_patch: {\"file_path\":\"...\",\"old_string\":\"exact unique snippet\",\"new_string\":\"replacement\",\"replace_all\":false,\"expected_hash\":\"optional\",\"reason\":\"...\"} — Precise incremental search-and-replace edit; NEVER rewrite a whole file for small changes.")
         append("\n  - apply_patch_hunks: {\"file_path\":\"...\",\"hunks\":[{\"context_before\":[],\"old_lines\":[],\"new_lines\":[],\"context_after\":[]}],\"expected_hash\":\"optional\",\"dry_run\":false} — Multi-hunk patch for distant regions.")
         append("\n  - save_memory / read_memory / search_memory / get_repo_map — Persistent project memory bank & compact symbol skeleton.")
-        append("\n  - read_local_source: {\"target\":\"active_creation_source|pasted_text\",\"artifact_id\":\"optional id\",\"start_line\":1,\"end_line\":120} — Bounded line-range reader (max 200 lines/call).")
+        append("\n  - read_local_source: {\"target\":\"active_creation_source|pasted_text\",\"artifact_id\":\"optional id\",\"start_line\":1,\"end_line\":200} — Bounded line-range reader (max 200 lines/call).")
         append("\n  - generate_image: {\"prompt\":\"...\",\"aspectRatio\":\"1:1\"}")
         append("\n  - generate_voice_audio: {\"text\":\"Spoken script\",\"voice\":\"Aoede\"}")
         append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Mood & instruments\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"}")
@@ -233,10 +234,10 @@ object AioToolRegistry {
 
         append("\n\nEXTERNAL & DEVICE ACTIONS (user confirmation card):")
         if (!compactForVoice) {
-            append("\n  - drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"action\":\"delete\",\"name\":\"...\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
+            append("\n  - drive_upload ({\"fileName\":\"file.html\",\"mimeType\":\"text/html\",\"content\":\"...\",\"source_path\":\"optional\",\"base64_content\":\"optional\"}), drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"action\":\"delete\",\"name\":\"...\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
         }
         if (includeDeviceActions) {
-            append("\n  - Device intents: play_music, media_control, open_app, open_app_settings, open_play_store, open_settings, search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, flashlight, volume, copy_text, share_text.")
+            append("\n  - device_action (direct Android hardware & app intents — works immediately via confirmation card, NEVER claim you lack phone/flashlight access): action=flashlight (state: on|off|toggle), volume (direction: up|down|mute|unmute), play_music (query), media_control (command: play|pause|next|previous), open_app (app), open_app_settings (app), open_play_store (query|app), open_settings (section: main|wifi|bluetooth|sound|display|battery|apps), search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, copy_text, share_text.")
         }
         append("\nRules: Only call tools when genuinely useful. Never claim a tool or external write succeeded before receiving its verified output.")
     }
@@ -285,12 +286,12 @@ object AioToolRegistry {
         )
         addTool(
             "read_file",
-            "Semantic-cache file reader: returns unchanged if known_hash matches, diff if changed, structure skeleton if large, or bounded line/symbol slice.",
+            "Semantic-cache file reader: returns unchanged if known_hash matches, diff if changed, structure skeleton if large, or bounded line/symbol slice (max 300 lines/call). Call this autonomously whenever you need file contents — do not ask the user first.",
             JSONObject()
                 .put("path", strProp("Project file path from <repo_map> or <active_files>"))
                 .put("known_hash", strProp("Optional SHA-256 content hash from prior read or patch"))
                 .put("start_line", JSONObject().put("type", "integer").put("description", "Optional 1-based start line"))
-                .put("end_line", JSONObject().put("type", "integer").put("description", "Optional 1-based inclusive end line (max 200 lines)"))
+                .put("end_line", JSONObject().put("type", "integer").put("description", "Optional 1-based inclusive end line (max 300 lines)"))
                 .put("symbol", strProp("Optional symbol/function/selector name to jump directly to")),
             listOf("path")
         )
@@ -461,6 +462,18 @@ object AioToolRegistry {
                 JSONObject().put("fileName", strProp("Backup filename"))
             )
             addTool(
+                "drive_upload",
+                "Upload any file, text, code, Creation, pasted artifact, or attached binary file (PDF, image, zip, HTML, JSON, etc.) to Google Drive (requires user confirmation).",
+                JSONObject()
+                    .put("fileName", strProp("Destination file name in Google Drive (e.g. report.pdf, game.html, notes.txt)"))
+                    .put("mimeType", strProp("Optional MIME type (e.g. text/html, text/plain, application/json, application/pdf, image/png)"))
+                    .put("content", strProp("Optional UTF-8 text/code content to upload"))
+                    .put("source_path", strProp("Optional cached project path, pasted artifact path, local asset path, or chat attachment name"))
+                    .put("base64_content", strProp("Optional Base64-encoded binary content when uploading generated/encoded bytes"))
+                    .put("description", strProp("Optional Google Drive file description")),
+                listOf("fileName")
+            )
+            addTool(
                 "calendar_create",
                 "Create a Google Calendar event (requires user confirmation).",
                 JSONObject()
@@ -489,6 +502,32 @@ object AioToolRegistry {
                 listOf("to", "subject", "body")
             )
         }
+
+        addTool(
+            "device_action",
+            "Control the user's Android device hardware or launch system/app actions via confirmation card (flashlight/torch, volume, music playback, open_app, open_settings, alarm, timer, email, sms, dial, search_web, search_youtube, open_url, copy_text, share_text).",
+            JSONObject()
+                .put("action", strProp("One of: flashlight, volume, play_music, media_control, open_app, open_app_settings, open_settings, open_play_store, set_alarm, set_timer, add_calendar_event, search_web, search_youtube, open_url, navigate_maps, send_email, draft_sms, dial, copy_text, share_text"))
+                .put("state", strProp("For flashlight: on, off, or toggle"))
+                .put("direction", strProp("For volume: up, down, mute, or unmute"))
+                .put("command", strProp("For media_control: play, pause, next, or previous"))
+                .put("app", strProp("Target app name or package for open_app / open_app_settings / open_play_store"))
+                .put("section", strProp("For open_settings: main, wifi, bluetooth, sound, display, battery, apps"))
+                .put("query", strProp("Search query for play_music, search_web, search_youtube, open_play_store"))
+                .put("destination", strProp("Destination address/place for navigate_maps"))
+                .put("url", strProp("URL for open_url"))
+                .put("text", strProp("Text for copy_text or share_text"))
+                .put("hour", JSONObject().put("type", "integer").put("description", "Alarm hour 0-23"))
+                .put("minute", JSONObject().put("type", "integer").put("description", "Alarm minute 0-59"))
+                .put("seconds", JSONObject().put("type", "integer").put("description", "Timer duration in seconds"))
+                .put("title", strProp("Title/label for alarm, timer, or calendar event"))
+                .put("startIso", strProp("ISO-8601 start time for add_calendar_event"))
+                .put("to", strProp("Recipient email address for send_email"))
+                .put("subject", strProp("Subject for send_email"))
+                .put("body", strProp("Message body for send_email or draft_sms"))
+                .put("number", strProp("Phone number for draft_sms or dial")),
+            listOf("action")
+        )
 
         if (caps.hasRemoteBridge) {
             addTool(
@@ -848,6 +887,30 @@ object AioToolRegistry {
             .trim()
         if (type.isBlank()) return null
 
+        if (type in setOf("device_action", "phone_action", "android_action")) {
+            val subAction = obj.optString("action")
+                .ifBlank { obj.optString("command_type") }
+                .lowercase()
+                .trim()
+                .ifBlank {
+                    when {
+                        obj.has("state") -> "flashlight"
+                        obj.has("direction") -> "volume"
+                        obj.has("command") -> "media_control"
+                        obj.has("section") -> "open_settings"
+                        obj.has("destination") -> "navigate_maps"
+                        obj.has("app") -> "open_app"
+                        else -> ""
+                    }
+                }
+            if (subAction in DeviceActionHelper.KNOWN_ACTION_TYPES) {
+                val unwrapped = JSONObject(obj.toString()).apply {
+                    put("type", subAction)
+                }
+                return parseInvocation(unwrapped.toString())
+            }
+        }
+
         if (type == "codespace_action") {
             val subAction = obj.optString("action", "ensure").trim().lowercase()
             val targetLabel = obj.optString("name").ifBlank { obj.optString("repo", "GitHub Codespace") }
@@ -1077,6 +1140,13 @@ object AioToolRegistry {
                     obj.optString("fileName").ifBlank { "Save workspace JSON backup to Google Drive" },
                     true
                 )
+                "drive_upload" -> Triple(
+                    "Upload File to Google Drive",
+                    obj.optString("fileName").ifBlank {
+                        obj.optString("source_path").substringAfterLast('/').ifBlank { "Upload file or asset to Google Drive" }
+                    }.take(64),
+                    true
+                )
                 "docs_create" -> Triple(
                     "Create Google Doc",
                     obj.optString("title", "Untitled Document").take(64),
@@ -1219,7 +1289,7 @@ object AioToolRegistry {
         private val OPEN_TOOL_TAIL_REGEX = Regex("""<(?:tool_call|offload_codespace|invoke)(?:\s[^>]*)?>[\s\S]*$|<(?:/?(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?|o(?:f(?:f(?:l(?:o(?:a(?:d(?:_(?:c(?:o(?:d(?:e(?:s(?:p(?:a(?:c(?:e)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?|i(?:n(?:v(?:o(?:k(?:e)?)?)?)?)?))(?:\s[^>]*)?$""", RegexOption.IGNORE_CASE)
         private val OPEN_ACTION_FENCE_TAIL_REGEX = Regex("""```(?:aio-action|device-action|aio-tool|action|tool)\b[\s\S]*$""", RegexOption.IGNORE_CASE)
         private val PROMPT_LEAK_LINE_REGEX = Regex(
-            """^\s*(?:=== AIO LIVE TOOLS[\s\S]{0,120}|Tool Invocation Format:|READ & SYNTHESIS TOOLS\b|AUTONOMOUS CODESPACE OFFLOAD\b|EXTERNAL & DEVICE ACTIONS\b|Live Status:\s*Network=|STAGED CREATION WORKFLOW|FINAL SYNTHESIS RULE|SILENT STAGED ARCHITECTURE|CRITICAL OUTPUT RULE|Plan internally across these 4 stages|Engineering checklist:|Inside EACH stage while reasoning:|Begin the stage with its exact bold title|Emit working draft blocks for that stage using:|Each stage must have its bold title on its own line|In your internal reasoning trace, execute these 4 stages|Wait, looking at the system prompt|I need to follow the STAGED CREATION WORKFLOW|So I need to:\s*$|-\s*Keep all HUD headers below `max\(16px|-\s*Use crisp inline `<svg>` UI icons|-\s*CRITICAL OUTPUT RULE:|-\s*Think through stages with headers|-\s*Emit draft blocks|Assemble final `?aio`? creation directly from verified).*$""",
+            """^\s*(?:=== AIO LIVE TOOLS[\s\S]{0,120}|Tool Invocation Format:|READ & SYNTHESIS TOOLS\b|AUTONOMOUS CODESPACE OFFLOAD\b|EXTERNAL & DEVICE ACTIONS\b|Live Status:\s*Network=|STAGED CREATION WORKFLOW|FINAL SYNTHESIS RULE|SILENT STAGED ARCHITECTURE|CRITICAL OUTPUT RULE|AUTONOMOUS READ RULE|One short control guide|One crisp intro|Plan internally across these 4 stages|Engineering checklist:|Inside EACH stage while reasoning:|Begin the stage with its exact bold title|Emit working draft blocks for that stage using:|Each stage must have its bold title on its own line|In your internal reasoning trace, execute these 4 stages|Wait, looking at the system prompt|I need to follow the STAGED CREATION WORKFLOW|So I need to:\s*$|-\s*Keep all HUD headers below `max\(16px|-\s*Use crisp inline `<svg>` UI icons|-\s*CRITICAL OUTPUT RULE:|-\s*Think through stages with headers|-\s*Emit draft blocks|Assemble final `?aio`? creation directly from verified).*$""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
         )
 
