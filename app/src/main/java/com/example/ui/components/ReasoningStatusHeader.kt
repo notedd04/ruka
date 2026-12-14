@@ -508,6 +508,7 @@ fun ReasoningStatusHeader(
     isStreaming: Boolean = false,
     activeToolStatus: String? = null,
     messageKey: Any = "stream",
+    onOpenSummarySheet: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalAioVisualTokens.current
@@ -555,7 +556,7 @@ fun ReasoningStatusHeader(
     }
 
     val chevronRotation by animateFloatAsState(
-        targetValue = if (isExpanded) 90f else 0f,
+        targetValue = if (onOpenSummarySheet == null && isExpanded) 90f else 0f,
         animationSpec = tween(durationMillis = 180),
         label = "reasoning_chevron_rotation"
     )
@@ -570,7 +571,11 @@ fun ReasoningStatusHeader(
                     if (canOpenSummary) {
                         Modifier.clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            isExpanded = !isExpanded
+                            if (onOpenSummarySheet != null) {
+                                onOpenSummarySheet()
+                            } else {
+                                isExpanded = !isExpanded
+                            }
                         }
                     } else {
                         Modifier
@@ -617,7 +622,11 @@ fun ReasoningStatusHeader(
             if (canOpenSummary) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                    contentDescription = if (isExpanded) "Collapse thinking steps" else "Expand thinking steps",
+                    contentDescription = when {
+                        onOpenSummarySheet != null -> "Open summary timeline"
+                        isExpanded -> "Collapse thinking steps"
+                        else -> "Expand thinking steps"
+                    },
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                     modifier = Modifier
                         .size(17.dp)

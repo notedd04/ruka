@@ -119,19 +119,25 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -157,6 +163,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnLayout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.AioAuthEventBus
+import com.example.engine.AioRepairRequest
+import com.example.engine.AioStaticValidator
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.MediaLibraryManager
 import com.example.engine.MediaPlaybackBus
@@ -1095,16 +1103,34 @@ class GameWindowActivity : ComponentActivity() {
         }
     }
 
-    private fun sendFixToChatAndClose(gameTitle: String, errors: List<String>) {
-        val details = errors.filter { it.isNotBlank() }.take(6).joinToString("\n")
-        val prompt = buildString {
-            append("Fix these runtime errors in \"$gameTitle\" and return the complete working creation:")
-            if (details.isNotBlank()) {
-                append("\n\n")
-                append(details)
-            }
-        }
-        PendingCreationFixBus.enqueue(prompt)
+    private fun sendFixToChatAndClose(
+        gameTitle: String,
+        errors: List<String>,
+        sourceFile: String = "index.html",
+        rawSource: String = "",
+        logs: List<String> = emptyList()
+    ) {
+        val cleanErrors = errors.filter { it.isNotBlank() }.distinct().take(8)
+        val firstErr = cleanErrors.firstOrNull().orEmpty()
+        val mapped = if (rawSource.isNotBlank() && firstErr.isNotBlank()) {
+            AioStaticValidator.mapErrorToSymbol(
+                filePath = sourceFile.ifBlank { "index.html" },
+                rawContent = rawSource,
+                errorText = firstErr,
+                radius = 6
+            )
+        } else null
+
+        val repairReq = AioRepairRequest(
+            title = gameTitle,
+            sourceFile = sourceFile.ifBlank { "index.html" },
+            errors = cleanErrors.ifEmpty { listOf("Runtime error or unresponsive startup screen") },
+            lineNumber = mapped?.lineNumber,
+            symbolName = mapped?.symbolName,
+            codeSnippet = mapped?.snippet.orEmpty(),
+            stackTrace = logs.takeLast(12).joinToString("\n")
+        )
+        PendingCreationFixBus.enqueueStructured(repairReq)
         runCatching {
             val backIntent = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -1114,6 +1140,7 @@ class GameWindowActivity : ComponentActivity() {
         finish()
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -1221,15 +1248,46 @@ class GameWindowActivity : ComponentActivity() {
                             extractDeclaredOrientation(preparedHtml) == "landscape"
                     )
                 }
+                val staticReport = remember(loadKey, rawHtml, isRemoteUrl) {
+                    if (!isRemoteUrl && rawHtml.isNotBlank()) {
+                        AioStaticValidator.validate(
+                            filePath = gamePath.ifBlank { "index.html" },
+                            rawContent = rawHtml,
+                            requireEmbeddedIndex = false
+                        )
+                    } else null
+                }
+                var bypassStaticGate by remember(loadKey) { mutableStateOf(false) }
                 var isLoading by remember(loadKey) { mutableStateOf(true) }
-                var loadError by remember(loadKey) { mutableStateOf<String?>(null) }
+                var loadError by remember(loadKey, staticReport) {
+                    mutableStateOf<String?>(
+                        if (staticReport != null && !staticReport.passed) {
+                            staticReport.toSummaryText()
+                        } else null
+                    )
+                }
                 var showConsoleDialog by remember { mutableStateOf(false) }
                 var showInstallWizard by remember { mutableStateOf(false) }
                 var snapshotToast by remember { mutableStateOf<String?>(null) }
+                var splashStallWarning by remember(loadKey) { mutableStateOf<String?>(null) }
                 var handleOffsetY by remember { mutableFloatStateOf(0f) }
                 var handleIdleDimmed by remember { mutableStateOf(false) }
                 val runtimeLogs = remember(loadKey) { mutableStateListOf<String>() }
                 val runtimeErrors = remember(loadKey) { mutableStateListOf<String>() }
+                val runtimeErrorCounts = remember(loadKey) { mutableStateMapOf<String, Int>() }
+
+                fun recordRuntimeError(errMsg: String) {
+                    val trimmed = errMsg.trim()
+                    if (trimmed.isBlank()) return
+                    val prevCount = runtimeErrorCounts[trimmed] ?: 0
+                    runtimeErrorCounts[trimmed] = prevCount + 1
+                    if (prevCount == 0 && runtimeErrors.size < 40) {
+                        runtimeErrors.add(trimmed)
+                    }
+                    if (runtimeLogs.size < 100 && (prevCount == 0 || prevCount % 5 == 0)) {
+                        runtimeLogs.add(if (prevCount > 0) "ERR (×${prevCount + 1}): $trimmed" else "ERR: $trimmed")
+                    }
+                }
 
                 LaunchedEffect(Unit) {
                     toastSink = { msg -> snapshotToast = msg }
@@ -1291,6 +1349,36 @@ class GameWindowActivity : ComponentActivity() {
                     if (isLoading) {
                         delay(1800L)
                         isLoading = false
+                    }
+                }
+
+                // 5-second splash freeze watchdog: inspect window.AIO_APP_READY after 5s
+                LaunchedEffect(loadKey, reloadCounter, isRemoteUrl, bypassStaticGate) {
+                    if (isRemoteUrl) return@LaunchedEffect
+                    splashStallWarning = null
+                    delay(5_000L)
+                    val wv = activeWebView ?: return@LaunchedEffect
+                    wv.evaluateJavascript(
+                        """
+                        (function(){
+                          try {
+                            if (window.AIO_APP_READY === true) return 'READY';
+                            var bodyText = (document.body && document.body.innerText || '').trim();
+                            var hasCanvas = !!document.querySelector('canvas,svg,button,main');
+                            if (!hasCanvas && bodyText.length < 12) return 'BLANK';
+                            return 'STALLED';
+                          } catch(e) { return 'ERR'; }
+                        })();
+                        """.trimIndent()
+                    ) { res ->
+                        val clean = res?.trim('"').orEmpty()
+                        if (clean == "BLANK" || clean == "STALLED" || clean == "ERR") {
+                            splashStallWarning = if (runtimeErrors.isNotEmpty()) {
+                                "Startup stalled (${runtimeErrors.size} error${if (runtimeErrors.size == 1) "" else "s"}) · Tap to inspect"
+                            } else {
+                                "Startup taking longer than 5s · Tap to inspect Console"
+                            }
+                        }
                     }
                 }
 
@@ -1657,10 +1745,9 @@ class GameWindowActivity : ComponentActivity() {
                                                         lower.contains("favicon") ||
                                                         lower.contains("audiocontext was not allowed to start") ||
                                                         lower.contains("play() request was interrupted")
-                                                    if (!benign && runtimeErrors.size < 30 && msg !in runtimeErrors) {
-                                                        runtimeErrors.add(msg)
+                                                    if (!benign) {
+                                                        recordRuntimeError(msg)
                                                     }
-                                                    if (runtimeLogs.size < 80) runtimeLogs.add("ERR: $msg")
                                                 }
                                             }
                                         }
@@ -1752,11 +1839,9 @@ class GameWindowActivity : ComponentActivity() {
                                                         lower.contains("favicon") ||
                                                         lower.contains("audiocontext was not allowed to start") ||
                                                         lower.contains("play() request was interrupted")
-                                                    if (!benign) {
+                                                     if (!benign) {
                                                         val shortMsg = "$rawText (L${cm.lineNumber()})"
-                                                        if (runtimeErrors.size < 30 && shortMsg !in runtimeErrors) {
-                                                            runtimeErrors.add(shortMsg)
-                                                        }
+                                                        recordRuntimeError(shortMsg)
                                                     }
                                                 }
                                             }
@@ -2065,8 +2150,8 @@ class GameWindowActivity : ComponentActivity() {
                         }
                     }
 
-                    // Fatal main-frame error recovery card
-                    if (loadError != null) {
+                    // Fatal main-frame or pre-render static gate error recovery card
+                    if (loadError != null && !bypassStaticGate) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -2108,7 +2193,13 @@ class GameWindowActivity : ComponentActivity() {
                                                     loadError?.let { add(it) }
                                                     addAll(runtimeErrors)
                                                 }
-                                                sendFixToChatAndClose(gameTitle, errList)
+                                                sendFixToChatAndClose(
+                                                    gameTitle = gameTitle,
+                                                    errors = errList,
+                                                    sourceFile = gamePath.substringAfterLast('/').ifBlank { "index.html" },
+                                                    rawSource = rawHtml,
+                                                    logs = runtimeLogs.toList()
+                                                )
                                             },
                                             modifier = Modifier.testTag("app_load_error_fix_btn")
                                         ) {
@@ -2116,16 +2207,29 @@ class GameWindowActivity : ComponentActivity() {
                                             Spacer(Modifier.width(6.dp))
                                             Text("Fix in Chat")
                                         }
-                                        TextButton(onClick = {
-                                            loadError = null
-                                            runtimeErrors.clear()
-                                            isLoading = true
-                                            reloadCounter++
-                                            activeWebView?.let { wv ->
-                                                loadWhenSized(wv, isRemoteUrl, gamePath, preparedHtml, loadKey)
+                                        if (staticReport != null && !staticReport.passed) {
+                                            TextButton(
+                                                onClick = {
+                                                    bypassStaticGate = true
+                                                    loadError = null
+                                                },
+                                                modifier = Modifier.testTag("app_load_anyway_btn")
+                                            ) {
+                                                Text("Load Anyway")
                                             }
-                                        }) {
-                                            Text("Reload")
+                                        } else {
+                                            TextButton(onClick = {
+                                                loadError = null
+                                                runtimeErrors.clear()
+                                                runtimeErrorCounts.clear()
+                                                isLoading = true
+                                                reloadCounter++
+                                                activeWebView?.let { wv ->
+                                                    loadWhenSized(wv, isRemoteUrl, gamePath, preparedHtml, loadKey)
+                                                }
+                                            }) {
+                                                Text("Reload")
+                                            }
                                         }
                                         TextButton(onClick = { finish() }) {
                                             Text("Close", color = Color.White.copy(alpha = 0.7f))
@@ -2136,8 +2240,8 @@ class GameWindowActivity : ComponentActivity() {
                         }
                     }
 
-                    // Non-blocking runtime JS error pill (bottom center) if console errors occur
-                    if (runtimeErrors.isNotEmpty() && loadError == null) {
+                    // Non-blocking runtime JS error or 5s splash-stall pill (bottom center)
+                    if ((runtimeErrors.isNotEmpty() || splashStallWarning != null) && (loadError == null || bypassStaticGate)) {
                         Surface(
                             color = Color(0xD91A0D12),
                             border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.50f)),
@@ -2157,12 +2261,17 @@ class GameWindowActivity : ComponentActivity() {
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.BugReport,
-                                    contentDescription = null,
+                                    contentDescription = "Inspect console errors",
                                     tint = Color(0xFFF87171),
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "${runtimeErrors.size} script issue${if (runtimeErrors.size == 1) "" else "s"} · Inspect",
+                                    text = if (runtimeErrors.isNotEmpty()) {
+                                        val totalHits = runtimeErrorCounts.values.sum().coerceAtLeast(runtimeErrors.size)
+                                        "${runtimeErrors.size} issue${if (runtimeErrors.size == 1) "" else "s"} ($totalHits hit${if (totalHits == 1) "" else "s"}) · Console"
+                                    } else {
+                                        splashStallWarning.orEmpty()
+                                    },
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 10.5.sp,
                                     color = Color(0xFFFCA5A5)
@@ -2412,7 +2521,13 @@ class GameWindowActivity : ComponentActivity() {
                                         IconButton(
                                             onClick = {
                                                 isExpandedControl = false
-                                                sendFixToChatAndClose(gameTitle, runtimeErrors.toList())
+                                                sendFixToChatAndClose(
+                                                    gameTitle = gameTitle,
+                                                    errors = runtimeErrors.toList(),
+                                                    sourceFile = gamePath.substringAfterLast('/').ifBlank { "index.html" },
+                                                    rawSource = rawHtml,
+                                                    logs = runtimeLogs.toList()
+                                                )
                                             },
                                             modifier = Modifier.size(42.dp)
                                         ) {
@@ -2527,85 +2642,190 @@ class GameWindowActivity : ComponentActivity() {
                     }
 
                     if (showConsoleDialog) {
-                        AlertDialog(
+                        val consoleSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                        ModalBottomSheet(
                             onDismissRequest = { showConsoleDialog = false },
-                            title = { Text("Runtime Console", fontFamily = SpaceGroteskFamily) },
-                            text = {
+                            sheetState = consoleSheetState,
+                            modifier = Modifier.testTag("runtime_console_sheet")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .padding(bottom = 24.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Runtime Console",
+                                            fontFamily = SpaceGroteskFamily,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (runtimeErrors.isEmpty()) {
+                                                splashStallWarning ?: "No runtime errors captured"
+                                            } else {
+                                                "${runtimeErrors.size} unique error(s) mapped to symbols"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { showConsoleDialog = false },
+                                        modifier = Modifier.size(48.dp).testTag("runtime_console_close_btn")
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Close runtime console")
+                                    }
+                                }
+
+                                HorizontalDivider()
+
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(max = 280.dp)
+                                        .heightIn(max = 360.dp)
                                         .verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    if (runtimeLogs.isEmpty()) {
+                                    if (runtimeErrors.isEmpty() && runtimeLogs.isEmpty() && splashStallWarning == null) {
                                         Text(
-                                            text = "No console errors or logs yet.",
+                                            text = "No console errors or logs captured yet.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     } else {
-                                        runtimeLogs.forEach { line ->
-                                            Text(
-                                                text = line,
-                                                fontFamily = JetBrainsMonoFamily,
-                                                fontSize = 10.5.sp,
-                                                color = if (line.startsWith("ERR:") || line.startsWith("[ERROR]")) {
-                                                    Color(0xFFF87171)
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                }
+                                        runtimeErrors.forEach { errMsg ->
+                                            val count = runtimeErrorCounts[errMsg] ?: 1
+                                            val mapped = AioStaticValidator.mapErrorToSymbol(
+                                                filePath = gamePath.ifBlank { "index.html" },
+                                                rawContent = rawHtml.ifBlank { preparedHtml },
+                                                errorText = errMsg,
+                                                radius = 3
                                             )
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = mapped?.let { "Symbol: ${it.symbolName} · L${it.lineNumber}" } ?: "Runtime Error",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.error
+                                                        )
+                                                        if (count > 1) {
+                                                            Text(
+                                                                text = "×$count",
+                                                                fontFamily = JetBrainsMonoFamily,
+                                                                fontSize = 10.sp,
+                                                                color = MaterialTheme.colorScheme.error
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = errMsg,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    if (mapped != null && mapped.snippet.isNotBlank()) {
+                                                        Text(
+                                                            text = mapped.snippet,
+                                                            fontFamily = JetBrainsMonoFamily,
+                                                            fontSize = 10.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        val plainLogs = runtimeLogs.filterNot { it.startsWith("ERR:") || it.startsWith("ERR (") }
+                                        if (plainLogs.isNotEmpty()) {
+                                            plainLogs.takeLast(30).forEach { line ->
+                                                Text(
+                                                    text = line,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontSize = 10.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            },
-                            confirmButton = {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (runtimeErrors.isNotEmpty() && !isRemoteUrl) {
-                                        FilledTonalButton(
-                                            onClick = {
-                                                showConsoleDialog = false
-                                                sendFixToChatAndClose(gameTitle, runtimeErrors.toList())
-                                            },
-                                            modifier = Modifier.testTag("app_console_fix_in_chat_btn")
-                                        ) {
-                                            Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(15.dp))
-                                            Spacer(Modifier.width(5.dp))
-                                            Text("Fix in Chat")
-                                        }
-                                    }
-                                    TextButton(onClick = { showConsoleDialog = false }) { Text("Close") }
-                                }
-                            },
-                            dismissButton = {
-                                if (runtimeLogs.isNotEmpty()) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        TextButton(
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (runtimeLogs.isNotEmpty() || runtimeErrors.isNotEmpty()) {
+                                        OutlinedButton(
                                             onClick = {
                                                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                cm.setPrimaryClip(
-                                                    ClipData.newPlainText(
-                                                        "$gameTitle Runtime Console",
-                                                        runtimeLogs.joinToString("\n")
-                                                    )
-                                                )
-                                                snapshotToast = "Logs copied"
+                                                val payload = (runtimeErrors + runtimeLogs).distinct().joinToString("\n")
+                                                cm.setPrimaryClip(ClipData.newPlainText("$gameTitle Runtime Console", payload))
+                                                snapshotToast = "Console report copied"
                                             },
                                             modifier = Modifier.testTag("app_console_copy_btn")
                                         ) {
-                                            Icon(Icons.Outlined.ContentCopy, null, modifier = Modifier.size(14.dp))
+                                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("Copy")
                                         }
                                         TextButton(onClick = {
                                             runtimeLogs.clear()
                                             runtimeErrors.clear()
-                                        }) { Text("Clear") }
+                                            runtimeErrorCounts.clear()
+                                            splashStallWarning = null
+                                        }) {
+                                            Text("Clear")
+                                        }
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    if ((runtimeErrors.isNotEmpty() || splashStallWarning != null) && !isRemoteUrl) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                showConsoleDialog = false
+                                                val errPayload = if (runtimeErrors.isNotEmpty()) {
+                                                    runtimeErrors.toList()
+                                                } else {
+                                                    listOfNotNull(splashStallWarning)
+                                                }
+                                                sendFixToChatAndClose(
+                                                    gameTitle = gameTitle,
+                                                    errors = errPayload,
+                                                    sourceFile = gamePath.substringAfterLast('/').ifBlank { "index.html" },
+                                                    rawSource = rawHtml,
+                                                    logs = runtimeLogs.toList()
+                                                )
+                                            },
+                                            modifier = Modifier.testTag("app_console_fix_in_chat_btn")
+                                        ) {
+                                            Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text("Fix in Chat")
+                                        }
                                     }
                                 }
                             }
-                        )
+                        }
                     }
 
                     if (jsAlertText != null) {
@@ -3108,6 +3328,11 @@ class GameWindowActivity : ComponentActivity() {
                   var r = e.reason ? (e.reason.message || String(e.reason)) : 'Promise rejected';
                   callNative('reportError', { message: r });
                 } catch(_) {}
+              });
+              document.addEventListener('DOMContentLoaded', function(){
+                requestAnimationFrame(function(){
+                  if (window.AIO_APP_READY === undefined) window.AIO_APP_READY = true;
+                });
               });
             })();
             </script>

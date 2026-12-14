@@ -30,7 +30,14 @@ import kotlinx.coroutines.withContext
         LocalSourceArtifactEntity::class,
         FileCacheEntity::class,
         PatchRecordEntity::class,
-        ProjectMemoryEntity::class
+        ProjectMemoryEntity::class,
+        EventCacheEntity::class,
+        OutboxCommandEntity::class,
+        CodeIndexCacheEntity::class,
+        PendingVoiceActionEntity::class,
+        SyncCursorEntity::class,
+        ProviderCooldownEntity::class,
+        DraftBuildEntity::class
     ],
     version = AioDatabase.CURRENT_VERSION,
     exportSchema = true
@@ -51,9 +58,16 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun fileCacheDao(): FileCacheDao
     abstract fun patchJournalDao(): PatchJournalDao
     abstract fun projectMemoryDao(): ProjectMemoryDao
+    abstract fun eventCacheDao(): EventCacheDao
+    abstract fun outboxCommandDao(): OutboxCommandDao
+    abstract fun codeIndexCacheDao(): CodeIndexCacheDao
+    abstract fun pendingVoiceActionDao(): PendingVoiceActionDao
+    abstract fun syncCursorDao(): SyncCursorDao
+    abstract fun providerCooldownDao(): ProviderCooldownDao
+    abstract fun draftBuildDao(): DraftBuildDao
 
     companion object {
-        const val CURRENT_VERSION = 7
+        const val CURRENT_VERSION = 8
         const val DB_NAME = "aio_mobile_studio.db"
         private const val MAX_BACKUPS = 3
 
@@ -218,6 +232,151 @@ abstract class AioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE dev_files ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE dev_files ADD COLUMN approvalState TEXT NOT NULL DEFAULT 'APPROVED'")
+                db.execSQL("ALTER TABLE dev_files ADD COLUMN thumbnailPath TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE dev_files ADD COLUMN identityHash TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE creative_assets ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE creative_assets ADD COLUMN thumbnailPath TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `event_cache` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `seq` INTEGER NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `idempotencyKey` TEXT NOT NULL,
+                        `actor` TEXT NOT NULL,
+                        `applied` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_event_cache_projectId_seq` ON `event_cache` (`projectId`, `seq`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `outbox_commands` (
+                        `clientCommandId` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `commandType` TEXT NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `baseVersionHash` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `retryCount` INTEGER NOT NULL,
+                        `errorCode` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`clientCommandId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_outbox_commands_projectId_status_createdAtMillis` ON `outbox_commands` (`projectId`, `status`, `createdAtMillis`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `code_index_cache` (
+                        `cacheKey` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `filePath` TEXT NOT NULL,
+                        `fileHash` TEXT NOT NULL,
+                        `indexVersion` INTEGER NOT NULL,
+                        `coveragePercent` INTEGER NOT NULL,
+                        `indexJson` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`cacheKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_code_index_cache_projectId_filePath` ON `code_index_cache` (`projectId`, `filePath`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_voice_actions` (
+                        `id` TEXT NOT NULL,
+                        `rawTranscript` TEXT NOT NULL,
+                        `normalizedIntent` TEXT NOT NULL,
+                        `targetAction` TEXT NOT NULL,
+                        `confidence` REAL NOT NULL,
+                        `classification` TEXT NOT NULL,
+                        `spokenPrompt` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `expiresAtMillis` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_cursors` (
+                        `projectId` TEXT NOT NULL,
+                        `lastAppliedSeq` INTEGER NOT NULL,
+                        `lastSnapshotHash` TEXT NOT NULL,
+                        `activeBuildJobId` TEXT NOT NULL,
+                        `activeBuildPhase` TEXT NOT NULL,
+                        `focusingOn` TEXT NOT NULL,
+                        `issueCount` INTEGER NOT NULL,
+                        `progressPercent` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`projectId`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `provider_cooldowns` (
+                        `providerId` TEXT NOT NULL,
+                        `reason` TEXT NOT NULL,
+                        `retryAfterMillis` INTEGER NOT NULL,
+                        `resetAtMillis` INTEGER NOT NULL,
+                        `fallbackProviderId` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`providerId`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `draft_builds` (
+                        `id` TEXT NOT NULL,
+                        `workspaceId` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `creationType` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `entryPath` TEXT NOT NULL,
+                        `rawSource` TEXT NOT NULL,
+                        `versionHash` TEXT NOT NULL,
+                        `issueCount` INTEGER NOT NULL,
+                        `linkedCreationId` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_draft_builds_workspaceId_updatedAtMillis` ON `draft_builds` (`workspaceId`, `updatedAtMillis`)"
+                )
+            }
+        }
+
         /**
          * Every schema change from here on must add a [Migration] to this list and a matching
          * schema JSON (exported to app/schemas). Destructive fallback is deliberately NOT enabled
@@ -229,7 +388,8 @@ abstract class AioDatabase : RoomDatabase() {
             MIGRATION_3_4,
             MIGRATION_4_5,
             MIGRATION_5_6,
-            MIGRATION_6_7
+            MIGRATION_6_7,
+            MIGRATION_7_8
         )
 
         @Volatile
@@ -301,11 +461,64 @@ suspend fun AioDatabase.deleteWorkspaceCascade(workspaceId: String): List<String
         fileCacheDao().deleteByProject(workspaceId)
         patchJournalDao().deleteByProject(workspaceId)
         projectMemoryDao().deleteByProject(workspaceId)
+        eventCacheDao().deleteByProject(workspaceId)
+        outboxCommandDao().deleteByProject(workspaceId)
+        codeIndexCacheDao().deleteByProject(workspaceId)
+        syncCursorDao().deleteByProject(workspaceId)
+        draftBuildDao().deleteByWorkspace(workspaceId)
         creativeAssetDao().deleteByWorkspace(workspaceId)
         extensionDao().deleteJobsByWorkspace(workspaceId)
         workspaceDao().deleteById(workspaceId)
         mediaPaths
     }
+
+data class UnstarredWipeSnapshot(
+    val deletedDevFiles: List<DevFileEntity>,
+    val deletedCreativeAssets: List<CreativeAssetEntity>,
+    val deletedDraftBuilds: List<DraftBuildEntity>,
+    val deletedMediaPaths: List<String>
+) {
+    val totalDeletedCount: Int
+        get() = deletedDevFiles.size + deletedCreativeAssets.size + deletedDraftBuilds.size
+}
+
+/**
+ * Transactionally deletes all unstarred and unpinned creations, unstarred media assets, and
+ * unreferenced draft builds, returning a snapshot for Undo and private file cleanup after commit.
+ */
+suspend fun AioDatabase.wipeUnstarredCreationsAndAssets(): UnstarredWipeSnapshot = withTransaction {
+    val unstarredFiles = devFileDao().listAllUnstarredCreations()
+    val unstarredAssets = creativeAssetDao().listAllUnstarred()
+    val unrefDrafts = draftBuildDao().listUnreferenced()
+
+    unstarredFiles.forEach { creationCheckpointDao().deleteByCreationId(it.id) }
+    devFileDao().deleteAllUnstarredCreations()
+    creativeAssetDao().deleteAllUnstarred()
+    draftBuildDao().deleteUnreferenced()
+
+    val paths = buildList {
+        unstarredAssets.forEach {
+            if (it.filePath.isNotBlank()) add(it.filePath)
+            if (it.thumbnailPath.isNotBlank()) add(it.thumbnailPath)
+        }
+        unstarredFiles.forEach {
+            if (it.thumbnailPath.isNotBlank()) add(it.thumbnailPath)
+        }
+    }.distinct()
+
+    UnstarredWipeSnapshot(
+        deletedDevFiles = unstarredFiles,
+        deletedCreativeAssets = unstarredAssets,
+        deletedDraftBuilds = unrefDrafts,
+        deletedMediaPaths = paths
+    )
+}
+
+suspend fun AioDatabase.restoreWipedUnstarred(snapshot: UnstarredWipeSnapshot) = withTransaction {
+    snapshot.deletedDevFiles.forEach { devFileDao().upsert(it) }
+    snapshot.deletedCreativeAssets.forEach { creativeAssetDao().upsert(it) }
+    snapshot.deletedDraftBuilds.forEach { draftBuildDao().upsert(it) }
+}
 
 suspend fun AioDatabase.deleteConversationCascade(conversationId: String) = withTransaction {
     localSourceArtifactDao().deleteByConversation(conversationId)

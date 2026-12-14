@@ -17,7 +17,11 @@ import com.example.data.local.deleteKnowledgeNodeCascade
 import com.example.data.local.KnowledgeEdgeEntity
 import com.example.data.local.KnowledgeNodeEntity
 import com.example.data.local.MessageEntity
+import com.example.data.local.UnstarredWipeSnapshot
 import com.example.data.local.WorkflowEntity
+import com.example.data.local.deleteManagedMediaFile
+import com.example.data.local.restoreWipedUnstarred
+import com.example.data.local.wipeUnstarredCreationsAndAssets
 import com.example.engine.ArkAuditEngine
 import com.example.engine.ArkAuditReport
 import com.example.engine.BundledFileSpec
@@ -91,6 +95,10 @@ class StudiosViewModel(
 
     private val _lastCleanupNotice = MutableStateFlow<String?>(null)
     val lastCleanupNotice: StateFlow<String?> = _lastCleanupNotice.asStateFlow()
+
+    private var lastWipeSnapshot: UnstarredWipeSnapshot? = null
+    private val _canUndoCleanup = MutableStateFlow(false)
+    val canUndoCleanup: StateFlow<Boolean> = _canUndoCleanup.asStateFlow()
 
     private val _pendingRetentionCleanup = MutableStateFlow<PendingRetentionCleanup?>(null)
     val pendingRetentionCleanup: StateFlow<PendingRetentionCleanup?> = _pendingRetentionCleanup.asStateFlow()
@@ -459,21 +467,53 @@ class StudiosViewModel(
 
     fun cleanAllUnstarredNow() {
         viewModelScope.launch {
-            val summary = CreationRetentionManager.sweepAllUnstarred(
-                context = container.appContext,
-                db = container.database
-            )
+            val previous = lastWipeSnapshot
+            if (previous != null) {
+                withContext(Dispatchers.IO) {
+                    previous.deletedMediaPaths.forEach { deleteManagedMediaFile(container.appContext, it) }
+                }
+                lastWipeSnapshot = null
+                _canUndoCleanup.value = false
+            }
+            val snapshot = container.database.wipeUnstarredCreationsAndAssets()
             _pendingRetentionCleanup.value = null
-            _lastCleanupNotice.value = if (summary.totalRemovedItems == 0 && summary.removedCacheFiles == 0) {
-                "Nothing to wipe — all unstarred slots are already clean."
+            if (snapshot.totalDeletedCount == 0) {
+                lastWipeSnapshot = null
+                _canUndoCleanup.value = false
+                _lastCleanupNotice.value = "Nothing to wipe — all unstarred slots are already clean."
             } else {
-                "Removed ${summary.totalRemovedItems} unstarred item${if (summary.totalRemovedItems == 1) "" else "s"} · freed ${CreationRetentionManager.formatBytes(summary.freedBytes)}. Starred favourites untouched."
+                lastWipeSnapshot = snapshot
+                _canUndoCleanup.value = true
+                val count = snapshot.totalDeletedCount
+                _lastCleanupNotice.value =
+                    "Cleared $count unstarred item${if (count == 1) "" else "s"} · Starred favourites untouched."
             }
         }
     }
 
+    fun undoLastUnstarredWipe() {
+        val snapshot = lastWipeSnapshot ?: return
+        viewModelScope.launch {
+            lastWipeSnapshot = null
+            _canUndoCleanup.value = false
+            container.database.restoreWipedUnstarred(snapshot)
+            refreshPendingRetentionCleanup()
+            val count = snapshot.totalDeletedCount
+            _lastCleanupNotice.value =
+                "Restored $count cleared item${if (count == 1) "" else "s"}."
+        }
+    }
+
     fun dismissCleanupNotice() {
+        val pendingFlush = lastWipeSnapshot
+        lastWipeSnapshot = null
+        _canUndoCleanup.value = false
         _lastCleanupNotice.value = null
+        if (pendingFlush != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                pendingFlush.deletedMediaPaths.forEach { deleteManagedMediaFile(container.appContext, it) }
+            }
+        }
     }
 
     fun stopCodeAssist() {

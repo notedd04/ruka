@@ -547,8 +547,18 @@ class MediaPlaybackService : Service() {
         stopTicker()
         releasePlayer()
         abandonAudioFocus()
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
         stopSelf()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelfCleanly()
     }
 
     override fun onDestroy() {

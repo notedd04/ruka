@@ -146,19 +146,25 @@ interface DevFileDao {
     @Query("UPDATE dev_files SET isStarred = :starred WHERE id = :id")
     suspend fun setStarred(id: String, starred: Boolean)
 
-    @Query("SELECT id FROM dev_files WHERE isStarred = 1")
+    @Query("UPDATE dev_files SET isPinned = :pinned WHERE id = :id")
+    suspend fun setPinned(id: String, pinned: Boolean)
+
+    @Query("UPDATE dev_files SET approvalState = :approvalState WHERE id = :id")
+    suspend fun setApprovalState(id: String, approvalState: String)
+
+    @Query("SELECT id FROM dev_files WHERE isStarred = 1 OR isPinned = 1")
     fun observeStarredIds(): Flow<List<String>>
 
-    @Query("SELECT * FROM dev_files WHERE isStarred = 0 AND path LIKE 'creations/%' AND updatedAtMillis < :cutoffMillis")
+    @Query("SELECT * FROM dev_files WHERE isStarred = 0 AND isPinned = 0 AND path LIKE 'creations/%' AND updatedAtMillis < :cutoffMillis")
     suspend fun listExpiredUnstarredCreations(cutoffMillis: Long): List<DevFileEntity>
 
-    @Query("DELETE FROM dev_files WHERE isStarred = 0 AND path LIKE 'creations/%' AND updatedAtMillis < :cutoffMillis")
+    @Query("DELETE FROM dev_files WHERE isStarred = 0 AND isPinned = 0 AND path LIKE 'creations/%' AND updatedAtMillis < :cutoffMillis")
     suspend fun deleteExpiredUnstarredCreations(cutoffMillis: Long): Int
 
-    @Query("SELECT * FROM dev_files WHERE isStarred = 0 AND path LIKE 'creations/%'")
+    @Query("SELECT * FROM dev_files WHERE isStarred = 0 AND isPinned = 0 AND path LIKE 'creations/%'")
     suspend fun listAllUnstarredCreations(): List<DevFileEntity>
 
-    @Query("DELETE FROM dev_files WHERE isStarred = 0 AND path LIKE 'creations/%'")
+    @Query("DELETE FROM dev_files WHERE isStarred = 0 AND isPinned = 0 AND path LIKE 'creations/%'")
     suspend fun deleteAllUnstarredCreations(): Int
 
     @Query("DELETE FROM dev_files WHERE id = :id")
@@ -203,16 +209,19 @@ interface CreativeAssetDao {
     @Query("UPDATE creative_assets SET isStarred = :starred WHERE id = :id")
     suspend fun setStarred(id: String, starred: Boolean)
 
-    @Query("SELECT * FROM creative_assets WHERE isStarred = 0 AND createdAtMillis < :cutoffMillis")
+    @Query("UPDATE creative_assets SET isPinned = :pinned WHERE id = :id")
+    suspend fun setPinned(id: String, pinned: Boolean)
+
+    @Query("SELECT * FROM creative_assets WHERE isStarred = 0 AND isPinned = 0 AND createdAtMillis < :cutoffMillis")
     suspend fun listExpiredUnstarred(cutoffMillis: Long): List<CreativeAssetEntity>
 
-    @Query("DELETE FROM creative_assets WHERE isStarred = 0 AND createdAtMillis < :cutoffMillis")
+    @Query("DELETE FROM creative_assets WHERE isStarred = 0 AND isPinned = 0 AND createdAtMillis < :cutoffMillis")
     suspend fun deleteExpiredUnstarred(cutoffMillis: Long): Int
 
-    @Query("SELECT * FROM creative_assets WHERE isStarred = 0")
+    @Query("SELECT * FROM creative_assets WHERE isStarred = 0 AND isPinned = 0")
     suspend fun listAllUnstarred(): List<CreativeAssetEntity>
 
-    @Query("DELETE FROM creative_assets WHERE isStarred = 0")
+    @Query("DELETE FROM creative_assets WHERE isStarred = 0 AND isPinned = 0")
     suspend fun deleteAllUnstarred(): Int
 
     @Query("DELETE FROM creative_assets WHERE id = :id")
@@ -381,4 +390,137 @@ interface ProjectMemoryDao {
     suspend fun deleteByProject(projectId: String)
 }
 
+@Dao
+interface EventCacheDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(item: EventCacheEntity): Long
 
+    @Query("SELECT * FROM event_cache WHERE projectId = :projectId AND seq > :afterSeq ORDER BY seq ASC")
+    suspend fun listAfterSeq(projectId: String, afterSeq: Long): List<EventCacheEntity>
+
+    @Query("SELECT * FROM event_cache WHERE projectId = :projectId ORDER BY seq DESC LIMIT :limit")
+    fun observeRecent(projectId: String, limit: Int = 100): Flow<List<EventCacheEntity>>
+
+    @Query("SELECT COALESCE(MAX(seq), 0) FROM event_cache WHERE projectId = :projectId")
+    suspend fun latestSeq(projectId: String): Long
+
+    @Query("SELECT EXISTS(SELECT 1 FROM event_cache WHERE projectId = :projectId AND idempotencyKey = :idempotencyKey)")
+    suspend fun existsByIdempotencyKey(projectId: String, idempotencyKey: String): Boolean
+
+    @Query("DELETE FROM event_cache WHERE projectId = :projectId")
+    suspend fun deleteByProject(projectId: String)
+}
+
+@Dao
+interface OutboxCommandDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun enqueue(item: OutboxCommandEntity): Long
+
+    @Query("SELECT * FROM outbox_commands WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAtMillis ASC")
+    suspend fun listPendingAll(): List<OutboxCommandEntity>
+
+    @Query("SELECT * FROM outbox_commands WHERE projectId = :projectId AND status IN ('PENDING', 'FAILED') ORDER BY createdAtMillis ASC")
+    suspend fun listPendingForProject(projectId: String): List<OutboxCommandEntity>
+
+    @Query("SELECT * FROM outbox_commands ORDER BY updatedAtMillis DESC LIMIT 50")
+    fun observeRecent(): Flow<List<OutboxCommandEntity>>
+
+    @Query("UPDATE outbox_commands SET status = :status, errorCode = :errorCode, retryCount = retryCount + :retryInc, updatedAtMillis = :updatedAt WHERE clientCommandId = :id")
+    suspend fun updateStatus(id: String, status: String, errorCode: String = "", retryInc: Int = 0, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM outbox_commands WHERE projectId = :projectId")
+    suspend fun deleteByProject(projectId: String)
+}
+
+@Dao
+interface CodeIndexCacheDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: CodeIndexCacheEntity)
+
+    @Query("SELECT * FROM code_index_cache WHERE projectId = :projectId AND filePath = :filePath LIMIT 1")
+    suspend fun get(projectId: String, filePath: String): CodeIndexCacheEntity?
+
+    @Query("SELECT * FROM code_index_cache WHERE projectId = :projectId ORDER BY updatedAtMillis DESC")
+    suspend fun listByProject(projectId: String): List<CodeIndexCacheEntity>
+
+    @Query("DELETE FROM code_index_cache WHERE projectId = :projectId")
+    suspend fun deleteByProject(projectId: String)
+}
+
+@Dao
+interface PendingVoiceActionDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: PendingVoiceActionEntity)
+
+    @Query("SELECT * FROM pending_voice_actions WHERE status = 'AWAITING_CONFIRM' ORDER BY createdAtMillis DESC LIMIT 1")
+    suspend fun latestAwaiting(): PendingVoiceActionEntity?
+
+    @Query("UPDATE pending_voice_actions SET status = :status WHERE id = :id")
+    suspend fun updateStatus(id: String, status: String)
+
+    @Query("UPDATE pending_voice_actions SET status = 'EXPIRED' WHERE status = 'AWAITING_CONFIRM' AND expiresAtMillis < :nowMillis")
+    suspend fun expireOld(nowMillis: Long)
+}
+
+@Dao
+interface SyncCursorDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: SyncCursorEntity)
+
+    @Query("SELECT * FROM sync_cursors WHERE projectId = :projectId LIMIT 1")
+    suspend fun get(projectId: String): SyncCursorEntity?
+
+    @Query("SELECT * FROM sync_cursors WHERE projectId = :projectId LIMIT 1")
+    fun observe(projectId: String): Flow<SyncCursorEntity?>
+
+    @Query("SELECT * FROM sync_cursors ORDER BY updatedAtMillis DESC")
+    fun observeAll(): Flow<List<SyncCursorEntity>>
+
+    @Query("DELETE FROM sync_cursors WHERE projectId = :projectId")
+    suspend fun deleteByProject(projectId: String)
+}
+
+@Dao
+interface ProviderCooldownDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: ProviderCooldownEntity)
+
+    @Query("SELECT * FROM provider_cooldowns WHERE resetAtMillis > :nowMillis ORDER BY resetAtMillis ASC")
+    fun observeActive(nowMillis: Long = System.currentTimeMillis()): Flow<List<ProviderCooldownEntity>>
+
+    @Query("SELECT * FROM provider_cooldowns ORDER BY resetAtMillis ASC")
+    fun observeAll(): Flow<List<ProviderCooldownEntity>>
+
+    @Query("SELECT * FROM provider_cooldowns WHERE providerId = :providerId LIMIT 1")
+    suspend fun get(providerId: String): ProviderCooldownEntity?
+
+    @Query("DELETE FROM provider_cooldowns WHERE providerId = :providerId")
+    suspend fun clear(providerId: String)
+
+    @Query("DELETE FROM provider_cooldowns WHERE resetAtMillis <= :nowMillis")
+    suspend fun clearExpired(nowMillis: Long)
+}
+
+@Dao
+interface DraftBuildDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: DraftBuildEntity)
+
+    @Query("SELECT * FROM draft_builds ORDER BY updatedAtMillis DESC")
+    fun observeAll(): Flow<List<DraftBuildEntity>>
+
+    @Query("SELECT * FROM draft_builds WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): DraftBuildEntity?
+
+    @Query("SELECT * FROM draft_builds WHERE linkedCreationId = '' OR linkedCreationId NOT IN (SELECT id FROM dev_files)")
+    suspend fun listUnreferenced(): List<DraftBuildEntity>
+
+    @Query("DELETE FROM draft_builds WHERE linkedCreationId = '' OR linkedCreationId NOT IN (SELECT id FROM dev_files)")
+    suspend fun deleteUnreferenced(): Int
+
+    @Query("DELETE FROM draft_builds WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM draft_builds WHERE workspaceId = :workspaceId")
+    suspend fun deleteByWorkspace(workspaceId: String)
+}

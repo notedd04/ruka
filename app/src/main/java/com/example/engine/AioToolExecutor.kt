@@ -431,6 +431,370 @@ class AioToolExecutor(
                 )
             }
 
+            "bootstrap_index", "update_index" -> {
+                val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val embed = args.optBoolean("embed", true)
+                val targetFile = if (reqPath.isNotBlank()) {
+                    container.projectFileCacheRepository.getCached(projectId, reqPath)
+                } else {
+                    container.projectFileCacheRepository.listProjectFiles(projectId).firstOrNull()
+                }
+                if (targetFile == null) {
+                    ToolExecResult(false, "No cached file found for indexing", "[${invocation.toolName.uppercase()} ERROR]: Target file not found in project cache.")
+                } else {
+                    val prevDoc = AioIndexEngine.loadIndexForFile(container.database, projectId, targetFile.path, targetFile.content)
+                    val rawCategories = args.optJSONArray("categories")
+                    if (rawCategories != null) {
+                        val invalidCats = buildList {
+                            for (i in 0 until rawCategories.length()) {
+                                val cat = rawCategories.optString(i)
+                                if (!AioIndexEngine.isValidCategory(cat)) add(cat)
+                            }
+                        }
+                        if (invalidCats.isNotEmpty()) {
+                            return ToolExecResult(
+                                success = false,
+                                summary = "CATEGORY_UNKNOWN: ${invalidCats.joinToString()}",
+                                outputForModel = "[${invocation.toolName.uppercase()} ERROR code=CATEGORY_UNKNOWN]: Unsupported category prefix(es): ${invalidCats.joinToString()}. Allowed roots: ${AioIndexEngine.VALID_CATEGORY_ROOTS.joinToString()}"
+                            )
+                        }
+                    }
+
+                    val initialDoc = AioIndexEngine.buildIndex(
+                        filePath = targetFile.path,
+                        rawContent = targetFile.content,
+                        existingContract = prevDoc?.featureContract.orEmpty(),
+                        existingIdentity = prevDoc?.identityLock
+                    )
+                    val updatedSource = if (embed) {
+                        AioIndexEngine.embedIndexInSource(targetFile.path, targetFile.content, initialDoc)
+                    } else {
+                        targetFile.content
+                    }
+                    val cached = if (updatedSource != targetFile.content) {
+                        container.projectFileCacheRepository.cacheFile(projectId, targetFile.path, updatedSource, markRead = true)
+                    } else {
+                        targetFile
+                    }
+                    val finalDoc = AioIndexEngine.extractEmbeddedIndex(cached.content)
+                        ?: AioIndexEngine.buildIndex(
+                            filePath = cached.path,
+                            rawContent = cached.content,
+                            existingContract = initialDoc.featureContract,
+                            existingIdentity = initialDoc.identityLock
+                        )
+                    AioIndexEngine.persistIndexToCache(container.database, projectId, finalDoc)
+                    ToolExecResult(
+                        success = true,
+                        summary = "Indexed ${cached.path} (${finalDoc.coveragePercent}% coverage, ${finalDoc.entries.size} entries)",
+                        outputForModel = "[${invocation.toolName.uppercase()} OK path=\"${cached.path}\" hash=${cached.contentHash} coverage=${finalDoc.coveragePercent}% entries=${finalDoc.entries.size}]:\n" +
+                            finalDoc.entries.take(40).joinToString("\n") { "- [${it.category}] ${it.name} (L${it.startLine}-${it.endLine}): ${it.summary}" },
+                        patchedFilePath = if (updatedSource != targetFile.content) cached.path else null
+                    )
+                }
+            }
+
+            "get_index_overview" -> {
+                val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val targetFile = if (reqPath.isNotBlank()) {
+                    container.projectFileCacheRepository.getCached(projectId, reqPath)
+                } else {
+                    container.projectFileCacheRepository.listProjectFiles(projectId).firstOrNull()
+                }
+                if (targetFile == null) {
+                    ToolExecResult(false, "No indexed file found", "[GET_INDEX_OVERVIEW ERROR]: File not found.")
+                } else {
+                    val doc = AioIndexEngine.loadIndexForFile(container.database, projectId, targetFile.path, targetFile.content)
+                    if (doc == null) {
+                        ToolExecResult(
+                            false,
+                            "INDEX_MISSING for ${targetFile.path}",
+                            "[GET_INDEX_OVERVIEW INDEX_MISSING path=\"${targetFile.path}\"]: Call bootstrap_index first."
+                        )
+                    } else {
+                        val grouped = doc.entries.groupBy { it.category.substringBefore('.') }
+                        val body = buildString {
+                            append("[INDEX_OVERVIEW path=\"").append(targetFile.path)
+                                .append("\" hash=").append(targetFile.contentHash)
+                                .append(" lines=").append(targetFile.lineCount)
+                                .append(" coverage=").append(doc.coveragePercent).append("% entries=").append(doc.entries.size).append("]:\n")
+                            if (doc.featureContract.isNotEmpty()) {
+                                append("FeatureContract: ").append(doc.featureContract.joinToString(", ")).append('\n')
+                            }
+                            if (doc.identityLock.appName.isNotBlank()) {
+                                append("IdentityLock: ").append(doc.identityLock.appName).append(" (icon=").append(doc.identityLock.iconHash).append(")\n")
+                            }
+                            grouped.forEach { (root, list) ->
+                                append("## ").append(root).append(".* (").append(list.size).append(")\n")
+                                list.take(25).forEach { e ->
+                                    append("  - [").append(e.category).append("] ").append(e.name)
+                                        .append(" (L").append(e.startLine).append('-').append(e.endLine)
+                                        .append(", anchor=").append(e.anchorHash).append(")\n")
+                                }
+                            }
+                        }
+                        ToolExecResult(true, "Index overview ${targetFile.path} (${doc.entries.size} entries)", body)
+                    }
+                }
+            }
+
+            "search_index" -> {
+                val query = args.optString("query").trim()
+                val categoryFilter = args.optString("category").trim().lowercase()
+                val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val files = if (reqPath.isNotBlank()) {
+                    listOfNotNull(container.projectFileCacheRepository.getCached(projectId, reqPath))
+                } else {
+                    container.projectFileCacheRepository.listProjectFiles(projectId)
+                }
+                val matches = mutableListOf<Pair<String, AioIndexEntry>>()
+                files.forEach { f ->
+                    val doc = AioIndexEngine.loadIndexForFile(container.database, projectId, f.path, f.content)
+                        ?: AioIndexEngine.buildIndex(f.path, f.content)
+                    doc.entries.forEach { e ->
+                        val catOk = categoryFilter.isBlank() || e.category.lowercase().startsWith(categoryFilter)
+                        val qOk = query.isBlank() ||
+                            e.name.contains(query, ignoreCase = true) ||
+                            e.category.contains(query, ignoreCase = true) ||
+                            e.summary.contains(query, ignoreCase = true) ||
+                            e.anchor.contains(query, ignoreCase = true)
+                        if (catOk && qOk) matches += f.path to e
+                    }
+                }
+                val body = if (matches.isEmpty()) {
+                    "[SEARCH_INDEX query=\"$query\" category=\"$categoryFilter\"]: No matching symbols."
+                } else {
+                    buildString {
+                        append("[SEARCH_INDEX matches=").append(matches.size).append("]:\n")
+                        matches.take(30).forEach { (p, e) ->
+                            append("- ").append(p).append(" :: [").append(e.category).append("] ")
+                                .append(e.name).append(" (L").append(e.startLine).append('-').append(e.endLine)
+                                .append(") — ").append(e.summary).append('\n')
+                        }
+                    }
+                }
+                ToolExecResult(true, "${matches.size} index match(es)", body)
+            }
+
+            "read_region" -> {
+                val path = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val s = args.optInt("start_line", args.optInt("startLine", 1)).coerceAtLeast(1)
+                val e = args.optInt("end_line", args.optInt("endLine", s + 80)).coerceAtLeast(s)
+                val res = container.projectFileCacheRepository.readFile(
+                    projectId = projectId,
+                    path = path,
+                    startLine = s,
+                    endLine = e
+                )
+                ToolExecResult(
+                    success = res.status != "not_found",
+                    summary = "READ_REGION ${res.path} L${res.startLine ?: s}-${res.endLine ?: e}",
+                    outputForModel = res.toModelText()
+                )
+            }
+
+            "read_symbol" -> {
+                val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val symName = args.optString("symbol").ifBlank { args.optString("name") }.trim()
+                val targetFile = if (reqPath.isNotBlank()) {
+                    container.projectFileCacheRepository.getCached(projectId, reqPath)
+                } else {
+                    container.projectFileCacheRepository.listProjectFiles(projectId).firstOrNull()
+                }
+                if (targetFile == null) {
+                    ToolExecResult(false, "File not found for read_symbol", "[READ_SYMBOL NOT_FOUND path=\"$reqPath\"]")
+                } else {
+                    val doc = AioIndexEngine.loadIndexForFile(container.database, projectId, targetFile.path, targetFile.content)
+                    val entry = doc?.entries?.firstOrNull {
+                        it.name.equals(symName, ignoreCase = true) || it.id.equals(symName, ignoreCase = true)
+                    } ?: doc?.entries?.firstOrNull {
+                        it.name.contains(symName, ignoreCase = true)
+                    }
+                    val res = if (entry != null) {
+                        container.projectFileCacheRepository.readFile(
+                            projectId = projectId,
+                            path = targetFile.path,
+                            startLine = entry.startLine,
+                            endLine = entry.endLine
+                        )
+                    } else {
+                        container.projectFileCacheRepository.readFile(
+                            projectId = projectId,
+                            path = targetFile.path,
+                            symbol = symName
+                        )
+                    }
+                    ToolExecResult(
+                        success = res.status != "not_found",
+                        summary = "READ_SYMBOL $symName (${targetFile.path})",
+                        outputForModel = res.toModelText()
+                    )
+                }
+            }
+
+            "read_category" -> {
+                val category = args.optString("category").trim().lowercase()
+                if (!AioIndexEngine.isValidCategory(category)) {
+                    ToolExecResult(
+                        false,
+                        "CATEGORY_UNKNOWN: $category",
+                        "[READ_CATEGORY ERROR code=CATEGORY_UNKNOWN]: Unsupported category '$category'. Allowed roots: ${AioIndexEngine.VALID_CATEGORY_ROOTS.joinToString()}"
+                    )
+                } else {
+                    val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                    val includeCode = args.optBoolean("include_code", true)
+                    val targetFile = if (reqPath.isNotBlank()) {
+                        container.projectFileCacheRepository.getCached(projectId, reqPath)
+                    } else {
+                        container.projectFileCacheRepository.listProjectFiles(projectId).firstOrNull()
+                    }
+                    if (targetFile == null) {
+                        ToolExecResult(false, "File not found", "[READ_CATEGORY ERROR]: Target file not found.")
+                    } else {
+                        val doc = AioIndexEngine.loadIndexForFile(container.database, projectId, targetFile.path, targetFile.content)
+                            ?: AioIndexEngine.buildIndex(targetFile.path, targetFile.content)
+                        val matching = doc.entries.filter {
+                            it.category.lowercase() == category || it.category.lowercase().startsWith("$category.") || category.endsWith(".*") && it.category.lowercase().startsWith(category.removeSuffix("*"))
+                        }
+                        val lines = targetFile.content.lines()
+                        val body = buildString {
+                            append("[READ_CATEGORY category=\"").append(category).append("\" path=\"").append(targetFile.path)
+                                .append("\" hash=").append(targetFile.contentHash).append(" matches=").append(matching.size).append("]:\n")
+                            matching.take(12).forEach { e ->
+                                append("- ").append(e.name).append(" [").append(e.category).append("] L")
+                                    .append(e.startLine).append('-').append(e.endLine).append('\n')
+                                if (includeCode) {
+                                    val sliceEnd = minOf(e.endLine, e.startLine + 35, lines.size)
+                                    for (ln in e.startLine.coerceAtLeast(1)..sliceEnd) {
+                                        append("  ").append(ln).append(" | ").append(lines[ln - 1]).append('\n')
+                                    }
+                                }
+                            }
+                        }
+                        ToolExecResult(true, "${matching.size} symbol(s) in $category", body)
+                    }
+                }
+            }
+
+            "read_for_task" -> {
+                val task = args.optString("task").trim()
+                val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val maxSymbols = args.optInt("max_symbols", 4).coerceIn(1, 8)
+                val targetFile = if (reqPath.isNotBlank()) {
+                    container.projectFileCacheRepository.getCached(projectId, reqPath)
+                } else {
+                    container.projectFileCacheRepository.listProjectFiles(projectId).firstOrNull()
+                }
+                if (targetFile == null) {
+                    ToolExecResult(false, "No cached file for read_for_task", "[READ_FOR_TASK ERROR]: No file cached.")
+                } else {
+                    val doc = AioIndexEngine.loadIndexForFile(container.database, projectId, targetFile.path, targetFile.content)
+                        ?: AioIndexEngine.buildIndex(targetFile.path, targetFile.content)
+                    val keywords = task.lowercase().split(Regex("[^a-z0-9_]+")).filter { it.length >= 3 }.toSet()
+                    val ranked = doc.entries
+                        .filter { it.category != "config.index" }
+                        .map { e ->
+                            val hay = "${e.name} ${e.category} ${e.summary} ${e.anchor}".lowercase()
+                            val hits = keywords.count { hay.contains(it) }
+                            val bonus = if (e.category.startsWith("domain.") || e.category.startsWith("ui.") || e.category.startsWith("bridge.")) 1 else 0
+                            e to (hits * 10 + bonus)
+                        }
+                        .sortedByDescending { it.second }
+                        .take(maxSymbols)
+                        .map { it.first }
+                    val lines = targetFile.content.lines()
+                    val body = buildString {
+                        append("[READ_FOR_TASK task=\"").append(task.take(60)).append("\" path=\"").append(targetFile.path)
+                            .append("\" hash=").append(targetFile.contentHash).append(" selected=").append(ranked.size).append("]:\n")
+                        ranked.forEach { e ->
+                            append("\n## ").append(e.name).append(" [").append(e.category).append("] L")
+                                .append(e.startLine).append('-').append(e.endLine).append('\n')
+                            val capEnd = minOf(e.endLine, e.startLine + 60, lines.size)
+                            for (ln in e.startLine.coerceAtLeast(1)..capEnd) {
+                                append(ln).append(" | ").append(lines[ln - 1]).append('\n')
+                            }
+                        }
+                    }
+                    ToolExecResult(true, "Selected ${ranked.size} task-relevant symbol(s)", body)
+                }
+            }
+
+            "patch_symbol" -> {
+                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
+                val symbol = args.optString("symbol").trim()
+                val oldStr = args.optString("old_string").ifBlank { args.optString("oldString") }
+                val newStr = if (args.has("new_string")) args.optString("new_string") else args.optString("newString")
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val allowIdChange = args.optBoolean("allow_identity_change", false)
+                val outcome = container.aioPatchEngine.patchSymbol(
+                    projectId = projectId,
+                    filePath = filePath,
+                    symbolName = symbol,
+                    oldString = oldStr,
+                    newString = newStr,
+                    expectedHash = expectedHash,
+                    reason = reason,
+                    allowIdentityChange = allowIdChange
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "patch_region" -> {
+                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
+                val s = args.optInt("start_line", args.optInt("startLine", 1)).coerceAtLeast(1)
+                val e = args.optInt("end_line", args.optInt("endLine", s)).coerceAtLeast(s)
+                val oldStr = args.optString("old_string").ifBlank { args.optString("oldString") }
+                val newStr = if (args.has("new_string")) args.optString("new_string") else args.optString("newString")
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val allowIdChange = args.optBoolean("allow_identity_change", false)
+                val outcome = container.aioPatchEngine.patchRegion(
+                    projectId = projectId,
+                    filePath = filePath,
+                    startLine = s,
+                    endLine = e,
+                    oldString = oldStr,
+                    newString = newStr,
+                    expectedHash = expectedHash,
+                    reason = reason,
+                    allowIdentityChange = allowIdChange
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "validate_index" -> {
+                val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val targetFile = if (reqPath.isNotBlank()) {
+                    container.projectFileCacheRepository.getCached(projectId, reqPath)
+                } else {
+                    container.projectFileCacheRepository.listProjectFiles(projectId).firstOrNull()
+                }
+                if (targetFile == null) {
+                    ToolExecResult(false, "File not found for validate_index", "[VALIDATE_INDEX INDEX_MISSING]: No cached file.")
+                } else {
+                    val cachedDoc = AioIndexEngine.loadIndexForFile(container.database, projectId, targetFile.path, content = null)
+                    val report = AioIndexEngine.validateIndex(targetFile.path, targetFile.content, cachedDoc)
+                    ToolExecResult(
+                        success = report.valid,
+                        summary = if (report.valid) "Index VALID (${report.coveragePercent}%)" else "Index INVALID (${report.issues.firstOrNull()?.code})",
+                        outputForModel = report.toModelText()
+                    )
+                }
+            }
+
             "device_diagnostics" -> {
                 val snap = DeviceActionHelper.collectDeviceDiagnostics(container.appContext)
                 ToolExecResult(

@@ -62,6 +62,17 @@ object AioToolRegistry {
         "read_memory",
         "search_memory",
         "get_repo_map",
+        "bootstrap_index",
+        "get_index_overview",
+        "search_index",
+        "read_region",
+        "read_symbol",
+        "read_category",
+        "read_for_task",
+        "patch_symbol",
+        "patch_region",
+        "update_index",
+        "validate_index",
         "device_diagnostics",
         "creations_list",
         "generate_image",
@@ -197,6 +208,7 @@ object AioToolRegistry {
         append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
         append("\n  - apply_patch: {\"file_path\":\"...\",\"old_string\":\"exact unique snippet\",\"new_string\":\"replacement\",\"replace_all\":false,\"expected_hash\":\"optional\",\"reason\":\"...\"} — Precise incremental search-and-replace edit; NEVER rewrite a whole file for small changes.")
         append("\n  - apply_patch_hunks: {\"file_path\":\"...\",\"hunks\":[{\"context_before\":[],\"old_lines\":[],\"new_lines\":[],\"context_after\":[]}],\"expected_hash\":\"optional\",\"dry_run\":false} — Multi-hunk patch for distant regions.")
+        append("\n  - AIO_INDEX v2 TARGETED TOOLS (mandatory for indexed files — inspect overview/symbols/regions instead of reading whole files): bootstrap_index, get_index_overview, search_index, read_region, read_symbol, read_category, read_for_task, patch_symbol, patch_region, update_index, validate_index.")
         append("\n  - save_memory / read_memory / search_memory / get_repo_map — Persistent project memory bank & compact symbol skeleton.")
         append("\n  - read_local_source: {\"target\":\"active_creation_source|pasted_text\",\"artifact_id\":\"optional id\",\"start_line\":1,\"end_line\":200} — Bounded line-range reader (max 200 lines/call).")
         append("\n  - generate_image: {\"prompt\":\"...\",\"aspectRatio\":\"1:1\"}")
@@ -369,6 +381,100 @@ object AioToolRegistry {
             JSONObject()
                 .put("token_budget", JSONObject().put("type", "integer").put("description", "Token budget (default 1024)"))
                 .put("focus_path", strProp("Optional file path to prioritize"))
+        )
+        addTool(
+            "bootstrap_index",
+            "Scan a project file and build a 100%-coverage AIO_INDEX v2 manifest (embedded + cached in code_index_cache).",
+            JSONObject()
+                .put("path", strProp("Target cached file path (optional; defaults to active project file)"))
+                .put("embed", JSONObject().put("type", "boolean").put("description", "Embed <script id=\"aio-index\"> in HTML/AIO source (default true)"))
+        )
+        addTool(
+            "get_index_overview",
+            "Return the AIO_INDEX v2 category tree, symbols, coverage percentage, and file hash without reading full file contents.",
+            JSONObject().put("path", strProp("Target file path (optional)"))
+        )
+        addTool(
+            "search_index",
+            "Search indexed AIO_INDEX v2 symbols by query keyword or category prefix.",
+            JSONObject()
+                .put("query", strProp("Symbol, keyword, or description query"))
+                .put("category", strProp("Optional category prefix filter (e.g. ui, domain, bridge, service)"))
+                .put("path", strProp("Optional file path")),
+            listOf("query")
+        )
+        addTool(
+            "read_region",
+            "Read ONLY a bounded line range [start_line..end_line] from an indexed project file.",
+            JSONObject()
+                .put("path", strProp("File path"))
+                .put("start_line", JSONObject().put("type", "integer").put("description", "1-based start line"))
+                .put("end_line", JSONObject().put("type", "integer").put("description", "1-based inclusive end line")),
+            listOf("path", "start_line", "end_line")
+        )
+        addTool(
+            "read_symbol",
+            "Resolve a symbol in AIO_INDEX v2 and read ONLY that symbol's bounded lines plus content hash.",
+            JSONObject()
+                .put("path", strProp("File path"))
+                .put("symbol", strProp("Symbol name or ID from AIO_INDEX v2")),
+            listOf("path", "symbol")
+        )
+        addTool(
+            "read_category",
+            "List and inspect symbols belonging to a specific AIO_INDEX v2 category prefix (e.g. ui.*, bridge.*, service.*).",
+            JSONObject()
+                .put("path", strProp("File path"))
+                .put("category", strProp("Category prefix (app, ui, domain, data, service, bridge, security, asset, test, config, docs, generated, custom)"))
+                .put("include_code", JSONObject().put("type", "boolean").put("description", "Include bounded snippets for matching symbols (default true)")),
+            listOf("category")
+        )
+        addTool(
+            "read_for_task",
+            "Plan and read only the minimal indexed symbols/regions relevant to a task or bug description.",
+            JSONObject()
+                .put("task", strProp("Task or bug description"))
+                .put("path", strProp("Optional file path"))
+                .put("max_symbols", JSONObject().put("type", "integer").put("description", "Max symbols to read (default 4)")),
+            listOf("task")
+        )
+        addTool(
+            "patch_symbol",
+            "Apply a targeted edit strictly within an indexed symbol's line bounds, enforcing expected_hash, feature contract lock, and identity lock.",
+            JSONObject()
+                .put("file_path", strProp("Target file path"))
+                .put("symbol", strProp("Indexed symbol name or ID"))
+                .put("old_string", strProp("Exact existing snippet inside symbol (or omit to replace entire symbol block)"))
+                .put("new_string", strProp("Replacement code"))
+                .put("expected_hash", strProp("Expected SHA-256 hash before patching"))
+                .put("reason", strProp("Short reason for patch journal")),
+            listOf("file_path", "symbol", "new_string")
+        )
+        addTool(
+            "patch_region",
+            "Apply a targeted edit strictly within a bounded line range [start_line..end_line], enforcing expected_hash, feature contract, and identity lock.",
+            JSONObject()
+                .put("file_path", strProp("Target file path"))
+                .put("start_line", JSONObject().put("type", "integer").put("description", "1-based start line"))
+                .put("end_line", JSONObject().put("type", "integer").put("description", "1-based end line"))
+                .put("old_string", strProp("Exact snippet inside region (or omit to replace full region)"))
+                .put("new_string", strProp("Replacement text"))
+                .put("expected_hash", strProp("Expected SHA-256 hash before patching"))
+                .put("reason", strProp("Short reason for patch journal")),
+            listOf("file_path", "start_line", "end_line", "new_string")
+        )
+        addTool(
+            "update_index",
+            "Rebuild and persist AIO_INDEX v2 entries for a file, rejecting unknown categories.",
+            JSONObject()
+                .put("path", strProp("Target file path"))
+                .put("embed", JSONObject().put("type", "boolean").put("description", "Embed updated index in HTML/AIO (default true)")),
+            listOf("path")
+        )
+        addTool(
+            "validate_index",
+            "Validate AIO_INDEX v2 presence, 100% coverage, valid category taxonomy, and hash synchronization.",
+            JSONObject().put("path", strProp("Target file path (optional)"))
         )
         addTool(
             "generate_image",
@@ -999,6 +1105,61 @@ object AioToolRegistry {
                     obj.optString("focus_path").ifBlank { "Project symbol skeleton" }.take(64),
                     false
                 )
+                "bootstrap_index" -> Triple(
+                    "Bootstrap AIO Index",
+                    obj.optString("path").ifBlank { "active file" }.take(64),
+                    false
+                )
+                "get_index_overview" -> Triple(
+                    "Index Overview",
+                    obj.optString("path").ifBlank { "AIO_INDEX v2" }.take(64),
+                    false
+                )
+                "search_index" -> Triple(
+                    "Search Index",
+                    obj.optString("query").ifBlank { obj.optString("category", "symbols") }.take(64),
+                    false
+                )
+                "read_region" -> Triple(
+                    "Read Code Region",
+                    "${obj.optString("path").ifBlank { "file" }} L${obj.optInt("start_line", 1)}-${obj.optInt("end_line", 60)}".take(64),
+                    false
+                )
+                "read_symbol" -> Triple(
+                    "Read Indexed Symbol",
+                    "${obj.optString("symbol", "symbol")} · ${obj.optString("path", "")}".trim(' ', '·').take(64),
+                    false
+                )
+                "read_category" -> Triple(
+                    "Read Index Category",
+                    obj.optString("category", "ui.*").take(64),
+                    false
+                )
+                "read_for_task" -> Triple(
+                    "Task Context Slice",
+                    obj.optString("task", "task").take(64),
+                    false
+                )
+                "patch_symbol" -> Triple(
+                    "Patch Symbol",
+                    "${obj.optString("symbol", "symbol")} · ${obj.optString("file_path").ifBlank { obj.optString("path") }}".trim(' ', '·').take(64),
+                    false
+                )
+                "patch_region" -> Triple(
+                    "Patch Region",
+                    "${obj.optString("file_path").ifBlank { obj.optString("path") }} L${obj.optInt("start_line", 1)}-${obj.optInt("end_line", 60)}".take(64),
+                    false
+                )
+                "update_index" -> Triple(
+                    "Update AIO Index",
+                    obj.optString("path").ifBlank { "active file" }.take(64),
+                    false
+                )
+                "validate_index" -> Triple(
+                    "Validate AIO Index",
+                    obj.optString("path").ifBlank { "active file" }.take(64),
+                    false
+                )
                 "device_diagnostics" -> Triple(
                     "Device Diagnostics",
                     "Read live RAM, storage, battery, and network telemetry",
@@ -1345,7 +1506,10 @@ object AioToolRegistry {
                 rawText.contains("```aio-action", ignoreCase = true)
             ) {
                 return when {
+                    rawText.contains("patch_symbol", ignoreCase = true) || rawText.contains("patch_region", ignoreCase = true) -> "Applying targeted symbol patch..."
                     rawText.contains("apply_patch", ignoreCase = true) -> "Applying incremental patch..."
+                    rawText.contains("read_symbol", ignoreCase = true) || rawText.contains("read_region", ignoreCase = true) || rawText.contains("read_for_task", ignoreCase = true) -> "Reading indexed symbol slice..."
+                    rawText.contains("bootstrap_index", ignoreCase = true) || rawText.contains("update_index", ignoreCase = true) || rawText.contains("validate_index", ignoreCase = true) -> "Updating AIO_INDEX v2..."
                     rawText.contains("read_file", ignoreCase = true) -> "Reading cached source slice..."
                     rawText.contains("save_memory", ignoreCase = true) || rawText.contains("search_memory", ignoreCase = true) -> "Updating project memory..."
                     rawText.contains("get_repo_map", ignoreCase = true) -> "Mapping project symbols..."

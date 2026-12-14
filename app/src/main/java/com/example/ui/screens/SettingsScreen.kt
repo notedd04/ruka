@@ -160,6 +160,9 @@ fun SettingsScreen(
     onSetCustomWallpaperColors: (Long, Long) -> Unit = { _, _ -> },
     onSetUnstarredRetentionDays: (Int) -> Unit = {},
     onCleanUnstarredNow: () -> Unit = {},
+    canUndoCleanup: Boolean = false,
+    onUndoCleanup: () -> Unit = {},
+    onSetShowUnstarredDrafts: (Boolean) -> Unit = {},
     lastCleanupNotice: String? = null,
     onDismissCleanupNotice: () -> Unit = {},
     onSetExtendedVisuals: (Boolean) -> Unit = {},
@@ -851,6 +854,33 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_show_unstarred_drafts_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_show_unstarred_drafts_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = preferences.showUnstarredDrafts,
+                            onCheckedChange = onSetShowUnstarredDrafts,
+                            modifier = Modifier.testTag("settings_show_unstarred_drafts_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         OutlinedButton(
                             onClick = { confirmWipeUnstarred = true },
                             shape = RoundedCornerShape(8.dp),
@@ -864,11 +894,24 @@ fun SettingsScreen(
                             Text("Clean up unstarred")
                         }
                         if (!lastCleanupNotice.isNullOrBlank()) {
-                            TextButton(onClick = onDismissCleanupNotice) {
-                                Text(
-                                    text = "Done",
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (canUndoCleanup) {
+                                    TextButton(
+                                        onClick = onUndoCleanup,
+                                        modifier = Modifier.testTag("settings_undo_cleanup_btn")
+                                    ) {
+                                        Text(stringResource(R.string.creations_undo_cleanup))
+                                    }
+                                }
+                                TextButton(onClick = onDismissCleanupNotice) {
+                                    Text(
+                                        text = "Done",
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }

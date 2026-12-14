@@ -84,6 +84,10 @@ class MainWorkspaceViewModel(
         viewModelScope.launch { container.preferencesStore.setAioTier(tier) }
     }
 
+    fun setShowUnstarredDrafts(enabled: Boolean) {
+        viewModelScope.launch { container.preferencesStore.setShowUnstarredDrafts(enabled) }
+    }
+
     val workspaces: StateFlow<List<WorkspaceEntity>> = container.database.workspaceDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -98,6 +102,15 @@ class MainWorkspaceViewModel(
 
     val proactiveJobs: StateFlow<List<ProactiveJobEntity>> = container.database.extensionDao().observeJobs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeSyncCursor: StateFlow<com.example.data.local.SyncCursorEntity?> = preferences
+        .map { it.activeWorkspaceId.ifBlank { "ws_aio_dev" } }
+        .distinctUntilChanged()
+        .flatMapLatest { projectId ->
+            container.cloudRuntimeSyncRepository.observeCursor(projectId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val activeProjectMemories: StateFlow<List<ProjectMemoryEntity>> = preferences

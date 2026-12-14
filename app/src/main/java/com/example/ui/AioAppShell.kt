@@ -439,9 +439,13 @@ fun AioAppShell(
     val starredCreationIds by studiosViewModel.starredCreationIds.collectAsStateWithLifecycle()
     val creationCheckpoints by studiosViewModel.creationCheckpoints.collectAsStateWithLifecycle()
     val lastCleanupNotice by studiosViewModel.lastCleanupNotice.collectAsStateWithLifecycle()
+    val canUndoCleanup by studiosViewModel.canUndoCleanup.collectAsStateWithLifecycle()
     val pendingRetentionCleanup by studiosViewModel.pendingRetentionCleanup.collectAsStateWithLifecycle()
     val knowledgeNodes by studiosViewModel.knowledgeNodes.collectAsStateWithLifecycle()
+    val activeCooldowns by chatViewModel.activeCooldowns.collectAsStateWithLifecycle()
+    val activeSyncCursor by mainViewModel.activeSyncCursor.collectAsStateWithLifecycle()
     val pendingFixPrompt by PendingCreationFixBus.pendingPrompt.collectAsStateWithLifecycle()
+    val pendingFixRequest by PendingCreationFixBus.pendingRequest.collectAsStateWithLifecycle()
 
     LaunchedEffect(voiceCallState.isOpen) {
         if (voiceCallState.isOpen) {
@@ -463,7 +467,19 @@ fun AioAppShell(
     val latestKnowledgeSummary by rememberUpdatedState(workspaceKnowledgeSummary)
     val latestCatalog by rememberUpdatedState(catalog)
 
-    LaunchedEffect(pendingFixPrompt) {
+    LaunchedEffect(pendingFixPrompt, pendingFixRequest) {
+        val structured = PendingCreationFixBus.consumeStructured()
+        if (structured != null) {
+            navigateTo("chat")
+            chatViewModel.sendStructuredRepairRequest(
+                request = structured,
+                workspaceId = latestWorkspaceId,
+                workspaceSystemPrompt = latestSystemPrompt,
+                knowledgeContextSummary = latestKnowledgeSummary,
+                catalog = latestCatalog
+            )
+            return@LaunchedEffect
+        }
         val prompt = PendingCreationFixBus.consume() ?: return@LaunchedEffect
         navigateTo("chat")
         chatViewModel.sendMessage(
@@ -738,7 +754,9 @@ fun AioAppShell(
                                 audioPlaybackState = chatAudioPlaybackState,
                                 onTogglePlayAudio = { chatViewModel.togglePlayAudioFile(it) },
                                 onSeekAudio = { chatViewModel.seekAudio(it) },
-                                onLoadPastedArtifact = { artId -> chatViewModel.loadPastedArtifactContent(artId) }
+                                onLoadPastedArtifact = { artId -> chatViewModel.loadPastedArtifactContent(artId) },
+                                activeCooldowns = activeCooldowns,
+                                syncCursor = activeSyncCursor
                             )
                         }
 
@@ -778,6 +796,9 @@ fun AioAppShell(
                                 onKeepAllPendingCleanup = { studiosViewModel.keepAllPendingCleanup() },
                                 onDismissPendingCleanup = { studiosViewModel.dismissPendingRetentionCleanup() },
                                 onCleanAllUnstarredNow = { studiosViewModel.cleanAllUnstarredNow() },
+                                canUndoCleanup = canUndoCleanup,
+                                onUndoCleanup = { studiosViewModel.undoLastUnstarredWipe() },
+                                showUnstarredDrafts = preferences.showUnstarredDrafts,
                                 onDismissCleanupNotice = { studiosViewModel.dismissCleanupNotice() },
                                 onNewCreationPrompt = { prompt ->
                                     chatViewModel.startNewConversation(preferences.activeWorkspaceId)
@@ -854,6 +875,9 @@ fun AioAppShell(
                                 onSetCustomWallpaperColors = { p, s -> mainViewModel.setCustomWallpaperColors(p, s) },
                                 onSetUnstarredRetentionDays = { mainViewModel.setUnstarredRetentionDays(it) },
                                 onCleanUnstarredNow = { studiosViewModel.cleanAllUnstarredNow() },
+                                canUndoCleanup = canUndoCleanup,
+                                onUndoCleanup = { studiosViewModel.undoLastUnstarredWipe() },
+                                onSetShowUnstarredDrafts = { mainViewModel.setShowUnstarredDrafts(it) },
                                 lastCleanupNotice = lastCleanupNotice,
                                 onDismissCleanupNotice = { studiosViewModel.dismissCleanupNotice() },
                                 onSetExtendedVisuals = { mainViewModel.setExtendedVisuals(it) },

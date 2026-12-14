@@ -120,14 +120,7 @@ object AioIconStudioEngine {
             0xFFFFFFFF.toInt()
         }
 
-        val symbol = when (category) {
-            ArkCategory.MUSIC_PLAYER -> AioIconSymbol.MUSIC
-            ArkCategory.GAME, ArkCategory.OPEN_WORLD, ArkCategory.SIMULATION -> AioIconSymbol.GAME
-            ArkCategory.WEBSITE -> AioIconSymbol.GLOBE
-            ArkCategory.DOCUMENT, ArkCategory.PRESENTATION -> AioIconSymbol.DOC
-            ArkCategory.AI_PLAYGROUND, ArkCategory.MOTION_GRAPHIC -> AioIconSymbol.SPARK
-            else -> AioIconSymbol.MONOGRAM
-        }
+        val symbol = inferSymbolForConcept("$cleanLabel ${html.take(400)}", category)
 
         return AioIconDesign(
             label = cleanLabel,
@@ -137,6 +130,110 @@ object AioIconStudioEngine {
             shape = AioIconShape.SQUIRCLE,
             symbol = symbol
         )
+    }
+
+    fun inferSymbolForConcept(
+        concept: String,
+        category: ArkCategory = ArkCategory.MINI_APP
+    ): AioIconSymbol {
+        val lower = concept.lowercase()
+        return when {
+            listOf("music", "audio", "synth", "beat", "piano", "drum", "sound", "song", "radio", "podcast").any { it in lower } -> AioIconSymbol.MUSIC
+            listOf("game", "arcade", "rpg", "dungeon", "puzzle", "shooter", "platformer", "chess", "racing", "pixel").any { it in lower } -> AioIconSymbol.GAME
+            listOf("web", "site", "browser", "portal", "globe", "news", "blog", "landing", "weather", "map", "radar").any { it in lower } -> AioIconSymbol.GLOBE
+            listOf("doc", "note", "notes", "journal", "pdf", "deck", "slide", "writer", "book", "flashcard", "study").any { it in lower } -> AioIconSymbol.DOC
+            listOf("code", "terminal", "ide", "compiler", "dev", "git", "regex", "json", "script").any { it in lower } -> AioIconSymbol.CODE
+            listOf("ai", "spark", "magic", "shader", "motion", "orbit", "galaxy", "studio", "canvas", "draw").any { it in lower } -> AioIconSymbol.SPARK
+            else -> when (category) {
+                ArkCategory.MUSIC_PLAYER -> AioIconSymbol.MUSIC
+                ArkCategory.GAME, ArkCategory.OPEN_WORLD, ArkCategory.SIMULATION -> AioIconSymbol.GAME
+                ArkCategory.WEBSITE -> AioIconSymbol.GLOBE
+                ArkCategory.DOCUMENT, ArkCategory.PRESENTATION -> AioIconSymbol.DOC
+                ArkCategory.AI_PLAYGROUND, ArkCategory.MOTION_GRAPHIC -> AioIconSymbol.SPARK
+                ArkCategory.UTILITY_DASHBOARD, ArkCategory.DATA_VISUAL -> AioIconSymbol.CODE
+                else -> AioIconSymbol.MONOGRAM
+            }
+        }
+    }
+
+    fun applyCustomConcept(
+        current: AioIconDesign,
+        concept: String,
+        category: ArkCategory
+    ): AioIconDesign {
+        val trimmed = concept.trim()
+        if (trimmed.isBlank()) return current
+        val hash = abs(trimmed.lowercase().hashCode())
+        val preset = presets[hash % presets.size]
+        val sym = inferSymbolForConcept(trimmed, category)
+        return current.copy(
+            startArgb = preset.startArgb,
+            endArgb = preset.endArgb,
+            accentArgb = preset.accentArgb,
+            symbol = sym,
+            customBitmapPath = null
+        )
+    }
+
+    fun regenerateDesign(
+        current: AioIconDesign,
+        category: ArkCategory,
+        conceptHint: String = "",
+        salt: Int = 1
+    ): AioIconDesign {
+        val nextPreset = presets[(abs(current.label.hashCode()) + salt) % presets.size]
+        val shapes = AioIconShape.entries
+        val nextShape = shapes[(current.shape.ordinal + 1) % shapes.size]
+        val candidateSymbols = buildList {
+            if (conceptHint.isNotBlank()) add(inferSymbolForConcept(conceptHint, category))
+            add(inferSymbolForConcept(current.label, category))
+            add(AioIconSymbol.SPARK)
+            add(AioIconSymbol.MONOGRAM)
+            add(AioIconSymbol.CODE)
+            add(AioIconSymbol.GLOBE)
+            add(AioIconSymbol.MUSIC)
+            add(AioIconSymbol.DOC)
+            add(AioIconSymbol.GAME)
+        }.distinct()
+        val nextSym = candidateSymbols[salt % candidateSymbols.size]
+        return current.copy(
+            startArgb = nextPreset.startArgb,
+            endArgb = nextPreset.endArgb,
+            accentArgb = nextPreset.accentArgb,
+            shape = nextShape,
+            symbol = nextSym,
+            customBitmapPath = null
+        )
+    }
+
+    fun generateVectorIconSvg(design: AioIconDesign, size: Int = 108): String {
+        val startHex = String.format("#%06X", 0xFFFFFF and design.startArgb)
+        val endHex = String.format("#%06X", 0xFFFFFF and design.endArgb)
+        val accentHex = String.format("#%06X", 0xFFFFFF and design.accentArgb)
+        val c = size / 2f
+        val rx = when (design.shape) {
+            AioIconShape.CIRCLE -> (size * 0.46f).toInt()
+            AioIconShape.ROUNDED -> (size * 0.18f).toInt()
+            AioIconShape.SQUIRCLE -> (size * 0.25f).toInt()
+        }
+        val glyph = when (design.symbol) {
+            AioIconSymbol.MUSIC -> """<circle cx="${c - 8}" cy="${c + 8}" r="6" fill="$accentHex"/><circle cx="${c + 9}" cy="${c + 5}" r="6" fill="$accentHex"/><path d="M${c - 3} ${c + 8} V${c - 12} L${c + 14} ${c - 15} V${c + 5}" fill="none" stroke="$accentHex" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>"""
+            AioIconSymbol.GAME -> """<rect x="${c - 18}" y="${c - 11}" width="36" height="22" rx="9" fill="none" stroke="$accentHex" stroke-width="4.5"/><path d="M${c - 11} $c H${c - 4} M${c - 7.5f} ${c - 3.5f} V${c + 3.5f}" stroke="$accentHex" stroke-width="4" stroke-linecap="round"/><circle cx="${c + 9}" cy="${c - 3}" r="2.6" fill="$accentHex"/><circle cx="${c + 5}" cy="${c + 3}" r="2.6" fill="$accentHex"/>"""
+            AioIconSymbol.GLOBE -> """<circle cx="$c" cy="$c" r="17" fill="none" stroke="$accentHex" stroke-width="4.2"/><ellipse cx="$c" cy="$c" rx="8" ry="17" fill="none" stroke="$accentHex" stroke-width="3.6"/><line x1="${c - 17}" y1="$c" x2="${c + 17}" y2="$c" stroke="$accentHex" stroke-width="3.6"/>"""
+            AioIconSymbol.SPARK -> """<path d="M$c ${c - 18} Q$c $c ${c + 18} $c Q$c $c $c ${c + 18} Q$c $c ${c - 18} $c Q$c $c $c ${c - 18} Z" fill="$accentHex"/>"""
+            AioIconSymbol.DOC -> """<rect x="${c - 13}" y="${c - 17}" width="26" height="34" rx="4" fill="none" stroke="$accentHex" stroke-width="4.2"/><line x1="${c - 6}" y1="${c - 5}" x2="${c + 6}" y2="${c - 5}" stroke="$accentHex" stroke-width="4" stroke-linecap="round"/><line x1="${c - 6}" y1="${c + 4}" x2="${c + 4}" y2="${c + 4}" stroke="$accentHex" stroke-width="4" stroke-linecap="round"/>"""
+            AioIconSymbol.CODE -> """<path d="M${c - 5} ${c - 9} L${c - 14} $c L${c - 5} ${c + 9} M${c + 5} ${c - 9} L${c + 14} $c L${c + 5} ${c + 9}" fill="none" stroke="$accentHex" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>"""
+            AioIconSymbol.MONOGRAM -> {
+                val words = design.label.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                val initials = when {
+                    words.size >= 2 -> "${words[0].first().uppercaseChar()}${words[1].first().uppercaseChar()}"
+                    words.size == 1 -> words[0].take(2).uppercase()
+                    else -> "AI"
+                }
+                """<text x="$c" y="${c + 8}" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="24" fill="$accentHex">$initials</text>"""
+            }
+        }
+        return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $size $size"><defs><linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="$startHex"/><stop offset="100%" stop-color="$endHex"/></linearGradient></defs><rect x="4" y="4" width="${size - 8}" height="${size - 8}" rx="$rx" fill="url(#bg)"/>$glyph</svg>"""
     }
 
     fun renderAdaptiveLayers(

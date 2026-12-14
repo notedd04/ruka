@@ -9,10 +9,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,8 +35,10 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InstallMobile
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -98,6 +100,7 @@ enum class InstallTargetMode {
  * Step 1: Choose Install Target (Standalone AIO-Signed APK, Instant Home Web-App, or Cloud GitHub Build)
  * Step 2: Build -> Sign with persistent AIO Keystore -> Cryptographic Verify -> Install / Share
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppInstallWizardDialog(
     initialTitle: String,
@@ -121,6 +124,8 @@ fun AppInstallWizardDialog(
 
     var step by remember { mutableIntStateOf(0) }
     var appLabel by remember { mutableStateOf(initialDesign.label) }
+    var customConcept by remember { mutableStateOf("") }
+    var regenSeed by remember { mutableIntStateOf(0) }
     var design by remember { mutableStateOf(initialDesign) }
     var targetMode by remember { mutableStateOf(InstallTargetMode.STANDALONE_APK) }
 
@@ -321,28 +326,53 @@ fun AppInstallWizardDialog(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    OutlinedButton(
-                                        onClick = {
-                                            photoPicker.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 42.dp)
-                                            .testTag("install_pick_icon_btn")
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(Icons.Outlined.Image, null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = if (design.customBitmapPath != null) "Change photo" else "Pick icon image",
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                photoPicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("install_pick_icon_btn")
+                                        ) {
+                                            Icon(Icons.Outlined.Image, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = if (design.customBitmapPath != null) "Change photo" else "Pick image",
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                regenSeed++
+                                                design = AioIconStudioEngine.regenerateDesign(
+                                                    current = design.copy(label = appLabel.ifBlank { "AIO App" }),
+                                                    category = resolvedCategory,
+                                                    conceptHint = customConcept,
+                                                    salt = regenSeed
+                                                )
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("install_regenerate_icon_btn")
+                                        ) {
+                                            Icon(Icons.Outlined.Refresh, contentDescription = "Regenerate vector icon", modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Regenerate", style = MaterialTheme.typography.labelMedium)
+                                        }
                                     }
                                     if (design.customBitmapPath != null) {
                                         TextButton(
                                             onClick = { design = design.copy(customBitmapPath = null) },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                            modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
                                             Text("Use vector symbol instead", style = MaterialTheme.typography.labelSmall)
                                         }
@@ -360,17 +390,35 @@ fun AppInstallWizardDialog(
                                     .testTag("install_app_label_input")
                             )
 
+                            OutlinedTextField(
+                                value = customConcept,
+                                onValueChange = { concept ->
+                                    customConcept = concept.take(48)
+                                    if (concept.trim().length >= 3) {
+                                        design = AioIconStudioEngine.applyCustomConcept(
+                                            current = design.copy(label = appLabel.ifBlank { "AIO App" }),
+                                            concept = concept,
+                                            category = resolvedCategory
+                                        )
+                                    }
+                                },
+                                label = { Text("Custom Concept (e.g. music synth, weather radar)") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("install_custom_concept_input")
+                            )
+
                             // Palette Swatches
                             Text(
                                 text = "Icon Style & Colors",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 AioIconStudioEngine.presets.forEach { preset ->
                                     val selected = design.startArgb == preset.startArgb && design.endArgb == preset.endArgb
@@ -381,7 +429,7 @@ fun AppInstallWizardDialog(
                                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                                         ),
                                         modifier = Modifier
-                                            .size(44.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
                                             .clickable {
                                                 design = design.copy(
@@ -408,7 +456,11 @@ fun AppInstallWizardDialog(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 AioIconShape.entries.forEach { shape ->
                                     val selected = design.shape == shape
                                     Surface(
@@ -416,16 +468,17 @@ fun AppInstallWizardDialog(
                                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
                                         border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                         modifier = Modifier
-                                            .heightIn(min = 40.dp)
+                                            .heightIn(min = 48.dp)
                                             .clip(RoundedCornerShape(999.dp))
                                             .clickable { design = design.copy(shape = shape) }
                                     ) {
-                                        Text(
-                                            text = shape.label,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                                        )
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                            Text(
+                                                text = shape.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -436,11 +489,10 @@ fun AppInstallWizardDialog(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     AioIconSymbol.entries.forEach { sym ->
                                         val selected = design.symbol == sym
@@ -452,16 +504,17 @@ fun AppInstallWizardDialog(
                                                 if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                                             ),
                                             modifier = Modifier
-                                                .heightIn(min = 40.dp)
+                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(999.dp))
                                                 .clickable { design = design.copy(symbol = sym) }
                                         ) {
-                                            Text(
-                                                text = sym.label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                                            )
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                                Text(
+                                                    text = sym.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
                                         }
                                     }
                                 }

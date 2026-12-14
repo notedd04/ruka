@@ -109,7 +109,8 @@ data class AppPreferences(
     val workspaceRepoFullName: String = "",
     val workspaceBootstrapped: Boolean = false,
     val syncedSecretNamesCsv: String = "",
-    val lastSecretSyncMillis: Long = 0L
+    val lastSecretSyncMillis: Long = 0L,
+    val showUnstarredDrafts: Boolean = false
 )
 
 class UserPreferencesStore(context: Context) {
@@ -184,7 +185,8 @@ class UserPreferencesStore(context: Context) {
             workspaceRepoFullName = prefs[KEY_WORKSPACE_REPO_FULL_NAME] ?: "",
             workspaceBootstrapped = prefs[KEY_WORKSPACE_BOOTSTRAPPED] ?: false,
             syncedSecretNamesCsv = prefs[KEY_SYNCED_SECRET_NAMES_CSV] ?: "",
-            lastSecretSyncMillis = prefs[KEY_LAST_SECRET_SYNC_MILLIS] ?: 0L
+            lastSecretSyncMillis = prefs[KEY_LAST_SECRET_SYNC_MILLIS] ?: 0L,
+            showUnstarredDrafts = prefs[KEY_SHOW_UNSTARRED_DRAFTS] ?: false
         )
     }
 
@@ -350,6 +352,10 @@ class UserPreferencesStore(context: Context) {
         }
     }
 
+    suspend fun setShowUnstarredDrafts(enabled: Boolean) {
+        store.edit { it[KEY_SHOW_UNSTARRED_DRAFTS] = enabled }
+    }
+
     private companion object {
         val KEY_THEME = stringPreferencesKey("theme_preference")
         val KEY_THEME_PROFILE = stringPreferencesKey("theme_profile")
@@ -386,5 +392,6 @@ class UserPreferencesStore(context: Context) {
         val KEY_WORKSPACE_BOOTSTRAPPED = booleanPreferencesKey("workspace_bootstrapped")
         val KEY_SYNCED_SECRET_NAMES_CSV = stringPreferencesKey("synced_secret_names_csv")
         val KEY_LAST_SECRET_SYNC_MILLIS = longPreferencesKey("last_secret_sync_millis")
+        val KEY_SHOW_UNSTARRED_DRAFTS = booleanPreferencesKey("show_unstarred_drafts")
     }
 }

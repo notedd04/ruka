@@ -55,7 +55,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -68,6 +70,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import android.widget.Toast
 import com.example.ai.ProgressiveContextReader
 import com.example.engine.ChatAttachmentLoader
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -131,6 +134,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -170,9 +174,12 @@ import com.example.ai.ProviderId
 import com.example.data.local.ConversationEntity
 import com.example.data.local.LocalSourceArtifactEntity
 import com.example.data.local.MessageEntity
+import com.example.data.local.ProviderCooldownEntity
+import com.example.data.local.SyncCursorEntity
 import com.example.engine.AioStagedCreationEngine
 import com.example.engine.AioToolInvocation
 import com.example.engine.ArkProject
+import com.example.engine.CrashRecoveryCoordinator
 import com.example.engine.DeviceActionHelper
 import com.example.engine.OffloadedTaskState
 import com.example.engine.ToolConfirmationStatus
@@ -192,8 +199,11 @@ import com.example.ui.components.OffloadedTaskCard
 import com.example.ui.components.PaidApprovalDialog
 import com.example.ui.components.ProviderEmblemIcon
 import com.example.ui.components.ReasoningStatusHeader
+import com.example.ui.components.ReasoningStatusParser
 import com.example.ui.components.StudioIconKind
+import com.example.ui.components.SummaryTimelineSheet
 import com.example.ui.components.ThumbnailLifecycleState
+import com.example.ui.components.TimelineStepNode
 import com.example.ui.components.parseCitationsJson
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
@@ -339,6 +349,12 @@ private fun AioToolConfirmationCard(
     }
 }
 
+private data class SummarySheetConfig(
+    val isStreaming: Boolean,
+    val reasoningTrace: String,
+    val content: String = ""
+)
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatScreen(
@@ -425,6 +441,8 @@ fun ChatScreen(
     onTogglePlayAudio: (String) -> Unit = {},
     onSeekAudio: (Int) -> Unit = {},
     onLoadPastedArtifact: suspend (String) -> LocalSourceArtifactEntity? = { null },
+    activeCooldowns: List<ProviderCooldownEntity> = emptyList(),
+    syncCursor: SyncCursorEntity? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -451,6 +469,8 @@ fun ChatScreen(
     var renameDraft by remember { mutableStateOf("") }
     var previewingAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
     var previewingPastedArtifact by remember { mutableStateOf<LocalSourceArtifactEntity?>(null) }
+    var showAllAttachmentsSheet by remember { mutableStateOf(false) }
+    var summarySheetConfig by remember { mutableStateOf<SummarySheetConfig?>(null) }
     var celebratingReleaseSummary by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(toolConfirmations) {
@@ -1160,7 +1180,14 @@ fun ChatScreen(
                                         ReasoningStatusHeader(
                                             reasoningTrace = msg.reasoningTrace,
                                             isStreaming = false,
-                                            messageKey = msg.id
+                                            messageKey = msg.id,
+                                            onOpenSummarySheet = {
+                                                summarySheetConfig = SummarySheetConfig(
+                                                    isStreaming = false,
+                                                    reasoningTrace = msg.reasoningTrace,
+                                                    content = msg.content
+                                                )
+                                            }
                                         )
                                     }
 
@@ -1317,7 +1344,14 @@ fun ChatScreen(
                                         streamingContent = streamingContent,
                                         isStreaming = true,
                                         activeToolStatus = activeToolStatus,
-                                        messageKey = "active_stream_${messages.size}"
+                                        messageKey = "active_stream_${messages.size}",
+                                        onOpenSummarySheet = {
+                                            summarySheetConfig = SummarySheetConfig(
+                                                isStreaming = true,
+                                                reasoningTrace = streamingReasoning,
+                                                content = streamingContent
+                                            )
+                                        }
                                     )
 
                                     if (!activeToolStatus.isNullOrBlank()) {
@@ -1360,7 +1394,8 @@ fun ChatScreen(
                                                     draftTitle = "Creating Artwork",
                                                     kindLabel = "IMAGE",
                                                     categoryHint = ArtifactCategory.ART_IMAGE,
-                                                    lifecycleHint = ThumbnailLifecycleState.PROVISIONAL
+                                                    lifecycleHint = ThumbnailLifecycleState.PROVISIONAL,
+                                                    syncCursor = syncCursor
                                                 )
                                             }
                                         }
@@ -1390,7 +1425,8 @@ fun ChatScreen(
                                             progressPercent = roadmapState.progressPercent,
                                             draftTitle = roadmapState.focusingOnStep,
                                             kindLabel = roadmapState.phase.label.uppercase(),
-                                            roadmapState = roadmapState
+                                            roadmapState = roadmapState,
+                                            syncCursor = syncCursor
                                         )
                                     } else if (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank()) {
                                         val stagedSnapshot = remember(streamingReasoning, streamingContent, earlyIntendedCategory, latestPromptForDraft) {
@@ -1406,7 +1442,8 @@ fun ChatScreen(
                                                 progressPercent = stagedSnapshot.progressPercent,
                                                 draftTitle = "",
                                                 kindLabel = earlyIntendedCategory.badge,
-                                                categoryHint = earlyIntendedCategory
+                                                categoryHint = earlyIntendedCategory,
+                                                syncCursor = syncCursor
                                             )
                                         }
                                     }
@@ -1504,8 +1541,59 @@ fun ChatScreen(
                 }
             }
 
-            // Active Armed Modes & Pending Attachments
-            if (searchGroundingEnabled || highThinkingEnabled || pendingAttachments.isNotEmpty()) {
+            // Non-blocking provider cooldown countdown chip
+            var cooldownNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+            val activeCooldown = remember(activeCooldowns, cooldownNowMs) {
+                activeCooldowns.firstOrNull { it.resetAtMillis > cooldownNowMs }
+            }
+            LaunchedEffect(activeCooldowns) {
+                cooldownNowMs = System.currentTimeMillis()
+                while (activeCooldowns.any { it.resetAtMillis > cooldownNowMs }) {
+                    delay(1000L)
+                    cooldownNowMs = System.currentTimeMillis()
+                }
+            }
+            if (activeCooldown != null) {
+                val remainingStr = CrashRecoveryCoordinator.formatCooldownRemaining(
+                    resetAtMillis = activeCooldown.resetAtMillis,
+                    nowMillis = cooldownNowMs
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("chat_cooldown_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Schedule,
+                            contentDescription = "Provider cooldown active",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.cooldown_chip_format, remainingStr),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // Active Armed Modes
+            if (searchGroundingEnabled || highThinkingEnabled) {
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1527,75 +1615,97 @@ fun ChatScreen(
                             leadingIcon = { Icon(Icons.Outlined.Psychology, null, Modifier.size(15.dp)) }
                         )
                     }
-                    pendingAttachments.forEachIndexed { idx, att ->
+                }
+            }
+
+            // Compact horizontal attachment tray (<= 6 visible + View all)
+            if (pendingAttachments.isNotEmpty()) {
+                val visibleLimit = 6
+                val visibleAttachments = pendingAttachments.take(visibleLimit)
+                val overflowCount = (pendingAttachments.size - visibleLimit).coerceAtLeast(0)
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .testTag("chat_attachment_tray"),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    itemsIndexed(visibleAttachments) { idx, att ->
                         val bmp = att.bitmap
-                        if (bmp != null) {
-                            Box(
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onRemoveAttachment(idx) }
-                            ) {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .clickable {
+                                    if (bmp != null) {
+                                        onRemoveAttachment(idx)
+                                    } else {
+                                        previewingAttachment = att
+                                    }
+                                }
+                                .testTag("chat_attachment_thumb_$idx")
+                        ) {
+                            if (bmp != null) {
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Remove ${att.name}",
+                                    contentDescription = att.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                Surface(
-                                    color = Color(0xCC0F172A),
-                                    shape = CircleShape,
+                            } else {
+                                Column(
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(4.dp)
-                                        .size(20.dp)
+                                        .fillMaxSize()
+                                        .padding(6.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Close,
-                                            contentDescription = "Remove photo",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Outlined.AttachFile,
+                                        contentDescription = att.name,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = att.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
-                        } else {
-                            val lineCount = att.textSnippet?.lines()?.size ?: 0
-                            val chipLabel = if (lineCount > 0) "${att.name} (${lineCount}L)" else att.name
+                            Surface(
+                                color = Color(0xCC0F172A),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(20.dp)
+                                    .clickable { onRemoveAttachment(idx) }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Remove ${att.name}",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (overflowCount > 0) {
+                        item(key = "attachments_view_all") {
                             AssistChip(
-                                onClick = { previewingAttachment = att },
-                                label = { Text(chipLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingIcon = { Icon(Icons.Outlined.AttachFile, null, Modifier.size(15.dp)) },
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = {
-                                                val snippet = att.textSnippet.orEmpty()
-                                                clipboard.setText(AnnotatedString(snippet))
-                                                android.widget.Toast.makeText(context, "Copied ${att.name}", android.widget.Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier.size(24.dp).testTag("chat_attachment_copy_btn_$idx")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.ContentCopy,
-                                                contentDescription = "Copy ${att.name}",
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onRemoveAttachment(idx) },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Close,
-                                                contentDescription = "Remove ${att.name}",
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.testTag("chat_attachment_chip_$idx")
+                                onClick = { showAllAttachmentsSheet = true },
+                                label = { Text(stringResource(R.string.attachments_view_all, overflowCount)) },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("chat_attachments_view_all")
                             )
                         }
                     }
@@ -2292,58 +2402,52 @@ fun ChatScreen(
     }
 
     previewingPastedArtifact?.let { artifact ->
-        AlertDialog(
-            onDismissRequest = { previewingPastedArtifact = null },
-            title = {
-                Text(
-                    text = artifact.label,
-                    fontFamily = SpaceGroteskFamily,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+        PastedSourceViewerSheet(
+            artifact = artifact,
+            onDismiss = { previewingPastedArtifact = null }
+        )
+    }
+
+    if (showAllAttachmentsSheet && pendingAttachments.isNotEmpty()) {
+        AllAttachmentsSheet(
+            attachments = pendingAttachments,
+            onRemoveAttachment = { idx ->
+                onRemoveAttachment(idx)
+                if (pendingAttachments.size <= 1) showAllAttachmentsSheet = false
             },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "${artifact.lineCount} lines · ${artifact.charCount} chars · Stored locally for bounded retrieval",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            onPreviewTextAttachment = { att ->
+                showAllAttachmentsSheet = false
+                previewingAttachment = att
+            },
+            onDismiss = { showAllAttachmentsSheet = false }
+        )
+    }
+
+    summarySheetConfig?.let { cfg ->
+        val trace = if (cfg.isStreaming) streamingReasoning else cfg.reasoningTrace
+        val content = if (cfg.isStreaming) streamingContent else cfg.content
+        val streamActive = cfg.isStreaming && isGenerating
+        val nodes = remember(trace, content, streamActive, activeToolStatus) {
+            ReasoningStatusParser.buildTimelineNodes(
+                reasoningTrace = trace,
+                streamingContent = content,
+                isStreaming = streamActive,
+                activeToolStatus = if (streamActive) activeToolStatus else null
+            ).ifEmpty {
+                listOf(
+                    TimelineStepNode(
+                        label = if (streamActive) (activeToolStatus ?: "Thinking") else "Completed reasoning turn",
+                        isActive = streamActive
                     )
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp)
-                    ) {
-                        Text(
-                            text = artifact.content.take(24_000),
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier
-                                .verticalScroll(rememberScrollState())
-                                .padding(10.dp)
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(artifact.content))
-                        android.widget.Toast.makeText(context, "Copied pasted source to clipboard", android.widget.Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.testTag("copy_pasted_artifact_btn")
-                ) {
-                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Copy")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { previewingPastedArtifact = null }) { Text("Close") }
+                )
             }
+        }
+        SummaryTimelineSheet(
+            nodes = nodes,
+            rawTrace = trace,
+            isActive = streamActive,
+            title = stringResource(R.string.summary_sheet_title),
+            onDismiss = { summarySheetConfig = null }
         )
     }
 }

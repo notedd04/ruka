@@ -211,3 +211,201 @@ data class FsModelCollection(
         put("updatedAt", FieldValue.serverTimestamp())
     }
 }
+
+@Keep
+@IgnoreExtraProperties
+data class FsCloudProject(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val lastEventSeq: Long = 0L,
+    val activeBuildJobId: String? = null,
+    val activeVersionHash: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(uid: String): Map<String, Any> = buildMap {
+        put("userId", uid)
+        put("name", name.take(160).ifBlank { "AIO Project" })
+        put("lastEventSeq", lastEventSeq.coerceAtLeast(0L))
+        if (!activeBuildJobId.isNullOrBlank()) put("activeBuildJobId", activeBuildJobId.take(128))
+        if (!activeVersionHash.isNullOrBlank()) put("activeVersionHash", activeVersionHash.take(128))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FsSessionEvent(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val projectId: String = "",
+    val seq: Long = 1L,
+    val type: String = "",
+    val payloadJson: String = "{}",
+    val idempotencyKey: String = "",
+    val actor: String = "cloud",
+    @ServerTimestamp val createdAt: Timestamp? = null
+) {
+    fun toCreateMap(uid: String): Map<String, Any> = mapOf(
+        "userId" to uid,
+        "projectId" to projectId.take(128),
+        "seq" to seq.coerceAtLeast(1L),
+        "type" to type.take(64).ifBlank { "BUILD_PHASE" },
+        "payloadJson" to payloadJson.take(64000),
+        "idempotencyKey" to idempotencyKey.take(128).ifBlank { "ev_${seq}" },
+        "actor" to if (actor in listOf("cloud", "device", "runner")) actor else "cloud",
+        "createdAt" to FieldValue.serverTimestamp()
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FsClientCommand(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val projectId: String = "",
+    val clientCommandId: String = "",
+    val commandType: String = "",
+    val payloadJson: String = "{}",
+    val baseVersionHash: String? = null,
+    val status: String = "QUEUED",
+    val assignedSeq: Long = 0L,
+    val errorCode: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(uid: String): Map<String, Any> = buildMap {
+        put("userId", uid)
+        put("projectId", projectId.take(128))
+        put("clientCommandId", clientCommandId.take(128))
+        put("commandType", commandType.take(64))
+        put("payloadJson", payloadJson.take(64000))
+        if (!baseVersionHash.isNullOrBlank()) put("baseVersionHash", baseVersionHash.take(128))
+        put("status", if (status in listOf("QUEUED", "RUNNING", "APPLIED", "CONFLICT_STALE", "FAILED", "CANCELLED")) status else "QUEUED")
+        put("assignedSeq", assignedSeq.coerceAtLeast(0L))
+        if (!errorCode.isNullOrBlank()) put("errorCode", errorCode.take(128))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FsBuildJob(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val projectId: String = "",
+    val status: String = "BUILD",
+    val currentPhase: String = "BUILD",
+    val roadmapStep: String? = null,
+    val focusingOn: String = "Preparing build",
+    val progressPercent: Long = 0L,
+    val checkpointSeq: Long = 0L,
+    val issueCount: Long = 0L,
+    val activeVersionHash: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(uid: String): Map<String, Any> = buildMap {
+        put("userId", uid)
+        put("projectId", projectId.take(128))
+        put("status", status)
+        put("currentPhase", currentPhase.take(64).ifBlank { "BUILD" })
+        if (!roadmapStep.isNullOrBlank()) put("roadmapStep", roadmapStep.take(200))
+        put("focusingOn", focusingOn.take(240).ifBlank { "Active step" })
+        put("progressPercent", progressPercent.coerceIn(0L, 100L))
+        put("checkpointSeq", checkpointSeq.coerceAtLeast(0L))
+        put("issueCount", issueCount.coerceIn(0L, 10000L))
+        if (!activeVersionHash.isNullOrBlank()) put("activeVersionHash", activeVersionHash.take(128))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class FsBuildCheckpoint(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val projectId: String = "",
+    val jobId: String = "",
+    val seq: Long = 0L,
+    val phase: String = "",
+    val focusingOn: String = "",
+    val snapshotJson: String = "{}",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FsCodeIndexDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val projectId: String = "",
+    val filePath: String = "",
+    val fileHash: String = "",
+    val indexVersion: Long = 2L,
+    val coveragePercent: Long = 100L,
+    val indexJson: String = "{}",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FsArtifactVersion(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val projectId: String = "",
+    val versionHash: String = "",
+    val parentHash: String? = null,
+    val entryPath: String = "",
+    val summary: String = "",
+    val isApproved: Boolean = false,
+    val verificationPassed: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FsProjectMemoryDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val projectId: String = "",
+    val constitutionMd: String = "",
+    val memoryMd: String = "",
+    val featureContractJson: String = "{}",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FsIdentityAssetDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val projectId: String = "",
+    val appName: String = "",
+    val tagline: String? = null,
+    val packageName: String? = null,
+    val iconSvg: String = "",
+    val paletteJson: String = "{}",
+    val identityHash: String = "",
+    val locked: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FsProviderCooldownDoc(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val providerId: String = "",
+    val reason: String = "",
+    val retryAfterMillis: Long = 0L,
+    val resetAtMillis: Long = 0L,
+    val fallbackProviderId: String? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+

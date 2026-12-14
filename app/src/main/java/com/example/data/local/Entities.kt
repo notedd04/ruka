@@ -114,7 +114,15 @@ data class DevFileEntity(
     val content: String,
     val updatedAtMillis: Long = System.currentTimeMillis(),
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val isStarred: Boolean = false
+    val isStarred: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val isPinned: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "'APPROVED'")
+    val approvalState: String = "APPROVED",
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val thumbnailPath: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val identityHash: String = ""
 )
 
 @Entity(
@@ -144,7 +152,11 @@ data class CreativeAssetEntity(
     val metadataJson: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val isStarred: Boolean = false
+    val isStarred: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val isPinned: Boolean = false,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val thumbnailPath: String = ""
 )
 
 @Entity(tableName = "extensions")
@@ -272,4 +284,107 @@ data class ProjectMemoryEntity(
     val stale: Boolean = false
 )
 
+@Entity(
+    tableName = "event_cache",
+    indices = [androidx.room.Index(value = ["projectId", "seq"], unique = true)]
+)
+data class EventCacheEntity(
+    @PrimaryKey val id: String,
+    val projectId: String,
+    val seq: Long,
+    val type: String,
+    val payloadJson: String,
+    val idempotencyKey: String,
+    val actor: String,
+    val applied: Boolean = true,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
 
+@Entity(
+    tableName = "outbox_commands",
+    indices = [androidx.room.Index(value = ["projectId", "status", "createdAtMillis"])]
+)
+data class OutboxCommandEntity(
+    @PrimaryKey val clientCommandId: String,
+    val projectId: String,
+    val commandType: String,
+    val payloadJson: String,
+    val baseVersionHash: String = "",
+    val status: String = "PENDING", // PENDING | IN_FLIGHT | APPLIED | CONFLICT_STALE | FAILED
+    val retryCount: Int = 0,
+    val errorCode: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "code_index_cache",
+    indices = [androidx.room.Index(value = ["projectId", "filePath"])]
+)
+data class CodeIndexCacheEntity(
+    @PrimaryKey val cacheKey: String,
+    val projectId: String,
+    val filePath: String,
+    val fileHash: String,
+    val indexVersion: Int,
+    val coveragePercent: Int,
+    val indexJson: String,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "pending_voice_actions")
+data class PendingVoiceActionEntity(
+    @PrimaryKey val id: String,
+    val rawTranscript: String,
+    val normalizedIntent: String,
+    val targetAction: String,
+    val confidence: Float,
+    val classification: String, // SAFE_IMMEDIATE | SAFE_AMBIGUOUS | SENSITIVE | BLOCKED
+    val spokenPrompt: String,
+    val status: String = "AWAITING_CONFIRM", // AWAITING_CONFIRM | CONFIRMED | CANCELLED | EXPIRED
+    val expiresAtMillis: Long,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "sync_cursors")
+data class SyncCursorEntity(
+    @PrimaryKey val projectId: String,
+    val lastAppliedSeq: Long = 0L,
+    val lastSnapshotHash: String = "",
+    val activeBuildJobId: String = "",
+    val activeBuildPhase: String = "IDLE",
+    val focusingOn: String = "",
+    val issueCount: Int = 0,
+    val progressPercent: Int = 0,
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "provider_cooldowns")
+data class ProviderCooldownEntity(
+    @PrimaryKey val providerId: String,
+    val reason: String,
+    val retryAfterMillis: Long,
+    val resetAtMillis: Long,
+    val fallbackProviderId: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "draft_builds",
+    indices = [androidx.room.Index(value = ["workspaceId", "updatedAtMillis"])]
+)
+data class DraftBuildEntity(
+    @PrimaryKey val id: String,
+    val workspaceId: String,
+    val projectId: String,
+    val title: String,
+    val creationType: String,
+    val status: String, // DRAFT | VERIFY_FAILED | READY_UNAPPROVED | APPROVED
+    val entryPath: String,
+    val rawSource: String,
+    val versionHash: String,
+    val issueCount: Int = 0,
+    val linkedCreationId: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)

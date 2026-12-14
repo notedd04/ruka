@@ -149,6 +149,40 @@ class OffloadSyncWorker(
     }
 }
 
+class CloudSyncWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val container = AioContainer.getInstance(applicationContext)
+        val projectId = inputData.getString(KEY_PROJECT_ID)?.takeIf { it.isNotBlank() } ?: "default_project"
+        runCatching {
+            container.cloudRuntimeSyncRepository.flushAllPendingOutbox()
+            container.cloudRuntimeSyncRepository.pullEvents(projectId)
+        }
+        return Result.success()
+    }
+
+    companion object {
+        private const val WORK_NAME = "aio_cloud_runtime_delta_sync"
+        const val KEY_PROJECT_ID = "project_id"
+
+        fun schedule(context: Context, projectId: String = "default_project", delaySeconds: Long = 2L) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val data = androidx.work.workDataOf(KEY_PROJECT_ID to projectId)
+            val request = OneTimeWorkRequestBuilder<CloudSyncWorker>()
+                .setConstraints(constraints)
+                .setInputData(data)
+                .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context.applicationContext)
+                .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+        }
+    }
+}
+
 fun OffloadedTaskEntity.toDomain(): OffloadedTaskState = OffloadedTaskState(
     taskId = taskId,
     conversationId = conversationId,

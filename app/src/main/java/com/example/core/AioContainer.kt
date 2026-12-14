@@ -134,6 +134,7 @@ class AioContainer(context: Context) {
     val modelRouter = ModelRouter()
     val workflowEngine = WorkflowExecutionEngine(providerRegistry, database)
     val firestoreSyncRepository = FirestoreSyncRepository(appContext, database)
+    val cloudRuntimeSyncRepository = com.example.data.remote.CloudRuntimeSyncRepository(appContext, database)
     val remoteComputeManager = com.example.engine.RemoteComputeManager(keyVault, httpClient)
     val codespaceWorkspaceManager = com.example.engine.CodespaceWorkspaceManager(appContext, keyVault, httpClient)
     val offloadTaskCoordinator = com.example.engine.OffloadTaskCoordinator(this)
@@ -155,6 +156,13 @@ class AioContainer(context: Context) {
             runCatching {
                 if (database.offloadedTaskDao().listActive().isNotEmpty()) {
                     offloadTaskCoordinator.startForegroundWatcherIfNeeded()
+                }
+            }
+            runCatching {
+                networkMonitor.status.collect { net ->
+                    if (net.isOnline) {
+                        runCatching { cloudRuntimeSyncRepository.flushAllPendingOutbox() }
+                    }
                 }
             }
         }

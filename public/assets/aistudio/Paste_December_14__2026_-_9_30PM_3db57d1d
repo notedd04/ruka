@@ -1,0 +1,1596 @@
+AIO Platform — Master Architecture & Source Code Specification
+
+Document type: Master Technical Requirements & Engineering Agent Directives
+Version: v22 — Cloud-First Durable Runtime, Enforced Code Categorization & Voice-First Device Actions
+Status: Authoritative. Supersedes v21 where conflicts exist. All prior v21 rules remain in force unless explicitly changed here.
+Target: AIO Core Engineering Agents (Kotlin/Android, React/TypeScript, Cloud Runtime)
+
+---
+
+0. Document Scope & Precedence
+
+This document is the single source of truth for the AIO platform rewrite.
+
+It integrates:
+
+1. The previous v21 architecture: virtual development environment, in-chat repair, Creations governance, AI icon engine, provider resilience, crash containment, and UI/UX fixes.
+2. The new v22 requirements:
+   · Enforced AI-generated code categorization, function/region indexing, and targeted retrieval.
+   · True cloud-first durable project state, so progress survives app crashes, process death, network loss, and phone disconnection.
+   · Cloud→device synchronization, not device→cloud state synchronization.
+   · Voice-first, no-button confirmation for device actions such as flashlight control.
+   · Local fast-path execution for low-risk device actions.
+   · Reliable continuation of builds while the phone is offline or the app is closed.
+
+If any previous instruction conflicts with this document, this document wins.
+
+---
+
+1. Executive Summary & New Blockers
+
+AIO is a multi-functional on-device Android AI platform with cloud-backed creation, coding, research, and device-control capabilities. It must support both app building and direct device actions.
+
+The following blockers are now considered critical:
+
+1.1 Uncategorized code prevents targeted reading and causes drift
+
+The AI currently generates large files without consistent structure. Functions, regions, styles, and data logic are not reliably labeled. As a result, AIO must:
+
+· reread entire files,
+· guess where logic lives,
+· patch the wrong area,
+· duplicate artifacts,
+· strip features,
+· change identity assets,
+· and claim fixes that never happened.
+
+Fix: Every generated artifact must carry an enforced AIO_INDEX manifest and categorized symbol/region metadata. AIO must read and patch by category, symbol, or region — never by full-file reread by default.
+
+1.2 App crashes and progress is automatically lost
+
+The app currently loses generation state when:
+
+· the process dies,
+· the user switches apps,
+· the screen is locked,
+· the network drops,
+· the WebView crashes,
+· or the app is force-closed.
+
+Fix: Move authoritative build state, event logs, checkpoints, code indexes, and artifact versions to a cloud-first durable runtime. The device is a replica and command client. The cloud job continues even if the phone disconnects.
+
+1.3 Device background execution cannot be trusted as the primary runtime
+
+Android 15 limits dataSync foreground services to a total of 6 hours in a 24-hour period, after which the system calls Service.onTimeout() and expects the service to stop itself. If it does not stop, the system can throw a foreground-service timeout exception. This makes long-running foreground services unsuitable as the only durability mechanism. The system tracks the six-hour limit separately for dataSync and mediaProcessing. Only direct user interaction resets the timer. 
+
+Fix: Cloud-first runtime. The device foreground service is a live-status and local-preview helper, not the durable build engine. Android WorkManager handles periodic sync and deferred work. If the cloud job is running, the phone can die and the job continues.
+
+1.4 Approval friction for direct device actions
+
+When the user says “turn on my torch,” AIO must not require a button approval modal. If the user is on a voice call and says it in the dark, asking them to tap a button defeats the purpose.
+
+Fix: Low-risk device actions use an on-device fast path and execute directly. If recognition is ambiguous, AIO performs a spoken confirmation and waits for a spoken yes/no. It does not present an approval button.
+
+1.5 Other blockers carried forward
+
+· “Fix in Chat” creates a new chat instead of repairing in the same conversation.
+· Runtime errors are vague and not mapped to file/line/index targets.
+· Creations auto-fills with drafts and failed builds.
+· “Wipe Unstarred” does not work.
+· Favoriting does not reliably persist to Creations.
+· AI-generated icons are generic and category-incorrect.
+· Provider App Check and rate limits dead-end the chat.
+· Chat attachments dump raw filenames.
+· The composer overlaps progress cards.
+· Runtime Console is a blocking modal.
+· Build progress can stick at 99% while verification is incomplete.
+· AI drifts, duplicates artifacts, strips features, and changes identity assets.
+
+---
+
+2. Research Basis & Borrowed Patterns
+
+AIO should not invent durability and context management from scratch. The architecture below borrows proven patterns from Anthropic’s Claude Code documentation and Android platform guidance.
+
+2.1 Claude Code / Anthropic patterns to adopt
+
+Persistent rules and memory, not a monolithic prompt
+
+Claude Code loads persistent project instructions, auto memory, MCP tool names, and skill descriptions into context before the first prompt. CLAUDE.md content is re-injected on every request. Auto memory MEMORY.md is loaded from disk and is designed to survive compaction. 
+
+Automatic compaction
+
+When the context window approaches its limit, the SDK summarizes older history to free space while keeping recent exchanges and key decisions. It emits a compact_boundary system message. Persistent rules belong in CLAUDE.md because that content is re-injected on every request. 
+
+Subagents isolate large reads
+
+A subagent handles research in its own separate context window so large file reads stay out of the main conversation. Only the summary and a small metadata trailer return. 
+
+Memory tool and context editing
+
+Anthropic’s context editing and memory tool allow the model to access previously cleared information on demand from memory files rather than keeping everything in the active context window. 
+
+Sessions are persisted continuously
+
+Claude Code sessions are saved continuously to local transcript files as work happens, so they can be resumed, branched, or returned to after exit. 
+
+External durable session storage
+
+The Agent SDK’s SessionStore interface supports append() and load() so session transcripts can be mirrored to external object storage, key-value storage, or a database. This enables durability across restarts, multi-host continuation, and audit. 
+
+Checkpoints
+
+Claude Code automatically tracks file edits and creates checkpoints. Every prompt that starts a turn creates a checkpoint; file snapshots are kept for the 100 most recent checkpoints in a session; checkpoints are saved with the conversation and remain available after resuming. Rewind can restore code and conversation, code only, or conversation only. 
+
+2.2 Android-specific conclusions
+
+· A dataSync foreground service is not a 24/7 durable runtime. Android 15 enforces a six-hour total limit per 24 hours for background dataSync services. 
+· WorkManager is appropriate for deferred sync, retry, and resumption.
+· Cloud execution must own long-running jobs.
+· The device foreground service should show a live notification and keep a short-lived connection when possible, but it must not be the only thing keeping the build alive.
+
+2.3 Voice UX conclusions
+
+Voice interfaces should use graduated confirmation:
+
+· No confirmation when misrecognition is rare and recovery is easy.
+· Implicit confirmation for low-stakes actions.
+· Explicit confirmation for high-stakes actions or easily confused input. 
+
+AIO should avoid over-confirmation. For a direct flashlight request with high confidence, it should execute immediately. For low-confidence ASR, it should ask a short spoken confirmation.
+
+2.4 Torch behavior
+
+On Android API 23 and above, CameraManager.setTorchMode() does not require the CAMERA permission. A torch feature can be controlled without a camera permission prompt on modern Android. 
+
+2.5 Architectural implication
+
+AIO must combine:
+
+· cloud-authoritative project state,
+· event-sourced synchronization,
+· code indexes and patch-only edits,
+· persistent memory and checkpoints,
+· local fast-path device actions,
+· and spoken confirmation instead of button approvals.
+
+---
+
+3. Non-Negotiable Architecture Invariants
+
+The following rules are mandatory for every module and every agent.
+
+1. Cloud is authoritative for project state.
+   · Source of truth: cloud project/session event log, snapshots, checkpoints, code indexes, artifact versions, memory bank, and job state.
+   · Device is a read replica and command client.
+   · The device must never upload its full state, transcript, code tree, index, or artifact to the cloud as a sync mechanism.
+2. Sync direction is cloud → device.
+   · Device receives events, snapshots, artifacts, indexes, job status, and verification results.
+   · Device sends commands/intents upward: user messages, patch requests, approvals, device-action telemetry, and voice confirmations.
+   · This is not full-state replication. It is command submission plus downstream state synchronization.
+3. Index-first, patch-only.
+   · Every code artifact must have an enforced AIO_INDEX.
+   · Small fixes use apply_patch / patch_symbol, not full-file rewrites.
+   · Full-file rereads are exceptional and require explicit reason and token budget.
+4. Proof-of-fix.
+   · AIO may not claim a bug is fixed until the relevant validators and preview checks pass.
+   · If verification does not run, the build remains “Needs Fix.”
+5. Identity and feature lock.
+   · App name, icon, primary palette, and declared feature contract are locked.
+   · A patch may not silently strip features, rename the app, replace the icon, or change the theme.
+6. No new chat for repair.
+   · “Fix in Chat” always stays in the same chat and sends a structured repair payload.
+7. Low-risk device actions are not approval-gated.
+   · Flashlight, volume, media controls, timers, and similar reversible actions execute directly.
+   · Ambiguous voice input gets a spoken double-check, not a button.
+8. Cloud jobs survive device disconnection.
+   · The phone can close, lose network, or crash. The cloud job continues.
+   · On reconnect, the device pulls event deltas and snapshots.
+9. No progress is stored only in UI state.
+   · Progress is derived from server checkpoints and event sequence IDs.
+   · Local timers, local “99%” labels, and local-only state are not authoritative.
+10. No silent data loss and no silent overwrite.
+    · Stale patches are rejected with 409 stale; the AI must refresh the targeted index entry and retry.
+    · Local unsent commands are kept in an outbox.
+
+---
+
+4. Enforced Code Categorization, Indexing & Targeted Retrieval
+
+This section is the core of the new v22 requirements.
+
+4.1 Why categorization is mandatory
+
+AIO must be able to answer three questions for every meaningful part of a generated app:
+
+· What does this do? → purpose
+· What is this? → kind
+· Where is this? → location anchor / region / symbol ID
+
+Without these, the model cannot reliably read or patch only the relevant part of a large file. It will reread the whole source, burn context, miss dependencies, and drift.
+
+4.2 Required artifact metadata
+
+Every generated artifact must include an embedded or sidecar AIO_INDEX manifest. For single-file HTML/AIO apps, the manifest must be embedded as a non-executed JSON script block:
+
+```html
+<script type="application/aio-index+json" id="aio-index">
+{
+  "schema": "aio.index.v2",
+  "file": "cornyfy.aio",
+  "fileHash": "sha256:...",
+  "indexVersion": 12,
+  "generatedBy": "aio",
+  "identity": {
+    "appName": "Cornyfy",
+    "iconHash": "sha256:...",
+    "palette": ["#FACC15", "#09090B", "#FFFFFF"]
+  },
+  "featureContract": [
+    "local-library-scan",
+    "playback",
+    "search",
+    "playlist-import",
+    "download"
+  ],
+  "categories": {
+    "ui.player": "Player shell, transport controls, mini player",
+    "domain.algorithm.filter": "Track search and filtering logic",
+    "service.audio": "Audio engine and playback lifecycle"
+  },
+  "regions": [
+    {
+      "id": "ui.player",
+      "kind": "region",
+      "category": "ui.player",
+      "purpose": "Renders mini player and full-screen now-playing controls.",
+      "whatItIs": "HTML/CSS/JS player UI region.",
+      "location": {
+        "anchor": "<section id=\"player\">",
+        "selector": "#player",
+        "lineHint": 300
+      },
+      "provides": ["renderMiniPlayer", "updateNowPlaying"],
+      "consumes": ["state.currentTrack", "audio.service"],
+      "dependencies": ["aio.audio", "aio.notifications"],
+      "readPolicy": "targeted"
+    }
+  ],
+  "symbols": [
+    {
+      "id": "domain.algorithm.filterTracks",
+      "kind": "function",
+      "category": "domain.algorithm.filter",
+      "purpose": "Filters the local library by title, artist, album, and source.",
+      "whatItIs": "Pure filter function.",
+      "location": {
+        "anchor": "function filterTracks",
+        "lineHint": 820
+      },
+      "provides": ["filterTracks"],
+      "consumes": ["state.tracks", "state.query"],
+      "dependencies": [],
+      "risk": "low",
+      "readPolicy": "targeted"
+    }
+  ]
+}
+</script>
+```
+
+For non-HTML source files, the manifest may be a sibling .aio-index.json file or an /* AIO_INDEX ... */ block. The embedded JSON manifest is authoritative. Line hints are advisory; anchors and hashes are authoritative.
+
+4.3 Required fields for every indexed entry
+
+Every symbol and region entry must contain:
+
+Field Meaning
+id Stable namespaced identifier, e.g. domain.algorithm.filterTracks
+kind function, class, component, style-region, data-model, service, config, asset, test
+category Must come from the category registry or custom.<domain>
+purpose What this does, in one sentence
+whatItIs What kind of thing this is
+location.anchor Exact text anchor used to locate it after line shifts
+location.lineHint Optional starting line hint
+provides Symbols, IDs, routes, or exports provided
+consumes State keys, functions, DOM IDs, or services consumed
+dependencies aio.* libraries or external APIs
+risk low, medium, high
+readPolicy targeted by default
+
+4.4 Category registry
+
+AIO must maintain a registry of allowed categories. Unknown categories are rejected unless they use custom.<namespace>.
+
+Category family Examples
+app.* app.shell, app.routing, app.state, app.lifecycle
+ui.* ui.layout, ui.component, ui.player, ui.modal, ui.theme, ui.icon
+domain.* domain.model, domain.algorithm, domain.validation, domain.policy
+data.* data.source, data.cache, data.storage, data.sync, data.query
+service.* service.audio, service.background, service.notification, service.sync
+bridge.* bridge.native, bridge.auth, bridge.filesystem, bridge.device
+security.* security.permission, security.crypto, security.session
+asset.* asset.icon, asset.image, asset.audio, asset.cover
+test.* test.unit, test.runtime, test.visual, test.regression
+config.* config.build, config.manifest, config.provider, config.index
+docs.* docs.spec, docs.readme, docs.changelog
+generated.* generated.index, generated.stub
+
+4.5 AI annotations and parser enforcement
+
+AIO must parse both:
+
+1. The AIO_INDEX manifest.
+2. Optional inline AI annotations, such as:
+
+```js
+/* @aio:fn
+ * id=domain.algorithm.filterTracks
+ * category=domain.algorithm.filter
+ * purpose=Filters local library tracks by query.
+ * what=function
+ * where=function filterTracks
+ */
+function filterTracks(tracks, query) { ... }
+```
+
+The index builder must:
+
+· Parse the artifact with an HTML/CSS/JS AST parser.
+· Extract functions, classes, components, CSS regions, and data models.
+· Read AIO_INDEX.
+· Cross-check manifest coverage against parsed exports.
+· Reject the artifact if:
+  · AIO_INDEX is missing;
+  · schema is invalid;
+  · a symbol/region has no category;
+  · category is not registered and not custom.*;
+  · an exported function/class/component is missing from the index;
+  · duplicate IDs exist;
+  · two regions overlap ambiguously;
+  · fileHash does not match the actual file.
+
+Coverage gate: every exported symbol and every user-facing region must have an index entry. Target: 100% coverage for exported symbols and primary regions.
+
+4.6 Targeted retrieval tools
+
+AIO must not default to read_file. It must use the following tools.
+
+Tool Purpose
+get_index_overview Return compact file summary, categories, region count, symbol count, feature contract, and token-budgeted outline.
+search_index Search by query, category, kind, purpose text, provides, consumes, or dependency.
+read_region Read only a region by ID, with a max-line cap.
+read_symbol Read only a symbol by ID.
+read_category Read summaries first, then selected content for all symbols in a category.
+read_for_task Return the minimal index slice + selected snippets for a task.
+patch_symbol Apply a patch to a symbol by ID with expectedHash.
+patch_region Apply a patch to a region by ID with expectedHash.
+update_index Replace or update the manifest after a patch.
+validate_index Run schema, category, coverage, anchor, and hash validation.
+read_full_file Exceptional. Requires a reason and token-budget approval. Not allowed for ordinary bug fixes.
+
+Default rule: before reading code, call get_index_overview or search_index. If a symbol/region ID is known, use read_symbol or read_region. If the file has no index, run bootstrap_index once, then continue targeted.
+
+4.7 Targeted repair example
+
+Given errors:
+
+· L771: <svg width="24collection">
+· L1172: Uncaught SyntaxError: Unexpected end of input
+
+AIO must not reread all 1,578 lines. It must:
+
+1. search_index({ query: "svg icon width", category: "ui.icon" })
+2. search_index({ query: "player initialization", category: "app.shell" })
+3. read_symbol({ id: "ui.icon.factory" })
+4. read_symbol({ id: "app.shell.init" })
+5. patch_symbol({ id: "ui.icon.factory", oldString: "width=\"24collection\"", newString: "width=\"24\"", expectedHash: "..." })
+6. patch_symbol({ id: "app.shell.init", oldString: "...truncated block...", newString: "...complete block...", expectedHash: "..." })
+7. validate_index
+8. run_html_svg_lint
+9. run_js_parse
+10. headless_preview
+11. Only then report “Fixed.”
+
+4.8 Enforced generation contract
+
+Every code-generation prompt must include:
+
+```text
+MANDATORY CODE INDEX CONTRACT
+- Every artifact must include a valid AIO_INDEX v2 manifest.
+- Every exported function, class, component, and primary region must have an index entry.
+- Every entry must state:
+  1. what this does (purpose),
+  2. what this is (kind),
+  3. where this is (anchor/location),
+  4. category.
+- Use only registered categories or custom.<namespace>.
+- Do not use line numbers as the only location. Anchors and hashes are authoritative.
+- Do not output an unindexed artifact.
+- Do not reread the whole file for a bug fix. Use index search + targeted read + patch.
+```
+
+If the artifact does not pass the index gate, preview and artifact creation are blocked.
+
+---
+
+5. Cloud-First Durable Runtime & Sync
+
+5.1 Authority model
+
+Cloud is the source of truth.
+
+Cloud owns:
+
+· project metadata,
+· session event log,
+· build jobs,
+· checkpoints,
+· snapshots,
+· artifact versions,
+· code indexes,
+· feature contracts,
+· identity assets,
+· project memory,
+· verification results,
+· pending confirmations and device-action history.
+
+The device owns:
+
+· cached read replica,
+· local outbox of unsent commands,
+· local device-action fast path,
+· local preview cache,
+· local voice session state.
+
+5.2 Sync direction — explicit rule
+
+Direction Allowed data
+Cloud → Device Event deltas, snapshots, job status, code index, artifact versions, previews, verification results, memory summaries, notifications.
+Device → Cloud User commands, patch intents, voice confirmations, device-action telemetry, local fast-path completion events.
+Device → Cloud full state upload Forbidden. The device must not upload the full transcript, full code tree, full index, or artifact snapshot as a sync mechanism.
+
+This is what “sync on device, not from device to cloud” means in AIO:
+
+· the cloud pushes state down to the device;
+· the device sends only commands/intents upward;
+· the device never overwrites cloud state with a local snapshot.
+
+5.3 Cloud data model
+
+```sql
+session_event(
+  seq BIGINT PRIMARY KEY,
+  project_id UUID NOT NULL,
+  session_id UUID NOT NULL,
+  type TEXT NOT NULL,
+  payload JSONB NOT NULL,
+  idempotency_key TEXT,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+command(
+  id UUID PRIMARY KEY,
+  project_id UUID NOT NULL,
+  session_id UUID NOT NULL,
+  client_command_id TEXT UNIQUE NOT NULL,
+  type TEXT NOT NULL,
+  payload JSONB NOT NULL,
+  status TEXT NOT NULL, -- queued | accepted | running | completed | rejected | failed
+  assigned_seq BIGINT,
+  error JSONB,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+build_job(
+  id UUID PRIMARY KEY,
+  project_id UUID NOT NULL,
+  session_id UUID NOT NULL,
+  status TEXT NOT NULL,
+  current_phase TEXT NOT NULL,
+  roadmap_step INT,
+  checkpoint_seq BIGINT,
+  worker_id TEXT,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+build_checkpoint(
+  id UUID PRIMARY KEY,
+  job_id UUID NOT NULL,
+  seq BIGINT NOT NULL,
+  phase TEXT NOT NULL,
+  roadmap_step INT,
+  file_hash TEXT,
+  index_hash TEXT,
+  artifact_version_id UUID,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+code_index(
+  project_id UUID NOT NULL,
+  file_path TEXT NOT NULL,
+  index_version INT NOT NULL,
+  file_hash TEXT NOT NULL,
+  manifest JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL
+);
+```
+
+Cloud event types include:
+
+· user.message
+· assistant.message
+· tool.call
+· tool.result
+· code.index.updated
+· code.patch.applied
+· build.phase.changed
+· build.roadmap.changed
+· build.checkpoint
+· verification.started
+· verification.failed
+· verification.passed
+· artifact.version.created
+· artifact.rollback
+· device.action.executed
+· voice.confirmation.requested
+· voice.confirmation.resolved
+· job.completed
+· job.failed
+
+5.4 Command and event protocol
+
+Device submits commands:
+
+```http
+POST /v1/projects/{projectId}/commands
+{
+  "clientCommandId": "cmd_01J...",
+  "sessionId": "sess_...",
+  "type": "user.message",
+  "payload": { "text": "Fix the svg error" },
+  "expectedSeq": 142
+}
+```
+
+Response:
+
+```json
+{
+  "commandId": "cmd_...",
+  "status": "accepted",
+  "assignedSeq": 143
+}
+```
+
+Device pulls events:
+
+```http
+GET /v1/projects/{projectId}/events?afterSeq=142&limit=200
+```
+
+Response includes events[], nextSeq, and snapshotAvailable.
+
+Device applies events:
+
+· idempotently by seq;
+· transactionally updating Room state and local cursor;
+· skipping duplicate sequence IDs;
+· fetching a snapshot if there is a gap.
+
+WebSocket/SSE may be used as a low-latency hint, but the HTTP cursor is authoritative. If the socket drops, the device reconnects with afterSeq.
+
+5.5 Cloud job lifecycle
+
+A user command creates a cloud build_job.
+
+Job states:
+
+queued → running → waiting_tool → waiting_confirmation → verifying → completed | failed | canceled
+
+If the phone disconnects:
+
+· the job continues in the cloud;
+· checkpoints are written after each model turn, tool call, phase change, code chunk, index validation, and preview verification;
+· when the phone reconnects, it pulls events and the latest snapshot.
+
+If the cloud worker crashes:
+
+· another worker resumes from the latest build_checkpoint;
+· no progress is lost beyond the last completed event.
+
+5.6 Checkpoints and no progress loss
+
+A checkpoint must be written after:
+
+· each build phase transition;
+· each roadmap step;
+· each model turn that mutates code;
+· each successful patch;
+· each index validation;
+· each verification stage;
+· each artifact version.
+
+Checkpoint fields:
+
+· seq;
+· phase;
+· roadmapStep;
+· fileHash;
+· indexHash;
+· artifactVersionId;
+· currentRoadmapCard;
+· pendingConfirmation if any.
+
+On app start:
+
+1. Read local lastAppliedSeq.
+2. Pull /events?afterSeq=....
+3. If gap, pull /snapshot?seq=....
+4. Render authoritative progress.
+5. If a job is running, show “Cloud job running — reconnect to view live.”
+6. If a job completed while offline, show “Build completed while you were away” and download the verified artifact and index.
+
+Never derive progress from a local timer. Progress must come from server phase and checkpoint state. If verification fails, show Needs Fix; never leave the UI at 99%.
+
+5.7 Android background strategy
+
+The device foreground service is not the durable runtime.
+
+· AIOGenerationService may run for active local/cloud streaming and show a notification.
+· It must implement onTimeout() and call stopSelf() within a few seconds when Android 15 signals the dataSync limit. 
+· It must not assume it can run for 24 hours.
+· Use WorkManager for periodic pull sync, deferred command flush, and resume checks.
+· If the cloud is unreachable, the device can queue commands and show cached state. It must not pretend a local-only job is durable unless it explicitly labels the mode as “Local only, not cloud-backed.”
+
+5.8 Local device fast path
+
+Cloud-first applies to project state. It does not mean every device action must go through the cloud.
+
+For low-risk device actions:
+
+· The device handles the intent locally.
+· The device executes immediately.
+· The device may log an event to the cloud later for history.
+· The action must work offline.
+
+This is essential for “turn on my torch.”
+
+5.9 Conflict and stale patch handling
+
+A patch command includes:
+
+```json
+{
+  "type": "code.patch",
+  "filePath": "cornyfy.aio",
+  "targetId": "ui.icon.factory",
+  "expectedFileHash": "sha256:...",
+  "expectedIndexVersion": 12,
+  "oldString": "...",
+  "newString": "..."
+}
+```
+
+If the hash or index version is stale, the cloud returns 409 stale with the current hash and targeted diff. The AI must refresh only the target symbol/region and retry. It must not overwrite the whole file.
+
+---
+
+6. Virtual Development Environment & Toolbelt
+
+6.1 Canonical cloud sandbox
+
+AIO operates inside a cloud sandbox:
+
+```text
+/workspace/{projectId}/
+  {canonical_app_file}
+  .aio-index.json
+  assets/
+  tests/
+  exports/
+```
+
+The cloud sandbox is authoritative. The device mirrors selected files and previews.
+
+6.2 Canonical path rule
+
+· One canonical artifact file per project.
+· No _fixed, _v2, _new, _final, _copy aliases unless the user explicitly forks a new project.
+· Fixes apply to the canonical artifact and create a new artifact version, not a new artifact row.
+
+6.3 Deep Scope and build workflow
+
+Before code generation, the cloud job must complete:
+
+1. Pre-flight self-reflection: value proposition, complex features, required aio.* libraries, data model, failure risks.
+2. Intake: at most six targeted questions.
+3. Scope: feature breakdown, data model, file tree, risk analysis, acceptance criteria.
+4. Visualization: UI layout, theme, native requirements.
+5. Roadmap: JSON roadmap steps emitted to the UI progress card.
+6. Research: professional narrative, then web_search_multiple_queries; save findings to memory.
+7. Build: categorized code, index, patches.
+8. Verify: static lint, syntax parse, headless preview, screenshot, feature contract checks.
+
+6.4 Toolbelt
+
+Index and categorization tools
+
+· bootstrap_index
+· get_index_overview
+· search_index
+· read_region
+· read_symbol
+· read_category
+· read_for_task
+· update_index
+· validate_index
+
+Filesystem and patch tools
+
+· ls
+· tree
+· find_files
+· search_code
+· apply_patch
+· patch_symbol
+· patch_region
+· apply_patch_hunks
+· write_file with createOnly
+· delete_file
+· rename_file
+· diff_files
+
+Lint, parse and preview tools
+
+· run_html_svg_lint
+· run_js_parse
+· run_css_lint
+· check_symbols
+· headless_preview
+· screenshot_preview
+· execute_js_probe
+
+Memory tools
+
+· save_memory
+· read_memory
+· search_memory
+
+Graphics tools
+
+· extract_palette
+· generate_app_icon_svg
+· render_svg_to_png
+· generate_adaptive_icon_xml
+· generate_cover_art
+· lock_identity_assets
+
+Artifact tools
+
+· create_artifact
+· propose_creation_save
+· star_artifact
+· unstar_artifact
+· list_versions
+· rollback_version
+
+Cloud and sync tools
+
+· submit_command
+· get_session_state
+· sync_events
+· get_latest_snapshot
+· resume_build
+
+Device tools
+
+· device.flashlight.set
+· device.volume.set
+· device.media.transport
+· device.timer.create
+· device.open.intent
+
+6.5 Patch-first rule
+
+· For a bug fix, AIO must use patch_symbol, patch_region, or apply_patch.
+· Full-file rewrite is rejected unless:
+  · the user explicitly asks for a rewrite, or
+  · the diff would replace more than 60% of the file and the user confirms a rewrite, or
+  · a bootstrap/new-file creation is in progress.
+· The system prompt must include:
+  “Do not rewrite the whole artifact for a small fix. Use the index to locate the target, read only that target, patch it, validate it, and report the exact verification result.”
+
+6.6 Feature contract and identity lock
+
+Every project stores a featureContract list. Every patch is checked against it. If a patch removes a declared feature, verification fails with FEATURE_CONTRACT_VIOLATION.
+
+Every project stores an identity object with app name, icon hash, palette hash, and theme. Patches may not mutate these unless the user explicitly requests an identity change.
+
+---
+
+7. In-Chat Repair & Self-Healing
+
+7.1 Same-chat repair rule
+
+“Fix in Chat” must never create a new chat.
+
+It must append a structured aio_repair_request to the current chat and bind it to:
+
+· chatId
+· projectId
+· artifactId
+· buildId
+· filePath
+· fileHash
+· indexVersion
+
+7.2 Structured repair payload
+
+```json
+{
+  "type": "aio_repair_request",
+  "chatId": "chat_123",
+  "projectId": "proj_cornyfy",
+  "artifactId": "art_cornyfy",
+  "buildId": "build_456",
+  "filePath": "cornyfy.aio",
+  "fileHash": "sha256:...",
+  "indexVersion": 12,
+  "issues": [
+    {
+      "id": "err_svg_1",
+      "severity": "error",
+      "source": "Runtime Console",
+      "message": "Error: <svg> attribute width: Expected length, \"24collection\".",
+      "line": 771,
+      "column": 18,
+      "targetHint": "ui.icon.factory",
+      "snippet": "<svg width=\"24collection\" height=\"24\" ...>"
+    },
+    {
+      "id": "err_js_2",
+      "severity": "error",
+      "source": "Runtime Console",
+      "message": "Uncaught SyntaxError: Unexpected end of input",
+      "line": 1172,
+      "column": 277,
+      "targetHint": "app.shell.init",
+      "snippet": "function initPlayer() { ... /* EOF without closing brace */"
+    }
+  ],
+  "constraints": {
+    "mode": "incremental_patch",
+    "preserveIdentity": true,
+    "preserveFeatureContract": true,
+    "preserveCategories": true,
+    "forbidFullRewrite": true
+  },
+  "requiredVerification": [
+    "validate_index",
+    "run_html_svg_lint",
+    "run_js_parse",
+    "headless_preview",
+    "feature_contract_check"
+  ]
+}
+```
+
+7.3 Mandatory repair loop
+
+1. search_index by target hint or category.
+2. read_symbol / read_region only.
+3. patch_symbol or patch_region with expectedHash.
+4. update_index if the patch adds/removes symbols.
+5. validate_index.
+6. Run required validators.
+7. Only after all pass: emit “Fixed” with evidence.
+8. If any fail: report exact remaining errors and continue patching.
+
+7.4 No vague repair messages
+
+AIO must never send a repair request that says only “Fix these errors.” It must include:
+
+· exact error message,
+· source,
+· line,
+· column,
+· snippet,
+· target hint,
+· file hash,
+· required verification.
+
+---
+
+8. Reliability, Crash Containment & Verification
+
+8.1 Static validation before preview
+
+Before any WebView preview:
+
+1. Validate AIO_INDEX.
+2. Validate HTML/SVG attributes.
+3. Parse all <script> blocks.
+4. Check tag/brace balance.
+5. Check feature contract.
+6. Check identity lock.
+
+If validation fails:
+
+· do not load preview;
+· mark Needs Fix;
+· show a non-blocking issue pill;
+· offer Fix in Chat with structured payload;
+· if truncated, offer Resume Generation from exact checkpoint.
+
+8.2 Runtime Console
+
+· Deduplicate identical errors and show count.
+· Map errors to file/line/target.
+· Use a non-blocking bottom drawer, not a blocking modal.
+· Fix in Chat stays in the same chat.
+· Show exact line snippets.
+· Do not log the same SyntaxError three times.
+
+8.3 Splash freeze guard
+
+If the app shows a splash screen for more than five seconds without window.AIO_APP_READY = true:
+
+· surface runtime console automatically;
+· mark build Needs Fix;
+· do not advance progress to 100%.
+
+8.4 Progress truthfulness
+
+· If verification fails, show Verify Failed — n issues.
+· Never show 99% while verification is incomplete.
+· Consolidate duplicate progress cards into one active build card with sub-steps.
+· Progress comes from cloud build_job.current_phase and checkpoint.seq.
+
+8.5 Crash recovery
+
+Implement CrashRecoveryCoordinator:
+
+· store sessionId, projectId, lastAppliedSeq, lastCheckpointSeq;
+· on cold start, pull events after lastAppliedSeq;
+· if gap, load snapshot;
+· restore preview from latest verified artifact version;
+· if a cloud job is running, show it and resume live sync;
+· never auto-create a new chat.
+
+8.6 Loop watchdog
+
+· Hash each tool call by name plus normalized arguments.
+· If the same call repeats three times, abort and send a blocker message.
+· Max 25 tool calls per turn.
+· If no output delta for 60 seconds, mark the step stalled and recover from checkpoint.
+
+---
+
+9. Provider Resilience & Firebase App Check
+
+9.1 App Check 403 fix
+
+Google ecosystem OAuth/Drive/Docs are assumed fixed and must not regress. The remaining blocker is Firebase App Check 403 blocking direct Gemini use.
+
+Required behavior:
+
+· Use Play Integrity in release and debug token in debug builds.
+· Force token refresh once on 403.
+· If still rejected, route through the cloud provider gateway with server-side verification and account entitlement.
+· If the user has a Gemini API key, allow direct-key fallback.
+· Never dead-end the chat with a red banner only.
+
+9.2 Fallback chain
+
+Gemini proxy → direct Gemini key → tool-capable OpenRouter free model → Pollinations for non-tool tasks
+
+Preserve the pending prompt and attachments. Do not discard them.
+
+9.3 Rate-limit cooldowns
+
+· Parse Retry-After.
+· Store ProviderCooldownEntity(modelId, until, reason).
+· Auto-switch to the next healthy tool-capable model.
+· Queue the pending command for retry.
+· Show a non-blocking countdown chip.
+
+9.4 Prompt contract
+
+Use provider-specific wrappers:
+
+· Claude: XML <documents>, <role>, <constraints>, <instructions>.
+· Gemini: Markdown/XML <role>, <constraints>, <context>, <task>.
+
+Always append:
+
+```text
+AIO v22 CONTRACT
+1. Cloud is authoritative. Do not rely on local-only progress.
+2. Use AIO_INDEX before reading code.
+3. Use patch_symbol / patch_region; do not rewrite the whole file.
+4. Every artifact must be categorized and indexed.
+5. If a fix fails verification, do not claim success.
+6. Device actions: low-risk direct commands execute immediately; do not ask for button approval.
+7. If voice recognition is ambiguous, ask a spoken confirmation and wait for yes/no.
+```
+
+---
+
+10. Creations Library Governance
+
+10.1 Save policy
+
+Default policy: STARRED_OR_APPROVED_ONLY.
+
+Drafts, intermediate builds, failed builds, and repair snapshots are stored in draft_builds / build_versions, not the Creations gallery.
+
+An artifact enters Creations only when:
+
+· the user taps Star, or
+· AIO calls propose_creation_save and the user approves, or
+· the user enables auto-save for verified builds in Settings.
+
+10.2 Wipe Unstarred fix
+
+wipeUnstarred must:
+
+· run in a Room transaction;
+· delete artifacts where isFavorited = 0 AND isPinned = 0;
+· delete associated blobs, thumbnails, and exports;
+· delete unreferenced drafts;
+· emit a Flow refresh;
+· show the exact deletion count;
+· show an Undo snackbar.
+
+10.3 Creations cards
+
+Show:
+
+· title;
+· type badge: APP, MEDIA, SITE, CODE;
+· status: Ready, Draft, Needs Fix;
+· star;
+· updated time;
+· overflow menu: Open, Export, Rename, Duplicate, Delete.
+
+Use a cached cover or AI-generated cover. Do not render a raw black app viewport as the card.
+
+---
+
+11. AI Icon, Identity & Feature Lock
+
+11.1 AI-generated icon first
+
+Before showing the manual icon editor, AIO must generate a high-quality vector icon using:
+
+```json
+{
+  "tool": "generate_app_icon_svg",
+  "args": {
+    "appName": "Cornyfy",
+    "category": "music_streaming",
+    "palette": ["#FACC15", "#09090B", "#FFFFFF"],
+    "shape": "squircle",
+    "style": "modern_bold_vector",
+    "includeBackgroundLayer": true
+  }
+}
+```
+
+The icon must match the app category. A music app must not default to a gamepad symbol.
+
+11.2 Icon editor modal
+
+· Show the AI-generated icon first.
+· Provide Regenerate and Pick custom image.
+· Show live palette, shape, and concept preview.
+· Use wrapped/grid concept chips. Do not clip horizontally.
+· Include AI Custom Concept.
+· Lock identity after approval.
+
+11.3 Feature contract
+
+Every project declares required features. Every patch must preserve them. Verification checks:
+
+· features present;
+· routes/screens present;
+· required functions present;
+· identity unchanged.
+
+If a patch removes features, reject with FEATURE_CONTRACT_VIOLATION.
+
+---
+
+12. Device Actions & Voice-First Confirmation
+
+12.1 Core rule
+
+Low-risk device actions must not require approval buttons.
+
+The user should not have to swipe or tap to turn on a flashlight.
+
+12.2 Action policy tiers
+
+Tier Examples Execution
+SAFE_IMMEDIATE Flashlight on/off, volume, media transport, timer, open settings Execute directly, no approval UI
+SAFE_AMBIGUOUS Low-confidence ASR or unclear intent for safe action Spoken confirmation, no button
+SENSITIVE Delete files, send email, install APK, purchase, share location Spoken or typed explicit confirmation
+BLOCKED Unsafe or disallowed actions Refuse and explain
+
+12.3 On-device fast path
+
+Implement DeviceIntentRouter on the device.
+
+For flashlight:
+
+· Parse “turn on my torch,” “turn off the flashlight,” “flashlight on,” etc.
+· Use CameraManager.setTorchMode().
+· On Android API 23+, this does not require CAMERA permission. 
+· Execute locally, without cloud round-trip.
+· Do not show a modal.
+· Do not show an approval button.
+· Reply briefly: “Flashlight on.”
+
+If the cloud is offline, this still works.
+
+12.4 Voice confirmation without buttons
+
+If ASR confidence is low or the command is ambiguous:
+
+1. AIO speaks:
+   “I heard you say ‘turn on my torch.’ Should I do that for you?”
+2. AIO waits for a spoken yes/no.
+3. If “yes,” execute and say “Flashlight on.”
+4. If “no,” cancel.
+5. No approval button, no approval sheet, no modal.
+
+If the command is direct and high confidence:
+
+1. Execute immediately.
+2. Say: “Turning on your flashlight.”
+
+12.5 Confirmation strategy
+
+Use graduated confirmation:
+
+· None for low-stakes, direct, high-confidence commands.
+· Implicit for low-stakes recoverable actions.
+· Explicit for high-stakes or easily confused input. 
+
+Do not over-confirm.
+
+12.6 Voice session rules
+
+· Allow barge-in and interruption.
+· Keep spoken turns short.
+· If another command arrives, cancel the pending confirmation.
+· Pending voice action expires after a short timeout.
+· Never require a button during a call.
+· The UI may show a non-blocking transcript, but not an approval control.
+
+12.7 Example dialogues
+
+Direct, high confidence
+
+User: “Turn on my torch.”
+
+AIO: “Turning on your flashlight.”
+
+— Flashlight turns on. No button. No modal.
+
+Low confidence / noisy call
+
+User: “Turn on my... torch.”
+
+AIO: “I heard you say ‘turn on my torch.’ Should I do that for you?”
+
+User: “Yes.”
+
+AIO: “Flashlight on.”
+
+Sensitive action
+
+User: “Send the email to Sam.”
+
+AIO: “I heard you say ‘send the email to Sam.’ Should I send it?”
+
+User: “Yes.”
+
+AIO: “Sending.”
+
+12.8 System permissions are not AIO approvals
+
+If an OS permission dialog is required by Android, that is a system permission flow, not an AIO approval button. For torch on modern Android, no camera permission is required. 
+
+---
+
+13. UI/UX & Chat Fixes
+
+13.1 Chat composer and attachments
+
+· Replace raw filename lists with thumbnail trays.
+· Show up to six thumbnails, View all, and remove controls.
+· Add dynamic bottom padding equal to composer height plus safe area plus keyboard inset.
+· Never cover the active progress card with the composer.
+· Clean stray commas and preserve drafts.
+
+13.2 Progress cards
+
+· One active build card per build.
+· Five stages: Scope → Visual → Roadmap → Build → Verify.
+· Show Focusing on: from server state.
+· If verification fails, show Verify Failed.
+· Do not show duplicate EXECUTION 64% and APP 99% cards for the same build.
+
+13.3 Runtime Console and Pasted Source
+
+· Runtime Console: non-blocking drawer, deduplicated errors, line mapping, Fix in Chat.
+· Pasted Source modal: line-numbered virtualized viewer, search/jump, range selector, copy, attach range as active context.
+
+13.4 Settings and Creations
+
+· Flatten nested cards.
+· Keep PFP accent restricted to active toggles and primary actions.
+· Creations uses a FAB, not giant advertising buttons.
+· Show sync status: Synced to seq 142, Cloud job running, Offline — queued commands.
+· No dead-end error banners.
+
+---
+
+14. Native Runtime, 59+ Libraries & APK Export
+
+14.1 Native library taxonomy
+
+AIO maintains 59+ aio.* libraries:
+
+· Core/Data: aio.storage, aio.file, aio.sqlite, aio.cache, aio.crypto, aio.json, aio.zip, aio.xml, aio.csv, aio.time
+· Media: aio.notifications, aio.audio, aio.audio_record, aio.video, aio.camera, aio.image, aio.sfx, aio.speech, aio.media_session
+· Hardware: aio.sensors, aio.location, aio.bluetooth, aio.nfc, aio.battery, aio.flashlight, aio.haptics, aio.biometrics, aio.network, aio.wifi, aio.usb, aio.sms
+· Background: aio.background, aio.alarm, aio.service, aio.boot, aio.intents, aio.permissions, aio.contacts, aio.calendar, aio.clipboard, aio.display
+· Network/Cloud: aio.http, aio.websockets, aio.auth, aio.drive, aio.gmail, aio.gdocs, aio.gsheets, aio.firebase, aio.push
+· UI: aio.ui, aio.dialog, aio.bottomsheet, aio.statusbar, aio.share, aio.anim, aio.overlay, aio.widgets, aio.accessibility
+
+14.2 Pre-compiled APK shell
+
+· Maintain aio_shell.apk with native bindings.
+· Parse aio.* imports.
+· Inject matching <uses-permission> entries into AndroidManifest.xml.
+· Inject HTML/CSS/JS into assets/www/.
+· Repackage, zipalign, sign with apksig.
+
+14.3 Dual-mode auth
+
+· Inside AIO: auto-sign in with the AIO Google session.
+· Exported APK: standard Google OAuth manual sign-in.
+· Implement aio.auth.signOut():
+  · clear keychain;
+  · flush WebView cookies;
+  · emit aio_signed_out.
+
+14.4 Secure bridge
+
+Use WebViewCompat.addWebMessageListener("AIOBridge", allowedOrigins, listener), not legacy addJavascriptInterface.
+
+---
+
+15. Data Schemas
+
+15.1 Cloud tables
+
+Already defined in §5.3. Additional:
+
+```sql
+artifact_version(
+  id UUID PRIMARY KEY,
+  artifact_id UUID NOT NULL,
+  file_path TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  index_hash TEXT NOT NULL,
+  unified_diff TEXT,
+  verified BOOLEAN NOT NULL,
+  parent_version_id UUID,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
+project_memory(
+  id UUID PRIMARY KEY,
+  project_id UUID NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  type TEXT NOT NULL,
+  tags TEXT[],
+  updated_at TIMESTAMPTZ NOT NULL
+);
+
+identity_asset(
+  artifact_id UUID PRIMARY KEY,
+  app_name TEXT NOT NULL,
+  icon_svg TEXT NOT NULL,
+  icon_hash TEXT NOT NULL,
+  palette JSONB NOT NULL,
+  shape TEXT NOT NULL,
+  locked BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+provider_cooldown(
+  model_id TEXT PRIMARY KEY,
+  until TIMESTAMPTZ NOT NULL,
+  reason TEXT
+);
+```
+
+15.2 Room mirror
+
+```kotlin
+@Entity(tableName = "event_cache")
+data class EventCacheEntity(
+    @PrimaryKey val seq: Long,
+    val projectId: String,
+    val sessionId: String,
+    val type: String,
+    val payload: String,
+    val appliedAt: Long
+)
+
+@Entity(tableName = "outbox_command")
+data class OutboxCommandEntity(
+    @PrimaryKey val clientCommandId: String,
+    val projectId: String,
+    val sessionId: String,
+    val type: String,
+    val payload: String,
+    val status: String, // pending | sent | acked | rejected
+    val createdAt: Long
+)
+
+@Entity(tableName = "code_index_cache")
+data class CodeIndexCacheEntity(
+    @PrimaryKey val filePath: String,
+    val projectId: String,
+    val indexVersion: Int,
+    val fileHash: String,
+    val manifestJson: String
+)
+
+@Entity(tableName = "pending_voice_action")
+data class PendingVoiceActionEntity(
+    @PrimaryKey val id: String,
+    val actionType: String,
+    val payload: String,
+    val expiresAt: Long,
+    val status: String
+)
+```
+
+Local sync_cursor stores lastAppliedSeq and lastSnapshotSeq.
+
+---
+
+16. Engineering Agent Execution Directives
+
+```text
+You are the Principal Android, Full-Stack and Cloud Engineer for the AIO Platform.
+
+Implement TRD v22. Reliability, cloud authority, enforced code categorization, and low-friction device actions are mandatory.
+
+TICKET 1 — Cloud Project Runtime & Event Log
+- Implement project/session/event log, command inbox, build job, checkpoint, snapshot, artifact version, code index, and memory tables.
+- Expose:
+  POST /v1/projects/{projectId}/commands
+  GET /v1/projects/{projectId}/events?afterSeq=
+  GET /v1/projects/{projectId}/snapshot?seq=
+  POST /v1/projects/{projectId}/resume
+- Commands are idempotent via clientCommandId.
+- Server assigns monotonic seq.
+- Device never uploads full state.
+
+TICKET 2 — Device Sync Engine
+- Implement Room event cache, cursor, outbox.
+- Pull events after lastAppliedSeq.
+- Apply idempotently and transactionally.
+- If gap, fetch snapshot.
+- Flush outbox commands on reconnect.
+- Reject stale patch with 409.
+- Implement WorkManager periodic sync.
+- Foreground service only for live notification and short local work.
+- Implement onTimeout() and stopSelf() for Android 15 dataSync limits.
+
+TICKET 3 — Enforced Code Index & Category Registry
+- Implement AIO_INDEX v2 schema.
+- Implement category registry.
+- Implement parser for HTML/CSS/JS and embedded manifest.
+- Enforce:
+  - every exported symbol and primary region indexed;
+  - every entry has purpose, whatItIs, location anchor, category;
+  - 100% exported-symbol coverage;
+  - unknown categories rejected unless custom.*;
+  - fileHash and indexVersion validated.
+- Block preview and artifact creation when index gate fails.
+
+TICKET 4 — Targeted Read & Patch Tools
+- Implement get_index_overview, search_index, read_region, read_symbol, read_category, read_for_task, patch_symbol, patch_region, update_index, validate_index.
+- Remove default full-file read for bug fixes.
+- Add prompt rule: “Index first. Patch only. Do not rewrite whole file.”
+- Add feature-contract and identity-lock checks to every patch.
+
+TICKET 5 — Cloud Build Job, Checkpoints & Progress
+- Implement job lifecycle and checkpoints after every turn, tool call, phase, chunk, validation, and verification.
+- Implement resume from checkpoint after worker crash.
+- Device UI progress must derive from server phase/checkpoint, never local timers.
+- Never show 99% if Verify is not passed.
+
+TICKET 6 — In-Chat Repair
+- Fix “Fix in Chat” to never create a new chat.
+- Send structured aio_repair_request with file hash, index version, target hints, snippets, required verification.
+- Repair must use index search + targeted read + patch.
+- Require validate_index + lint + parse + headless_preview before “Fixed.”
+- Reject feature stripping and identity changes.
+
+TICKET 7 — Static Validation & Runtime Console
+- Validate AIO_INDEX, SVG/HTML attrs, JS parse, tag/brace balance.
+- Deduplicate runtime errors with counts.
+- Runtime Console must be a non-blocking drawer.
+- Map errors to line and target ID.
+- Fix in Chat sends structured payload.
+- Splash freeze >5s marks Needs Fix.
+
+TICKET 8 — Provider Resilience & Firebase App Check
+- Force App Check refresh once on 403.
+- Use cloud provider gateway with server-side verification for account-linked Gemini.
+- Direct Gemini key fallback.
+- Fallback chain and cooldown.
+- Preserve pending prompt and attachments.
+- No dead-end red banner.
+
+TICKET 9 — Creations Governance
+- Separate draft_builds/build_versions from Creations gallery.
+- Save only starred or approved artifacts.
+- Add propose_creation_save tool.
+- Fix wipeUnstarred transactionally with blob deletion, Flow refresh, count, and Undo.
+- Redesign cards with footer, type, status, star, overflow.
+- Do not use black raw preview as cover.
+
+TICKET 10 — AI Icon & Identity Lock
+- Generate app icon via generate_app_icon_svg before manual picker.
+- Fix generic category mismatch.
+- Modal shows AI icon, Regenerate, palette/shape preview, wrapped concept chips.
+- Lock identity hash after approval.
+
+TICKET 11 — Device Intent Router & Voice Confirmation
+- Implement on-device DeviceIntentRouter.
+- Low-risk direct device actions execute locally without UI approval.
+- Flashlight uses CameraManager.setTorchMode(); no CAMERA permission needed on API 23+.
+- If ASR confidence low: speak “I heard … Should I do that?” and wait for spoken yes/no.
+- No approval button, no modal.
+- Sensitive actions use explicit spoken summary.
+- Allow barge-in; pending confirmation expires.
+- Works offline.
+
+TICKET 12 — UI Fixes
+- Replace raw filename attachment list with thumbnail tray.
+- Add dynamic composer padding; scroll active progress card above composer.
+- Consolidate duplicate progress cards.
+- Pasted Source modal with line numbers, search, range selector.
+- Flatten Settings/Creations nested cards.
+- Keep PFP accent limited to active controls.
+
+TICKET 13 — Native Runtime, APK Shell & Auth
+- Keep 59+ aio.* libraries.
+- Pre-compiled shell, permission injection, zipalign, apksig.
+- Dual-mode auth and signOut fix.
+- Secure addWebMessageListener bridge.
+
+TICKET 14 — Verification Suite
+- Add tests for:
+  - cloud disconnect/reconnect;
+  - crash during build and resume;
+  - stale patch rejection;
+  - index coverage rejection;
+  - no full-file reread;
+  - feature contract violation;
+  - same-chat repair;
+  - torch direct execution and spoken confirmation;
+  - wipeUnstarred;
+  - App Check fallback;
+  - 99% progress truthfulness.
+
+Strict rules:
+- No placeholder code.
+- No full-state upload from device to cloud.
+- No new chat on repair.
+- No approval button for low-risk device actions.
+- No unindexed code.
+- No full rewrite for a small fix.
+- No progress loss.
+```
+
+---
+
+17. Acceptance Criteria
+
+AIO is not complete until all of these pass.
+
+1. Cloud-first progress
+   · Start a build, disconnect Wi-Fi, lock the phone, and force-close the app.
+   · The cloud job continues.
+   · Reconnect and open the app.
+   · The device pulls events after lastAppliedSeq, shows the correct phase/progress, and downloads the final verified artifact.
+   · No progress is lost.
+2. No device full-state sync
+   · Inspect outbound requests.
+   · Device sends commands and telemetry only.
+   · Device does not upload full transcript, code tree, index, or artifact snapshot.
+3. Index enforcement
+   · Generate an artifact without AIO_INDEX.
+   · Preview is blocked with INDEX_MISSING.
+   · Generate an artifact with an unindexed exported function.
+   · Validation fails with INDEX_COVERAGE_LOW.
+   · Generate an artifact with category: "random.stuff".
+   · Validation fails with CATEGORY_UNKNOWN.
+4. Targeted repair
+   · Provide a 1,500-line file with a known error.
+   · AIO calls search_index and read_symbol.
+   · It does not call read_full_file.
+   · It patches only the target symbol.
+   · validate_index, lint, parse, and preview pass before “Fixed.”
+5. Same-chat repair
+   · Tap Fix in Chat.
+   · No new chat is created.
+   · The same chat receives a structured repair payload with line, snippet, file hash, and target hint.
+6. Feature and identity lock
+   · Attempt a patch that removes a declared feature.
+   · Build fails with FEATURE_CONTRACT_VIOLATION.
+   · Attempt a patch that changes icon/name without user request.
+   · Build fails with IDENTITY_LOCKED.
+7. Torch direct action
+   · Say “turn on my torch” in a voice call.
+   · Flashlight turns on without any approval button or modal.
+   · No camera permission prompt on modern Android.
+   · If ASR is noisy or uncertain, AIO asks a spoken double-check and waits for yes/no.
+8. No button approval for low-risk actions
+   · Direct flashlight, volume, media, and timer commands do not show approval sheets.
+   · Sensitive actions use spoken or typed confirmation, not a generic approval button.
+9. No 99% lie
+   · If verification fails, the UI shows Verify Failed.
+   · It does not show 99% or 100%.
+10. Runtime Console
+    · The same SyntaxError is shown once with a count, not three times.
+    · The console is a non-blocking drawer.
+    · Fix in Chat sends the exact target and snippet.
+11. Creations governance
+    · Draft builds do not appear in Creations.
+    · Starring an artifact makes it appear.
+    · Wipe Unstarred deletes the correct count, removes blobs, updates the UI, and offers Undo.
+12. Icon correctness
+    · A music app generates a music-related vector icon, not a gamepad.
+    · The icon modal shows the AI icon first.
+    · Concept chips are not clipped.
+13. Provider recovery
+    · App Check 403 does not dead-end the chat.
+    · AIO refreshes, falls back, or prompts for direct key.
+    · Pending prompt and attachments are preserved.
+14. Android background compliance
+    · The app handles Service.onTimeout() and stops the dataSync foreground service.
+    · The cloud job continues.
+    · WorkManager syncs on reconnect.
+
+---
+
+18. References
+
+· Claude Code Sessions: sessions saved continuously to local transcript files; resume, branch, and switch. 
+· Claude Agent SDK — Persist sessions to external storage: SessionStore with append() and load() for durable external storage and multi-host continuation. 
+· Claude Code Context Window: CLAUDE.md, auto memory, compaction, subagents. 
+· Claude Code Agent Loop: automatic compaction, CLAUDE.md re-injection, subagents. 
+· Anthropic Context Editing / Memory: access cleared information on demand from memory files. 
+· Claude Code Checkpointing: automatic checkpoints, 100 recent snapshots, restore code/conversation/both. 
+· Android Foreground Service Timeouts: dataSync and mediaProcessing limited to 6 hours per 24 hours; Service.onTimeout(). 
+· Android 15 Behavior Changes: data sync foreground service timeout behavior. 
+· Voice UX Principles: graduated confirmation, avoid over-confirmation. 
+· Android CameraManager torch: no CAMERA permission required on API 23+. 
+
+---
+
+End of AIO Platform Master Architecture & Source Code Specification v22.

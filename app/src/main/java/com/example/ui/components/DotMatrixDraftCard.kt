@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ai.AgenticPhase
 import com.example.ai.AgenticRoadmapState
+import com.example.data.local.SyncCursorEntity
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 import kotlin.math.roundToInt
@@ -148,33 +149,57 @@ fun DotMatrixDraftCard(
     modifier: Modifier = Modifier,
     categoryHint: ArtifactCategory? = null,
     lifecycleHint: ThumbnailLifecycleState? = null,
-    roadmapState: AgenticRoadmapState? = null
+    roadmapState: AgenticRoadmapState? = null,
+    syncCursor: SyncCursorEntity? = null
 ) {
+    val activeCursor = syncCursor?.takeIf {
+        it.activeBuildJobId.isNotBlank() && !it.activeBuildPhase.equals("IDLE", ignoreCase = true)
+    }
+    val verifyFailed = activeCursor?.activeBuildPhase.equals("VERIFY_FAILED", ignoreCase = true) ||
+        (activeCursor?.issueCount ?: 0) > 0 ||
+        (roadmapState?.focusingOnStep?.contains("Verify Failed", ignoreCase = true) == true)
+    val cursorPhase = remember(activeCursor?.activeBuildPhase) {
+        when (activeCursor?.activeBuildPhase?.uppercase()) {
+            "SCOPE" -> AgenticPhase.SCOPE
+            "VISUALIZATION" -> AgenticPhase.VISUALIZATION
+            "ROADMAP" -> AgenticPhase.ROADMAP
+            "EXECUTION", "BUILDING" -> AgenticPhase.EXECUTION
+            "VERIFICATION", "VERIFY_FAILED", "VERIFIED" -> AgenticPhase.VERIFICATION
+            else -> null
+        }
+    }
     val resolvedCategory = remember(categoryHint, kindLabel, draftTitle) {
         categoryHint ?: ArtifactClassifier.classify(title = draftTitle, rawKind = kindLabel).category
     }
-    val effectivePct = if (isFinalizing) {
-        100
-    } else {
-        (roadmapState?.progressPercent ?: progressPercent).coerceIn(2, 99)
-    }
-    val effectivePhase = remember(roadmapState, isFinalizing, isVerifying, effectivePct) {
+    val effectivePhase = remember(roadmapState, cursorPhase, isFinalizing, isVerifying, progressPercent, activeCursor) {
         when {
             roadmapState != null -> roadmapState.phase
+            cursorPhase != null -> cursorPhase
             isFinalizing || isVerifying -> AgenticPhase.VERIFICATION
-            effectivePct < 22 -> AgenticPhase.SCOPE
-            effectivePct < 42 -> AgenticPhase.VISUALIZATION
-            effectivePct < 60 -> AgenticPhase.ROADMAP
+            progressPercent < 22 -> AgenticPhase.SCOPE
+            progressPercent < 42 -> AgenticPhase.VISUALIZATION
+            progressPercent < 60 -> AgenticPhase.ROADMAP
             else -> AgenticPhase.EXECUTION
         }
+    }
+    val rawPct = roadmapState?.progressPercent
+        ?: activeCursor?.progressPercent?.takeIf { it > 0 }
+        ?: progressPercent
+    val effectivePct = if (isFinalizing && !verifyFailed && effectivePhase == AgenticPhase.VERIFICATION) {
+        100
+    } else if (verifyFailed) {
+        rawPct.coerceIn(2, 95)
+    } else {
+        rawPct.coerceIn(2, 99)
     }
     val animatedFraction by animateFloatAsState(
         targetValue = (effectivePct / 100f).coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 280, easing = LinearEasing),
         label = "roadmap_progress_fraction"
     )
-    val focusStep = remember(roadmapState, draftTitle, effectivePhase, isFinalizing, isVerifying, resolvedCategory) {
+    val focusStep = remember(roadmapState, activeCursor, draftTitle, effectivePhase, isFinalizing, isVerifying, resolvedCategory) {
         roadmapState?.focusingOnStep?.trim()?.takeIf { it.isNotBlank() }
+            ?: activeCursor?.focusingOn?.trim()?.takeIf { it.isNotBlank() }
             ?: draftTitle.trim().takeIf {
                 it.isNotBlank() &&
                     !it.equals("Making your creation", ignoreCase = true) &&

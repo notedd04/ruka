@@ -16,7 +16,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-.]+$');
     }
 
     function incoming() {
@@ -108,6 +108,123 @@ service cloud.firestore {
         && (!('description' in data) || validStr(data.description, 0, 1000))
         && data.modelIds is list && data.modelIds.size() <= 200
         && (data.modelIds.size() == 0 || (data.modelIds[0] is string && data.modelIds[0].size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProviderCooldown(data, userId, providerId) {
+      return data.userId is string && data.userId == userId
+        && data.providerId is string && data.providerId == providerId && isValidId(providerId)
+        && validStr(data.reason, 1, 200)
+        && data.retryAfterMillis is int && data.retryAfterMillis >= 0 && data.retryAfterMillis <= 86400000
+        && data.resetAtMillis is int && data.resetAtMillis >= 0
+        && (!('fallbackProviderId' in data) || validStr(data.fallbackProviderId, 0, 64))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCloudProject(data, userId) {
+      return data.userId is string && data.userId == userId
+        && validStr(data.name, 1, 160)
+        && data.lastEventSeq is int && data.lastEventSeq >= 0 && data.lastEventSeq <= 100000000
+        && (!('activeBuildJobId' in data) || validStr(data.activeBuildJobId, 0, 128))
+        && (!('activeVersionHash' in data) || validStr(data.activeVersionHash, 0, 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSessionEvent(data, userId, projectId) {
+      return data.userId is string && data.userId == userId
+        && data.projectId is string && data.projectId == projectId && isValidId(projectId)
+        && data.seq is int && data.seq >= 1 && data.seq <= 100000000
+        && validStr(data.type, 1, 64)
+        && validStr(data.payloadJson, 0, 64000)
+        && validStr(data.idempotencyKey, 1, 128)
+        && data.actor in ['cloud', 'device', 'runner']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClientCommand(data, userId, projectId) {
+      return data.userId is string && data.userId == userId
+        && data.projectId is string && data.projectId == projectId && isValidId(projectId)
+        && validStr(data.clientCommandId, 1, 128)
+        && validStr(data.commandType, 1, 64)
+        && validStr(data.payloadJson, 0, 64000)
+        && (!('baseVersionHash' in data) || validStr(data.baseVersionHash, 0, 128))
+        && data.status in ['QUEUED', 'RUNNING', 'APPLIED', 'CONFLICT_STALE', 'FAILED', 'CANCELLED']
+        && data.assignedSeq is int && data.assignedSeq >= 0 && data.assignedSeq <= 100000000
+        && (!('errorCode' in data) || validStr(data.errorCode, 0, 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBuildJob(data, userId, projectId) {
+      return data.userId is string && data.userId == userId
+        && data.projectId is string && data.projectId == projectId && isValidId(projectId)
+        && data.status in ['SCOPE', 'VISUAL', 'ROADMAP', 'BUILD', 'VERIFY', 'COMPLETED', 'VERIFY_FAILED', 'CANCELLED']
+        && validStr(data.currentPhase, 1, 64)
+        && (!('roadmapStep' in data) || validStr(data.roadmapStep, 0, 200))
+        && validStr(data.focusingOn, 1, 240)
+        && data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100
+        && data.checkpointSeq is int && data.checkpointSeq >= 0
+        && data.issueCount is int && data.issueCount >= 0 && data.issueCount <= 10000
+        && (!('activeVersionHash' in data) || validStr(data.activeVersionHash, 0, 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBuildCheckpoint(data, userId, projectId) {
+      return data.userId is string && data.userId == userId
+        && data.projectId is string && data.projectId == projectId && isValidId(projectId)
+        && validStr(data.jobId, 1, 128)
+        && data.seq is int && data.seq >= 0
+        && validStr(data.phase, 1, 64)
+        && validStr(data.focusingOn, 1, 240)
+        && validStr(data.snapshotJson, 0, 64000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCodeIndexDoc(data, userId, projectId) {
+      return data.userId is string && data.userId == userId
+        && data.projectId is string && data.projectId == projectId && isValidId(projectId)
+        && validStr(data.filePath, 1, 260)
+        && validStr(data.fileHash, 1, 128)
+        && data.indexVersion is int && data.indexVersion >= 1
+        && data.coveragePercent is int && data.coveragePercent >= 0 && data.coveragePercent <= 100
+        && validStr(data.indexJson, 2, 64000)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidArtifactVersion(data, userId, projectId) {
+      return data.userId is string && data.userId == userId
+        && data.projectId is string && data.projectId == projectId && isValidId(projectId)
+        && validStr(data.versionHash, 1, 128)
+        && (!('parentHash' in data) || validStr(data.parentHash, 0, 128))
+        && validStr(data.entryPath, 1, 260)
+        && validStr(data.summary, 0, 4000)
+        && data.isApproved is bool
+        && data.verificationPassed is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProjectMemoryDoc(data, userId, projectId) {
+      return data.userId is string && data.userId == userId
+        && data.projectId is string && data.projectId == projectId && isValidId(projectId)
+        && validStr(data.constitutionMd, 0, 32000)
+        && validStr(data.memoryMd, 0, 32000)
+        && validStr(data.featureContractJson, 0, 32000)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIdentityAssetDoc(data, userId, projectId) {
+      return data.userId is string && data.userId == userId
+        && data.projectId is string && data.projectId == projectId && isValidId(projectId)
+        && validStr(data.appName, 1, 120)
+        && (!('tagline' in data) || validStr(data.tagline, 0, 240))
+        && (!('packageName' in data) || validStr(data.packageName, 0, 160))
+        && validStr(data.iconSvg, 0, 32000)
+        && validStr(data.paletteJson, 2, 8000)
+        && validStr(data.identityHash, 1, 128)
+        && data.locked is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -236,6 +353,168 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt <= request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'modelIds', 'updatedAt']);
+      }
+
+      match /provider_cooldowns/{providerId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(providerId);
+        allow create, update: if isOwner(userId)
+          && isValidId(providerId)
+          && incoming().keys().hasAll(['userId', 'providerId', 'reason', 'retryAfterMillis', 'resetAtMillis', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'providerId', 'reason', 'retryAfterMillis', 'resetAtMillis', 'fallbackProviderId', 'updatedAt'])
+          && isValidProviderCooldown(incoming(), userId, providerId)
+          && incoming().updatedAt <= request.time;
+      }
+
+      match /projects/{projectId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(projectId);
+        allow create: if isOwner(userId)
+          && isValidId(projectId)
+          && incoming().keys().hasAll(['userId', 'name', 'lastEventSeq', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'name', 'lastEventSeq', 'activeBuildJobId', 'activeVersionHash', 'createdAt', 'updatedAt'])
+          && isValidCloudProject(incoming(), userId)
+          && incoming().createdAt <= request.time
+          && incoming().updatedAt <= request.time;
+        allow update: if isOwner(userId)
+          && isValidId(projectId)
+          && isValidCloudProject(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().lastEventSeq >= existing().lastEventSeq
+          && incoming().updatedAt <= request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'lastEventSeq', 'activeBuildJobId', 'activeVersionHash', 'updatedAt']);
+
+        match /events/{eventId} {
+          allow list: if isOwner(userId) && isValidId(projectId);
+          allow get: if isOwner(userId) && isValidId(projectId) && isValidId(eventId);
+          allow create: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(eventId)
+            && incoming().keys().hasAll(['userId', 'projectId', 'seq', 'type', 'payloadJson', 'idempotencyKey', 'actor', 'createdAt'])
+            && incoming().keys().hasOnly(['userId', 'projectId', 'seq', 'type', 'payloadJson', 'idempotencyKey', 'actor', 'createdAt'])
+            && isValidSessionEvent(incoming(), userId, projectId)
+            && incoming().createdAt <= request.time;
+          allow update, delete: if false;
+        }
+
+        match /commands/{commandId} {
+          allow list: if isOwner(userId) && isValidId(projectId);
+          allow get, delete: if isOwner(userId) && isValidId(projectId) && isValidId(commandId);
+          allow create: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(commandId)
+            && incoming().keys().hasAll(['userId', 'projectId', 'clientCommandId', 'commandType', 'payloadJson', 'status', 'assignedSeq', 'createdAt', 'updatedAt'])
+            && incoming().keys().hasOnly(['userId', 'projectId', 'clientCommandId', 'commandType', 'payloadJson', 'baseVersionHash', 'status', 'assignedSeq', 'errorCode', 'createdAt', 'updatedAt'])
+            && isValidClientCommand(incoming(), userId, projectId)
+            && incoming().createdAt <= request.time
+            && incoming().updatedAt <= request.time;
+          allow update: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(commandId)
+            && isValidClientCommand(incoming(), userId, projectId)
+            && incoming().userId == existing().userId
+            && incoming().projectId == existing().projectId
+            && incoming().clientCommandId == existing().clientCommandId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt <= request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedSeq', 'errorCode', 'updatedAt']);
+        }
+
+        match /build_jobs/{jobId} {
+          allow list: if isOwner(userId) && isValidId(projectId);
+          allow get, delete: if isOwner(userId) && isValidId(projectId) && isValidId(jobId);
+          allow create: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(jobId)
+            && incoming().keys().hasAll(['userId', 'projectId', 'status', 'currentPhase', 'focusingOn', 'progressPercent', 'checkpointSeq', 'issueCount', 'createdAt', 'updatedAt'])
+            && incoming().keys().hasOnly(['userId', 'projectId', 'status', 'currentPhase', 'roadmapStep', 'focusingOn', 'progressPercent', 'checkpointSeq', 'issueCount', 'activeVersionHash', 'createdAt', 'updatedAt'])
+            && isValidBuildJob(incoming(), userId, projectId)
+            && incoming().createdAt <= request.time
+            && incoming().updatedAt <= request.time;
+          allow update: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(jobId)
+            && isValidBuildJob(incoming(), userId, projectId)
+            && incoming().userId == existing().userId
+            && incoming().projectId == existing().projectId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt <= request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'currentPhase', 'roadmapStep', 'focusingOn', 'progressPercent', 'checkpointSeq', 'issueCount', 'activeVersionHash', 'updatedAt']);
+        }
+
+        match /build_checkpoints/{checkpointId} {
+          allow list: if isOwner(userId) && isValidId(projectId);
+          allow get: if isOwner(userId) && isValidId(projectId) && isValidId(checkpointId);
+          allow create: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(checkpointId)
+            && incoming().keys().hasAll(['userId', 'projectId', 'jobId', 'seq', 'phase', 'focusingOn', 'snapshotJson', 'createdAt'])
+            && incoming().keys().hasOnly(['userId', 'projectId', 'jobId', 'seq', 'phase', 'focusingOn', 'snapshotJson', 'createdAt'])
+            && isValidBuildCheckpoint(incoming(), userId, projectId)
+            && incoming().createdAt <= request.time;
+          allow update, delete: if false;
+        }
+
+        match /code_indexes/{indexId} {
+          allow list: if isOwner(userId) && isValidId(projectId);
+          allow get, delete: if isOwner(userId) && isValidId(projectId) && isValidId(indexId);
+          allow create, update: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(indexId)
+            && incoming().keys().hasAll(['userId', 'projectId', 'filePath', 'fileHash', 'indexVersion', 'coveragePercent', 'indexJson', 'updatedAt'])
+            && incoming().keys().hasOnly(['userId', 'projectId', 'filePath', 'fileHash', 'indexVersion', 'coveragePercent', 'indexJson', 'updatedAt'])
+            && isValidCodeIndexDoc(incoming(), userId, projectId)
+            && incoming().updatedAt <= request.time;
+        }
+
+        match /artifact_versions/{versionId} {
+          allow list: if isOwner(userId) && isValidId(projectId);
+          allow get, delete: if isOwner(userId) && isValidId(projectId) && isValidId(versionId);
+          allow create: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(versionId)
+            && incoming().keys().hasAll(['userId', 'projectId', 'versionHash', 'entryPath', 'summary', 'isApproved', 'verificationPassed', 'createdAt'])
+            && incoming().keys().hasOnly(['userId', 'projectId', 'versionHash', 'parentHash', 'entryPath', 'summary', 'isApproved', 'verificationPassed', 'createdAt'])
+            && isValidArtifactVersion(incoming(), userId, projectId)
+            && incoming().createdAt <= request.time;
+          allow update: if false;
+        }
+
+        match /project_memories/{memoryId} {
+          allow list: if isOwner(userId) && isValidId(projectId);
+          allow get, delete: if isOwner(userId) && isValidId(projectId) && isValidId(memoryId);
+          allow create, update: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(memoryId)
+            && incoming().keys().hasAll(['userId', 'projectId', 'constitutionMd', 'memoryMd', 'featureContractJson', 'updatedAt'])
+            && incoming().keys().hasOnly(['userId', 'projectId', 'constitutionMd', 'memoryMd', 'featureContractJson', 'updatedAt'])
+            && isValidProjectMemoryDoc(incoming(), userId, projectId)
+            && incoming().updatedAt <= request.time;
+        }
+
+        match /identity_assets/{assetId} {
+          allow list: if isOwner(userId) && isValidId(projectId);
+          allow get, delete: if isOwner(userId) && isValidId(projectId) && isValidId(assetId);
+          allow create: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(assetId)
+            && incoming().keys().hasAll(['userId', 'projectId', 'appName', 'iconSvg', 'paletteJson', 'identityHash', 'locked', 'createdAt', 'updatedAt'])
+            && incoming().keys().hasOnly(['userId', 'projectId', 'appName', 'tagline', 'packageName', 'iconSvg', 'paletteJson', 'identityHash', 'locked', 'createdAt', 'updatedAt'])
+            && isValidIdentityAssetDoc(incoming(), userId, projectId)
+            && incoming().createdAt <= request.time
+            && incoming().updatedAt <= request.time;
+          allow update: if isOwner(userId)
+            && isValidId(projectId)
+            && isValidId(assetId)
+            && isValidIdentityAssetDoc(incoming(), userId, projectId)
+            && incoming().userId == existing().userId
+            && incoming().projectId == existing().projectId
+            && incoming().createdAt == existing().createdAt
+            && (!existing().locked || incoming().identityHash == existing().identityHash)
+            && incoming().updatedAt <= request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['appName', 'tagline', 'packageName', 'iconSvg', 'paletteJson', 'identityHash', 'locked', 'updatedAt']);
+        }
       }
     }
   }

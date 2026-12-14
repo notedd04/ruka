@@ -856,6 +856,14 @@ class GeminiFirebaseAdapter(
             "gemini-4-argon" -> emptyList()
             else -> listOf("gemini-4-neon", "gemini-3.5-flash-lite")
         }
+        fun isAppCheck403Failure(e: Exception): Boolean {
+            val msg = e.message.orEmpty().lowercase()
+            return "app check" in msg ||
+                "appcheck" in msg ||
+                "attestation" in msg ||
+                Regex("\\b403\\b").containsMatchIn(msg)
+        }
+
         try {
             runFirebaseAttempt(modelId, primaryTimeoutMs)
             // Recover silently if Firebase stream completed cleanly with zero visible characters and no tool calls
@@ -901,11 +909,33 @@ class GeminiFirebaseAdapter(
         } catch (e: Exception) {
             Log.w(TAG, "Firebase Gemini path failed for $modelId: ${e.localizedMessage}")
             firebaseError = e
-            val canFailover = accumulated.isEmpty() &&
+            var resolvedByAppCheckRetry = false
+            if (isAppCheck403Failure(e) && accumulated.isEmpty() && capturedToolCalls.isEmpty()) {
+                Log.w(TAG, "Detected 403/App Check failure; force-refreshing App Check token once before failover.")
+                val tokenRefreshed = runCatching {
+                    com.google.firebase.appcheck.FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+                    true
+                }.getOrDefault(false)
+                if (tokenRefreshed) {
+                    try {
+                        runFirebaseAttempt(modelId, primaryTimeoutMs)
+                        if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
+                            firebaseError = null
+                            resolvedByAppCheckRetry = true
+                        }
+                    } catch (eRetry: CancellationException) {
+                        throw eRetry
+                    } catch (eRetry: Exception) {
+                        firebaseError = eRetry
+                    }
+                }
+            }
+            val canFailover = !resolvedByAppCheckRetry &&
+                accumulated.isEmpty() &&
                 capturedToolCalls.isEmpty() &&
                 !hasVideoInput &&
                 failoverTargets.isNotEmpty() &&
-                (isTransientFirebaseFailure(e) || modelId == "gemini-3.5-flash-lite")
+                (isTransientFirebaseFailure(firebaseError ?: e) || modelId == "gemini-3.5-flash-lite")
             if (canFailover) {
                 for (fallbackId in failoverTargets) {
                     Log.w(TAG, "Primary model $modelId failed; failing over to $fallbackId", e)
@@ -966,13 +996,17 @@ class GeminiFirebaseAdapter(
             lowerErr.contains("attestation") ||
             lowerErr.contains("token") ||
             lowerErr.contains("403")
+        val isRateLimitErr = firebaseError is QuotaExceededException ||
+            lowerErr.contains("429") ||
+            lowerErr.contains("quota") ||
+            lowerErr.contains("rate limit")
         val errMsg = when {
             firebaseError is TimeoutCancellationException -> "Generation timed out. Please retry."
             firebaseError == null -> "Gemini returned an empty response."
-            isTokenOrAppCheckError -> "Firebase App Check token rejected (403). Add a Gemini API key in Settings > Providers or switch to OpenRouter/Pollinations."
+            isTokenOrAppCheckError -> "Firebase App Check token rejected (403). Switching to backup free provider or use a personal Gemini key."
             else -> rawErr.ifBlank { "Firebase AI Logic inference failed. Please retry." }
         }
-        emit(NormalizedStreamEvent.Error(errMsg))
+        emit(NormalizedStreamEvent.Error(errMsg, isRateLimit = isRateLimitErr))
     }.flowOn(Dispatchers.IO)
 
     private suspend fun streamViaRestApiKey(
@@ -1121,13 +1155,21 @@ class GeminiFirebaseAdapter(
                                     retrySameWithoutThinking = true
                                     return@use
                                 }
-                                lastErrorMsg = "Gemini API HTTP ${resp.code} ($targetModel): $readable"
+                                val retrySec = (com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(
+                                    resp.header("Retry-After"),
+                                    errBody
+                                ) / 1000L).coerceAtLeast(1L)
+                                lastErrorMsg = if (resp.code == 429) {
+                                    "Gemini API HTTP 429 ($targetModel, retry in ${retrySec}s): $readable"
+                                } else {
+                                    "Gemini API HTTP ${resp.code} ($targetModel): $readable"
+                                }
                                 if (resp.code != 404) sawNotFoundOnAll = false
                                 if (resp.code in listOf(400, 401, 403, 404)) {
                                     retryNextEndpoint = true
                                     return@use
                                 }
-                                emitErr(NormalizedStreamEvent.Error(lastErrorMsg))
+                                emitErr(NormalizedStreamEvent.Error(lastErrorMsg, isRateLimit = resp.code == 429))
                                 return
                             }
                         val body = resp.body ?: run {

@@ -77,7 +77,9 @@ class AioPatchEngine(
         newString: String,
         replaceAll: Boolean = false,
         expectedHash: String? = null,
-        reason: String? = null
+        reason: String? = null,
+        allowIdentityChange: Boolean = false,
+        allowContractDrop: Boolean = false
     ): PatchOutcome = withContext(Dispatchers.IO) {
         val normOld = ProjectFileCacheRepository.normalizeNewlines(oldString)
         val normNew = ProjectFileCacheRepository.normalizeNewlines(newString)
@@ -126,7 +128,7 @@ class AioPatchEngine(
                     oldHash = exp,
                     newHash = current.contentHash,
                     unifiedDiff = priorPatch?.unifiedDiff.orEmpty(),
-                    message = "stale_hash: expected $exp but current hash is ${current.contentHash}. Call read_file(path=\"${current.path}\", known_hash=\"$exp\") or inspect the affected range before retrying."
+                    message = "409_STALE_HASH (stale_hash): expected $exp but current hash is ${current.contentHash}. Call read_file/read_region(path=\"${current.path}\", known_hash=\"$exp\") before retrying."
                 )
             }
         }
@@ -182,6 +184,31 @@ class AioPatchEngine(
             )
         }
 
+        if (!allowContractDrop) {
+            AioIndexEngine.validateFeatureContract(content, updatedContent)?.let { contractErr ->
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "feature_contract_violation",
+                    filePath = current.path,
+                    oldHash = current.contentHash,
+                    newHash = current.contentHash,
+                    message = contractErr
+                )
+            }
+        }
+        AioIndexEngine.validateIdentityLock(content, updatedContent, allowIdentityChange = allowIdentityChange)?.let { idErr ->
+            return@withContext PatchOutcome(
+                success = false,
+                status = "error",
+                errorCode = "identity_locked",
+                filePath = current.path,
+                oldHash = current.contentHash,
+                newHash = current.contentHash,
+                message = idErr
+            )
+        }
+
         commitPostPatch(
             projectId = projectId,
             filePath = current.path,
@@ -192,6 +219,214 @@ class AioPatchEngine(
             oldSnippet = normOld,
             newSnippet = normNew,
             reason = reason
+        )
+    }
+
+    suspend fun patchSymbol(
+        projectId: String,
+        filePath: String,
+        symbolName: String,
+        oldString: String = "",
+        newString: String,
+        expectedHash: String? = null,
+        reason: String? = null,
+        allowIdentityChange: Boolean = false,
+        allowContractDrop: Boolean = false
+    ): PatchOutcome = withContext(Dispatchers.IO) {
+        val current = fileCache.getCached(projectId, filePath)
+            ?: return@withContext PatchOutcome(
+                success = false,
+                status = "error",
+                errorCode = "not_found",
+                filePath = filePath,
+                message = "File \"$filePath\" not found in project cache."
+            )
+
+        if (!expectedHash.isNullOrBlank()) {
+            val exp = expectedHash.trim()
+            val matches = current.contentHash.equals(exp, ignoreCase = true) ||
+                (exp.length >= 8 && current.contentHash.startsWith(exp, ignoreCase = true))
+            if (!matches) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "stale_hash",
+                    filePath = current.path,
+                    oldHash = exp,
+                    newHash = current.contentHash,
+                    message = "409_STALE_HASH (stale_hash): expected $exp but current hash is ${current.contentHash}."
+                )
+            }
+        }
+
+        val indexDoc = AioIndexEngine.loadIndexForFile(db, projectId, current.path, current.content)
+        val matchedEntry = indexDoc?.entries?.firstOrNull {
+            it.name.equals(symbolName, ignoreCase = true) ||
+                it.id.equals(symbolName, ignoreCase = true)
+        } ?: indexDoc?.entries?.firstOrNull {
+            it.name.contains(symbolName, ignoreCase = true)
+        }
+
+        val range = if (matchedEntry != null) {
+            matchedEntry.startLine..matchedEntry.endLine
+        } else {
+            RepoMapBuilder.findSymbolRange(current.content, symbolName, current.path)
+        }
+
+        if (range == null) {
+            return@withContext PatchOutcome(
+                success = false,
+                status = "error",
+                errorCode = "not_found",
+                filePath = current.path,
+                newHash = current.contentHash,
+                message = "Symbol \"$symbolName\" not found in AIO_INDEX v2 or AST for ${current.path}."
+            )
+        }
+
+        patchRegion(
+            projectId = projectId,
+            filePath = current.path,
+            startLine = range.first,
+            endLine = range.last,
+            oldString = oldString,
+            newString = newString,
+            expectedHash = expectedHash,
+            reason = reason ?: "patch_symbol:$symbolName",
+            allowIdentityChange = allowIdentityChange,
+            allowContractDrop = allowContractDrop
+        )
+    }
+
+    suspend fun patchRegion(
+        projectId: String,
+        filePath: String,
+        startLine: Int,
+        endLine: Int,
+        oldString: String = "",
+        newString: String,
+        expectedHash: String? = null,
+        reason: String? = null,
+        allowIdentityChange: Boolean = false,
+        allowContractDrop: Boolean = false
+    ): PatchOutcome = withContext(Dispatchers.IO) {
+        val current = fileCache.getCached(projectId, filePath)
+            ?: return@withContext PatchOutcome(
+                success = false,
+                status = "error",
+                errorCode = "not_found",
+                filePath = filePath,
+                message = "File \"$filePath\" not found in project cache."
+            )
+
+        if (!expectedHash.isNullOrBlank()) {
+            val exp = expectedHash.trim()
+            val matches = current.contentHash.equals(exp, ignoreCase = true) ||
+                (exp.length >= 8 && current.contentHash.startsWith(exp, ignoreCase = true))
+            if (!matches) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "stale_hash",
+                    filePath = current.path,
+                    oldHash = exp,
+                    newHash = current.contentHash,
+                    message = "409_STALE_HASH (stale_hash): expected $exp but current hash is ${current.contentHash}."
+                )
+            }
+        }
+
+        val lines = current.content.lines()
+        val totalLines = lines.size.coerceAtLeast(1)
+        val s = startLine.coerceIn(1, totalLines)
+        val e = endLine.coerceIn(s, totalLines)
+        val regionSlice = lines.subList(s - 1, e).joinToString("\n")
+        val normOld = ProjectFileCacheRepository.normalizeNewlines(oldString)
+        val normNew = ProjectFileCacheRepository.normalizeNewlines(newString)
+
+        val replacedRegion = if (normOld.isBlank()) {
+            normNew
+        } else {
+            val hits = findAllOccurrences(regionSlice, normOld)
+            if (hits.isEmpty()) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "not_found",
+                    filePath = current.path,
+                    newHash = current.contentHash,
+                    message = "not_found: old_string did not match inside region L$s-L$e of ${current.path}."
+                )
+            }
+            if (hits.size > 1) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "ambiguous",
+                    filePath = current.path,
+                    newHash = current.contentHash,
+                    message = "ambiguous: old_string matched ${hits.size} locations inside region L$s-L$e."
+                )
+            }
+            val idx = hits.first()
+            buildString {
+                append(regionSlice, 0, idx)
+                append(normNew)
+                append(regionSlice, idx + normOld.length, regionSlice.length)
+            }
+        }
+
+        val prefix = if (s > 1) lines.subList(0, s - 1).joinToString("\n") + "\n" else ""
+        val suffix = if (e < totalLines) "\n" + lines.subList(e, totalLines).joinToString("\n") else ""
+        val updatedContent = prefix + replacedRegion + suffix
+
+        if (!allowContractDrop) {
+            AioIndexEngine.validateFeatureContract(current.content, updatedContent)?.let { contractErr ->
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "feature_contract_violation",
+                    filePath = current.path,
+                    oldHash = current.contentHash,
+                    newHash = current.contentHash,
+                    message = contractErr
+                )
+            }
+        }
+        AioIndexEngine.validateIdentityLock(current.content, updatedContent, allowIdentityChange = allowIdentityChange)?.let { idErr ->
+            return@withContext PatchOutcome(
+                success = false,
+                status = "error",
+                errorCode = "identity_locked",
+                filePath = current.path,
+                oldHash = current.contentHash,
+                newHash = current.contentHash,
+                message = idErr
+            )
+        }
+
+        val newHash = ProjectFileCacheRepository.sha256Hex(updatedContent)
+        if (newHash == current.contentHash || updatedContent == current.content) {
+            return@withContext PatchOutcome(
+                success = true,
+                status = "no_op",
+                filePath = current.path,
+                oldHash = current.contentHash,
+                newHash = current.contentHash,
+                message = "Region L$s-L$e unchanged (no-op)."
+            )
+        }
+
+        commitPostPatch(
+            projectId = projectId,
+            filePath = current.path,
+            oldContent = current.content,
+            oldHash = current.contentHash,
+            newContent = updatedContent,
+            newHash = newHash,
+            oldSnippet = if (normOld.isNotBlank()) normOld else regionSlice,
+            newSnippet = normNew,
+            reason = reason ?: "patch_region:L$s-$e"
         )
     }
 
@@ -376,11 +611,21 @@ class AioPatchEngine(
         // 3. Synchronize DevFileEntity + CreationCheckpointEntity so Creations gallery stays live
         syncDevFileAndCheckpoint(projectId, filePath, oldContent, newContent, reason, now)
 
-        // 4. Refresh repo_map snapshot on disk
+        // 4. Refresh repo_map snapshot & AIO_INDEX v2 cache automatically
         runCatching {
             val allFiles = db.fileCacheDao().listByProject(projectId)
             val renderedMap = RepoMapBuilder.renderRepoMap(allFiles, focusPath = filePath)
             memoryBank?.saveRepoMapSnapshot(projectId, renderedMap, allFiles.size)
+        }
+        runCatching {
+            val prevIndex = AioIndexEngine.loadIndexForFile(db, projectId, filePath, oldContent)
+            val updatedIndex = AioIndexEngine.buildIndex(
+                filePath = filePath,
+                rawContent = newContent,
+                existingContract = prevIndex?.featureContract.orEmpty(),
+                existingIdentity = prevIndex?.identityLock
+            )
+            AioIndexEngine.persistIndexToCache(db, projectId, updatedIndex)
         }
 
         return PatchOutcome(
@@ -482,10 +727,11 @@ class AioPatchEngine(
     }
 
     private fun checkHtmlTagBalance(html: String): String? {
+        val stripped = AioIndexEngine.stripEmbeddedIndex(html)
         val pairedContainers = listOf("html", "head", "body", "style", "script", "ui", "logic")
         for (tag in pairedContainers) {
-            val opens = Regex("""<$tag\b(?![^>]*\bsrc\s*=)[^>]*>""", RegexOption.IGNORE_CASE).findAll(html).count()
-            val closes = Regex("""</$tag\s*>""", RegexOption.IGNORE_CASE).findAll(html).count()
+            val opens = Regex("""<$tag\b(?![^>]*\bsrc\s*=)[^>]*>""", RegexOption.IGNORE_CASE).findAll(stripped).count()
+            val closes = Regex("""</$tag\s*>""", RegexOption.IGNORE_CASE).findAll(stripped).count()
             if (opens > closes) {
                 return "Unclosed <$tag> tag ($opens opened, $closes closed)."
             }

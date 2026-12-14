@@ -36,19 +36,44 @@ data class ExtractedCreation(
 
 /**
  * Lightweight bridge allowing the standalone fullscreen [com.example.GameWindowActivity]
- * to send a runtime error back into Chat so AIO can fix it immediately.
+ * to send a structured runtime/static repair back into the SAME active Chat so AIO fixes it incrementally.
  */
 object PendingCreationFixBus {
     private val _pendingPrompt = MutableStateFlow<String?>(null)
     val pendingPrompt: StateFlow<String?> = _pendingPrompt.asStateFlow()
 
+    private val _pendingRequest = MutableStateFlow<AioRepairRequest?>(null)
+    val pendingRequest: StateFlow<AioRepairRequest?> = _pendingRequest.asStateFlow()
+
     fun enqueue(prompt: String) {
         val trimmed = prompt.trim()
-        if (trimmed.isNotBlank()) _pendingPrompt.value = trimmed
+        if (trimmed.isNotBlank()) {
+            _pendingPrompt.value = trimmed
+            _pendingRequest.value = AioRepairRequest(
+                title = "Creation",
+                errors = listOf(trimmed)
+            )
+        }
+    }
+
+    fun enqueueStructured(request: AioRepairRequest) {
+        val rendered = request.buildRepairPrompt().trim()
+        if (rendered.isNotBlank()) {
+            _pendingRequest.value = request
+            _pendingPrompt.value = rendered
+        }
     }
 
     fun consume(): String? {
         val current = _pendingPrompt.value
+        _pendingPrompt.value = null
+        _pendingRequest.value = null
+        return current
+    }
+
+    fun consumeStructured(): AioRepairRequest? {
+        val current = _pendingRequest.value
+        _pendingRequest.value = null
         _pendingPrompt.value = null
         return current
     }

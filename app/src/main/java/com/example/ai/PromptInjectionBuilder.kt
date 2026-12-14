@@ -87,14 +87,14 @@ object PromptInjectionBuilder {
         val hasDocuments = largeSourceDoc.isNotBlank() || pastedArtifacts.isNotEmpty() || activeMemorySliceXml.isNotBlank()
 
         val patchConstraintLine = if (hasCachedActiveTarget) {
-            "- NEVER rewrite the whole file for a targeted edit. Consult <repo_map>, <memory_index>, and <active_files>, inspect missing ranges/symbols with `read_file`, and edit incrementally using `apply_patch` (exact `old_string` + `expected_hash`) or `apply_patch_hunks`."
+            "- NEVER rewrite or full-reread the whole file for a targeted edit/repair. Start with `get_index_overview` / `search_index` / `read_for_task`, read ONLY the needed symbol or range (`read_symbol`, `read_region`, `read_file`), and apply targeted edits via `patch_symbol`, `patch_region`, `apply_patch`, or `apply_patch_hunks` (with `expected_hash`), then call `validate_index`."
         } else {
-            "- NEVER rewrite an entire existing file for a small change; use `apply_patch` with exact `old_string` when modifying cached files. Before editing, consult `get_repo_map` / `read_memory` and use `read_file` only for relevant ranges or symbols."
+            "- When modifying cached files, NEVER rewrite the entire file; use `get_index_overview` + `read_symbol` / `read_region` and edit via `patch_symbol`, `patch_region`, or `apply_patch`. When creating a brand-new standalone HTML/AIO app, include an `AIO_INDEX` v2 `<script type=\"application/aio-index+json\" id=\"aio-index\">` block or call `bootstrap_index`."
         }
         val executionStepLine = if (hasCachedActiveTarget) {
-            "4. EXECUTION: Apply targeted incremental edits to the cached file with `apply_patch` or `apply_patch_hunks` (using `expected_hash`), save key architectural decisions with `save_memory`, and only emit a full creation fence if creating a brand-new standalone app from scratch."
+            "4. EXECUTION: Inspect only affected symbols (`read_symbol` / `read_region`), apply targeted patches (`patch_symbol` / `patch_region` / `apply_patch` with `expected_hash`), keep Feature Contract and Identity Lock intact, verify with `validate_index`, and save decisions via `save_memory`."
         } else {
-            "4. EXECUTION: Write the complete code using `window.AIOBridge.callNative()` / `AIO.*` where native capabilities apply (or patch incrementally via `apply_patch` when updating cached files)."
+            "4. EXECUTION: Write the complete code inside one runnable ```aio or ```html fence using `window.AIOBridge.callNative()` / `AIO.*` (plus `<script type=\"application/aio-index+json\" id=\"aio-index\">` coverage or `bootstrap_index`), or patch incrementally via `patch_symbol`/`apply_patch`."
         }
 
         return if (isAnthropicModel(model)) {
@@ -139,11 +139,11 @@ object PromptInjectionBuilder {
                 append("<constraints>\n")
                 append("- Assume 100% creative freedom. Deliver complete, runnable code with zero stub placeholders.\n")
                 append("- NEVER hallucinate external frameworks. ONLY use the injected `aio.*` / `window.AIOBridge` / standard HTML5 Canvas &amp; Three.js vendor libraries.\n")
-                append("- Preserve existing aesthetic, palette, layout rhythm, and working behavior when updating an existing creation.\n")
+                append("- Preserve existing aesthetic, palette, brand title/icon identity, and working features (Feature Contract Lock &amp; Identity Lock) when updating or repairing an existing creation.\n")
                 append(patchConstraintLine).append("\n")
                 append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
                 append("- ").append(autoApproveRule).append("\n")
-                append("- AUTONOMOUS READ RULE: `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` are silent, auto-executed read tools — NEVER ask the user for permission or ask which line range to inspect. Call `read_file` directly (up to 300 lines/call; pass `known_hash` if unchanged) and when the user asks to present/preview/run an attached or pasted HTML/AIO file, read its slices and output the complete playable fence immediately.\n")
+                append("- AUTONOMOUS READ RULE: `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` are silent, auto-executed read tools — NEVER ask the user for permission or ask which line range to inspect. Inspect only the affected indexed slice and patch incrementally.\n")
                 append("</constraints>\n\n")
 
                 append("<instructions>\n")
@@ -199,11 +199,11 @@ object PromptInjectionBuilder {
                 append("<constraints>\n")
                 append("- Assume 100% creative freedom and ship complete, runnable code inside a single ```aio or ```html fence (or apply incremental patches via `apply_patch` when editing an existing cached file).\n")
                 append("- NEVER hallucinate external frameworks. ONLY use injected `aio.*`, `window.AIOBridge`, Three.js vendor assets, and vanilla browser APIs.\n")
-                append("- Preserve existing palette, surface hierarchy, controls, and working systems during iterations unless asked to change them.\n")
+                append("- Preserve existing palette, brand title/icon identity, surface hierarchy, and working features (Feature Contract Lock &amp; Identity Lock) during iterations or repairs unless explicitly asked to change them.\n")
                 append(patchConstraintLine).append("\n")
                 append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
                 append("- ").append(autoApproveRule).append("\n")
-                append("- AUTONOMOUS READ RULE: `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation — NEVER ask the user 'which range' or 'should I pull it?'. Call `read_file` immediately (up to 300 lines/call; pass `known_hash` if unchanged) and when the user asks to present/preview/run a pasted HTML/AIO file, read it and emit the complete playable fence right away.\n")
+                append("- AUTONOMOUS READ RULE: `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation — NEVER ask the user 'which range' or 'should I pull it?'. Use the AIO_INDEX v2 tools to inspect only relevant symbols/regions and patch cleanly.\n")
                 append("</constraints>\n\n")
 
                 if (stagedWorkflowInstruction.isNotBlank()) append(stagedWorkflowInstruction).append("\n\n")

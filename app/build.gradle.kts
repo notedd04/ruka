@@ -14,10 +14,10 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.aiomobile.vxqrtn"
-    minSdk = 24
+    minSdk = 27
     targetSdk = 36
-    versionCode = 7
-    versionName = "4.0.0"
+    versionCode = 8
+    versionName = "5.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -45,6 +45,10 @@ android {
       isCrunchPngs = true
       isMinifyEnabled = true
       isShrinkResources = true
+      proguardFiles(
+        getDefaultProguardFile("proguard-android-optimize.txt"),
+        "proguard-rules.pro"
+      )
       // Fallback to debugConfig so release APK is always signed and installable
       val releaseStoreFile = file(System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks")
       if (releaseStoreFile.exists() &&

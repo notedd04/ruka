@@ -43,4 +43,14 @@
     <string name="settings_project_memory_title">Project Memory &amp; Patch Log</string>
     <string name="settings_project_memory_subtitle">Inspect AIO.md constitution, bounded MEMORY.md facts, cached file hashes, and incremental diffs.</string>
     <string name="roadmap_focusing_prefix">Focusing on: %1$s</string>
+    <string name="summary_sheet_title">Summary</string>
+    <string name="cd_close_summary">Close summary</string>
+    <string name="cooldown_chip_format">Rate limit · Resets in %1$s · Switching automatically</string>
+    <string name="attachments_view_all">+%1$d View all</string>
+    <string name="attachments_tray_title">Attachments (%1$d)</string>
+    <string name="creations_undo_cleanup">Undo</string>
+    <string name="settings_show_unstarred_drafts_title">Show unstarred drafts in Creations</string>
+    <string name="settings_show_unstarred_drafts_subtitle">Include unapproved or verify-failed drafts alongside starred and approved creations.</string>
+    <string name="pasted_source_search_hint">Search code or text…</string>
+    <string name="pasted_source_jump_hint">Line #</string>
 </resources>

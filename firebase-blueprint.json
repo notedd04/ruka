@@ -113,6 +113,173 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "name", "modelIds", "createdAt", "updatedAt"]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Cloud-authoritative project header tracking monotonic event sequence and active build job.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "lastEventSeq": { "type": "integer" },
+        "activeBuildJobId": { "type": "string" },
+        "activeVersionHash": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "lastEventSeq", "createdAt", "updatedAt"]
+    },
+    "SessionEvent": {
+      "title": "SessionEvent",
+      "description": "Immutable append-only cloud event stream entry ordered by monotonic seq.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "seq": { "type": "integer" },
+        "type": { "type": "string" },
+        "payloadJson": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "actor": { "type": "string", "enum": ["cloud", "device", "runner"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "seq", "type", "payloadJson", "idempotencyKey", "actor", "createdAt"]
+    },
+    "ClientCommand": {
+      "title": "ClientCommand",
+      "description": "Idempotent command submitted from device outbox without full-state upload.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "clientCommandId": { "type": "string" },
+        "commandType": { "type": "string" },
+        "payloadJson": { "type": "string" },
+        "baseVersionHash": { "type": "string" },
+        "status": { "type": "string", "enum": ["QUEUED", "RUNNING", "APPLIED", "CONFLICT_STALE", "FAILED", "CANCELLED"] },
+        "assignedSeq": { "type": "integer" },
+        "errorCode": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "clientCommandId", "commandType", "payloadJson", "status", "assignedSeq", "createdAt", "updatedAt"]
+    },
+    "BuildJob": {
+      "title": "BuildJob",
+      "description": "Authoritative cloud build job progress and phase state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "status": { "type": "string", "enum": ["SCOPE", "VISUAL", "ROADMAP", "BUILD", "VERIFY", "COMPLETED", "VERIFY_FAILED", "CANCELLED"] },
+        "currentPhase": { "type": "string" },
+        "roadmapStep": { "type": "string" },
+        "focusingOn": { "type": "string" },
+        "progressPercent": { "type": "integer" },
+        "checkpointSeq": { "type": "integer" },
+        "issueCount": { "type": "integer" },
+        "activeVersionHash": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "status", "currentPhase", "focusingOn", "progressPercent", "checkpointSeq", "issueCount", "createdAt", "updatedAt"]
+    },
+    "BuildCheckpoint": {
+      "title": "BuildCheckpoint",
+      "description": "Append-only server checkpoint for crash/disconnect recovery.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "jobId": { "type": "string" },
+        "seq": { "type": "integer" },
+        "phase": { "type": "string" },
+        "focusingOn": { "type": "string" },
+        "snapshotJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "jobId", "seq", "phase", "focusingOn", "snapshotJson", "createdAt"]
+    },
+    "CodeIndexDoc": {
+      "title": "CodeIndexDoc",
+      "description": "Enforced AIO_INDEX v2 manifest stored for targeted symbol/region retrieval.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "filePath": { "type": "string" },
+        "fileHash": { "type": "string" },
+        "indexVersion": { "type": "integer" },
+        "coveragePercent": { "type": "integer" },
+        "indexJson": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "filePath", "fileHash", "indexVersion", "coveragePercent", "indexJson", "updatedAt"]
+    },
+    "ArtifactVersion": {
+      "title": "ArtifactVersion",
+      "description": "Immutable build output snapshot & approval state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "versionHash": { "type": "string" },
+        "parentHash": { "type": "string" },
+        "entryPath": { "type": "string" },
+        "summary": { "type": "string" },
+        "isApproved": { "type": "boolean" },
+        "verificationPassed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "versionHash", "entryPath", "summary", "isApproved", "verificationPassed", "createdAt"]
+    },
+    "ProjectMemoryDoc": {
+      "title": "ProjectMemoryDoc",
+      "description": "Project constitution, bounded memory, and immutable feature contract.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "constitutionMd": { "type": "string" },
+        "memoryMd": { "type": "string" },
+        "featureContractJson": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "constitutionMd", "memoryMd", "featureContractJson", "updatedAt"]
+    },
+    "IdentityAssetDoc": {
+      "title": "IdentityAssetDoc",
+      "description": "Locked app identity (name, icon SVG, palette, hash) preventing drift.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "projectId": { "type": "string" },
+        "appName": { "type": "string" },
+        "tagline": { "type": "string" },
+        "packageName": { "type": "string" },
+        "iconSvg": { "type": "string" },
+        "paletteJson": { "type": "string" },
+        "identityHash": { "type": "string" },
+        "locked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "projectId", "appName", "iconSvg", "paletteJson", "identityHash", "locked", "createdAt", "updatedAt"]
+    },
+    "ProviderCooldownDoc": {
+      "title": "ProviderCooldownDoc",
+      "description": "Provider quota cooldown timer and active fallback provider state.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "providerId": { "type": "string" },
+        "reason": { "type": "string" },
+        "retryAfterMillis": { "type": "integer" },
+        "resetAtMillis": { "type": "integer" },
+        "fallbackProviderId": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "providerId", "reason", "retryAfterMillis", "resetAtMillis", "updatedAt"]
     }
   },
   "firestore": {
@@ -143,6 +310,46 @@
     "/users/{userId}/model_collections/{collectionId}": {
       "schema": { "$ref": "#/entities/ModelCollection" },
       "description": "Private synced AI model collections owned by the signed-in user."
+    },
+    "/users/{userId}/provider_cooldowns/{providerId}": {
+      "schema": { "$ref": "#/entities/ProviderCooldownDoc" },
+      "description": "Persisted provider rate-limit cooldowns owned by the user."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "Cloud-authoritative project header owned by the user."
+    },
+    "/users/{userId}/projects/{projectId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/SessionEvent" },
+      "description": "Immutable monotonic cloud event log for the project."
+    },
+    "/users/{userId}/projects/{projectId}/commands/{commandId}": {
+      "schema": { "$ref": "#/entities/ClientCommand" },
+      "description": "Idempotent command queue submitted by client devices."
+    },
+    "/users/{userId}/projects/{projectId}/build_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/BuildJob" },
+      "description": "Authoritative cloud build jobs and progress phases."
+    },
+    "/users/{userId}/projects/{projectId}/build_checkpoints/{checkpointId}": {
+      "schema": { "$ref": "#/entities/BuildCheckpoint" },
+      "description": "Append-only cloud build checkpoints."
+    },
+    "/users/{userId}/projects/{projectId}/code_indexes/{indexId}": {
+      "schema": { "$ref": "#/entities/CodeIndexDoc" },
+      "description": "Enforced AIO_INDEX v2 manifests per file."
+    },
+    "/users/{userId}/projects/{projectId}/artifact_versions/{versionId}": {
+      "schema": { "$ref": "#/entities/ArtifactVersion" },
+      "description": "Immutable version snapshots of project artifacts."
+    },
+    "/users/{userId}/projects/{projectId}/project_memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/ProjectMemoryDoc" },
+      "description": "Project constitution, bounded memory, and feature contracts."
+    },
+    "/users/{userId}/projects/{projectId}/identity_assets/{assetId}": {
+      "schema": { "$ref": "#/entities/IdentityAssetDoc" },
+      "description": "Locked app identity and icon SVG assets."
     }
   }
 }

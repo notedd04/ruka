@@ -107,6 +107,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -302,6 +303,9 @@ fun CreationsScreen(
     onKeepAllPendingCleanup: () -> Unit = {},
     onDismissPendingCleanup: () -> Unit = {},
     onCleanAllUnstarredNow: () -> Unit = {},
+    canUndoCleanup: Boolean = false,
+    onUndoCleanup: () -> Unit = {},
+    showUnstarredDrafts: Boolean = false,
     onDismissCleanupNotice: () -> Unit = {},
     onNewCreationPrompt: (String) -> Unit,
     onOpenInChatToImprove: (title: String, language: String, rawSource: String, prompt: String) -> Unit,
@@ -347,13 +351,15 @@ fun CreationsScreen(
 
     // Preserve previous items across updates so toggling a star never triggers an empty-list flash.
     var indexedState by remember { mutableStateOf(IndexedCreationsState()) }
-    LaunchedEffect(devFiles, creationMessages, creativeAssets, starredCreationIds) {
+    LaunchedEffect(devFiles, creationMessages, creativeAssets, starredCreationIds, showUnstarredDrafts) {
         val computed = withContext(Dispatchers.Default) {
             val out = mutableListOf<UnifiedCreationItem>()
             val seenHashes = HashSet<String>()
 
             // 1. Saved dev files (auto-saved chat creations + Code Studio files)
             devFiles.sortedByDescending { it.updatedAtMillis }.forEach { file ->
+                val isApprovedOrStarred = file.isStarred || file.approvalState.equals("APPROVED", ignoreCase = true)
+                if (!showUnstarredDrafts && !isApprovedOrStarred) return@forEach
                 if (isRunnableFile(file)) {
                     val baseName = file.path.substringAfterLast('/')
                         .substringBeforeLast('.')
@@ -770,9 +776,19 @@ fun CreationsScreen(
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (canUndoCleanup) {
+                                    TextButton(
+                                        onClick = onUndoCleanup,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("creations_undo_cleanup_btn")
+                                    ) {
+                                        Text(stringResource(R.string.creations_undo_cleanup))
+                                    }
+                                }
                                 IconButton(
                                     onClick = onDismissCleanupNotice,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Close,
@@ -1356,7 +1372,7 @@ fun CreationsScreen(
             onDismissRequest = { confirmCleanupAll = false },
             title = { Text("Wipe unstarred creations?") },
             text = {
-                Text("Unstarred creations and unstarred media files will be permanently deleted and cannot be recovered. Starred items remain saved in your library.")
+                Text("Unstarred creations and unstarred media files will be removed. You can tap Undo in the banner before dismissing. Starred items remain saved in your library.")
             },
             confirmButton = {
                 TextButton(
@@ -1648,28 +1664,56 @@ private fun InteractiveCreationCard(
                 }
             }
 
-            // Single top-right Star button (48dp touch target)
-            IconButton(
-                onClick = onToggleStar,
+            // Top-right action strip: explicit overflow button (48dp) + Star button (48dp)
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(48.dp)
-                    .testTag("creations_star_${item.contentHash}")
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
+                IconButton(
+                    onClick = { menuExpanded = true },
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(if (item.starred) Color(0xCC181205) else Color(0x7A070B14))
+                        .size(48.dp)
+                        .testTag("creations_more_${item.contentHash}")
                 ) {
-                    Icon(
-                        imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        contentDescription = if (item.starred) "Remove star from ${item.title}" else "Star ${item.title} to keep permanently",
-                        tint = if (item.starred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier.size(19.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x7A070B14))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "More actions for ${item.title}",
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onToggleStar,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("creations_star_${item.contentHash}")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (item.starred) Color(0xCC181205) else Color(0x7A070B14))
+                    ) {
+                        Icon(
+                            imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            contentDescription = if (item.starred) "Remove star from ${item.title}" else "Star ${item.title} to keep permanently",
+                            tint = if (item.starred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
 
@@ -1850,27 +1894,55 @@ private fun MediaCreationCard(
                 )
             }
 
-            IconButton(
-                onClick = onToggleStar,
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(48.dp)
-                    .testTag("creations_media_star_${item.asset.id}")
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
+                IconButton(
+                    onClick = { menuExpanded = true },
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(if (item.starred) Color(0xCC181205) else Color(0x7A070B14))
+                        .size(48.dp)
+                        .testTag("creations_media_more_${item.asset.id}")
                 ) {
-                    Icon(
-                        imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        contentDescription = if (item.starred) "Remove star" else "Star to keep permanently",
-                        tint = if (item.starred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier.size(19.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x7A070B14))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "More actions for ${item.title}",
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onToggleStar,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("creations_media_star_${item.asset.id}")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(if (item.starred) Color(0xCC181205) else Color(0x7A070B14))
+                    ) {
+                        Icon(
+                            imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            contentDescription = if (item.starred) "Remove star" else "Star to keep permanently",
+                            tint = if (item.starred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
 

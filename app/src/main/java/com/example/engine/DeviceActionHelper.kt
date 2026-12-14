@@ -944,10 +944,6 @@ object DeviceActionHelper {
     }
 
     fun toggleFlashlight(context: Context, state: String = "toggle"): DeviceActionOutcome {
-        val hasCameraPerm = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
         return try {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val cameraId = cm.cameraIdList.firstOrNull { id ->
@@ -967,24 +963,23 @@ object DeviceActionHelper {
             cm.setTorchMode(cameraId, target)
             torchEnabledState = target
             DeviceActionOutcome(true, if (target) "Flashlight turned ON" else "Flashlight turned OFF")
+        } catch (cae: android.hardware.camera2.CameraAccessException) {
+            DeviceActionOutcome(
+                launched = false,
+                summary = "Flashlight unavailable while camera is in use",
+                detail = cae.localizedMessage
+            )
         } catch (se: SecurityException) {
             DeviceActionOutcome(
                 launched = false,
-                summary = "Camera permission needed for flashlight",
-                detail = se.localizedMessage,
-                requiredPermission = Manifest.permission.CAMERA
+                summary = "Flashlight blocked by system security policy",
+                detail = se.localizedMessage
             )
         } catch (e: Exception) {
-            if (!hasCameraPerm) {
-                DeviceActionOutcome(
-                    launched = false,
-                    summary = "Allow Camera permission to toggle flashlight",
-                    detail = e.localizedMessage,
-                    requiredPermission = Manifest.permission.CAMERA
-                )
-            } else {
-                DeviceActionOutcome(false, e.localizedMessage ?: "Flashlight unavailable right now.")
-            }
+            DeviceActionOutcome(
+                launched = false,
+                summary = e.localizedMessage ?: "Flashlight unavailable right now."
+            )
         }
     }
 

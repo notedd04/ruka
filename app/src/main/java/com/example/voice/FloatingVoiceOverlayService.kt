@@ -688,6 +688,14 @@ class FloatingVoiceOverlayService : Service() {
         stopSelf()
     }
 
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stateJob?.cancel()
+        stateJob = null
+        removeOverlayView()
+        stopSelfSafe()
+    }
+
     override fun onDestroy() {
         stateJob?.cancel()
         stateJob = null

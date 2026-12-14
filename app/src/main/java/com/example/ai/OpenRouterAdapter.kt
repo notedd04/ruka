@@ -415,8 +415,11 @@ class OpenRouterAdapter(
                                 "OpenRouter context limit hit; compacting thread history…"
                             )
                         }
+                        val retryAfterHeader = resp.header("Retry-After")
+                        val retryMs = com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(retryAfterHeader, errText)
+                        val waitSec = (retryMs / 1000L).coerceAtLeast(1L)
                         val msg = when (resp.code) {
-                            429 -> "OpenRouter rate limit reached for ${request.model.displayName}. Choose another :free model or retry shortly."
+                            429 -> "OpenRouter rate limit reached for ${request.model.displayName} (retry in ${waitSec}s). Choose another :free model or wait for cooldown."
                             404, 503 -> "${request.model.displayName} is currently unavailable (HTTP ${resp.code}). Please pick an alternative model."
                             else -> "OpenRouter HTTP ${resp.code}: ${errText.take(240)}"
                         }

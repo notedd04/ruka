@@ -23,7 +23,7 @@ object AioLint {
     private val NOT_FUNCTIONS = setOf("if", "return", "event", "this", "console", "window", "document", "aio", "Math", "JSON", "location", "history", "alert", "confirm", "prompt")
 
     private val SCRIPT_BLOCK = Regex("""<script\b([^>]*)>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
-    private val NON_JS_SCRIPT_TYPE = Regex("""\btype\s*=\s*["']\s*(?:application/(?:json|ld\+json)|importmap|speculationrules|text/(?:plain|html|template|x-template))\s*["']""", RegexOption.IGNORE_CASE)
+    private val NON_JS_SCRIPT_TYPE = Regex("""\btype\s*=\s*["']\s*(?:application/(?:aio-index\+json|ld\+json|json|[a-z0-9.+-]+\+json)|importmap|speculationrules|text/(?:plain|html|template|x-template))\s*["']""", RegexOption.IGNORE_CASE)
     private val UNCLOSED_SCRIPT = Regex("""<script\b(?![^>]*\bsrc\s*=)[^>]*>(?![\s\S]*</script>)([\s\S]*)$""", RegexOption.IGNORE_CASE)
     private val STRIP_NON_UI = Regex("""<script\b[\s\S]*?</script>|<style\b[\s\S]*?</style>|<!--[\s\S]*?-->""", RegexOption.IGNORE_CASE)
 
