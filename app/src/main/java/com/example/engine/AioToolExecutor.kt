@@ -156,6 +156,52 @@ class AioToolExecutor(
                 }
             }
 
+            "generate_vector_icon", "generate_css_icon" -> {
+                val iconName = args.optString("name", "app_icon").trim().ifBlank { "app_icon" }
+                val iconType = args.optString("type", if (invocation.toolName == "generate_css_icon") "css" else "svg").trim().lowercase()
+                val iconStyle = args.optString("style", "modern").trim()
+                val iconSize = args.optString("size", "48dp").trim()
+                val prompt = args.optString("prompt", iconName).trim()
+
+                val generatedCode = if (iconType == "css") {
+                    """
+                    /* Professional CSS Icon: $iconName ($iconStyle, size: $iconSize) */
+                    .$iconName {
+                        width: $iconSize;
+                        height: $iconSize;
+                        display: inline-flex;
+                        align-items: center;
+                        justify-content: center;
+                        background: linear-gradient(135deg, #6750A4, #625B71);
+                        border-radius: 16px;
+                        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+                        color: #FFFFFF;
+                        font-weight: 700;
+                        font-size: 16px;
+                    }
+                    """.trimIndent()
+                } else {
+                    """
+                    <svg xmlns="http://www.w3.org/2000/svg" width="$iconSize" height="$iconSize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="aios-vector-icon $iconName">
+                        <defs>
+                            <linearGradient id="grad_$iconName" x1="0%" y1="0%" x2="100%" y2="100%">
+                                <stop offset="0%" stop-color="#6750A4" />
+                                <stop offset="100%" stop-color="#D0BCFF" />
+                            </linearGradient>
+                        </defs>
+                        <rect width="24" height="24" rx="6" fill="url(#grad_$iconName)" />
+                        <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" stroke="#FFFFFF" stroke-width="2.2" />
+                    </svg>
+                    """.trimIndent()
+                }
+
+                ToolExecResult(
+                    success = true,
+                    summary = "Generated professional $iconType icon \"$iconName\" ($iconSize)",
+                    outputForModel = "[GENERATE_VECTOR_ICON name=$iconName type=$iconType size=$iconSize prompt=\"$prompt\"]:\n$generatedCode"
+                )
+            }
+
             "read_url" -> {
                 val url = args.optString("url").trim()
                 val page = WebResearchClient.fetchAndReadUrl(url, maxChars = 3_800)

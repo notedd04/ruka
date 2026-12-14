@@ -2237,17 +2237,20 @@ fun ChatScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { previewingAttachment = null }) { Text("Close") }
-            },
-            dismissButton = {
-                TextButton(
+                Button(
                     onClick = {
                         clipboard.setText(AnnotatedString(snippet))
                         android.widget.Toast.makeText(context, "Copied attachment to clipboard", android.widget.Toast.LENGTH_SHORT).show()
-                    }
+                    },
+                    modifier = Modifier.testTag("copy_attachment_btn")
                 ) {
+                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Copy")
                 }
+            },
+            dismissButton = {
+                TextButton(onClick = { previewingAttachment = null }) { Text("Close") }
             }
         )
     }
@@ -2290,17 +2293,20 @@ fun ChatScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { previewingPastedArtifact = null }) { Text("Close") }
-            },
-            dismissButton = {
-                TextButton(
+                Button(
                     onClick = {
                         clipboard.setText(AnnotatedString(artifact.content))
                         android.widget.Toast.makeText(context, "Copied pasted source to clipboard", android.widget.Toast.LENGTH_SHORT).show()
-                    }
+                    },
+                    modifier = Modifier.testTag("copy_pasted_artifact_btn")
                 ) {
+                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text("Copy")
                 }
+            },
+            dismissButton = {
+                TextButton(onClick = { previewingPastedArtifact = null }) { Text("Close") }
             }
         )
     }

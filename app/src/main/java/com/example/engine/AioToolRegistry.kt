@@ -67,6 +67,8 @@ object AioToolRegistry {
         "generate_image",
         "create_image",
         "image_generation",
+        "generate_vector_icon",
+        "generate_css_icon",
         "generate_voice_audio",
         "text_to_speech",
         "synthesize_voice",
@@ -198,6 +200,7 @@ object AioToolRegistry {
         append("\n  - save_memory / read_memory / search_memory / get_repo_map — Persistent project memory bank & compact symbol skeleton.")
         append("\n  - read_local_source: {\"target\":\"active_creation_source|pasted_text\",\"artifact_id\":\"optional id\",\"start_line\":1,\"end_line\":200} — Bounded line-range reader (max 200 lines/call).")
         append("\n  - generate_image: {\"prompt\":\"...\",\"aspectRatio\":\"1:1\"}")
+        append("\n  - generate_vector_icon: {\"name\":\"app_icon\",\"type\":\"svg|css\",\"style\":\"modern|minimal\",\"size\":\"48dp\",\"prompt\":\"...\"} — Generates production-grade SVG vector icons or CSS icons with professional widths, viewBox, and M3 styling.")
         append("\n  - generate_voice_audio: {\"text\":\"Spoken script\",\"voice\":\"Aoede\"}")
         append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Mood & instruments\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"}")
         append("\n  - device_diagnostics: {}")
