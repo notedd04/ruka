@@ -55,6 +55,13 @@ object AioToolRegistry {
         "web_search",
         "read_url",
         "read_local_source",
+        "read_file",
+        "apply_patch",
+        "apply_patch_hunks",
+        "save_memory",
+        "read_memory",
+        "search_memory",
+        "get_repo_map",
         "device_diagnostics",
         "creations_list",
         "generate_image",
@@ -184,7 +191,11 @@ object AioToolRegistry {
         append("\n\nREAD & SYNTHESIS TOOLS (auto-executed, verified real outputs fed back silently):")
         append("\n  - web_search: {\"query\":\"...\"}")
         append("\n  - read_url: {\"url\":\"https://...\"}")
-        append("\n  - read_local_source: {\"target\":\"active_creation_source|pasted_text\",\"artifact_id\":\"optional id\",\"start_line\":1,\"end_line\":120} — Bounded line-range reader (max 200 lines/call) for large pasted files or the active creation.")
+        append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":120,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range).")
+        append("\n  - apply_patch: {\"file_path\":\"...\",\"old_string\":\"exact unique snippet\",\"new_string\":\"replacement\",\"replace_all\":false,\"expected_hash\":\"optional\",\"reason\":\"...\"} — Precise incremental search-and-replace edit; NEVER rewrite a whole file for small changes.")
+        append("\n  - apply_patch_hunks: {\"file_path\":\"...\",\"hunks\":[{\"context_before\":[],\"old_lines\":[],\"new_lines\":[],\"context_after\":[]}],\"expected_hash\":\"optional\",\"dry_run\":false} — Multi-hunk patch for distant regions.")
+        append("\n  - save_memory / read_memory / search_memory / get_repo_map — Persistent project memory bank & compact symbol skeleton.")
+        append("\n  - read_local_source: {\"target\":\"active_creation_source|pasted_text\",\"artifact_id\":\"optional id\",\"start_line\":1,\"end_line\":120} — Bounded line-range reader (max 200 lines/call).")
         append("\n  - generate_image: {\"prompt\":\"...\",\"aspectRatio\":\"1:1\"}")
         append("\n  - generate_voice_audio: {\"text\":\"Spoken script\",\"voice\":\"Aoede\"}")
         append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Mood & instruments\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"}")
@@ -271,6 +282,89 @@ object AioToolRegistry {
                 .put("start_line", JSONObject().put("type", "integer").put("description", "1-based starting line number"))
                 .put("end_line", JSONObject().put("type", "integer").put("description", "1-based inclusive end line number (max 200 lines ahead of start_line)")),
             listOf("target", "start_line", "end_line")
+        )
+        addTool(
+            "read_file",
+            "Semantic-cache file reader: returns unchanged if known_hash matches, diff if changed, structure skeleton if large, or bounded line/symbol slice.",
+            JSONObject()
+                .put("path", strProp("Project file path from <repo_map> or <active_files>"))
+                .put("known_hash", strProp("Optional SHA-256 content hash from prior read or patch"))
+                .put("start_line", JSONObject().put("type", "integer").put("description", "Optional 1-based start line"))
+                .put("end_line", JSONObject().put("type", "integer").put("description", "Optional 1-based inclusive end line (max 200 lines)"))
+                .put("symbol", strProp("Optional symbol/function/selector name to jump directly to")),
+            listOf("path")
+        )
+        addTool(
+            "apply_patch",
+            "Apply a precise edit to an existing file by replacing an exact, unique snippet. NEVER rewrite the whole file for a small change.",
+            JSONObject()
+                .put("file_path", strProp("Target file path"))
+                .put("old_string", strProp("Exact existing text to find; must be unique unless replace_all is true"))
+                .put("new_string", strProp("Replacement text"))
+                .put("replace_all", JSONObject().put("type", "boolean").put("description", "Replace all exact matches (default false)"))
+                .put("expected_hash", strProp("Optional current file SHA-256 hash; rejects with diff if stale"))
+                .put("reason", strProp("Short reason for the patch journal")),
+            listOf("file_path", "old_string", "new_string")
+        )
+        addTool(
+            "apply_patch_hunks",
+            "Apply a multi-hunk patch with context lines when multiple distant regions must change together.",
+            JSONObject()
+                .put("file_path", strProp("Target file path"))
+                .put(
+                    "hunks",
+                    JSONObject()
+                        .put("type", "array")
+                        .put("description", "Ordered list of hunks with context_before, old_lines, new_lines, context_after")
+                        .put(
+                            "items",
+                            JSONObject()
+                                .put("type", "object")
+                                .put(
+                                    "properties",
+                                    JSONObject()
+                                        .put("context_before", JSONObject().put("type", "array").put("description", "Lines before target").put("items", strProp("Line")))
+                                        .put("old_lines", JSONObject().put("type", "array").put("description", "Exact lines to replace").put("items", strProp("Line")))
+                                        .put("new_lines", JSONObject().put("type", "array").put("description", "Replacement lines").put("items", strProp("Line")))
+                                        .put("context_after", JSONObject().put("type", "array").put("description", "Lines after target").put("items", strProp("Line")))
+                                )
+                        )
+                )
+                .put("expected_hash", strProp("Optional current file SHA-256 hash"))
+                .put("dry_run", JSONObject().put("type", "boolean").put("description", "Preview diff without writing (default false)")),
+            listOf("file_path", "hunks")
+        )
+        addTool(
+            "save_memory",
+            "Save a durable fact, research finding, architecture decision, or draft to the Project Memory Bank.",
+            JSONObject()
+                .put("title", strProp("Short descriptive title"))
+                .put("content", strProp("Detailed durable markdown note"))
+                .put("type", strProp("One of: fact, research, architecture, draft, file_tree, decision"))
+                .put("tags", JSONObject().put("type", "array").put("description", "Optional keyword tags").put("items", strProp("Tag"))),
+            listOf("title", "content", "type")
+        )
+        addTool(
+            "read_memory",
+            "Read a specific memory entry by title, or list entries by type or index.",
+            JSONObject()
+                .put("title", strProp("Optional memory entry title"))
+                .put("type", strProp("Optional filter: fact, research, architecture, draft, file_tree, decision"))
+        )
+        addTool(
+            "search_memory",
+            "Search the Project Memory Bank by keyword or topic query.",
+            JSONObject()
+                .put("query", strProp("Search query"))
+                .put("top_k", JSONObject().put("type", "integer").put("description", "Max entries to return (default 5)")),
+            listOf("query")
+        )
+        addTool(
+            "get_repo_map",
+            "Return a compact symbol skeleton of the project within a token budget.",
+            JSONObject()
+                .put("token_budget", JSONObject().put("type", "integer").put("description", "Token budget (default 1024)"))
+                .put("focus_path", strProp("Optional file path to prioritize"))
         )
         addTool(
             "generate_image",
@@ -803,6 +897,42 @@ object AioToolRegistry {
                         false
                     )
                 }
+                "read_file" -> {
+                    val p = obj.optString("path").ifBlank { obj.optString("file_path") }.trim().ifBlank { "file" }
+                    val sym = obj.optString("symbol").trim()
+                    val sub = if (sym.isNotBlank()) "$p · symbol=$sym" else p
+                    Triple("Read File", sub.take(64), false)
+                }
+                "apply_patch" -> {
+                    val p = obj.optString("file_path").ifBlank { obj.optString("path") }.trim().ifBlank { "file" }
+                    val rsn = obj.optString("reason").trim()
+                    Triple("Apply Patch", if (rsn.isNotBlank()) "$p · $rsn".take(64) else p.take(64), false)
+                }
+                "apply_patch_hunks" -> {
+                    val p = obj.optString("file_path").ifBlank { obj.optString("path") }.trim().ifBlank { "file" }
+                    val dry = obj.optBoolean("dry_run", false)
+                    Triple(if (dry) "Preview Multi-Hunk Patch" else "Apply Multi-Hunk Patch", p.take(64), false)
+                }
+                "save_memory" -> Triple(
+                    "Save Project Memory",
+                    obj.optString("title").ifBlank { obj.optString("type", "memory") }.take(64),
+                    false
+                )
+                "read_memory" -> Triple(
+                    "Read Project Memory",
+                    obj.optString("title").ifBlank { obj.optString("type").ifBlank { "MEMORY.md index" } }.take(64),
+                    false
+                )
+                "search_memory" -> Triple(
+                    "Search Project Memory",
+                    obj.optString("query").take(64),
+                    false
+                )
+                "get_repo_map" -> Triple(
+                    "Build Repo Map",
+                    obj.optString("focus_path").ifBlank { "Project symbol skeleton" }.take(64),
+                    false
+                )
                 "device_diagnostics" -> Triple(
                     "Device Diagnostics",
                     "Read live RAM, storage, battery, and network telemetry",
@@ -1142,6 +1272,10 @@ object AioToolRegistry {
                 rawText.contains("```aio-action", ignoreCase = true)
             ) {
                 return when {
+                    rawText.contains("apply_patch", ignoreCase = true) -> "Applying incremental patch..."
+                    rawText.contains("read_file", ignoreCase = true) -> "Reading cached source slice..."
+                    rawText.contains("save_memory", ignoreCase = true) || rawText.contains("search_memory", ignoreCase = true) -> "Updating project memory..."
+                    rawText.contains("get_repo_map", ignoreCase = true) -> "Mapping project symbols..."
                     rawText.contains("github_list_repos", ignoreCase = true) -> "Listing GitHub repositories..."
                     rawText.contains("codespace_ensure", ignoreCase = true) -> "Finding or creating Codespace..."
                     rawText.contains("codespace_exec", ignoreCase = true) -> "Running command in Codespace..."

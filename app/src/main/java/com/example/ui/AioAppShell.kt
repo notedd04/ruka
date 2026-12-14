@@ -277,6 +277,10 @@ fun AioAppShell(
     val remoteComputeState by mainViewModel.remoteComputeState.collectAsStateWithLifecycle()
     val githubDevicePrompt by mainViewModel.githubDevicePrompt.collectAsStateWithLifecycle()
     val githubDeviceStatus by mainViewModel.githubDeviceStatus.collectAsStateWithLifecycle()
+    val projectConstitutionText by mainViewModel.activeConstitutionText.collectAsStateWithLifecycle()
+    val projectMemories by mainViewModel.activeProjectMemories.collectAsStateWithLifecycle()
+    val projectCachedFiles by mainViewModel.activeProjectCachedFiles.collectAsStateWithLifecycle()
+    val projectPatches by mainViewModel.activeProjectPatches.collectAsStateWithLifecycle()
 
     val currentUser by remember { safeFirebaseUserFlow(context) }
         .collectAsStateWithLifecycle(safeCurrentFirebaseUser(context))
@@ -921,6 +925,16 @@ fun AioAppShell(
                                         launchSingleTop = true
                                     }
                                 },
+                                projectConstitutionText = projectConstitutionText,
+                                projectMemories = projectMemories,
+                                projectCachedFiles = projectCachedFiles,
+                                projectPatches = projectPatches,
+                                onOpenProjectMemory = { mainViewModel.refreshProjectMemorySnapshot() },
+                                onSaveProjectConstitution = { mainViewModel.saveProjectConstitution(it) },
+                                onResetProjectConstitution = { mainViewModel.resetProjectConstitution() },
+                                onDeleteProjectMemory = { mainViewModel.deleteProjectMemoryEntry(it) },
+                                onConsolidateProjectMemory = { mainViewModel.consolidateProjectMemoryNow() },
+                                onClearProjectMemory = { mainViewModel.clearActiveProjectMemory() },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }

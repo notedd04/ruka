@@ -297,3 +297,88 @@ interface LocalSourceArtifactDao {
     suspend fun deleteByWorkspace(workspaceId: String)
 }
 
+@Dao
+interface FileCacheDao {
+    @Query("SELECT * FROM file_cache WHERE path = :path LIMIT 1")
+    suspend fun getByPath(path: String): FileCacheEntity?
+
+    @Query("SELECT * FROM file_cache WHERE projectId = :projectId ORDER BY lastModifiedAt DESC")
+    suspend fun listByProject(projectId: String): List<FileCacheEntity>
+
+    @Query("SELECT * FROM file_cache WHERE projectId = :projectId ORDER BY lastModifiedAt DESC")
+    fun observeByProject(projectId: String): Flow<List<FileCacheEntity>>
+
+    @Query("SELECT * FROM file_cache ORDER BY lastModifiedAt DESC")
+    suspend fun listAll(): List<FileCacheEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: FileCacheEntity)
+
+    @Query("UPDATE file_cache SET lastReadAt = :readAt WHERE path = :path")
+    suspend fun touchReadAt(path: String, readAt: Long)
+
+    @Query("DELETE FROM file_cache WHERE path = :path")
+    suspend fun deleteByPath(path: String)
+
+    @Query("DELETE FROM file_cache WHERE projectId = :projectId")
+    suspend fun deleteByProject(projectId: String)
+}
+
+@Dao
+interface PatchJournalDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: PatchRecordEntity)
+
+    @Query("SELECT * FROM patch_journal WHERE projectId = :projectId ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun listRecentForProject(projectId: String, limit: Int = 30): List<PatchRecordEntity>
+
+    @Query("SELECT * FROM patch_journal WHERE filePath = :filePath ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun listRecentForFile(filePath: String, limit: Int = 20): List<PatchRecordEntity>
+
+    @Query("SELECT * FROM patch_journal WHERE projectId = :projectId ORDER BY createdAt DESC")
+    fun observeForProject(projectId: String): Flow<List<PatchRecordEntity>>
+
+    @Query("SELECT * FROM patch_journal WHERE filePath = :filePath AND oldHash = :oldHash ORDER BY createdAt DESC LIMIT 1")
+    suspend fun findByFileAndOldHash(filePath: String, oldHash: String): PatchRecordEntity?
+
+    @Query("SELECT * FROM patch_journal WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): PatchRecordEntity?
+
+    @Query("DELETE FROM patch_journal WHERE projectId = :projectId")
+    suspend fun deleteByProject(projectId: String)
+}
+
+@Dao
+interface ProjectMemoryDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: ProjectMemoryEntity)
+
+    @Query("SELECT * FROM project_memory WHERE projectId = :projectId AND stale = 0 ORDER BY updatedAt DESC")
+    suspend fun listActiveByProject(projectId: String): List<ProjectMemoryEntity>
+
+    @Query("SELECT * FROM project_memory WHERE projectId = :projectId ORDER BY updatedAt DESC")
+    suspend fun listAllByProject(projectId: String): List<ProjectMemoryEntity>
+
+    @Query("SELECT * FROM project_memory WHERE projectId = :projectId AND stale = 0 ORDER BY updatedAt DESC")
+    fun observeActiveByProject(projectId: String): Flow<List<ProjectMemoryEntity>>
+
+    @Query("SELECT * FROM project_memory WHERE projectId = :projectId AND type = :type AND stale = 0 ORDER BY updatedAt DESC")
+    suspend fun listByType(projectId: String, type: String): List<ProjectMemoryEntity>
+
+    @Query("SELECT * FROM project_memory WHERE projectId = :projectId AND LOWER(title) = LOWER(:title) LIMIT 1")
+    suspend fun getByTitle(projectId: String, title: String): ProjectMemoryEntity?
+
+    @Query("UPDATE project_memory SET stale = 1 WHERE id = :id")
+    suspend fun markStale(id: String)
+
+    @Query("DELETE FROM project_memory WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM project_memory WHERE projectId = :projectId AND stale = 1 AND updatedAt < :olderThanMillis")
+    suspend fun pruneStale(projectId: String, olderThanMillis: Long): Int
+
+    @Query("DELETE FROM project_memory WHERE projectId = :projectId")
+    suspend fun deleteByProject(projectId: String)
+}
+
+

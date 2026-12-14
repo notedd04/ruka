@@ -821,7 +821,21 @@ class PollinationsAdapter(
                 } else break
             }
 
-            // 2. If still oversized, drop bulky optional tools array before sacrificing user text
+            // 2. If still oversized, narrow tools down to compact v19 core coding/memory/web tools first
+            if (totalSize() > maxTotalChars && currentTools != null && currentTools.length() > 9) {
+                val coreNames = setOf(
+                    "read_file", "apply_patch", "apply_patch_hunks",
+                    "save_memory", "read_memory", "search_memory", "get_repo_map",
+                    "web_search", "read_url"
+                )
+                val narrowed = JSONArray()
+                for (i in 0 until currentTools.length()) {
+                    val item = currentTools.optJSONObject(i) ?: continue
+                    val fnName = item.optJSONObject("function")?.optString("name")?.trim().orEmpty()
+                    if (fnName in coreNames) narrowed.put(item)
+                }
+                currentTools = if (narrowed.length() > 0) narrowed else null
+            }
             if (totalSize() > maxTotalChars && currentTools != null) {
                 currentTools = null
             }

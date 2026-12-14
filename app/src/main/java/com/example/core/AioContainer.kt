@@ -138,6 +138,15 @@ class AioContainer(context: Context) {
     val codespaceWorkspaceManager = com.example.engine.CodespaceWorkspaceManager(appContext, keyVault, httpClient)
     val offloadTaskCoordinator = com.example.engine.OffloadTaskCoordinator(this)
 
+    val projectFileCacheRepository = com.example.engine.ProjectFileCacheRepository(database)
+    val projectMemoryBank = com.example.engine.ProjectMemoryBank(appContext, database)
+    val aioPatchEngine = com.example.engine.AioPatchEngine(database, projectFileCacheRepository, projectMemoryBank)
+    val activeMemorySliceBuilder = com.example.engine.ActiveMemorySliceBuilder(
+        database,
+        projectFileCacheRepository,
+        projectMemoryBank
+    )
+
     init {
         initScope.launch {
             runCatching { SeedDataInitializer.ensureSeeded(database) }

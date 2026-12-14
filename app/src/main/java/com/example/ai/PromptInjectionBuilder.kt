@@ -63,7 +63,9 @@ object PromptInjectionBuilder {
         stagedWorkflowInstruction: String = "",
         toolManifest: String = "",
         creationCatalogSuffix: String = "",
-        extraWorkspaceContext: String = ""
+        extraWorkspaceContext: String = "",
+        activeMemorySliceXml: String = "",
+        hasCachedActiveTarget: Boolean = false
     ): String {
         val autoApproveStatus = if (autoApproveEnabled) "ENABLED" else "DISABLED"
         val autoApproveRule = if (autoApproveEnabled) {
@@ -82,13 +84,32 @@ object PromptInjectionBuilder {
             }
         }
 
-        val hasDocuments = largeSourceDoc.isNotBlank() || pastedArtifacts.isNotEmpty()
+        val hasDocuments = largeSourceDoc.isNotBlank() || pastedArtifacts.isNotEmpty() || activeMemorySliceXml.isNotBlank()
+
+        val patchConstraintLine = if (hasCachedActiveTarget) {
+            "- NEVER rewrite the whole file for a targeted edit. Consult <repo_map>, <memory_index>, and <active_files>, inspect missing ranges/symbols with `read_file`, and edit incrementally using `apply_patch` (exact `old_string` + `expected_hash`) or `apply_patch_hunks`."
+        } else {
+            "- NEVER rewrite an entire existing file for a small change; use `apply_patch` with exact `old_string` when modifying cached files. Before editing, consult `get_repo_map` / `read_memory` and use `read_file` only for relevant ranges or symbols."
+        }
+        val executionStepLine = if (hasCachedActiveTarget) {
+            "4. EXECUTION: Apply targeted incremental edits to the cached file with `apply_patch` or `apply_patch_hunks` (using `expected_hash`), save key architectural decisions with `save_memory`, and only emit a full creation fence if creating a brand-new standalone app from scratch."
+        } else {
+            "4. EXECUTION: Write the complete code using `window.AIOBridge.callNative()` / `AIO.*` where native capabilities apply (or patch incrementally via `apply_patch` when updating cached files)."
+        }
 
         return if (isAnthropicModel(model)) {
             buildString {
                 if (hasDocuments) {
                     append("<documents>\n")
                     var docIndex = 1
+                    if (activeMemorySliceXml.isNotBlank()) {
+                        append("  <document index=\"").append(docIndex++).append("\">\n")
+                        append("    <source>active_memory_slice</source>\n")
+                        append("    <document_content>\n")
+                        append(activeMemorySliceXml).append("\n")
+                        append("    </document_content>\n")
+                        append("  </document>\n")
+                    }
                     if (largeSourceDoc.isNotBlank()) {
                         append("  <document index=\"").append(docIndex++).append("\">\n")
                         append("    <source>active_creation_source</source>\n")
@@ -104,7 +125,7 @@ object PromptInjectionBuilder {
                         append("    <source>").append(art.label).append("</source>\n")
                         append("    <document_content>\n")
                         append(art.previewExcerpt).append("\n")
-                        append("[Large artifact persisted locally (${art.lineCount} lines). Call read_local_source(target=\"pasted_text\", artifact_id=\"${art.artifactId}\", start_line=1, end_line=120) to inspect additional line ranges sequentially without re-reading the same range.]\n")
+                        append("[Large artifact persisted locally (${art.lineCount} lines). Call read_file(path=\"artifacts/${art.artifactId}_${art.label}\", start_line=1, end_line=120) or read_local_source(...) to inspect ranges without re-reading identical spans.]\n")
                         append("    </document_content>\n")
                         append("  </document>\n")
                     }
@@ -119,20 +140,21 @@ object PromptInjectionBuilder {
                 append("- Assume 100% creative freedom. Deliver complete, runnable code with zero stub placeholders.\n")
                 append("- NEVER hallucinate external frameworks. ONLY use the injected `aio.*` / `window.AIOBridge` / standard HTML5 Canvas &amp; Three.js vendor libraries.\n")
                 append("- Preserve existing aesthetic, palette, layout rhythm, and working behavior when updating an existing creation.\n")
+                append(patchConstraintLine).append("\n")
                 append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
                 append("- ").append(autoApproveRule).append("\n")
-                append("- Use bounded `read_local_source` line slices (max 200 lines per call) when inspecting large pasted files or creation sources; never re-read identical line spans.\n")
+                append("- Use bounded `read_file` / `read_local_source` line slices (max 200 lines per call) when inspecting large files; pass `known_hash` to skip unchanged files.\n")
                 append("</constraints>\n\n")
 
                 append("<instructions>\n")
                 append("1. SCOPE: Analyze requirements carefully (ask max 6 brief questions ONLY if critical ambiguity blocks execution; otherwise proceed directly).\n")
                 append("2. VISUALIZATION: Define the UI layout hierarchy, typography, and Native Kotlin / `window.AIOBridge` APIs.\n")
                 append("3. ROADMAP: Generate a concise 3-step roadmap. Emit JSON once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\"]}`.\n")
-                append("4. EXECUTION: Write the complete code using `window.AIOBridge.callNative()` / `AIO.*` where native capabilities apply.\n")
+                append(executionStepLine).append("\n")
                 append("</instructions>\n\n")
 
                 append("<thinking>\n")
-                append("Before answering, analyze the constraints and plan your roadmap internally.\n")
+                append("Before answering, analyze the constraints, repo_map, and memory_index internally.\n")
                 append("</thinking>")
 
                 if (stagedWorkflowInstruction.isNotBlank()) append("\n\n").append(stagedWorkflowInstruction)
@@ -145,6 +167,11 @@ object PromptInjectionBuilder {
             buildString {
                 if (hasDocuments || extraWorkspaceContext.isNotBlank()) {
                     append("<context>\n")
+                    if (activeMemorySliceXml.isNotBlank()) {
+                        append("<active_memory_slice>\n")
+                        append(activeMemorySliceXml).append("\n")
+                        append("</active_memory_slice>\n\n")
+                    }
                     if (largeSourceDoc.isNotBlank()) {
                         append("<document index=\"1\" source=\"active_creation_source\" label=\"")
                             .append(activeSourceLabel.orEmpty().ifBlank { "Current Creation" })
@@ -157,7 +184,7 @@ object PromptInjectionBuilder {
                             .append("\" source=\"pasted_text\" label=\"").append(art.label)
                             .append("\" lines=\"").append(art.lineCount).append("\" />\n")
                         append(art.previewExcerpt).append("\n")
-                        append("[Persisted locally (${art.lineCount} lines). Call read_local_source(target=\"pasted_text\", artifact_id=\"${art.artifactId}\", start_line=1, end_line=120) to inspect specific ranges sequentially without repeating identical slices.]\n\n")
+                        append("[Persisted locally (${art.lineCount} lines). Call read_file(path=\"artifacts/${art.artifactId}_${art.label}\", start_line=1, end_line=120) or read_local_source(...) to inspect specific ranges without repeating identical slices.]\n\n")
                     }
                     if (extraWorkspaceContext.isNotBlank()) {
                         append(extraWorkspaceContext).append("\n")
@@ -170,12 +197,13 @@ object PromptInjectionBuilder {
                 append("</role>\n\n")
 
                 append("<constraints>\n")
-                append("- Assume 100% creative freedom and ship complete, runnable code inside a single ```aio or ```html fence.\n")
+                append("- Assume 100% creative freedom and ship complete, runnable code inside a single ```aio or ```html fence (or apply incremental patches via `apply_patch` when editing an existing cached file).\n")
                 append("- NEVER hallucinate external frameworks. ONLY use injected `aio.*`, `window.AIOBridge`, Three.js vendor assets, and vanilla browser APIs.\n")
                 append("- Preserve existing palette, surface hierarchy, controls, and working systems during iterations unless asked to change them.\n")
+                append(patchConstraintLine).append("\n")
                 append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
                 append("- ").append(autoApproveRule).append("\n")
-                append("- When inspecting large files with `read_local_source`, advance sequentially and never request identical line ranges twice.\n")
+                append("- When inspecting large files with `read_file` or `read_local_source`, pass `known_hash` if cached, inspect only relevant lines/symbols, and never request identical line ranges twice.\n")
                 append("</constraints>\n\n")
 
                 if (stagedWorkflowInstruction.isNotBlank()) append(stagedWorkflowInstruction).append("\n\n")
@@ -186,7 +214,7 @@ object PromptInjectionBuilder {
                 append("1. SCOPE: Clarify only critical unknowns (max 6 questions) OR proceed straight into architecture if requirements are clear.\n")
                 append("2. VISUALIZATION: Plan the visual hierarchy, responsive layout, and Native Kotlin / `window.AIOBridge` integrations.\n")
                 append("3. ROADMAP: Emit a crisp 3-step roadmap JSON object once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\"]}`.\n")
-                append("4. EXECUTION: Deliver the complete verified implementation.\n")
+                append(executionStepLine).append("\n")
                 append("</task>")
             }
         }

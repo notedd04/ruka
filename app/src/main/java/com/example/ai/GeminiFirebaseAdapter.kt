@@ -1285,14 +1285,7 @@ class GeminiFirebaseAdapter(
                     val key = keys.next()
                     val prop = propsObj.optJSONObject(key) ?: continue
                     val pDesc = prop.optString("description").ifBlank { key }
-                    val pType = prop.optString("type", "string").lowercase()
-                    val schema = when (pType) {
-                        "integer", "int" -> Schema.integer(pDesc)
-                        "number", "float", "double" -> Schema.string(pDesc)
-                        "boolean", "bool" -> Schema.boolean(pDesc)
-                        else -> Schema.string(pDesc)
-                    }
-                    paramMap[key] = schema
+                    paramMap[key] = jsonPropToFirebaseSchema(prop, pDesc)
                     if (key !in requiredSet) {
                         optionalList.add(key)
                     }
@@ -1308,6 +1301,43 @@ class GeminiFirebaseAdapter(
             )
         }
         return declarations
+    }
+
+    private fun jsonPropToFirebaseSchema(prop: JSONObject, desc: String): Schema {
+        return when (prop.optString("type", "string").lowercase()) {
+            "integer", "int" -> Schema.integer(desc)
+            "number", "float", "double" -> Schema.string(desc)
+            "boolean", "bool" -> Schema.boolean(desc)
+            "array" -> {
+                val itemsObj = prop.optJSONObject("items") ?: JSONObject().put("type", "string")
+                val itemDesc = itemsObj.optString("description").ifBlank { desc }
+                Schema.array(
+                    items = jsonPropToFirebaseSchema(itemsObj, itemDesc),
+                    description = desc
+                )
+            }
+            "object" -> {
+                val subProps = prop.optJSONObject("properties")
+                val subMap = linkedMapOf<String, Schema>()
+                val subOpt = mutableListOf<String>()
+                if (subProps != null) {
+                    val keys = subProps.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val sp = subProps.optJSONObject(k) ?: continue
+                        val sDesc = sp.optString("description").ifBlank { k }
+                        subMap[k] = jsonPropToFirebaseSchema(sp, sDesc)
+                        subOpt.add(k)
+                    }
+                }
+                Schema.obj(
+                    properties = subMap,
+                    optionalProperties = subOpt,
+                    description = desc
+                )
+            }
+            else -> Schema.string(desc)
+        }
     }
 
     private fun resolveRestCandidateModels(modelId: String): List<String> {

@@ -600,7 +600,8 @@ class AnthropicAdapter(
                                         if (tcName.isNotBlank()) {
                                             toolCallIds[idx] = tcId
                                             toolCallNames[idx] = tcName
-                                            toolCallArgs[idx] = StringBuilder()
+                                            val initialInput = block.optJSONObject("input")?.takeIf { it.length() > 0 }?.toString().orEmpty()
+                                            toolCallArgs[idx] = StringBuilder(initialInput)
                                         }
                                     }
                                 }

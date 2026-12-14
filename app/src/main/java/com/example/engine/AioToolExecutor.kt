@@ -27,7 +27,9 @@ data class ToolExecResult(
     val needsPermission: String? = null,
     val mediaPaths: List<String> = emptyList(),
     val audioPaths: List<String> = emptyList(),
-    val offloadedTask: OffloadedTaskState? = null
+    val offloadedTask: OffloadedTaskState? = null,
+    val patchedFilePath: String? = null,
+    val syntaxOk: Boolean = true
 )
 
 class AioToolExecutor(
@@ -121,7 +123,8 @@ class AioToolExecutor(
 
     suspend fun executeReadTool(
         invocation: AioToolInvocation,
-        conversationId: String = ""
+        conversationId: String = "",
+        projectId: String = "ws_aio_dev"
     ): ToolExecResult {
         if (invocation.requiresNetwork && !container.networkMonitor.refresh().isOnline) {
             return ToolExecResult(
@@ -240,6 +243,146 @@ class AioToolExecutor(
                         )
                     }
                 }
+            }
+
+            "read_file" -> {
+                val path = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val knownHash = args.optString("known_hash").ifBlank { args.optString("knownHash") }.trim().ifBlank { null }
+                val startLine = if (args.has("start_line") || args.has("startLine")) {
+                    args.optInt("start_line", args.optInt("startLine", 1)).coerceAtLeast(1)
+                } else null
+                val endLine = if (args.has("end_line") || args.has("endLine")) {
+                    args.optInt("end_line", args.optInt("endLine", (startLine ?: 1) + 119)).coerceAtLeast(startLine ?: 1)
+                } else null
+                val symbol = args.optString("symbol").trim().ifBlank { null }
+                val res = container.projectFileCacheRepository.readFile(
+                    projectId = projectId,
+                    path = path,
+                    knownHash = knownHash,
+                    startLine = startLine,
+                    endLine = endLine,
+                    symbol = symbol
+                )
+                ToolExecResult(
+                    success = res.status != "not_found",
+                    summary = "${res.status.uppercase()} ${res.path}",
+                    outputForModel = res.toModelText()
+                )
+            }
+
+            "apply_patch" -> {
+                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
+                val oldStr = args.optString("old_string").ifBlank { args.optString("oldString") }
+                val newStr = if (args.has("new_string")) args.optString("new_string") else args.optString("newString")
+                val replaceAll = args.optBoolean("replace_all", args.optBoolean("replaceAll", false))
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val outcome = container.aioPatchEngine.applyPatch(
+                    projectId = projectId,
+                    filePath = filePath,
+                    oldString = oldStr,
+                    newString = newStr,
+                    replaceAll = replaceAll,
+                    expectedHash = expectedHash,
+                    reason = reason
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "apply_patch_hunks" -> {
+                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
+                val hunks = AioPatchEngine.parseHunksJson(args.optJSONArray("hunks"))
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val dryRun = args.optBoolean("dry_run", args.optBoolean("dryRun", false))
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val outcome = container.aioPatchEngine.applyPatchHunks(
+                    projectId = projectId,
+                    filePath = filePath,
+                    hunks = hunks,
+                    expectedHash = expectedHash,
+                    dryRun = dryRun,
+                    reason = reason
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success && !dryRun && outcome.status != "no_op") outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "save_memory" -> {
+                val title = args.optString("title").trim()
+                val content = args.optString("content").trim()
+                val type = args.optString("type", "fact").trim()
+                val tagsArr = args.optJSONArray("tags")
+                val tags = buildList {
+                    if (tagsArr != null) {
+                        for (i in 0 until tagsArr.length()) {
+                            tagsArr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    } else {
+                        args.optString("tags").split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
+                    }
+                }
+                val saved = container.projectMemoryBank.saveMemory(
+                    projectId = projectId,
+                    title = title,
+                    content = content,
+                    type = type,
+                    tags = tags
+                )
+                ToolExecResult(
+                    success = true,
+                    summary = "Saved memory: ${saved.title}",
+                    outputForModel = "[SAVE_MEMORY OK id=${saved.id} type=${saved.type} title=\"${saved.title}\"]: Stored in Project Memory Bank and MEMORY.md index."
+                )
+            }
+
+            "read_memory" -> {
+                val title = args.optString("title").trim().ifBlank { null }
+                val type = args.optString("type").trim().ifBlank { null }
+                val text = container.projectMemoryBank.readMemory(projectId = projectId, title = title, type = type)
+                ToolExecResult(
+                    success = !text.contains("NOT_FOUND"),
+                    summary = if (title != null) "Read memory \"$title\"" else "Read Project Memory",
+                    outputForModel = text
+                )
+            }
+
+            "search_memory" -> {
+                val query = args.optString("query").trim()
+                val topK = args.optInt("top_k", 5).coerceIn(1, 15)
+                val text = container.projectMemoryBank.searchMemory(projectId = projectId, query = query, topK = topK)
+                ToolExecResult(
+                    success = true,
+                    summary = "Searched memory for \"$query\"",
+                    outputForModel = text
+                )
+            }
+
+            "get_repo_map" -> {
+                val budget = args.optInt("token_budget", 1024).coerceIn(256, 2048)
+                val focusPath = args.optString("focus_path").trim().ifBlank { null }
+                val files = container.projectFileCacheRepository.listProjectFiles(projectId)
+                val rendered = RepoMapBuilder.renderRepoMap(
+                    files = files,
+                    tokenBudget = budget,
+                    focusPath = focusPath,
+                    openFilePaths = setOfNotNull(focusPath)
+                )
+                ToolExecResult(
+                    success = true,
+                    summary = "Built repo map (${files.size} files)",
+                    outputForModel = "[REPO_MAP files=${files.size} budget=$budget]:\n$rendered"
+                )
             }
 
             "device_diagnostics" -> {

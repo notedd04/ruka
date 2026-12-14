@@ -36,6 +36,7 @@ object ConversationContextCompactor {
 
         // Conservative effective input budget so output tokens always have breathing room
         val isSmallContext = ProgressiveContextReader.isLowContextModel(model)
+        val rawBudgetCeiling = (model.contextLength * 0.75).toInt()
         val maxWindowTokens = when {
             ultraCompact -> 3_600
             model.providerId == ProviderId.POLLINATIONS -> 4_000
@@ -43,14 +44,17 @@ object ConversationContextCompactor {
             model.providerId == ProviderId.OPENROUTER && model.isFree ->
                 (model.contextLength * 0.45).toInt().coerceIn(4_800, 18_000)
             else ->
-                (model.contextLength * 0.65).toInt().coerceIn(12_000, 96_000)
+                rawBudgetCeiling.coerceIn(12_000, 96_000)
         }
 
         val systemTokens = estimateTokens(systemPrompt)
+        val rawTotalTokens = systemTokens + estimateListTokens(messages)
+        val overSeventyFivePercent = rawTotalTokens > (model.contextLength * 0.75).toInt() ||
+            rawTotalTokens > maxWindowTokens
         val remainingTokenBudget = (maxWindowTokens - systemTokens - 600).coerceAtLeast(1_800)
-        val keepWindow = if (ultraCompact) 4 else maxRecentTurns
+        val keepWindow = if (ultraCompact || overSeventyFivePercent) minOf(maxRecentTurns, 6) else maxRecentTurns
 
-        val keepCreationVerbatim = preserveLatestCreationSource && !ultraCompact && !isSmallContext
+        val keepCreationVerbatim = preserveLatestCreationSource && !ultraCompact && !isSmallContext && !overSeventyFivePercent
         val latestCreationIdx = if (keepCreationVerbatim) {
             messages.indexOfLast { turn ->
                 turn.role == "assistant" && CREATION_FENCE_REGEX.containsMatchIn(turn.content)
@@ -206,7 +210,12 @@ object ConversationContextCompactor {
     private fun condenseVerboseBlocks(text: String, maxChars: Int): String {
         val stripped = text
             .replace(Regex("```aio-(?:action|widget)[\\s\\S]*?```"), "[Interactive card attached]")
-            .replace(Regex("```[\\s\\S]{300,}?```"), "[Code block omitted]")
+            .replace(Regex("```(?:aio|aio-ark|html|htm|js|css|kt|py)?\\b([\\s\\S]{300,}?)```")) { match ->
+                val payload = match.groupValues[1].trim()
+                val hash = payload.hashCode().toUInt().toString(16)
+                val lineCount = payload.lines().size
+                "[Code omitted ($lineCount lines, sig=$hash) — inspect via read_file or patch via apply_patch]"
+            }
             .trim()
         return if (stripped.length <= maxChars) stripped else stripped.take(maxChars) + "…"
     }

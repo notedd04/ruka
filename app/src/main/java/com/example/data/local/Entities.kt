@@ -221,3 +221,55 @@ data class LocalSourceArtifactEntity(
     val createdAtMillis: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "file_cache",
+    indices = [androidx.room.Index(value = ["projectId", "lastModifiedAt"])]
+)
+data class FileCacheEntity(
+    @PrimaryKey val path: String,
+    val projectId: String,
+    val content: String,
+    val contentHash: String,
+    val lineCount: Int,
+    val structureSummary: String,
+    val lastReadAt: Long,
+    val lastModifiedAt: Long
+)
+
+@Entity(
+    tableName = "patch_journal",
+    indices = [
+        androidx.room.Index(value = ["projectId", "createdAt"]),
+        androidx.room.Index(value = ["filePath", "createdAt"])
+    ]
+)
+data class PatchRecordEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val projectId: String,
+    val filePath: String,
+    val oldHash: String,
+    val newHash: String,
+    val oldString: String,
+    val newString: String,
+    val unifiedDiff: String,
+    val reason: String?,
+    val syntaxOk: Boolean,
+    val createdAt: Long
+)
+
+@Entity(
+    tableName = "project_memory",
+    indices = [androidx.room.Index(value = ["projectId", "type", "updatedAt"])]
+)
+data class ProjectMemoryEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val projectId: String,
+    val title: String,
+    val content: String,
+    val type: String, // fact | research | architecture | draft | file_tree | decision
+    val tags: String,
+    val updatedAt: Long,
+    val stale: Boolean = false
+)
+
+

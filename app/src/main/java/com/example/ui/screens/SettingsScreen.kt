@@ -103,6 +103,9 @@ import com.example.core.security.KeySourceStatus
 import com.example.core.security.SecretProviderKey
 import com.example.core.security.WorkspaceAuthSnapshot
 import com.example.data.local.AppPreferences
+import com.example.data.local.FileCacheEntity
+import com.example.data.local.PatchRecordEntity
+import com.example.data.local.ProjectMemoryEntity
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
 import com.example.data.local.WorkspaceEntity
@@ -118,6 +121,7 @@ import com.example.ui.components.AioStudioIcon
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.ModelPickerBottomSheet
 import com.example.ui.components.NeumorphicGlassIconBadge
+import com.example.ui.components.ProjectMemorySheet
 import com.example.ui.components.SegmentedPillRow
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioGradientStyle
@@ -208,6 +212,16 @@ fun SettingsScreen(
     onStartGithubDeviceFlow: (String) -> Unit = {},
     onCancelGithubDeviceFlow: () -> Unit = {},
     onOpenAccountPage: () -> Unit = {},
+    projectConstitutionText: String = "",
+    projectMemories: List<ProjectMemoryEntity> = emptyList(),
+    projectCachedFiles: List<FileCacheEntity> = emptyList(),
+    projectPatches: List<PatchRecordEntity> = emptyList(),
+    onOpenProjectMemory: () -> Unit = {},
+    onSaveProjectConstitution: (String) -> Unit = {},
+    onResetProjectConstitution: () -> Unit = {},
+    onDeleteProjectMemory: (ProjectMemoryEntity) -> Unit = {},
+    onConsolidateProjectMemory: () -> Unit = {},
+    onClearProjectMemory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -218,6 +232,7 @@ fun SettingsScreen(
     var confirmWipeUnstarred by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showWorkspacesDialog by remember { mutableStateOf(false) }
+    var showProjectMemorySheet by remember { mutableStateOf(false) }
 
     val wallpaperPhotoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -1314,6 +1329,50 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("settings_auto_approve_switch")
                             )
                         }
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    onOpenProjectMemory()
+                                    showProjectMemorySheet = true
+                                }
+                                .padding(16.dp)
+                                .testTag("settings_open_project_memory_btn"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = stringResource(R.string.settings_project_memory_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = SpaceGroteskFamily
+                                )
+                                Text(
+                                    text = "${projectMemories.size} memories · ${projectCachedFiles.size} cached · ${projectPatches.size} diffs — ${stringResource(R.string.settings_project_memory_subtitle)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    onOpenProjectMemory()
+                                    showProjectMemorySheet = true
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.heightIn(min = 36.dp)
+                            ) {
+                                Text("Inspect")
+                            }
+                        }
                     }
                 }
             }
@@ -1668,6 +1727,24 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showWorkspacesDialog = false }) { Text("Close") }
             }
+        )
+    }
+
+    if (showProjectMemorySheet) {
+        val activeWorkspaceId = preferences.activeWorkspaceId.ifBlank { "ws_aio_dev" }
+        ProjectMemorySheet(
+            workspaceId = activeWorkspaceId,
+            constitutionText = projectConstitutionText,
+            memories = projectMemories,
+            cachedFiles = projectCachedFiles,
+            patches = projectPatches,
+            isDark = LocalAioVisualTokens.current.isDark,
+            onSaveConstitution = onSaveProjectConstitution,
+            onResetConstitution = onResetProjectConstitution,
+            onDeleteMemory = onDeleteProjectMemory,
+            onConsolidateNow = onConsolidateProjectMemory,
+            onClearAllMemory = onClearProjectMemory,
+            onDismiss = { showProjectMemorySheet = false }
         )
     }
 }

@@ -2272,10 +2272,53 @@ class ChatViewModel(
                 null
             }
 
+            val activeConvEntity = conversations.value.firstOrNull { it.id == convId }
+            val projectId = activeConvEntity?.workspaceId?.takeIf { it.isNotBlank() }
+                ?: runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }
+                    .getOrDefault("ws_aio_dev")
+                    .ifBlank { "ws_aio_dev" }
+
+            val localArtifactsForConv = if (hasAttachedSource || hasInThreadCreation ||
+                promptIntent == PromptIntent.EDIT_CREATION ||
+                savedDevFiles.isNotEmpty()
+            ) {
+                runCatching { container.database.localSourceArtifactDao().listByConversation(convId) }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+
             val isCreationRequest = hasAttachedSource ||
                 activeCreation != null ||
                 promptIntent == PromptIntent.CREATE_NEW ||
                 promptIntent == PromptIntent.EDIT_CREATION
+
+            val cachedActivePath = if (isCreationRequest || savedDevFiles.isNotEmpty() || localArtifactsForConv.isNotEmpty()) {
+                runCatching {
+                    container.projectFileCacheRepository.syncProjectSources(
+                        projectId = projectId,
+                        activeCreation = activeCreation,
+                        savedDevFiles = savedDevFiles,
+                        pastedArtifacts = localArtifactsForConv
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+
+            val activeMemorySlice = if (isCreationRequest || cachedActivePath != null || savedDevFiles.isNotEmpty()) {
+                runCatching {
+                    container.activeMemorySliceBuilder.buildSlice(
+                        projectId = projectId,
+                        userPrompt = latestUserMsg,
+                        focusFilePath = cachedActivePath
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            val activeMemorySliceXml = activeMemorySlice?.toXmlBlock().orEmpty()
+            val hasCachedActiveTarget = cachedActivePath != null && activeMemorySliceXml.isNotBlank()
+
             val detectedCategory = if (isCreationRequest) {
                 AioStagedCreationEngine.detectIntendedCategory(latestUserMsg)
             } else {
@@ -2303,6 +2346,7 @@ class ChatViewModel(
 
             val toolCaps = toolExecutor.currentCapabilities()
             val promptCtx = StreamPromptContext(
+                projectId = projectId,
                 attachments = attachments,
                 rawHistory = rawHistory,
                 isCreationRequest = isCreationRequest,
@@ -2314,7 +2358,9 @@ class ChatViewModel(
                 toolCaps = toolCaps,
                 includeDeviceActionsInCoding = promptIntent == PromptIntent.DEVICE_ACTION,
                 isDeviceOrDiagTurn = promptIntent == PromptIntent.DEVICE_ACTION || liveDiagLine != null,
-                liveDiagLine = liveDiagLine
+                liveDiagLine = liveDiagLine,
+                activeMemorySliceXml = activeMemorySliceXml,
+                hasCachedActiveTarget = hasCachedActiveTarget
             )
 
             val contentAcc = StringBuilder()
@@ -2366,7 +2412,11 @@ class ChatViewModel(
 
             // 3. Pre-flight capability negotiation & dynamic section-by-section progressive reader
             val textAttachmentChars = attachments.sumOf { it.textSnippet?.length ?: 0 }
-            val activeSourceChars = activeCreation?.rawSource?.length ?: 0
+            val activeSourceChars = if (hasCachedActiveTarget) {
+                activeMemorySlice?.activeFilesXml?.length ?: 0
+            } else {
+                activeCreation?.rawSource?.length ?: 0
+            }
             val combinedChars = latestUserMsg.length + textAttachmentChars + activeSourceChars + webContextBlock.length
             val needsVideoInput = attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
             val needsVisionInput = !needsVideoInput && attachments.any { it.bitmap != null }
@@ -2380,7 +2430,7 @@ class ChatViewModel(
             var systemPrompt = buildStreamSystemPrompt(
                 targetModel = activeModel,
                 ctx = promptCtx,
-                includeVerbatimSourceInPrompt = !capabilityAssessment.requiresProgressiveReading
+                includeVerbatimSourceInPrompt = !capabilityAssessment.requiresProgressiveReading && !hasCachedActiveTarget
             )
 
             var usedProgressiveReader = false
@@ -2454,7 +2504,7 @@ class ChatViewModel(
                     activeCreation.originMessageIndex >= (rawHistory.lastIndex - 1) &&
                     rawHistory.getOrNull(activeCreation.originMessageIndex)?.content?.contains(activeCreation.rawSource.take(120)) == true
                 val insertParts = buildList {
-                    if (!isCreationRequest && activeCreation != null && !alreadyInPrevTurn) {
+                    if (!isCreationRequest && !hasCachedActiveTarget && activeCreation != null && !alreadyInPrevTurn) {
                         add(CreationSourceTracker.buildFullSourceEditInstruction(activeCreation))
                     }
                     if (webContextBlock.isNotBlank()) {
@@ -2619,7 +2669,11 @@ class ChatViewModel(
                 triedModelKeys.add("${nextModel.providerId.id}:${nextModel.id}")
                 activeModel = nextModel
                 activeAdapter = nextAdapter
-                systemPrompt = buildStreamSystemPrompt(nextModel, promptCtx)
+                systemPrompt = buildStreamSystemPrompt(
+                    targetModel = nextModel,
+                    ctx = promptCtx,
+                    includeVerbatimSourceInPrompt = !hasCachedActiveTarget
+                )
                 _compactionNotice.value = if (currentDeveloperMode) {
                     "Switched to ${nextModel.displayName} (${nextModel.providerId.displayName})"
                 } else {
@@ -2635,7 +2689,7 @@ class ChatViewModel(
                     model = nextModel,
                     maxRecentTurns = if (ProgressiveContextReader.isLowContextModel(nextModel)) 4 else 8
                 )
-                val failoverTurns = appendSupplementalTurn(failoverCompacted.turns, activeCreation, webContextBlock)
+                val failoverTurns = appendSupplementalTurn(failoverCompacted.turns, if (hasCachedActiveTarget) null else activeCreation, webContextBlock)
                 val hopRes = runSingleStreamPass(
                     turns = failoverTurns,
                     passAttachments = attachments,
@@ -2693,7 +2747,11 @@ class ChatViewModel(
                     triedModelKeys.add("${recoveryModel.providerId.id}:${recoveryModel.id}")
                     activeModel = recoveryModel
                     activeAdapter = recoveryAdapter
-                    systemPrompt = buildStreamSystemPrompt(recoveryModel, promptCtx)
+                    systemPrompt = buildStreamSystemPrompt(
+                        targetModel = recoveryModel,
+                        ctx = promptCtx,
+                        includeVerbatimSourceInPrompt = !hasCachedActiveTarget
+                    )
                     _compactionNotice.value = if (currentDeveloperMode) {
                         "Bypassed false refusal → switched to ${recoveryModel.displayName}"
                     } else {
@@ -2709,7 +2767,7 @@ class ChatViewModel(
                         model = recoveryModel,
                         maxRecentTurns = if (ProgressiveContextReader.isLowContextModel(recoveryModel)) 4 else 8
                     )
-                    val recTurns = appendSupplementalTurn(recCompacted.turns, activeCreation, webContextBlock)
+                    val recTurns = appendSupplementalTurn(recCompacted.turns, if (hasCachedActiveTarget) null else activeCreation, webContextBlock)
                     val recRes = runSingleStreamPass(
                         turns = recTurns,
                         passAttachments = attachments,
@@ -2743,6 +2801,7 @@ class ChatViewModel(
             if (finalContent.isNotBlank() || activeToolCalls.isNotEmpty()) {
                 val loopOutcome = runAgenticToolLoop(
                     convId = convId,
+                    projectId = projectId,
                     preparedAssistantMsgId = preparedAssistantMsgId,
                     initialContent = finalContent,
                     initialReasoning = finalReasoning,
@@ -2764,6 +2823,7 @@ class ChatViewModel(
 
                 runPostStreamVerificationAndSave(
                     convId = convId,
+                    projectId = projectId,
                     preparedAssistantMsgId = preparedAssistantMsgId,
                     initialFinalContent = finalContent,
                     initialFinalReasoning = finalReasoning,
@@ -2778,7 +2838,8 @@ class ChatViewModel(
                     activeCreation = activeCreation,
                     latestUserMsg = latestUserMsg,
                     reasoningAcc = reasoningAcc,
-                    accumulatedToolConfirmations = accumulatedToolConfirmations
+                    accumulatedToolConfirmations = accumulatedToolConfirmations,
+                    patchedFilePaths = loopOutcome.patchedFilePaths
                 )
             } else if (!receivedError) {
                 if (currentDeveloperMode) {
@@ -2829,6 +2890,7 @@ class ChatViewModel(
     }
 
     private data class StreamPromptContext(
+        val projectId: String,
         val attachments: List<ChatAttachment>,
         val rawHistory: List<ChatTurn>,
         val isCreationRequest: Boolean,
@@ -2840,7 +2902,9 @@ class ChatViewModel(
         val toolCaps: com.example.engine.ToolEnvironmentCapabilities,
         val includeDeviceActionsInCoding: Boolean,
         val isDeviceOrDiagTurn: Boolean,
-        val liveDiagLine: String?
+        val liveDiagLine: String?,
+        val activeMemorySliceXml: String = "",
+        val hasCachedActiveTarget: Boolean = false
     )
 
     private data class StreamPassResult(
@@ -2854,7 +2918,8 @@ class ChatViewModel(
     private data class AgenticLoopOutcome(
         val finalContent: String,
         val finalReasoning: String,
-        val citations: List<GroundingCitation>
+        val citations: List<GroundingCitation>,
+        val patchedFilePaths: List<String> = emptyList()
     )
 
     private fun buildStreamSystemPrompt(
@@ -2899,7 +2964,9 @@ class ChatViewModel(
                     includeCreationCatalog = true,
                     includeDeviceActions = false
                 ),
-                extraWorkspaceContext = extraCtx
+                extraWorkspaceContext = extraCtx,
+                activeMemorySliceXml = ctx.activeMemorySliceXml,
+                hasCachedActiveTarget = ctx.hasCachedActiveTarget
             )
         }
 
@@ -3100,11 +3167,21 @@ class ChatViewModel(
             val endLine = obj?.optInt("end_line", startLine + 119) ?: (startLine + 119)
             return "read_local_source:$target:$artId:$startLine:$endLine"
         }
+        if (call.toolName == "read_file") {
+            val obj = runCatching { JSONObject(call.rawJson) }.getOrNull()
+            val path = obj?.optString("path")?.trim()?.lowercase().orEmpty()
+            val knownHash = obj?.optString("known_hash")?.trim()?.lowercase().orEmpty()
+            val startLine = if (obj?.has("start_line") == true) obj.optInt("start_line", -1) else -1
+            val endLine = if (obj?.has("end_line") == true) obj.optInt("end_line", -1) else -1
+            val symbol = obj?.optString("symbol")?.trim()?.lowercase().orEmpty()
+            return "read_file:$path:$knownHash:$startLine:$endLine:$symbol"
+        }
         return "${call.toolName}:${call.rawJson}"
     }
 
     private suspend fun runAgenticToolLoop(
         convId: String,
+        projectId: String,
         preparedAssistantMsgId: String,
         initialContent: String,
         initialReasoning: String,
@@ -3127,6 +3204,7 @@ class ChatViewModel(
 
         val executedToolSignatures = hashSetOf<String>()
         val readLocalSourceSignatures = hashSetOf<String>()
+        val patchedFilePaths = linkedSetOf<String>()
         val generatedMediaPaths = mutableListOf<String>()
         val generatedAudioPaths = mutableListOf<String>()
         val mediaOnlyToolNames = setOf(
@@ -3183,9 +3261,10 @@ class ChatViewModel(
             // 5b. Collect READ calls + WRITE_OR_EXTERNAL calls for this turn
             val readCalls = roundInvocations
                 .filter { call ->
+                    val isReadDedupe = call.toolName == "read_local_source" || call.toolName == "read_file"
                     call.category == com.example.engine.ToolCategory.READ &&
                         executedToolSignatures.add("${call.toolName}:${call.rawJson}") &&
-                        (call.toolName != "read_local_source" || readLocalSourceSignatures.add(normalizedToolSignature(call)))
+                        (!isReadDedupe || readLocalSourceSignatures.add(normalizedToolSignature(call)))
                 }
                 .take(6)
 
@@ -3202,12 +3281,18 @@ class ChatViewModel(
             }
 
             val toolOutputs = mutableListOf<String>()
+            var roundHasSyntaxError = false
             lastAllMediaOnly = writeCalls.isEmpty() && readCalls.isNotEmpty() &&
                 readCalls.all { it.toolName in mediaOnlyToolNames }
 
             for (call in readCalls) {
                 val stepTitle = when (call.toolName) {
                     "read_local_source" -> call.title
+                    "read_file" -> "Reading ${call.subtitle.ifBlank { "project file" }}"
+                    "apply_patch", "apply_patch_hunks" -> "Patching ${call.subtitle.ifBlank { "project file" }}"
+                    "save_memory" -> "Saving project memory"
+                    "read_memory", "search_memory" -> "Checking project memory"
+                    "get_repo_map" -> "Inspecting repository map"
                     "codespace_ensure" -> "Finding or creating Codespace"
                     "codespace_inspect" -> "Inspecting Codespace status"
                     "codespace_exec" -> "Executing inside Codespace"
@@ -3226,7 +3311,7 @@ class ChatViewModel(
                         focusingOnStep = stepTitle
                     )
                 }
-                val result = toolExecutor.executeReadTool(call, conversationId = convId)
+                val result = toolExecutor.executeReadTool(call, conversationId = convId, projectId = projectId)
                 if (result.needsConsentSender != null) {
                     val consentDeferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
                     activeConsentWaiter?.complete(false)
@@ -3234,7 +3319,7 @@ class ChatViewModel(
                     _pendingToolConsent.value = result.needsConsentSender
                     val granted = kotlinx.coroutines.withTimeoutOrNull(120_000L) { consentDeferred.await() } ?: false
                     if (granted) {
-                        val retryRes = toolExecutor.executeReadTool(call, conversationId = convId)
+                        val retryRes = toolExecutor.executeReadTool(call, conversationId = convId, projectId = projectId)
                         if (retryRes.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(retryRes.mediaPaths)
                         if (retryRes.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(retryRes.audioPaths)
                         if (retryRes.outputForModel.isNotBlank()) toolOutputs += retryRes.outputForModel
@@ -3242,6 +3327,13 @@ class ChatViewModel(
                         toolOutputs += result.outputForModel
                     }
                 } else {
+                    if (result.patchedFilePath != null) {
+                        patchedFilePaths += result.patchedFilePath
+                        val patchedLower = result.patchedFilePath.lowercase()
+                        readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
+                        executedToolSignatures.removeAll { it.startsWith("read_file:") }
+                        if (!result.syntaxOk) roundHasSyntaxError = true
+                    }
                     if (result.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(result.mediaPaths)
                     if (result.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(result.audioPaths)
                     if (result.outputForModel.isNotBlank()) toolOutputs += result.outputForModel
@@ -3354,11 +3446,15 @@ class ChatViewModel(
 
             val strippedDraft = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
             loopTurns += ChatTurn("assistant", strippedDraft.ifBlank { "Executing verified workspace step ${toolRound + 1}…" }.take(700))
+            val syntaxAlert = if (roundHasSyntaxError) {
+                "- CRITICAL: The patch above reported a syntax/validation error! Inspect the affected line numbers and fix it immediately with `apply_patch` before wrapping up.\n"
+            } else ""
             loopTurns += ChatTurn(
                 "user",
                 "$toolCtx\n\nUsing the verified live tool outputs above:\n" +
-                    "- If you need another tool step (avoiding repeated identical line ranges on `read_local_source`), emit it cleanly now.\n" +
-                    "- Otherwise, deliver your complete, clear, factual final answer grounded in the real outputs above without re-emitting completed tool tags."
+                    syntaxAlert +
+                    "- If you need another tool step (avoiding identical unchanged reads on `read_file` / `read_local_source`), emit it cleanly now.\n" +
+                    "- Otherwise, summarize what changed cleanly without rewriting the whole existing file."
             )
             toolRound++
             val allowMoreTools = toolRound < maxAgenticRounds
@@ -3434,12 +3530,14 @@ class ChatViewModel(
         return AgenticLoopOutcome(
             finalContent = finalContent,
             finalReasoning = finalReasoning,
-            citations = citations
+            citations = citations,
+            patchedFilePaths = patchedFilePaths.toList()
         )
     }
 
     private suspend fun runPostStreamVerificationAndSave(
         convId: String,
+        projectId: String,
         preparedAssistantMsgId: String,
         initialFinalContent: String,
         initialFinalReasoning: String,
@@ -3454,15 +3552,41 @@ class ChatViewModel(
         activeCreation: ActiveCreationSource?,
         latestUserMsg: String,
         reasoningAcc: StringBuilder,
-        accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>
+        accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
+        patchedFilePaths: List<String> = emptyList()
     ) {
         var finalContent = initialFinalContent
         var finalReasoning = initialFinalReasoning
         var citations = initialCitations
 
+        // 5b-patch. If incremental patches updated a playable creation file without re-emitting
+        // the full code fence in chat text, attach the verified patched creation fence locally so
+        // WebView playtesting, thumbnail capture, and the playable chat card stay in sync.
+        if (patchedFilePaths.isNotEmpty() &&
+            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent).isEmpty()
+        ) {
+            val playablePath = patchedFilePaths.lastOrNull { p ->
+                p.endsWith(".aio", true) || p.endsWith(".html", true) || p.endsWith(".htm", true)
+            }
+            val cachedPatched = if (playablePath != null) {
+                runCatching { container.projectFileCacheRepository.getCached(projectId, playablePath) }.getOrNull()
+            } else null
+            if (cachedPatched != null && cachedPatched.content.isNotBlank()) {
+                val fenceLang = if (cachedPatched.path.endsWith(".aio", true)) "aio" else "html"
+                val fencedSource = "```$fenceLang\n${cachedPatched.content.trim()}\n```"
+                finalContent = if (finalContent.isBlank()) {
+                    "Applied incremental patch to `${cachedPatched.path.substringAfterLast('/')}`.\n\n$fencedSource"
+                } else {
+                    "${finalContent.trim()}\n\n$fencedSource"
+                }
+                _streamingContent.value = finalContent
+            }
+        }
+
         // 5c. Staged reasoning enforcement, draft harvesting & heavy-reasoner synthesis guard
         val combinedReasoningForDrafts = reasoningAcc.toString().ifBlank { finalReasoning }
         if (detectedCategory != null && finalContent.isNotBlank() &&
+            patchedFilePaths.isEmpty() &&
             !finalContent.contains("Autonomous Cloud Workspace Active")
         ) {
             val harvestedDrafts = withContext(Dispatchers.Default) {
@@ -3870,6 +3994,17 @@ class ChatViewModel(
             container.database.conversationDao().upsert(
                 conv.copy(updatedAtMillis = savedNow)
             )
+        }
+
+        // Enqueue Ticket M5 Dreaming Consolidation after creation or incremental patch turns
+        if (savedCreationsForTrace.isNotEmpty() || patchedFilePaths.isNotEmpty() || isCreationRequest) {
+            runCatching {
+                com.example.engine.DreamingConsolidationWorker.enqueue(
+                    context = container.appContext,
+                    projectId = projectId,
+                    conversationId = convId
+                )
+            }
         }
     }
 

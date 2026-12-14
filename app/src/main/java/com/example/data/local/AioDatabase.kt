@@ -27,7 +27,10 @@ import kotlinx.coroutines.withContext
         ExtensionEntity::class,
         ProactiveJobEntity::class,
         OffloadedTaskEntity::class,
-        LocalSourceArtifactEntity::class
+        LocalSourceArtifactEntity::class,
+        FileCacheEntity::class,
+        PatchRecordEntity::class,
+        ProjectMemoryEntity::class
     ],
     version = AioDatabase.CURRENT_VERSION,
     exportSchema = true
@@ -45,9 +48,12 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun extensionDao(): ExtensionDao
     abstract fun offloadedTaskDao(): OffloadedTaskDao
     abstract fun localSourceArtifactDao(): LocalSourceArtifactDao
+    abstract fun fileCacheDao(): FileCacheDao
+    abstract fun patchJournalDao(): PatchJournalDao
+    abstract fun projectMemoryDao(): ProjectMemoryDao
 
     companion object {
-        const val CURRENT_VERSION = 6
+        const val CURRENT_VERSION = 7
         const val DB_NAME = "aio_mobile_studio.db"
         private const val MAX_BACKUPS = 3
 
@@ -147,13 +153,84 @@ abstract class AioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `file_cache` (
+                        `path` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `contentHash` TEXT NOT NULL,
+                        `lineCount` INTEGER NOT NULL,
+                        `structureSummary` TEXT NOT NULL,
+                        `lastReadAt` INTEGER NOT NULL,
+                        `lastModifiedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`path`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_file_cache_projectId_lastModifiedAt` ON `file_cache` (`projectId`, `lastModifiedAt`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `patch_journal` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `filePath` TEXT NOT NULL,
+                        `oldHash` TEXT NOT NULL,
+                        `newHash` TEXT NOT NULL,
+                        `oldString` TEXT NOT NULL,
+                        `newString` TEXT NOT NULL,
+                        `unifiedDiff` TEXT NOT NULL,
+                        `reason` TEXT,
+                        `syntaxOk` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_patch_journal_projectId_createdAt` ON `patch_journal` (`projectId`, `createdAt`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_patch_journal_filePath_createdAt` ON `patch_journal` (`filePath`, `createdAt`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `project_memory` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `tags` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `stale` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_project_memory_projectId_type_updatedAt` ON `project_memory` (`projectId`, `type`, `updatedAt`)"
+                )
+            }
+        }
+
         /**
          * Every schema change from here on must add a [Migration] to this list and a matching
          * schema JSON (exported to app/schemas). Destructive fallback is deliberately NOT enabled
          * for any version except the unreleased-schema v1, whose layout was never exported and
          * cannot be migrated safely; it is backed up first (see [backupBeforeUpgrade]).
          */
-        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        val MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7
+        )
 
         @Volatile
         private var INSTANCE: AioDatabase? = null
@@ -221,6 +298,9 @@ suspend fun AioDatabase.deleteWorkspaceCascade(workspaceId: String): List<String
         knowledgeDao().deleteNodesByWorkspace(workspaceId)
         workflowDao().deleteByWorkspace(workspaceId)
         devFileDao().deleteByWorkspace(workspaceId)
+        fileCacheDao().deleteByProject(workspaceId)
+        patchJournalDao().deleteByProject(workspaceId)
+        projectMemoryDao().deleteByProject(workspaceId)
         creativeAssetDao().deleteByWorkspace(workspaceId)
         extensionDao().deleteJobsByWorkspace(workspaceId)
         workspaceDao().deleteById(workspaceId)

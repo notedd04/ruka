@@ -19,20 +19,27 @@ import com.example.core.security.SecretProviderKey
 import com.example.data.local.AppPreferences
 import com.example.data.local.deleteWorkspaceCascade
 import com.example.data.local.ExtensionEntity
+import com.example.data.local.FileCacheEntity
 import com.example.data.local.ModelCollectionEntity
+import com.example.data.local.PatchRecordEntity
 import com.example.data.local.ProactiveJobEntity
+import com.example.data.local.ProjectMemoryEntity
 import com.example.data.local.RecentModelEntity
 import com.example.data.local.WorkspaceEntity
 import com.example.data.remote.SyncReport
 import com.example.ui.theme.ThemePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -92,6 +99,36 @@ class MainWorkspaceViewModel(
     val proactiveJobs: StateFlow<List<ProactiveJobEntity>> = container.database.extensionDao().observeJobs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeProjectMemories: StateFlow<List<ProjectMemoryEntity>> = preferences
+        .map { it.activeWorkspaceId.ifBlank { "ws_aio_dev" } }
+        .distinctUntilChanged()
+        .flatMapLatest { projectId ->
+            container.database.projectMemoryDao().observeActiveByProject(projectId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeProjectCachedFiles: StateFlow<List<FileCacheEntity>> = preferences
+        .map { it.activeWorkspaceId.ifBlank { "ws_aio_dev" } }
+        .distinctUntilChanged()
+        .flatMapLatest { projectId ->
+            container.database.fileCacheDao().observeByProject(projectId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeProjectPatches: StateFlow<List<PatchRecordEntity>> = preferences
+        .map { it.activeWorkspaceId.ifBlank { "ws_aio_dev" } }
+        .distinctUntilChanged()
+        .flatMapLatest { projectId ->
+            container.database.patchJournalDao().observeForProject(projectId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeConstitutionText = MutableStateFlow("")
+    val activeConstitutionText: StateFlow<String> = _activeConstitutionText.asStateFlow()
+
     val keyStatuses: StateFlow<List<KeySourceStatus>> = container.keyVault.statuses
 
     private val _catalog = MutableStateFlow<List<CatalogModel>>(emptyList())
@@ -138,6 +175,7 @@ class MainWorkspaceViewModel(
         refreshWorkspaceStatus()
         refreshRemoteComputeState()
         observeOffloadedTasksAndWorkspace()
+        observeConstitutionForWorkspace()
     }
 
     private fun observeOffloadedTasksAndWorkspace() {
@@ -1166,6 +1204,79 @@ class MainWorkspaceViewModel(
                 onSuccess = { SyncStatusUi.Success(it) },
                 onFailure = { SyncStatusUi.Error(it.localizedMessage ?: "Cloud sync failed") }
             )
+        }
+    }
+
+    private fun observeConstitutionForWorkspace() {
+        viewModelScope.launch {
+            preferences
+                .map { it.activeWorkspaceId.ifBlank { "ws_aio_dev" } }
+                .distinctUntilChanged()
+                .collect { projectId ->
+                    _activeConstitutionText.value = container.projectMemoryBank
+                        .loadConstitutionExcerpt(projectId, maxChars = 4_000)
+                }
+        }
+    }
+
+    fun refreshProjectMemorySnapshot() {
+        viewModelScope.launch {
+            val projectId = preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" }
+            _activeConstitutionText.value = container.projectMemoryBank
+                .loadConstitutionExcerpt(projectId, maxChars = 4_000)
+        }
+    }
+
+    fun saveProjectConstitution(markdownText: String) {
+        viewModelScope.launch {
+            val projectId = preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" }
+            _activeConstitutionText.value = container.projectMemoryBank
+                .saveConstitution(projectId, markdownText)
+            _workspaceActionMessage.value = "Saved AIO.md rules for workspace $projectId."
+        }
+    }
+
+    fun resetProjectConstitution() {
+        viewModelScope.launch {
+            val projectId = preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" }
+            _activeConstitutionText.value = container.projectMemoryBank.resetConstitution(projectId)
+            _workspaceActionMessage.value = "Restored default AIO.md constitution."
+        }
+    }
+
+    fun deleteProjectMemoryEntry(entry: ProjectMemoryEntity) {
+        viewModelScope.launch {
+            val projectId = entry.projectId.ifBlank {
+                preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" }
+            }
+            container.projectMemoryBank.deleteMemoryEntry(projectId, entry.id, entry.title)
+        }
+    }
+
+    fun consolidateProjectMemoryNow() {
+        viewModelScope.launch {
+            val projectId = preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" }
+            runCatching {
+                com.example.engine.DreamingConsolidationWorker.consolidateNow(
+                    projectId = projectId,
+                    conversationId = "",
+                    container = container
+                )
+            }.onSuccess {
+                _workspaceActionMessage.value = "Consolidated project memories & MEMORY.md index."
+            }.onFailure { err ->
+                _workspaceActionMessage.value = err.localizedMessage ?: "Memory consolidation failed."
+            }
+        }
+    }
+
+    fun clearActiveProjectMemory() {
+        viewModelScope.launch {
+            val projectId = preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" }
+            container.projectMemoryBank.clearProjectMemory(projectId)
+            _activeConstitutionText.value = container.projectMemoryBank
+                .loadConstitutionExcerpt(projectId, maxChars = 4_000)
+            _workspaceActionMessage.value = "Reset project memory, file cache, and patch journal for $projectId."
         }
     }
 

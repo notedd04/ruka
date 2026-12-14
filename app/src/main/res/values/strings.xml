@@ -40,5 +40,7 @@
     <string name="pasted_text_chip_title">Pasted Source</string>
     <string name="settings_auto_approve_title">Auto-Approve Actions</string>
     <string name="settings_auto_approve_subtitle">Allow the agent to chain workspace and file tools autonomously without pausing between steps. OS permissions, OAuth, and system intents still ask first.</string>
+    <string name="settings_project_memory_title">Project Memory &amp; Patch Log</string>
+    <string name="settings_project_memory_subtitle">Inspect AIO.md constitution, bounded MEMORY.md facts, cached file hashes, and incremental diffs.</string>
     <string name="roadmap_focusing_prefix">Focusing on: %1$s</string>
 </resources>

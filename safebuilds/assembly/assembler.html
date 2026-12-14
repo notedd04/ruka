@@ -3,12 +3,26 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AIO Mobile v4.0 - APK Assembler</title>
+    <title>AIO Mobile v4.0 — Offline Signed Release APK Assembler</title>
     <style>
+        :root {
+            --bg: #0b1120;
+            --card: #111827;
+            --surface: #1e293b;
+            --border: #334155;
+            --accent: #38bdf8;
+            --accent-hover: #0284c7;
+            --ok: #22c55e;
+            --warn: #f59e0b;
+            --err: #ef4444;
+            --text: #f8fafc;
+            --muted: #94a3b8;
+        }
+        * { box-sizing: border-box; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-            background-color: #0f172a;
-            color: #f8fafc;
+            background-color: var(--bg);
+            color: var(--text);
             margin: 0;
             padding: 20px;
             display: flex;
@@ -17,224 +31,358 @@
             min-height: 100vh;
         }
         .container {
-            background-color: #1e293b;
-            padding: 30px;
-            border-radius: 12px;
-            box-shadow: 0 10px 25px rgba(0,0,0,0.3);
-            max-width: 600px;
+            background-color: var(--card);
+            padding: 28px;
+            border-radius: 16px;
+            box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+            max-width: 660px;
             width: 100%;
-            border: 1px solid #334155;
+            border: 1px solid var(--border);
         }
         h1 {
-            color: #38bdf8;
-            font-size: 24px;
-            margin-top: 0;
-            margin-bottom: 10px;
+            color: var(--accent);
+            font-size: 22px;
+            margin: 0 0 8px 0;
+        }
+        .meta-pill {
+            display: inline-block;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 12px;
+            color: #bae6fd;
+            background: #0c4a6e;
+            border: 1px solid #0369a1;
+            padding: 4px 10px;
+            border-radius: 999px;
+            margin-bottom: 12px;
+            word-break: break-all;
         }
         p {
-            color: #94a3b8;
+            color: var(--muted);
             font-size: 14px;
             line-height: 1.5;
+            margin: 0 0 10px 0;
+        }
+        code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+            font-size: 12.5px;
+            color: #e2e8f0;
+            background: rgba(51, 65, 85, 0.65);
+            padding: 2px 5px;
+            border-radius: 4px;
         }
         .section {
-            margin-top: 20px;
-            padding: 15px;
-            background-color: #0f172a;
-            border-radius: 8px;
-            border: 1px solid #334155;
+            margin-top: 16px;
+            padding: 16px;
+            background-color: var(--surface);
+            border-radius: 12px;
+            border: 1px solid var(--border);
+        }
+        .section h3 {
+            margin: 0 0 6px 0;
+            font-size: 15px;
+            color: var(--text);
         }
         button {
             background-color: #0284c7;
             color: white;
             border: none;
-            padding: 12px 20px;
-            font-size: 16px;
+            padding: 12px 18px;
+            font-size: 15px;
             font-weight: 600;
-            border-radius: 6px;
+            border-radius: 8px;
             cursor: pointer;
             width: 100%;
-            transition: background-color 0.2s;
+            transition: background-color 0.15s ease;
             margin-top: 10px;
         }
-        button:hover {
+        button:hover:not(:disabled) {
             background-color: #0369a1;
         }
         button:disabled {
             background-color: #475569;
+            color: #cbd5e1;
             cursor: not-allowed;
         }
-        input[type="file"] {
-            display: none;
-        }
+        input[type="file"] { display: none; }
         .file-label {
             display: block;
-            background-color: #334155;
-            color: #f8fafc;
-            padding: 10px 15px;
-            border-radius: 6px;
+            background-color: #0f172a;
+            color: var(--text);
+            padding: 10px 14px;
+            border-radius: 8px;
             cursor: pointer;
             text-align: center;
             margin-top: 8px;
-            font-size: 14px;
+            font-size: 13.5px;
             border: 1px dashed #64748b;
+            transition: border-color 0.15s, background-color 0.15s;
         }
         .file-label:hover {
-            background-color: #475569;
+            background-color: #172554;
+            border-color: var(--accent);
         }
-        .status {
-            margin-top: 15px;
-            font-weight: 500;
-            font-size: 14px;
-            color: #38bdf8;
+        .file-label.selected {
+            border-style: solid;
+            border-color: var(--ok);
+            background-color: #064e3b;
+        }
+        .dropzone {
+            margin-top: 10px;
+            padding: 18px;
+            border: 2px dashed #475569;
+            border-radius: 10px;
             text-align: center;
+            color: var(--muted);
+            font-size: 13.5px;
+            background: rgba(15, 23, 42, 0.55);
+            transition: border-color 0.15s, background-color 0.15s;
+        }
+        .dropzone.active {
+            border-color: var(--accent);
+            background: rgba(14, 165, 233, 0.12);
+            color: var(--text);
         }
         .progress-bar {
             width: 100%;
             background-color: #334155;
-            border-radius: 4px;
+            border-radius: 6px;
             height: 8px;
-            margin-top: 10px;
+            margin-top: 16px;
             overflow: hidden;
             display: none;
         }
         .progress-fill {
             height: 100%;
-            background-color: #22c55e;
+            background-color: var(--ok);
             width: 0%;
-            transition: width 0.2s;
+            transition: width 0.2s ease;
         }
+        .status {
+            margin-top: 12px;
+            font-weight: 500;
+            font-size: 13.5px;
+            color: var(--accent);
+            text-align: center;
+            line-height: 1.45;
+            word-break: break-word;
+        }
+        .status.ok { color: #4ade80; }
+        .status.warn { color: #fbbf24; }
+        .status.err { color: #f87171; }
     </style>
 </head>
 <body>
     <div class="container">
-        <h1>AIO Mobile v4.0 Assembler</h1>
-        <p>GitHub limits file uploads to 100MB and flags raw APK binaries. AIO Mobile v4.0 has been securely split into 3 parts with <code>.apk.txt</code> extensions. Use this offline assembler to merge them back into a working APK.</p>
+        <h1>AIO Mobile v4.0 Offline APK Assembler</h1>
+        <div class="meta-pill">Signed Release · v4.0.0 (code 7) · 6,151,108 bytes · SHA-256 verified</div>
+        <p>
+            To keep every repository file strictly under GitHub's limits and prevent binary push rejections,
+            the signed release APK has been split into 3 verified <code>.apk.part.txt</code> chunks (~2 MB each).
+            Reassemble them offline with zero internet dependencies into <code>aio V4.0.apk</code>.
+        </p>
 
         <div class="section">
-            <h3>Option A: Auto-Assemble (If hosted locally or on GitHub Pages)</h3>
-            <p>Automatically fetches <code>aio_v4.part1.apk.txt</code>, <code>aio_v4.part2.apk.txt</code>, and <code>aio_v4.part3.apk.txt</code> from the same folder.</p>
-            <button id="autoAssembleBtn" onclick="autoAssemble()">Assemble APK Automatically</button>
+            <h3>Option A: Auto-Fetch (When served via HTTP / GitHub Pages)</h3>
+            <p>Fetches <code>aio_V4.0.part1.apk.part.txt</code> through <code>part3</code> from this directory.</p>
+            <button id="autoAssembleBtn" onclick="autoAssemble()">Fetch &amp; Assemble Signed APK</button>
         </div>
 
         <div class="section">
-            <h3>Option B: Manual File Selection (100% Offline)</h3>
-            <p>Select the three part files from your device if running offline.</p>
-            
-            <label class="file-label" for="part1File">Select Part 1 (aio_v4.part1.apk.txt)</label>
-            <input type="file" id="part1File" onchange="updateFileLabel('part1File')">
-            
-            <label class="file-label" for="part2File">Select Part 2 (aio_v4.part2.apk.txt)</label>
-            <input type="file" id="part2File" onchange="updateFileLabel('part2File')">
-            
-            <label class="file-label" for="part3File">Select Part 3 (aio_v4.part3.apk.txt)</label>
-            <input type="file" id="part3File" onchange="updateFileLabel('part3File')">
+            <h3>Option B: 100% Offline Multi-Select or Drag &amp; Drop</h3>
+            <p>Opening <code>assembler.html</code> directly from disk? Select all 3 parts at once, pick them one by one, or drop them below.</p>
 
-            <button id="manualAssembleBtn" onclick="manualAssemble()" style="margin-top: 15px;" disabled>Assemble from Selected Files</button>
+            <label class="file-label" for="multiPartPicker">Quick Pick: Select all 3 .apk.part.txt files together</label>
+            <input type="file" id="multiPartPicker" multiple accept=".txt" onchange="handleMultiFiles(this.files)">
+
+            <div class="dropzone" id="dropzone">
+                Drag &amp; drop <code>aio_V4.0.part1..3.apk.part.txt</code> here
+            </div>
+
+            <label class="file-label" id="part1Label" for="part1File">Part 1: aio_V4.0.part1.apk.part.txt</label>
+            <input type="file" id="part1File" accept=".txt" onchange="setPartFile(0, this.files[0])">
+
+            <label class="file-label" id="part2Label" for="part2File">Part 2: aio_V4.0.part2.apk.part.txt</label>
+            <input type="file" id="part2File" accept=".txt" onchange="setPartFile(1, this.files[0])">
+
+            <label class="file-label" id="part3Label" for="part3File">Part 3: aio_V4.0.part3.apk.part.txt</label>
+            <input type="file" id="part3File" accept=".txt" onchange="setPartFile(2, this.files[0])">
+
+            <button id="manualAssembleBtn" onclick="manualAssemble()" disabled>Verify &amp; Assemble aio V4.0.apk</button>
         </div>
 
         <div class="progress-bar" id="progressBar">
             <div class="progress-fill" id="progressFill"></div>
         </div>
-        <div class="status" id="statusText">Ready</div>
+        <div class="status" id="statusText">Ready — select or fetch all 3 parts to build aio V4.0.apk</div>
     </div>
 
     <script>
-        function updateFileLabel(inputId) {
-            const input = document.getElementById(inputId);
-            const label = document.querySelector(`label[for="${inputId}"]`);
-            if (input.files.length > 0) {
-                label.textContent = "✓ " + input.files[0].name;
-                label.style.borderColor = "#22c55e";
-                label.style.backgroundColor = "#064e3b";
+        const PART_NAMES = [
+            "aio_V4.0.part1.apk.part.txt",
+            "aio_V4.0.part2.apk.part.txt",
+            "aio_V4.0.part3.apk.part.txt"
+        ];
+        const OUTPUT_FILENAME = "aio V4.0.apk";
+        const EXPECTED_BYTES = 6151108;
+        const EXPECTED_SHA256 = "1a1e99cc6a481102f6949bfe23bab3355abaacc12ddd47772c4050dc34f4c188";
+
+        const selectedParts = [null, null, null];
+
+        function setStatus(msg, level = "") {
+            const el = document.getElementById("statusText");
+            el.textContent = msg;
+            el.className = "status" + (level ? " " + level : "");
+        }
+
+        function setProgress(pct, isError = false) {
+            const bar = document.getElementById("progressBar");
+            const fill = document.getElementById("progressFill");
+            bar.style.display = "block";
+            fill.style.width = pct + "%";
+            fill.style.backgroundColor = isError ? "#ef4444" : "#22c55e";
+        }
+
+        function refreshPartLabels() {
+            for (let i = 0; i < 3; i++) {
+                const label = document.getElementById(`part${i + 1}Label`);
+                const file = selectedParts[i];
+                if (file) {
+                    const mb = (file.size / (1024 * 1024)).toFixed(2);
+                    label.textContent = `✓ Part ${i + 1}: ${file.name} (${mb} MB)`;
+                    label.classList.add("selected");
+                } else {
+                    label.textContent = `Part ${i + 1}: ${PART_NAMES[i]}`;
+                    label.classList.remove("selected");
+                }
             }
-            
-            const p1 = document.getElementById('part1File').files[0];
-            const p2 = document.getElementById('part2File').files[0];
-            const p3 = document.getElementById('part3File').files[0];
-            
-            document.getElementById('manualAssembleBtn').disabled = !(p1 && p2 && p3);
+            const ready = selectedParts.every(Boolean);
+            document.getElementById("manualAssembleBtn").disabled = !ready;
+            if (ready) {
+                setStatus("All 3 parts selected. Click 'Verify & Assemble aio V4.0.apk'.");
+            }
+        }
+
+        function setPartFile(index, file) {
+            if (!file) return;
+            selectedParts[index] = file;
+            refreshPartLabels();
+        }
+
+        function handleMultiFiles(fileList) {
+            const files = Array.from(fileList || []);
+            if (!files.length) return;
+
+            for (const f of files) {
+                const lower = f.name.toLowerCase();
+                if (lower.includes("part1")) selectedParts[0] = f;
+                else if (lower.includes("part2")) selectedParts[1] = f;
+                else if (lower.includes("part3")) selectedParts[2] = f;
+            }
+            // Fallback natural sort if user renamed files before picking all 3
+            if (files.length === 3 && !selectedParts.every(Boolean)) {
+                const sorted = files.slice().sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+                selectedParts[0] = sorted[0];
+                selectedParts[1] = sorted[1];
+                selectedParts[2] = sorted[2];
+            }
+            refreshPartLabels();
+        }
+
+        const dropzone = document.getElementById("dropzone");
+        dropzone.addEventListener("dragover", (e) => {
+            e.preventDefault();
+            dropzone.classList.add("active");
+        });
+        dropzone.addEventListener("dragleave", () => dropzone.classList.remove("active"));
+        dropzone.addEventListener("drop", (e) => {
+            e.preventDefault();
+            dropzone.classList.remove("active");
+            handleMultiFiles(e.dataTransfer.files);
+        });
+
+        async function sha256Hex(uint8Array) {
+            if (!window.crypto || !window.crypto.subtle) return null;
+            const digest = await window.crypto.subtle.digest("SHA-256", uint8Array);
+            return Array.from(new Uint8Array(digest))
+                .map(b => b.toString(16).padStart(2, "0"))
+                .join("");
+        }
+
+        async function verifyAndDownload(buffers) {
+            const totalSize = buffers.reduce((sum, buf) => sum + buf.byteLength, 0);
+            if (totalSize !== EXPECTED_BYTES) {
+                throw new Error(
+                    `Size mismatch: assembled ${totalSize} bytes, expected ${EXPECTED_BYTES} bytes. Check part order and ensure no stale parts are mixed in.`
+                );
+            }
+
+            const merged = new Uint8Array(totalSize);
+            let offset = 0;
+            for (const buf of buffers) {
+                merged.set(new Uint8Array(buf), offset);
+                offset += buf.byteLength;
+            }
+
+            setProgress(90);
+            const digestHex = await sha256Hex(merged);
+            if (digestHex !== null && digestHex !== EXPECTED_SHA256) {
+                throw new Error(`SHA-256 mismatch (${digestHex.slice(0, 12)}... != ${EXPECTED_SHA256.slice(0, 12)}...). Re-select the exact v4.0 parts.`);
+            }
+
+            const blob = new Blob([merged], { type: "application/vnd.android.package-archive" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = OUTPUT_FILENAME;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+            setProgress(100);
+            if (digestHex) {
+                setStatus(`Verified SHA-256 (${digestHex.slice(0, 16)}...) & ${totalSize.toLocaleString()} bytes! Downloading '${OUTPUT_FILENAME}'.`, "ok");
+            } else {
+                setStatus(`Verified exact ${totalSize.toLocaleString()} bytes (WebCrypto unavailable on file://). Downloading '${OUTPUT_FILENAME}'.`, "warn");
+            }
         }
 
         async function autoAssemble() {
-            const status = document.getElementById('statusText');
-            const bar = document.getElementById('progressBar');
-            const fill = document.getElementById('progressFill');
-            bar.style.display = 'block';
-            
+            setProgress(5);
             try {
-                status.textContent = "Downloading part 1/3...";
-                fill.style.width = "10%";
-                const r1 = await fetch('aio_v4.part1.apk.txt');
-                if (!r1.ok) throw new Error("Failed to load part 1");
-                const b1 = await r1.arrayBuffer();
-                
-                status.textContent = "Downloading part 2/3...";
-                fill.style.width = "40%";
-                const r2 = await fetch('aio_v4.part2.apk.txt');
-                if (!r2.ok) throw new Error("Failed to load part 2");
-                const b2 = await r2.arrayBuffer();
-                
-                status.textContent = "Downloading part 3/3...";
-                fill.style.width = "70%";
-                const r3 = await fetch('aio_v4.part3.apk.txt');
-                if (!r3.ok) throw new Error("Failed to load part 3");
-                const b3 = await r3.arrayBuffer();
-                
-                status.textContent = "Merging parts...";
-                fill.style.width = "90%";
-                
-                const combined = new Blob([b1, b2, b3], { type: 'application/vnd.android.package-archive' });
-                triggerDownload(combined);
-                
-                fill.style.width = "100%";
-                status.textContent = "Assembly complete! Downloading 'aio V4.0.apk'...";
+                const buffers = [];
+                for (let i = 0; i < PART_NAMES.length; i++) {
+                    setStatus(`Fetching part ${i + 1}/3 (${PART_NAMES[i]})...`);
+                    const resp = await fetch(PART_NAMES[i]);
+                    if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${PART_NAMES[i]}`);
+                    buffers.push(await resp.arrayBuffer());
+                    setProgress(25 + (i + 1) * 20);
+                }
+                await verifyAndDownload(buffers);
             } catch (err) {
-                status.textContent = "Error: " + err.message + ". Try Option B (Manual Selection).";
-                fill.style.backgroundColor = "#ef4444";
+                setProgress(100, true);
+                setStatus(`Auto-fetch unavailable (${err.message}). Use Option B below to pick all 3 parts offline.`, "err");
             }
         }
 
         async function manualAssemble() {
-            const status = document.getElementById('statusText');
-            const bar = document.getElementById('progressBar');
-            const fill = document.getElementById('progressFill');
-            bar.style.display = 'block';
-            
+            setProgress(15);
             try {
-                status.textContent = "Reading selected files...";
-                fill.style.width = "30%";
-                
-                const p1 = document.getElementById('part1File').files[0];
-                const p2 = document.getElementById('part2File').files[0];
-                const p3 = document.getElementById('part3File').files[0];
-                
-                const b1 = await p1.arrayBuffer();
-                const b2 = await p2.arrayBuffer();
-                const b3 = await p3.arrayBuffer();
-                
-                status.textContent = "Merging parts into APK...";
-                fill.style.width = "80%";
-                
-                const combined = new Blob([b1, b2, b3], { type: 'application/vnd.android.package-archive' });
-                triggerDownload(combined);
-                
-                fill.style.width = "100%";
-                status.textContent = "Assembly complete! Downloading 'aio V4.0.apk'...";
+                if (!selectedParts.every(Boolean)) {
+                    throw new Error("Please select all 3 parts first.");
+                }
+                setStatus("Reading local part files...");
+                const buffers = [];
+                for (let i = 0; i < selectedParts.length; i++) {
+                    buffers.push(await selectedParts[i].arrayBuffer());
+                    setProgress(25 + (i + 1) * 20);
+                }
+                setStatus("Verifying size and SHA-256 digest...");
+                await verifyAndDownload(buffers);
             } catch (err) {
-                status.textContent = "Error: " + err.message;
-                fill.style.backgroundColor = "#ef4444";
+                setProgress(100, true);
+                setStatus(`Error: ${err.message}`, "err");
             }
-        }
-
-        function triggerDownload(blob) {
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = "aio V4.0.apk";
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
         }
     </script>
 </body>
