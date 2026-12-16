@@ -64,4 +64,21 @@
     <string name="welcome_surprise_me">Surprise me</string>
     <string name="cd_preview_attachment">Preview attachment</string>
     <string name="cd_remove_attachment">Remove attachment</string>
+    <string name="composer_toggle_plan">Plan</string>
+    <string name="composer_toggle_search">Search</string>
+    <string name="composer_toggle_think">Think</string>
+    <string name="composer_attach_title">Add to context</string>
+    <string name="composer_open_dusk">Dusk OS</string>
+    <string name="plan_proposal_badge">PLAN READY</string>
+    <string name="plan_proposal_revise_cta">Revise Plan</string>
+    <string name="plan_proposal_revise_hint">Describe what to change in this plan…</string>
+    <string name="storage_picker_title">Choose where new projects live</string>
+    <string name="storage_picker_subtitle">Pick your default destination. GitHub is recommended for full multi-file Android builds and free APK CI.</string>
+    <string name="storage_picker_github_desc">Push Clean Architecture source and build Android APKs via GitHub Actions (Recommended)</string>
+    <string name="storage_picker_drive_desc">Sync project workspaces incrementally to your personal Google Drive</string>
+    <string name="storage_picker_dusk_desc">Store exclusively inside the 4 GB Dusk Virtual OS container on this device</string>
+    <string name="dusk_settings_title">Dusk 4 GB Virtual OS &amp; Storage</string>
+    <string name="dusk_settings_subtitle">Manage your sparse expandable workspace container, default project destination, and interactive Dusk terminal.</string>
+    <string name="dusk_open_workspace_cta">Open Dusk Terminal &amp; Explorer</string>
+    <string name="dusk_open_file_badge">Open in Dusk</string>
 </resources>

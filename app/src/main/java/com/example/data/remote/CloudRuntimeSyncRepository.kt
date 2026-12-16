@@ -22,6 +22,7 @@ import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.util.UUID
 
@@ -153,19 +154,20 @@ class CloudRuntimeSyncRepository(
         val projRef = db.collection("users").document(uid).collection("projects").document(cleanProjectId)
 
         try {
-            val projSnap = projRef.get().await()
-            val remoteProject = if (projSnap.exists()) {
-                projSnap.toObject(FsCloudProject::class.java)
-            } else {
-                val initProj = FsCloudProject(
-                    id = cleanProjectId,
-                    userId = uid,
-                    name = cleanProjectId,
-                    lastEventSeq = 0L
-                )
-                projRef.set(initProj.toCreateMap(uid)).await()
-                initProj
-            }
+            withTimeout(12_000L) {
+                val projSnap = projRef.get().await()
+                val remoteProject = if (projSnap.exists()) {
+                    projSnap.toObject(FsCloudProject::class.java)
+                } else {
+                    val initProj = FsCloudProject(
+                        id = cleanProjectId,
+                        userId = uid,
+                        name = cleanProjectId,
+                        lastEventSeq = 0L
+                    )
+                    projRef.set(initProj.toCreateMap(uid)).await()
+                    initProj
+                }
             var remoteHash = remoteProject?.activeVersionHash.orEmpty()
             if (remoteHash.isBlank()) {
                 remoteHash = localDb.syncCursorDao().get(cleanProjectId)?.lastSnapshotHash.orEmpty()
@@ -233,6 +235,7 @@ class CloudRuntimeSyncRepository(
                     flushed++
                 }
             }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -266,12 +269,14 @@ class CloudRuntimeSyncRepository(
         val existingCursor = localDb.syncCursorDao().get(cleanProjectId) ?: SyncCursorEntity(projectId = cleanProjectId)
 
         return try {
-            val remoteEvents = projRef.collection("events")
-                .whereGreaterThan("seq", existingCursor.lastAppliedSeq)
-                .orderBy("seq", Query.Direction.ASCENDING)
-                .limit(200)
-                .get()
-                .await()
+            val remoteEvents = withTimeout(10_000L) {
+                projRef.collection("events")
+                    .whereGreaterThan("seq", existingCursor.lastAppliedSeq)
+                    .orderBy("seq", Query.Direction.ASCENDING)
+                    .limit(200)
+                    .get()
+                    .await()
+            }
                 .toObjects(FsSessionEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .map { fs ->
                     EventCacheEntity(
@@ -323,19 +328,20 @@ class CloudRuntimeSyncRepository(
         val projRef = db.collection("users").document(uid).collection("projects").document(cleanProjectId)
 
         return try {
-            val proj = projRef.get().await().toObject(FsCloudProject::class.java)
-            val jobs = projRef.collection("build_jobs")
-                .orderBy("updatedAt", Query.Direction.DESCENDING)
-                .limit(1)
-                .get()
-                .await()
-                .toObjects(FsBuildJob::class.java)
-            val latestJob = jobs.firstOrNull()
-
-            val indexes = projRef.collection("code_indexes")
-                .get()
-                .await()
-                .toObjects(FsCodeIndexDoc::class.java)
+            val (proj, latestJob, indexes) = withTimeout(12_000L) {
+                val p = projRef.get().await().toObject(FsCloudProject::class.java)
+                val jobs = projRef.collection("build_jobs")
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(1)
+                    .get()
+                    .await()
+                    .toObjects(FsBuildJob::class.java)
+                val idxs = projRef.collection("code_indexes")
+                    .get()
+                    .await()
+                    .toObjects(FsCodeIndexDoc::class.java)
+                Triple(p, jobs.firstOrNull(), idxs)
+            }
 
             localDb.withTransaction {
                 val cur = localDb.syncCursorDao().get(cleanProjectId) ?: SyncCursorEntity(projectId = cleanProjectId)
@@ -387,10 +393,12 @@ class CloudRuntimeSyncRepository(
         val now = System.currentTimeMillis()
         runCatching { localDb.providerCooldownDao().clearExpired(now) }
         runCatching {
-            val cooldowns = db.collection("users").document(uid)
-                .collection("provider_cooldowns")
-                .get()
-                .await()
+            val cooldowns = withTimeout(8_000L) {
+                db.collection("users").document(uid)
+                    .collection("provider_cooldowns")
+                    .get()
+                    .await()
+            }
                 .toObjects(FsProviderCooldownDoc::class.java)
             cooldowns.forEach { cd ->
                 if (cd.providerId.isNotBlank() && cd.resetAtMillis > now) {
@@ -572,6 +580,7 @@ class CloudRuntimeSyncRepository(
         val db = resolveDb() ?: return
         val uid = resolveAuth()?.currentUser?.uid ?: return
         runCatching {
+            withTimeout(8_000L) {
             val projRef = db.collection("users").document(uid).collection("projects").document(cleanProjectId)
             val projSnap = projRef.get().await()
             if (!projSnap.exists()) {
@@ -637,6 +646,7 @@ class CloudRuntimeSyncRepository(
                     actor = "cloud"
                 ).toCreateMap(uid)
             ).await()
+            }
         }.onFailure { e ->
             handleFirestoreError(e, OperationType.WRITE, "users/$uid/projects/$cleanProjectId")
         }
@@ -679,24 +689,26 @@ class CloudRuntimeSyncRepository(
         val db = resolveDb() ?: return
         val uid = resolveAuth()?.currentUser?.uid ?: return
         runCatching {
-            db.collection("users").document(uid)
-                .collection("provider_cooldowns").document(key)
-                .set(
-                    buildMap {
-                        put("userId", uid)
-                        put("cooldownKey", key)
-                        put("providerId", cleanProvider)
-                        put("modelId", cleanModel)
-                        put("accountKeyHash", cleanAcct)
-                        put("reason", cleanReason)
-                        put("statusCode", statusCode.coerceIn(400, 599))
-                        put("sourceHeader", cleanHeader)
-                        put("retryAfterMillis", retryAfterMillis.coerceIn(0L, 86_400_000L))
-                        put("resetAtMillis", resetAt)
-                        if (fallbackProviderId.isNotBlank()) put("fallbackProviderId", fallbackProviderId.take(64))
-                        put("updatedAt", FieldValue.serverTimestamp())
-                    }
-                ).await()
+            withTimeout(8_000L) {
+                db.collection("users").document(uid)
+                    .collection("provider_cooldowns").document(key)
+                    .set(
+                        buildMap {
+                            put("userId", uid)
+                            put("cooldownKey", key)
+                            put("providerId", cleanProvider)
+                            put("modelId", cleanModel)
+                            put("accountKeyHash", cleanAcct)
+                            put("reason", cleanReason)
+                            put("statusCode", statusCode.coerceIn(400, 599))
+                            put("sourceHeader", cleanHeader)
+                            put("retryAfterMillis", retryAfterMillis.coerceIn(0L, 86_400_000L))
+                            put("resetAtMillis", resetAt)
+                            if (fallbackProviderId.isNotBlank()) put("fallbackProviderId", fallbackProviderId.take(64))
+                            put("updatedAt", FieldValue.serverTimestamp())
+                        }
+                    ).await()
+            }
         }
     }
 
@@ -711,10 +723,12 @@ class CloudRuntimeSyncRepository(
         val db = resolveDb() ?: return
         val uid = resolveAuth()?.currentUser?.uid ?: return
         runCatching {
-            db.collection("users").document(uid)
-                .collection("provider_cooldowns").document(key)
-                .delete()
-                .await()
+            withTimeout(8_000L) {
+                db.collection("users").document(uid)
+                    .collection("provider_cooldowns").document(key)
+                    .delete()
+                    .await()
+            }
         }
     }
 

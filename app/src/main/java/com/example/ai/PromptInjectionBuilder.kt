@@ -13,15 +13,34 @@ enum class AgenticPhase(
     CHECK(3, "Check")
 }
 
+enum class MilestoneStatus {
+    PENDING,
+    IN_PROGRESS,
+    COMPLETED,
+    FAILED
+}
+
+data class RoadmapMilestone(
+    val id: String,
+    val label: String,
+    val status: MilestoneStatus = MilestoneStatus.PENDING,
+    val detail: String = ""
+)
+
 data class AgenticRoadmapState(
     val phase: AgenticPhase = AgenticPhase.PLAN,
-    val progressPercent: Int = 12,
+    val progressPercent: Int = 0,
     val focusingOnStep: String = "Planning architecture & requirements",
     val steps: List<String> = emptyList(),
     val activeStepIndex: Int = 0,
+    val milestones: List<RoadmapMilestone> = emptyList(),
     val isRevision: Boolean = false,
     val awaitingProceed: Boolean = false,
     val planSummary: String = "",
+    val planMarkdown: String = "",
+    val planTitle: String = "",
+    val isPlanMode: Boolean = false,
+    val planApproved: Boolean = false,
     val startedAtMillis: Long = System.currentTimeMillis()
 )
 
@@ -36,12 +55,11 @@ data class PastedArtifactDescriptor(
 /**
  * Provider-aware prompt injection engine for coding & app-creation requests.
  *
- * - Anthropic / Claude models receive Claude-recommended XML structure with `<documents>` placed
- *   FIRST before `<role>`, `<constraints>`, `<instructions>`, and `<thinking>`.
- * - Gemini / AI Studio & OpenAI-compatible models receive Gemini Markdown XML-tag hybrid structure
- *   with large `<context>` first followed by `<role>`, `<constraints>`, and `<task>`.
- * - General chat / Q&A and device command turns intentionally bypass this engine to keep non-coding
- *   conversations lightweight.
+ * - Supports Plan Mode (read-only research + `<aio_plan>` proposal -> Proceed/Revise gate).
+ * - Enforces Clean Architecture modular files inside the Dusk 4 GB Virtual OS via
+ *   `dusk_scaffold`, `write_files_batch`, `write_file`, and `patch_symbol` instead of fragile
+ *   monolithic single-file chat dumps.
+ * - Maintains strict sequential milestone semantics so no step is prematurely checked.
  */
 object PromptInjectionBuilder {
 
@@ -52,9 +70,39 @@ object PromptInjectionBuilder {
         RegexOption.IGNORE_CASE
     )
 
+    private val AIO_PLAN_REGEX = Regex(
+        """<aio_plan(?:\s+title="([^"]*)")?\s*>([\s\S]*?)</aio_plan>""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun isAnthropicModel(model: CatalogModel): Boolean =
         model.providerId == ProviderId.ANTHROPIC ||
             model.id.contains("claude", ignoreCase = true)
+
+    fun defaultMilestones(isRevision: Boolean = false): List<RoadmapMilestone> {
+        val labels = if (isRevision) {
+            listOf(
+                "Inspect existing modules",
+                "Apply targeted patches",
+                "Verify build & syntax",
+                "Sync Dusk workspace"
+            )
+        } else {
+            listOf(
+                "Design Clean Architecture",
+                "Scaffold Dusk workspace",
+                "Implement core modules & UI",
+                "Verify build & checks"
+            )
+        }
+        return labels.mapIndexed { idx, label ->
+            RoadmapMilestone(
+                id = "ms_${idx + 1}",
+                label = label,
+                status = if (idx == 0) MilestoneStatus.IN_PROGRESS else MilestoneStatus.PENDING
+            )
+        }
+    }
 
     fun buildCodingPrompt(
         model: CatalogModel,
@@ -68,13 +116,15 @@ object PromptInjectionBuilder {
         creationCatalogSuffix: String = "",
         extraWorkspaceContext: String = "",
         activeMemorySliceXml: String = "",
-        hasCachedActiveTarget: Boolean = false
+        hasCachedActiveTarget: Boolean = false,
+        planModeEnabled: Boolean = false,
+        defaultStorageBackendLabel: String = "GitHub"
     ): String {
         val autoApproveStatus = if (autoApproveEnabled) "ENABLED" else "DISABLED"
         val autoApproveRule = if (autoApproveEnabled) {
-            "Auto-Approve is ENABLED. Chain your tool calls sequentially to complete the user's request in a single flow. Do not stop to ask for permission. Do not summarize between tool calls."
+            "Auto-Approve is ENABLED. Chain your tool calls sequentially to complete the user's request in a single flow without pausing unnecessarily."
         } else {
-            "Auto-Approve is DISABLED. Read tools run automatically; external writes and OS actions pause for user approval."
+            "Auto-Approve is DISABLED. Read/workspace tools execute automatically; external writes and OS actions pause for user confirmation."
         }
 
         val largeSourceDoc = buildString {
@@ -89,15 +139,38 @@ object PromptInjectionBuilder {
 
         val hasDocuments = largeSourceDoc.isNotBlank() || pastedArtifacts.isNotEmpty() || activeMemorySliceXml.isNotBlank()
 
+        val architectureRuleLine =
+            "- CLEAN ARCHITECTURE & MODULAR FILES (CRITICAL): Never stuff an entire multi-module Android app, game engine, or complex system into one giant monolithic file. Use `dusk_scaffold` + `write_files_batch` / `write_file` to split code cleanly into focused modules (`domain/`, `data/`, `ui/`, `engine/`, `tests/`, workflows, <=300 lines/file). Files written inside Dusk OS automatically surface as clickable workspace links in chat—do NOT echo giant 1,000+ line code blocks in prose unless exporting a compact preview."
+
         val patchConstraintLine = if (hasCachedActiveTarget) {
-            "- NEVER rewrite or full-reread the whole file for a targeted edit/repair. Start with `get_index_overview` / `search_index` / `read_for_task`, read ONLY the needed symbol or range (`read_symbol`, `read_region`, `read_file`), and apply targeted edits via `patch_symbol`, `patch_region`, `apply_patch`, or `apply_patch_hunks` (with `expected_hash`), then call `validate_index`."
+            "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `get_index_overview` / `search_index` / `read_for_task`, read only needed ranges (`read_symbol`, `read_region`, `read_file`), patch via `patch_symbol` / `patch_region` / `apply_patch`, and verify with `validate_index`."
         } else {
-            "- When modifying cached files, NEVER rewrite the entire file; use `get_index_overview` + `read_symbol` / `read_region` and edit via `patch_symbol`, `patch_region`, or `apply_patch`. When creating a brand-new standalone HTML/AIO app, include an `AIO_INDEX` v2 `<script type=\"application/aio-index+json\" id=\"aio-index\">` block or call `bootstrap_index`."
+            "- MODULAR WORKSPACE BUILD: Default project target is **$defaultStorageBackendLabel** backed by Dusk 4 GB Virtual OS (`/dusk/home/projects/`). Scaffold multi-file Clean Architecture with `dusk_scaffold` (templates: `android_app`, `game_engine`, `alarm_system`, `web_app`), write modules with `write_files_batch`/`write_file`, and for playable web/AIO previews expose a crisp entry `.html`/`.aio` alongside modular helpers."
         }
-        val executionStepLine = if (hasCachedActiveTarget) {
-            "4. CHECK & PATCH: Emit one brief opening planning sentence first, inspect only affected symbols (`read_symbol` / `read_region`), apply targeted patches (`patch_symbol` / `patch_region` / `apply_patch` with `expected_hash`), keep Feature Contract and Identity Lock intact, verify with `validate_index`, and save decisions via `save_memory`."
+
+        val modeSpecificInstructions = if (planModeEnabled) {
+            buildString {
+                append("PLAN MODE IS ACTIVE (STRICT READ-ONLY ARCHITECT PHASE):\n")
+                append("1. Inspect existing project files/memory using read-only tools (`get_repo_map`, `read_file`, `search_index`, `shell` read commands, `web_search`) if any exist.\n")
+                append("2. DO NOT call write/mutation tools (`write_file`, `write_files_batch`, `dusk_scaffold`, `apply_patch`, `dusk_sync`, `dusk_build_apk`) and DO NOT emit final full-app code blocks yet.\n")
+                append("3. Emit a crisp 4-6 step roadmap JSON once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"]}`.\n")
+                append("4. Emit your complete architectural blueprint inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag covering:\n")
+                append("   - Problem & Target Architecture (packages/modules)\n")
+                append("   - File Map inside Dusk OS (exact relative paths)\n")
+                append("   - Verification & Build strategy (Unit tests / GitHub Actions APK / Preview)\n")
+                append("   - Open decisions (only if anything genuinely needs user confirmation)\n")
+                append("5. End concisely inviting the user to tap Proceed or request plan changes.")
+            }
         } else {
-            "4. BUILD & CHECK: Emit one brief opening planning sentence first, then write the complete code inside one runnable ```aio or ```html fence using `window.AIOBridge.callNative()` / `AIO.*` (plus `<script type=\"application/aio-index+json\" id=\"aio-index\">` coverage or `bootstrap_index`), or patch incrementally via `patch_symbol`/`apply_patch`."
+            buildString {
+                append("1. PLAN: Start with one short plain-English sentence explaining what you are creating or fixing.\n")
+                append("2. MILESTONES: Emit a concise 4-6 step roadmap JSON once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"]}`. Focus sequentially on one step at a time.\n")
+                if (hasCachedActiveTarget) {
+                    append("3. PATCH & VERIFY: Inspect affected symbols (`read_symbol` / `read_region`), apply modular patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), verify syntax (`validate_index` / `shell` checks), and summarize clickable workspace file links + verified behavior.")
+                } else {
+                    append("3. BUILD CLEAN MODULES & VERIFY: For native Android apps, game engines, or alarm systems, scaffold Clean Architecture in Dusk OS (`dusk_scaffold` + `write_files_batch`/`write_file`) and trigger `dusk_sync` / `dusk_build_apk` when compiling a real Android APK. For instant visual sandbox apps, include a crisp runnable entry `.html`/`.aio` AND clean modular workspace files. Verify syntax/structure before concluding.")
+                }
+            }
         }
 
         return if (isAnthropicModel(model)) {
@@ -128,7 +201,7 @@ object PromptInjectionBuilder {
                         append("    <source>").append(art.label).append("</source>\n")
                         append("    <document_content>\n")
                         append(art.previewExcerpt).append("\n")
-                        append("[Large artifact persisted locally (${art.lineCount} lines). Call read_file(path=\"artifacts/${art.artifactId}_${art.label}\", start_line=1, end_line=120) or read_local_source(...) to inspect ranges without re-reading identical spans.]\n")
+                        append("[Persisted locally (${art.lineCount} lines). Call read_file(path=\"artifacts/${art.artifactId}_${art.label}\", start_line=1, end_line=120) or read_local_source(...) to inspect ranges.]\n")
                         append("    </document_content>\n")
                         append("  </document>\n")
                     }
@@ -136,56 +209,48 @@ object PromptInjectionBuilder {
                 }
 
                 append("<role>\n")
-                append("You are an elite Android App &amp; Interactive Creation Architect (running on ").append(identityName).append("). You will strictly follow the phases below.\n")
+                append("You are an elite Android Clean Architecture &amp; Dusk OS Systems Architect (running on ").append(identityName).append(").\n")
                 append("</role>\n\n")
 
                 append("<constraints>\n")
-                append("- Assume 100% creative freedom. Deliver complete, runnable code with zero stub placeholders.\n")
-                append("- NEVER hallucinate external frameworks. ONLY use the injected `aio.*` / `window.AIOBridge` / standard HTML5 Canvas &amp; Three.js vendor libraries.\n")
-                append("- Preserve existing aesthetic, palette, brand title/icon identity, and working features (Feature Contract Lock &amp; Identity Lock) when updating or repairing an existing creation.\n")
+                append("- Deliver genuinely working, non-stub code with clean separation of concerns.\n")
+                append(architectureRuleLine).append("\n")
                 append(patchConstraintLine).append("\n")
-                append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
-                append("- ").append(autoApproveRule).append("\n")
-                append("- AUTONOMOUS READ RULE: `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` are silent, auto-executed read tools — NEVER ask the user for permission or ask which line range to inspect. Inspect only the affected indexed slice and patch incrementally.\n")
+                append("- NEVER hallucinate external frameworks.\n")
+                append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
+                append("- AUTONOMOUS READ RULE: Read and workspace inspection tools execute silently without asking the user.\n")
                 append("</constraints>\n\n")
 
                 append("<instructions>\n")
-                append("1. PLAN: Start immediately with one short plain-English planning sentence summarizing what you are building or updating.\n")
-                append("2. DESIGN: Define the UI layout hierarchy, typography, and Native Kotlin / `window.AIOBridge` APIs.\n")
-                append("3. MILESTONES: Emit a concise 4-7 step roadmap JSON object once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"]}`.\n")
-                append(executionStepLine).append("\n")
+                append(modeSpecificInstructions).append("\n")
                 append("</instructions>\n\n")
 
                 append("<thinking>\n")
-                append("Before answering, analyze the constraints, repo_map, and memory_index internally.\n")
+                append("Analyze constraints, repo_map, Clean Architecture boundaries, and sequential milestones internally.\n")
                 append("</thinking>")
 
-                if (stagedWorkflowInstruction.isNotBlank()) append("\n\n").append(stagedWorkflowInstruction)
+                if (stagedWorkflowInstruction.isNotBlank() && !planModeEnabled) append("\n\n").append(stagedWorkflowInstruction)
                 if (toolManifest.isNotBlank()) append(toolManifest)
-                if (creationCatalogSuffix.isNotBlank()) append(creationCatalogSuffix)
+                if (creationCatalogSuffix.isNotBlank() && !planModeEnabled) append(creationCatalogSuffix)
                 if (extraWorkspaceContext.isNotBlank()) append("\n\n").append(extraWorkspaceContext)
             }
         } else {
-            // Gemini & OpenAI-compatible style: place stable static prefix FIRST (role, constraints, workflow, tools)
-            // and per-turn dynamic source/memory/context AFTER so Gemini implicit prefix caching stays warm across turns.
             buildString {
                 append("<role>\n")
-                append("You are an elite Android App &amp; Interactive Creation Architect (running on ").append(identityName).append("). You are precise, analytical, and persistent.\n")
+                append("You are an elite Android Clean Architecture &amp; Dusk OS Systems Architect (running on ").append(identityName).append("). You are precise, modular, and truthful.\n")
                 append("</role>\n\n")
 
                 append("<constraints>\n")
-                append("- Assume 100% creative freedom and ship complete, runnable code inside a single ```aio or ```html fence (or apply incremental patches via `apply_patch` when editing an existing cached file).\n")
-                append("- NEVER hallucinate external frameworks. ONLY use injected `aio.*`, `window.AIOBridge`, Three.js vendor assets, and vanilla browser APIs.\n")
-                append("- Preserve existing palette, brand title/icon identity, surface hierarchy, and working features (Feature Contract Lock &amp; Identity Lock) during iterations or repairs unless explicitly asked to change them.\n")
+                append("- Deliver complete, modular, non-stub code.\n")
+                append(architectureRuleLine).append("\n")
                 append(patchConstraintLine).append("\n")
-                append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
-                append("- ").append(autoApproveRule).append("\n")
-                append("- AUTONOMOUS READ RULE: `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation — NEVER ask the user 'which range' or 'should I pull it?'. Use the AIO_INDEX v2 tools to inspect only relevant symbols/regions and patch cleanly.\n")
+                append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
+                append("- AUTONOMOUS READ RULE: `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation.\n")
                 append("</constraints>\n\n")
 
-                if (stagedWorkflowInstruction.isNotBlank()) append(stagedWorkflowInstruction).append("\n\n")
+                if (stagedWorkflowInstruction.isNotBlank() && !planModeEnabled) append(stagedWorkflowInstruction).append("\n\n")
                 if (toolManifest.isNotBlank()) append(toolManifest).append("\n\n")
-                if (creationCatalogSuffix.isNotBlank()) append(creationCatalogSuffix).append("\n\n")
+                if (creationCatalogSuffix.isNotBlank() && !planModeEnabled) append(creationCatalogSuffix).append("\n\n")
 
                 if (hasDocuments || extraWorkspaceContext.isNotBlank()) {
                     append("<context>\n")
@@ -209,16 +274,13 @@ object PromptInjectionBuilder {
                             .append("\" source=\"pasted_text\" label=\"").append(art.label)
                             .append("\" lines=\"").append(art.lineCount).append("\" />\n")
                         append(art.previewExcerpt).append("\n")
-                        append("[Persisted locally (${art.lineCount} lines). Call read_file(path=\"artifacts/${art.artifactId}_${art.label}\", start_line=1, end_line=120) or read_local_source(...) to inspect specific ranges without repeating identical slices.]\n\n")
+                        append("[Persisted locally (${art.lineCount} lines). Call read_file(path=\"artifacts/${art.artifactId}_${art.label}\", start_line=1, end_line=120) or read_local_source(...) to inspect ranges.]\n\n")
                     }
                     append("</context>\n\n")
                 }
 
                 append("<task>\n")
-                append("1. PLAN: Start immediately with one brief plain-English planning sentence summarizing what you are building or updating.\n")
-                append("2. DESIGN: Plan the visual hierarchy, responsive layout, and Native Kotlin / `window.AIOBridge` integrations.\n")
-                append("3. MILESTONES: Emit a crisp 4-7 step roadmap JSON object once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"]}`.\n")
-                append(executionStepLine).append("\n")
+                append(modeSpecificInstructions).append("\n")
                 append("</task>")
             }
         }
@@ -247,4 +309,22 @@ object PromptInjectionBuilder {
             .replace(Regex("\n{3,}"), "\n\n")
             .trimStart()
     }
+
+    fun extractAioPlanBlock(text: String): Pair<String, String>? {
+        if (text.isBlank()) return null
+        val match = AIO_PLAN_REGEX.findAll(text).lastOrNull() ?: return null
+        val title = match.groupValues.getOrNull(1)?.trim().orEmpty().ifBlank { "Implementation Plan" }
+        val body = match.groupValues.getOrNull(2)?.trim().orEmpty()
+        return if (body.isBlank()) null else (title to body)
+    }
+
+    fun stripPlanBlocks(text: String): String {
+        if (!text.contains("<aio_plan", ignoreCase = true)) return text
+        return AIO_PLAN_REGEX.replace(text) { m ->
+            val title = m.groupValues.getOrNull(1)?.trim().orEmpty().ifBlank { "Implementation Plan" }
+            val body = m.groupValues.getOrNull(2)?.trim().orEmpty()
+            if (body.isBlank()) "" else "### $title\n\n$body"
+        }.trim()
+    }
 }
+

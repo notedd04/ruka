@@ -153,10 +153,10 @@ class ModelRouter {
             val hay = "${m.id} ${m.displayName}".lowercase()
             return when (tier) {
                 com.example.data.local.AioTier.HIGH -> when {
-                    id == "gemini-4-carbon" -> 100
-                    id == "gemini-4-argon" -> 96
-                    id == "gemini-4-hydrogen" -> 92
-                    id == "gemini-3.8-flash" -> 86
+                    id == "gemini-4-hydrogen" -> 100
+                    id == "gemini-3.8-flash" -> 95
+                    id == "gemini-4-argon" -> 90
+                    id == "gemini-4-carbon" -> 86
                     m.providerId == ProviderId.OPENROUTER && ("deepseek-r1" in hay || "qwen" in hay) && m.isFree -> 76
                     id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 72
                     m.providerId == ProviderId.OPENROUTER && m.isFree -> 68
@@ -274,19 +274,21 @@ class ModelRouter {
 }
 
 /**
- * Serializes active requests per provider so queued turns do not race against
- * rate-limit quotas or mutate provider cooldown state concurrently.
+ * Bounds concurrent active requests per provider using a counting Semaphore so background,
+ * voice, retry, and main chat turns do not deadlock behind a single-lane mutex.
  */
 object ProviderRequestQueue {
-    private val locks = java.util.concurrent.ConcurrentHashMap<ProviderId, kotlinx.coroutines.sync.Mutex>()
+    private val semaphores = java.util.concurrent.ConcurrentHashMap<ProviderId, kotlinx.coroutines.sync.Semaphore>()
 
     suspend fun <T> withProviderLock(providerId: ProviderId, block: suspend () -> T): T {
-        val mutex = locks.computeIfAbsent(providerId) { kotlinx.coroutines.sync.Mutex() }
-        mutex.lock()
+        val semaphore = semaphores.computeIfAbsent(providerId) {
+            kotlinx.coroutines.sync.Semaphore(permits = 3)
+        }
+        semaphore.acquire()
         return try {
             block()
         } finally {
-            mutex.unlock()
+            semaphore.release()
         }
     }
 }

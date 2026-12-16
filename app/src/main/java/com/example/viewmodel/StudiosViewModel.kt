@@ -12,8 +12,11 @@ import com.example.ai.NormalizedChatRequest
 import com.example.ai.NormalizedStreamEvent
 import com.example.core.AioContainer
 import com.example.data.local.CreationCheckpointEntity
+import com.example.data.local.DeletedCreationTombstoneEntity
 import com.example.data.local.DevFileEntity
+import com.example.data.local.ProjectStorageBackend
 import com.example.data.local.deleteKnowledgeNodeCascade
+import com.example.data.local.tombstoneAndDeleteCreation
 import com.example.data.local.KnowledgeEdgeEntity
 import com.example.data.local.KnowledgeNodeEntity
 import com.example.data.local.MessageEntity
@@ -103,11 +106,28 @@ class StudiosViewModel(
     private val _pendingRetentionCleanup = MutableStateFlow<PendingRetentionCleanup?>(null)
     val pendingRetentionCleanup: StateFlow<PendingRetentionCleanup?> = _pendingRetentionCleanup.asStateFlow()
 
+    val activeTombstones: StateFlow<List<DeletedCreationTombstoneEntity>> =
+        container.database.deletedCreationTombstoneDao().observeActive()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _duskProjectManifests = MutableStateFlow<Map<String, com.example.engine.VfsManifest>>(emptyMap())
+    val duskProjectManifests: StateFlow<Map<String, com.example.engine.VfsManifest>> = _duskProjectManifests.asStateFlow()
+
     private val _requestedFileId = MutableStateFlow<String?>(null)
     val requestedFileId: StateFlow<String?> = _requestedFileId.asStateFlow()
 
     init {
         refreshPendingRetentionCleanup()
+        refreshDuskManifests()
+    }
+
+    fun refreshDuskManifests() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                _duskProjectManifests.value = container.aioSandboxVfs.listAllProjectManifests()
+                    .associateBy { it.projectId }
+            }
+        }
     }
 
     fun refreshPendingRetentionCleanup() {
@@ -265,8 +285,79 @@ class StudiosViewModel(
 
     fun deleteDevFile(id: String) {
         viewModelScope.launch {
-            container.database.devFileDao().deleteById(id)
-            container.database.creationCheckpointDao().deleteByCreationId(id)
+            val existing = withContext(Dispatchers.IO) {
+                container.database.devFileDao().getById(id)
+            }
+            val projId = existing?.projectId.orEmpty()
+            val hash = existing?.let {
+                withContext(Dispatchers.Default) { computeRunnableCreationHash(it) }
+            }.orEmpty().ifBlank { existing?.identityHash.orEmpty() }
+            container.database.tombstoneAndDeleteCreation(
+                creationId = id,
+                projectId = projId,
+                titleHint = existing?.path?.substringAfterLast('/')?.substringBeforeLast('.').orEmpty(),
+                sourceHashHint = hash
+            )
+            withContext(Dispatchers.IO) {
+                if (projId.isNotBlank()) {
+                    runCatching { container.aioSandboxVfs.deleteProjectDirectory(projId) }
+                }
+                if (hash.isNotBlank()) {
+                    runCatching { com.example.ui.components.CreationThumbnailStore.thumbFile(container.appContext, hash).delete() }
+                    runCatching { com.example.ui.components.CreationThumbnailStore.htmlFile(container.appContext, hash).delete() }
+                }
+                existing?.thumbnailPath?.takeIf { it.isNotBlank() }?.let { deleteManagedMediaFile(container.appContext, it) }
+            }
+            refreshDuskManifests()
+            refreshPendingRetentionCleanup()
+        }
+    }
+
+    fun deleteHistoricalCreation(
+        title: String,
+        contentHash: String,
+        projectId: String = "",
+        conversationId: String = ""
+    ) {
+        viewModelScope.launch {
+            val creationId = "creation_$contentHash"
+            container.database.tombstoneAndDeleteCreation(
+                creationId = creationId,
+                projectId = projectId,
+                conversationId = conversationId,
+                titleHint = title,
+                sourceHashHint = contentHash
+            )
+            withContext(Dispatchers.IO) {
+                if (projectId.isNotBlank()) {
+                    runCatching { container.aioSandboxVfs.deleteProjectDirectory(projectId) }
+                }
+                if (contentHash.isNotBlank()) {
+                    runCatching { com.example.ui.components.CreationThumbnailStore.thumbFile(container.appContext, contentHash).delete() }
+                    runCatching { com.example.ui.components.CreationThumbnailStore.htmlFile(container.appContext, contentHash).delete() }
+                }
+            }
+            refreshDuskManifests()
+            refreshPendingRetentionCleanup()
+            _lastCleanupNotice.value = "Removed \"$title\"."
+        }
+    }
+
+    fun migrateCreationStorage(
+        projectId: String,
+        targetBackend: ProjectStorageBackend,
+        remoteRef: String = ""
+    ) {
+        if (projectId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                container.aioSandboxVfs.setStorageTarget(
+                    projectId = projectId,
+                    backend = targetBackend.id,
+                    remoteRef = remoteRef
+                )
+            }
+            refreshDuskManifests()
         }
     }
 

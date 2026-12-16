@@ -808,17 +808,46 @@ class AioPatchEngine(
                             ProjectFileCacheRepository.sha256Hex(ProjectFileCacheRepository.normalizeNewlines(oldContent))
                     }
                 } else null
-            val lang = RepoMapBuilder.inferLanguage(filePath, newContent)
-            val targetId = matchedDev?.id ?: "creation_${CreationLibraryHelper.sha256Short(projectId.ifBlank { newContent })}"
+            val allCached = db.fileCacheDao().listByProject(projectId)
+            val entryCached = allCached.firstOrNull {
+                it.path.endsWith(".html", ignoreCase = true) || it.path.endsWith(".aio", ignoreCase = true)
+            }
+            val effectiveContent = when {
+                filePath.endsWith(".html", ignoreCase = true) || filePath.endsWith(".aio", ignoreCase = true) -> newContent
+                entryCached != null -> entryCached.content
+                matchedDev != null && (matchedDev.language.equals("html", true) || matchedDev.language.equals("aio", true)) ->
+                    matchedDev.content
+                else -> newContent
+            }
+            val effectivePath = when {
+                filePath.endsWith(".html", ignoreCase = true) || filePath.endsWith(".aio", ignoreCase = true) -> filePath
+                entryCached != null -> entryCached.path
+                matchedDev != null -> matchedDev.path
+                else -> filePath
+            }
+            val fileTreeArr = JSONArray().apply {
+                allCached.take(64).forEach { fc ->
+                    put(
+                        JSONObject().apply {
+                            put("path", fc.path)
+                            put("lang", RepoMapBuilder.inferLanguage(fc.path, fc.content))
+                            put("lines", fc.content.lines().size)
+                            put("hash", fc.contentHash.take(12))
+                        }
+                    )
+                }
+            }
+            val lang = RepoMapBuilder.inferLanguage(effectivePath, effectiveContent)
+            val targetId = matchedDev?.id ?: "creation_${CreationLibraryHelper.sha256Short(projectId.ifBlank { effectiveContent })}"
             val latestVer = cpDao.latestVersion(targetId)
             val nextVer = (latestVer + 1).coerceAtLeast(1)
             devDao.upsert(
                 DevFileEntity(
                     id = targetId,
                     workspaceId = matchedDev?.workspaceId ?: projectId,
-                    path = matchedDev?.path ?: filePath,
-                    language = matchedDev?.language ?: lang,
-                    content = newContent,
+                    path = effectivePath,
+                    language = lang,
+                    content = effectiveContent,
                     updatedAtMillis = nowMillis,
                     isStarred = matchedDev?.isStarred ?: false,
                     isPinned = matchedDev?.isPinned ?: false,
@@ -827,7 +856,7 @@ class AioPatchEngine(
                     identityHash = matchedDev?.identityHash.orEmpty(),
                     projectId = matchedDev?.projectId?.ifBlank { projectId } ?: projectId,
                     versionNumber = nextVer,
-                    fileTreeJson = matchedDev?.fileTreeJson ?: "[]"
+                    fileTreeJson = fileTreeArr.toString()
                 )
             )
             cpDao.insert(
@@ -835,10 +864,10 @@ class AioPatchEngine(
                     id = "cp_${UUID.randomUUID().toString().take(10)}",
                     creationId = targetId,
                     versionNumber = nextVer,
-                    title = filePath.substringAfterLast('/').substringBeforeLast('.'),
+                    title = effectivePath.substringAfterLast('/').substringBeforeLast('.'),
                     language = lang,
-                    rawSource = newContent,
-                    note = reason?.take(80)?.ifBlank { "Incremental patch" } ?: "Incremental patch",
+                    rawSource = effectiveContent,
+                    note = reason?.take(80)?.ifBlank { "Incremental patch ($filePath)" } ?: "Incremental patch ($filePath)",
                     createdAtMillis = nowMillis
                 )
             )
@@ -860,10 +889,7 @@ class AioPatchEngine(
                     .forEach { errors += it.message }
                 checkHtmlTagBalance(content)?.let { errors += it }
             }
-            "js" -> {
-                AioLint.balance(content)?.let { errors += it }
-            }
-            "css" -> {
+            "js", "css", "kt", "kts", "java" -> {
                 AioLint.balance(content)?.let { errors += it }
             }
             "json" -> {

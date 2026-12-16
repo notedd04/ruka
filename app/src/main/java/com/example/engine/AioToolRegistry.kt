@@ -57,6 +57,8 @@ object AioToolRegistry {
         "read_local_source",
         "read_file",
         "write_file",
+        "write_files_batch",
+        "dusk_scaffold",
         "rollback_file",
         "shell",
         "apply_patch",
@@ -132,6 +134,8 @@ object AioToolRegistry {
         "github_create_pr",
         "github_trigger_workflow",
         "github_create_release",
+        "dusk_sync",
+        "dusk_build_apk",
         "bridge_run"
     ) + (DeviceActionHelper.KNOWN_ACTION_TYPES - "device_diagnostics")
 
@@ -208,9 +212,11 @@ object AioToolRegistry {
         append("\n\nREAD & SYNTHESIS TOOLS (auto-executed silently — call them directly; NEVER ask the user permission or ask which line range to inspect):")
         append("\n  - web_search: {\"query\":\"...\"}")
         append("\n  - read_url: {\"url\":\"https://...\"}")
-        append("\n  - shell: {\"cmd\":\"tree | head -n 40\" or \"rg -n 'playTrack' src/\" or \"aio check\"} — Fast local project sandbox shell rooted in /work/<slug>/ (supports pwd, ls, tree, cat, head, tail, sed -n, wc, stat, find, grep/rg, git status/diff/log, aio map/plan/spec/roadmap/history/rollback/check).")
+        append("\n  - shell: {\"cmd\":\"dusk status\" or \"gci -r src\" or \"dusk check\"} — Dusk 4 GB Virtual OS shell rooted at /dusk/home/projects/<slug>/ (supports stateful cd/Set-Location, PowerShell cmdlets gci/gc/sls/sl/gl/ni/ri/cpi/mi/cls/Measure-Object, POSIX ls/tree/cat/head/tail/sed -n/wc/find/rg/df/du/cp/mv/rm, and dusk status|df|du|tree|init|check|map|plan|spec|roadmap|history|rollback).")
+        append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|game|alarm|web\",\"storage\":\"github|google_drive|dusk_local\"} — Scaffolds a Clean Architecture multi-file project tree in Dusk VFS so modules stay small and clean.")
         append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
         append("\n  - write_file: {\"path\":\"src/index.html\",\"content\":\"...\",\"expected_hash\":\"optional\",\"rewrite_reason\":\"required when replacing >45% of existing file\"} — Transactional atomic file writer with automatic .history/ snapshot & pre-commit syntax gate.")
+        append("\n  - write_files_batch: {\"files\":[{\"path\":\"...\",\"content\":\"...\",\"rewrite_reason\":\"optional\"}]} — Writes multiple small modular Clean Architecture files in one batch.")
         append("\n  - rollback_file: {\"snapshot_id\":\"latest\"} — Instantly restores a prior snapshot from .history/.")
         append("\n  - apply_patch: {\"file_path\":\"...\",\"old_string\":\"exact unique snippet\",\"new_string\":\"replacement\",\"replace_all\":false,\"expected_hash\":\"optional\",\"reason\":\"...\"} — Precise incremental search-and-replace edit; NEVER rewrite a whole file for small changes.")
         append("\n  - apply_patch_hunks: {\"file_path\":\"...\",\"hunks\":[{\"context_before\":[],\"old_lines\":[],\"new_lines\":[],\"context_after\":[]}],\"expected_hash\":\"optional\",\"dry_run\":false} — Multi-hunk patch for distant regions.")
@@ -255,7 +261,7 @@ object AioToolRegistry {
 
         append("\n\nEXTERNAL & DEVICE ACTIONS (user confirmation card):")
         if (!compactForVoice) {
-            append("\n  - drive_upload ({\"fileName\":\"file.html\",\"mimeType\":\"text/html\",\"content\":\"...\",\"source_path\":\"optional\",\"base64_content\":\"optional\"}), drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"action\":\"delete\",\"name\":\"...\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
+            append("\n  - dusk_sync ({\"backend\":\"github|google_drive|dusk_local\",\"repo\":\"optional owner/repo\",\"commit_message\":\"optional\"}), dusk_build_apk ({\"repo\":\"optional owner/repo\",\"sync_first\":true}), drive_upload ({\"fileName\":\"file.html\",\"mimeType\":\"text/html\",\"content\":\"...\",\"source_path\":\"optional\",\"base64_content\":\"optional\"}), drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"action\":\"delete\",\"name\":\"...\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
         }
         if (includeDeviceActions) {
             append("\n  - device_action (direct Android hardware & app intents — works immediately via confirmation card, NEVER claim you lack phone/flashlight access): action=flashlight (state: on|off|toggle), volume (direction: up|down|mute|unmute), play_music (query), media_control (command: play|pause|next|previous), open_app (app), open_app_settings (app), open_play_store (query|app), open_settings (section: main|wifi|bluetooth|sound|display|battery|apps), search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, copy_text, share_text.")
@@ -307,9 +313,18 @@ object AioToolRegistry {
         )
         addTool(
             "shell",
-            "Execute a fast read/inspect command inside the project's /work/<slug>/ sandbox (pwd, ls, tree, cat, head, tail, sed -n, wc, stat, find, grep/rg, mkdir, git status/diff/log, aio ls/tree/map/spec/roadmap/plan/history/rollback/check).",
-            JSONObject().put("cmd", strProp("Shell command string")),
+            "Execute a stateful Dusk Virtual OS command inside /dusk/home/projects/<slug>/ (supports cd/Set-Location, PowerShell gci/gc/sls/sl/gl/ni/ri/cpi/mi/cls, POSIX ls/tree/cat/head/tail/sed -n/wc/find/rg/df/du/cp/mv/rm, and dusk status|df|du|tree|init|check|map|spec|roadmap|plan|history|rollback).",
+            JSONObject().put("cmd", strProp("Shell or PowerShell command string")),
             listOf("cmd")
+        )
+        addTool(
+            "dusk_scaffold",
+            "Scaffold a Clean Architecture multi-file project tree (android, game, alarm, or web) inside the Dusk 4 GB Virtual OS so modules stay modular and easy to edit.",
+            JSONObject()
+                .put("title", strProp("Project title"))
+                .put("template", strProp("One of: android, game, alarm, web"))
+                .put("storage", strProp("Optional: github, google_drive, or dusk_local")),
+            listOf("title", "template")
         )
         addTool(
             "write_file",
@@ -320,6 +335,45 @@ object AioToolRegistry {
                 .put("expected_hash", strProp("Optional SHA-256 hash before overwriting"))
                 .put("rewrite_reason", strProp("Explicit reason required when replacing >45% of an existing file")),
             listOf("path", "content")
+        )
+        addTool(
+            "write_files_batch",
+            "Write multiple modular project files in one batch (each with .history/ snapshot & syntax check).",
+            JSONObject()
+                .put(
+                    "files",
+                    JSONObject()
+                        .put("type", "array")
+                        .put("description", "List of {path, content, rewrite_reason?} objects")
+                        .put(
+                            "items",
+                            JSONObject()
+                                .put("type", "object")
+                                .put(
+                                    "properties",
+                                    JSONObject()
+                                        .put("path", strProp("Relative file path"))
+                                        .put("content", strProp("File contents"))
+                                        .put("rewrite_reason", strProp("Optional rewrite reason"))
+                                )
+                        )
+                ),
+            listOf("files")
+        )
+        addTool(
+            "dusk_sync",
+            "Sync the active Dusk Virtual OS project tree to GitHub (atomic tree commit), Google Drive folder (incremental SHA-256 sync), or local Dusk snapshot.",
+            JSONObject()
+                .put("backend", strProp("Optional: github, google_drive, or dusk_local"))
+                .put("repo", strProp("Optional GitHub owner/repo"))
+                .put("commit_message", strProp("Optional commit message"))
+        )
+        addTool(
+            "dusk_build_apk",
+            "Sync the modular Android Kotlin/Compose project to GitHub and trigger the free GitHub Actions Gradle workflow to compile an installable APK artifact.",
+            JSONObject()
+                .put("repo", strProp("Optional GitHub owner/repo"))
+                .put("sync_first", JSONObject().put("type", "boolean").put("description", "Push Dusk files before dispatching CI build (default true)"))
         )
         addTool(
             "rollback_file",
@@ -1103,12 +1157,21 @@ object AioToolRegistry {
                     Triple("Read File", sub.take(64), false)
                 }
                 "shell" -> {
-                    val c = obj.optString("cmd").ifBlank { obj.optString("command") }.trim().ifBlank { "ls" }
-                    Triple("Sandbox Shell", c.take(64), false)
+                    val c = obj.optString("cmd").ifBlank { obj.optString("command") }.trim().ifBlank { "dusk status" }
+                    Triple("Dusk Shell", c.take(64), false)
+                }
+                "dusk_scaffold" -> {
+                    val t = obj.optString("template", "android").trim().ifBlank { "android" }
+                    val ttl = obj.optString("title", "Workspace").trim().ifBlank { "Workspace" }
+                    Triple("Scaffold Clean Architecture", "$ttl ($t)".take(64), false)
                 }
                 "write_file" -> {
                     val p = obj.optString("path").ifBlank { obj.optString("file_path") }.trim().ifBlank { "file" }
                     Triple("Write File", p.take(64), false)
+                }
+                "write_files_batch" -> {
+                    val count = obj.optJSONArray("files")?.length() ?: 0
+                    Triple("Write Modular Files", "$count file(s) staged".take(64), false)
                 }
                 "rollback_file" -> {
                     val sid = obj.optString("snapshot_id").ifBlank { "latest" }
@@ -1415,6 +1478,16 @@ object AioToolRegistry {
                     "${obj.optString("tag_name", "v1.0.0")} · ${obj.optString("repo").ifBlank { "workspace repo" }}",
                     true
                 )
+                "dusk_sync" -> Triple(
+                    "Sync Dusk Project",
+                    "Target: ${obj.optString("backend").ifBlank { "default storage" }}",
+                    obj.optString("backend").lowercase() != "dusk_local"
+                )
+                "dusk_build_apk" -> Triple(
+                    "Build Android APK (GitHub Actions)",
+                    obj.optString("repo").ifBlank { "Workspace Android CI workflow" },
+                    true
+                )
                 "bridge_run" -> Triple(
                     "Run Remote Compute Task",
                     "${obj.optString("task", "python")} · ${obj.optString("payload", "").take(48)}",
@@ -1532,6 +1605,9 @@ object AioToolRegistry {
             out = OPEN_TOOL_TAIL_REGEX.replace(out, "")
             out = OPEN_ACTION_FENCE_TAIL_REGEX.replace(out, "")
             out = com.example.ai.PromptInjectionBuilder.stripRoadmapJsonBlocks(out)
+            out = com.example.ai.PromptInjectionBuilder.stripPlanBlocks(out)
+                .replace(Regex("""<aio_plan(?:\s+title="([^"]*)")?\s*>""", RegexOption.IGNORE_CASE), "### Plan\n\n")
+                .replace(Regex("""</aio_plan>""", RegexOption.IGNORE_CASE), "")
             val parts = out.split("```")
             val rebuilt = StringBuilder()
             parts.forEachIndexed { idx, segment ->
@@ -1558,6 +1634,10 @@ object AioToolRegistry {
                 rawText.contains("```aio-action", ignoreCase = true)
             ) {
                 return when {
+                    rawText.contains("dusk_scaffold", ignoreCase = true) -> "Scaffolding Clean Architecture modules..."
+                    rawText.contains("write_files_batch", ignoreCase = true) -> "Writing modular workspace files..."
+                    rawText.contains("dusk_sync", ignoreCase = true) -> "Syncing Dusk workspace to cloud..."
+                    rawText.contains("dusk_build_apk", ignoreCase = true) -> "Compiling Android APK via GitHub Actions..."
                     rawText.contains("patch_symbol", ignoreCase = true) || rawText.contains("patch_region", ignoreCase = true) -> "Applying targeted symbol patch..."
                     rawText.contains("apply_patch", ignoreCase = true) -> "Applying incremental patch..."
                     rawText.contains("read_symbol", ignoreCase = true) || rawText.contains("read_region", ignoreCase = true) || rawText.contains("read_for_task", ignoreCase = true) -> "Reading indexed symbol slice..."

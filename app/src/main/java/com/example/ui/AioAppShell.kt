@@ -86,6 +86,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -142,6 +143,7 @@ import com.example.engine.PendingPermissionAction
 import com.example.ui.components.GoogleSignInWelcomeScreen
 import com.example.ui.components.KineticIntroOverlay
 import com.example.ui.components.LocalExtendedVisuals
+import com.example.ui.components.DuskWorkspaceSheet
 import com.example.ui.components.ProviderSetupSheet
 import com.example.ui.screens.AccountConnectionsScreen
 import com.example.ui.screens.ChatScreen
@@ -289,7 +291,7 @@ fun AioAppShell(
         val uid = currentUser?.uid
         if (!uid.isNullOrBlank() && uid != lastAutoSyncedUid) {
             lastAutoSyncedUid = uid
-            mainViewModel.triggerCloudSync()
+            mainViewModel.triggerCloudSync(silent = true)
         } else if (uid == null) {
             lastAutoSyncedUid = null
         }
@@ -309,7 +311,6 @@ fun AioAppShell(
                     onAuthSuccess = {
                         showSignInSheet = false
                         mainViewModel.markSignInPromptSeen()
-                        mainViewModel.triggerCloudSync()
                     },
                     onUnauthenticated = {
                         if (!latestHasSeenSignInPrompt) {
@@ -375,6 +376,22 @@ fun AioAppShell(
     val conversationOffloadTasks by chatViewModel.conversationOffloadTasks.collectAsStateWithLifecycle()
     val messageAttachments by chatViewModel.conversationAttachments.collectAsStateWithLifecycle()
     val chatAudioPlaybackState by chatViewModel.audioPlaybackState.collectAsStateWithLifecycle()
+
+    val duskQuotaStatus by mainViewModel.duskQuotaStatus.collectAsStateWithLifecycle()
+    val duskProjects by mainViewModel.duskProjects.collectAsStateWithLifecycle()
+    val activeDuskFiles by mainViewModel.activeDuskFiles.collectAsStateWithLifecycle()
+    val duskTerminalHistory by mainViewModel.duskTerminalHistory.collectAsStateWithLifecycle()
+    val duskTerminalCwd by mainViewModel.duskTerminalCwd.collectAsStateWithLifecycle()
+    val duskWorkflowRuns by mainViewModel.duskWorkflowRuns.collectAsStateWithLifecycle()
+
+    val planModeEnabled by chatViewModel.planModeEnabled.collectAsStateWithLifecycle()
+    val pendingPlanProposal by chatViewModel.pendingPlanProposal.collectAsStateWithLifecycle()
+    val firstProjectStoragePromptVisible by chatViewModel.firstProjectStoragePromptVisible.collectAsStateWithLifecycle()
+
+    var showDuskSheet by rememberSaveable { mutableStateOf(false) }
+    var duskInitialProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var duskInitialFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var duskInitialTab by rememberSaveable { mutableIntStateOf(0) }
 
     fun openOffloadedCreation(task: OffloadedTaskState) {
         val localFile = task.localArtifactPath.takeIf { it.isNotBlank() }?.let { java.io.File(it) }
@@ -769,6 +786,32 @@ fun AioAppShell(
                                         knowledgeContextSummary = workspaceKnowledgeSummary,
                                         catalog = catalog
                                     )
+                                },
+                                planModeEnabled = planModeEnabled,
+                                onTogglePlanMode = { chatViewModel.togglePlanMode() },
+                                pendingPlanProposal = pendingPlanProposal,
+                                onRevisePlan = { feedback ->
+                                    chatViewModel.revisePlan(
+                                        feedback = feedback,
+                                        workspaceId = preferences.activeWorkspaceId,
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
+                                },
+                                firstProjectStoragePromptVisible = firstProjectStoragePromptVisible,
+                                onSelectFirstProjectStorage = { backend -> chatViewModel.confirmFirstProjectStorage(backend) },
+                                onDismissFirstProjectStoragePrompt = { chatViewModel.dismissFirstProjectStoragePrompt() },
+                                onOpenDuskWorkspace = {
+                                    duskInitialFilePath = null
+                                    duskInitialTab = 0
+                                    showDuskSheet = true
+                                },
+                                onOpenDuskFile = { pid, rel ->
+                                    duskInitialProjectId = pid
+                                    duskInitialFilePath = rel
+                                    duskInitialTab = 0
+                                    showDuskSheet = true
                                 }
                             )
                         }
@@ -863,7 +906,21 @@ fun AioAppShell(
                                     navigateTo("chat")
                                 },
                                 onDeleteDevFile = { studiosViewModel.deleteDevFile(it) },
-                                onDeleteCreativeAsset = { creativeViewModel.deleteAsset(it) }
+                                onDeleteCreativeAsset = { creativeViewModel.deleteAsset(it) },
+                                duskManifestsByProjectId = duskProjects.associateBy { it.projectId },
+                                onOpenInDusk = { pid ->
+                                    duskInitialProjectId = pid
+                                    duskInitialFilePath = null
+                                    duskInitialTab = 0
+                                    showDuskSheet = true
+                                },
+                                onBuildApkInCi = { pid, _ ->
+                                    mainViewModel.triggerDuskAndroidApkBuild(pid)
+                                    duskInitialProjectId = pid
+                                    duskInitialFilePath = null
+                                    duskInitialTab = 0
+                                    showDuskSheet = true
+                                }
                             )
                         }
 
@@ -972,6 +1029,11 @@ fun AioAppShell(
                                 onDeleteProjectMemory = { mainViewModel.deleteProjectMemoryEntry(it) },
                                 onConsolidateProjectMemory = { mainViewModel.consolidateProjectMemoryNow() },
                                 onClearProjectMemory = { mainViewModel.clearActiveProjectMemory() },
+                                onOpenDuskWorkspace = {
+                                    duskInitialFilePath = null
+                                    duskInitialTab = 0
+                                    showDuskSheet = true
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1208,6 +1270,30 @@ fun AioAppShell(
                     mainViewModel.markSignInPromptSeen()
                 },
                 showCloseButton = preferences.hasSeenSignInPrompt
+            )
+        }
+
+        if (showDuskSheet) {
+            DuskWorkspaceSheet(
+                quotaStatus = duskQuotaStatus,
+                projects = duskProjects,
+                activeFiles = activeDuskFiles,
+                terminalHistory = duskTerminalHistory,
+                terminalCwd = duskTerminalCwd,
+                workflowRuns = duskWorkflowRuns,
+                defaultStorageBackend = preferences.defaultStorageBackend,
+                initialProjectId = duskInitialProjectId,
+                initialFilePath = duskInitialFilePath,
+                initialTab = duskInitialTab,
+                onSelectProject = { pid -> mainViewModel.refreshDuskWorkspace(pid) },
+                onReadFile = { pid, rel -> mainViewModel.readDuskFileText(pid, rel) },
+                onSaveFile = { pid, rel, content -> mainViewModel.saveDuskFileText(pid, rel, content) },
+                onExecuteCommand = { cmd, pid -> mainViewModel.executeDuskShellCommand(cmd, pid) },
+                onClearTerminal = { mainViewModel.clearDuskTerminal() },
+                onSyncProject = { pid, backend -> mainViewModel.syncProjectToCloud(pid, backend) },
+                onBuildAndroidApk = { pid -> mainViewModel.triggerDuskAndroidApkBuild(pid) },
+                onRefreshWorkflowRuns = { mainViewModel.refreshDuskWorkflowRuns() },
+                onDismiss = { showDuskSheet = false }
             )
         }
 

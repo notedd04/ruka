@@ -174,17 +174,17 @@ class PollinationsAdapter(
     private val client: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
         .cookieJar(CookieJar.NO_COOKIES)
         .connectionPool(ConnectionPool(4, 15, TimeUnit.SECONDS))
-        .connectTimeout(14, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(90, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val imageClient: OkHttpClient = (baseClient?.newBuilder() ?: OkHttpClient.Builder())
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(16, TimeUnit.SECONDS)
-        .readTimeout(75, TimeUnit.SECONDS)
-        .callTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
         .build()
 
     override val providerId: ProviderId = ProviderId.POLLINATIONS

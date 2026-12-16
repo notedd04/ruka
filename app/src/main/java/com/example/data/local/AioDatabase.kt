@@ -724,15 +724,21 @@ suspend fun AioDatabase.restoreWipedUnstarred(snapshot: UnstarredWipeSnapshot) =
 suspend fun AioDatabase.tombstoneAndDeleteCreation(
     creationId: String,
     projectId: String = "",
-    conversationId: String = ""
+    conversationId: String = "",
+    titleHint: String = "",
+    sourceHashHint: String = ""
 ): DeletedCreationTombstoneEntity? = withTransaction {
+    val allDev = devFileDao().listAll()
     val devFile = devFileDao().getById(creationId)
-        ?: if (projectId.isNotBlank()) devFileDao().listAll().firstOrNull { it.projectId == projectId } else null
+        ?: allDev.firstOrNull { projectId.isNotBlank() && it.projectId == projectId }
+        ?: allDev.firstOrNull { sourceHashHint.isNotBlank() && it.identityHash == sourceHashHint }
     val targetId = devFile?.id ?: creationId
     val projId = devFile?.projectId?.ifBlank { projectId } ?: projectId
-    val title = devFile?.path?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Deleted Project"
+    val title = devFile?.path?.substringAfterLast('/')?.substringBeforeLast('.')
+        ?.takeIf { it.isNotBlank() }
+        ?: titleHint.ifBlank { "Deleted Project" }
     val content = devFile?.content.orEmpty()
-    val hash = devFile?.identityHash.orEmpty()
+    val hash = devFile?.identityHash?.ifBlank { sourceHashHint } ?: sourceHashHint
     val now = System.currentTimeMillis()
 
     val backupJson = org.json.JSONObject().apply {
@@ -759,6 +765,14 @@ suspend fun AioDatabase.tombstoneAndDeleteCreation(
     deletedCreationTombstoneDao().upsert(tombstone)
 
     devFileDao().deleteById(targetId)
+    allDev.filter {
+        (projId.isNotBlank() && it.projectId == projId) ||
+            (hash.isNotBlank() && it.identityHash == hash)
+    }.forEach { twin ->
+        devFileDao().deleteById(twin.id)
+        creationCheckpointDao().deleteByCreationId(twin.id)
+        draftBuildDao().deleteById("draft_${twin.id}")
+    }
     creationCheckpointDao().deleteByCreationId(targetId)
     draftBuildDao().deleteById("draft_$targetId")
     if (projId.isNotBlank()) {

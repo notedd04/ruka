@@ -126,6 +126,7 @@ import com.example.GameWindowActivity
 import com.example.R
 import com.example.data.local.CreationCheckpointEntity
 import com.example.data.local.CreativeAssetEntity
+import com.example.data.local.DeletedCreationTombstoneEntity
 import com.example.data.local.DevFileEntity
 import com.example.data.local.MessageEntity
 import com.example.engine.AioFormat
@@ -136,6 +137,7 @@ import com.example.engine.CreationLibraryHelper
 import com.example.engine.CreationRetentionManager
 import com.example.engine.PendingRetentionCleanup
 import com.example.engine.StudioTier
+import com.example.engine.VfsManifest
 import com.example.ui.components.AppInstallWizardDialog
 import com.example.ui.components.ArtifactCategory
 import com.example.ui.components.ArtifactClassifier
@@ -143,20 +145,14 @@ import com.example.ui.components.ArtifactFallbackHandler
 import com.example.ui.components.ArtifactViewRoute
 import com.example.ui.components.ArtifactViewerResolver
 import com.example.ui.components.CreationThumbnailStore
-import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.ProceduralCoverArt
-import com.example.ui.components.StudioGradientStyle
-import com.example.ui.components.StudioIconKind
 import com.example.ui.components.ThumbnailLifecycleState
 import com.example.ui.components.ThumbnailRenderer
-import com.example.ui.components.TwinklingSparkleOverlay
-import com.example.ui.components.VibrantStudioHeroBanner
 import com.example.ui.components.extractPaletteFromHtml
 import com.example.ui.components.subtleCardShine
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
-import com.example.ui.theme.aioFluidCardAura
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -197,7 +193,12 @@ private sealed interface UnifiedCreationItem {
         val tier: StudioTier?,
         val score: Int?,
         val devFile: DevFileEntity?,
-        val fromChatHistory: Boolean
+        val fromChatHistory: Boolean,
+        val projectId: String = "",
+        val conversationId: String = "",
+        val storageBackend: String = "",
+        val movedToProjectId: String = "",
+        val movedNote: String = ""
     ) : UnifiedCreationItem
 
     data class Media(
@@ -313,6 +314,11 @@ fun CreationsScreen(
     onOpenMediaForge: () -> Unit,
     onDeleteDevFile: (String) -> Unit,
     onDeleteCreativeAsset: (String) -> Unit,
+    activeTombstones: List<DeletedCreationTombstoneEntity> = emptyList(),
+    duskManifestsByProjectId: Map<String, VfsManifest> = emptyMap(),
+    onDeleteHistoricalCreation: (title: String, contentHash: String, projectId: String, conversationId: String) -> Unit = { _, _, _, _ -> },
+    onOpenInDusk: (projectId: String) -> Unit = {},
+    onBuildApkInCi: (projectId: String, title: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -333,6 +339,7 @@ fun CreationsScreen(
     var sourceEditorState by remember { mutableStateOf<SourceEditorState?>(null) }
     var installWizardItem by remember { mutableStateOf<UnifiedCreationItem.Interactive?>(null) }
     var confirmDeleteDevFile by remember { mutableStateOf<DevFileEntity?>(null) }
+    var confirmDeleteHistorical by remember { mutableStateOf<UnifiedCreationItem.Interactive?>(null) }
     var confirmDeleteMedia by remember { mutableStateOf<CreativeAssetEntity?>(null) }
     var confirmCleanupAll by remember { mutableStateOf(false) }
     var showReviewExpiredDialog by remember { mutableStateOf(false) }
@@ -349,15 +356,33 @@ fun CreationsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Preserve previous items across updates so toggling a star never triggers an empty-list flash.
+    // Preserve previous items across updates; deduplicate strictly by canonical projectId & suppress tombstoned items.
     var indexedState by remember { mutableStateOf(IndexedCreationsState()) }
-    LaunchedEffect(devFiles, creationMessages, creativeAssets, starredCreationIds, showUnstarredDrafts) {
+    LaunchedEffect(
+        devFiles,
+        creationMessages,
+        creativeAssets,
+        starredCreationIds,
+        showUnstarredDrafts,
+        activeTombstones,
+        duskManifestsByProjectId
+    ) {
         val computed = withContext(Dispatchers.Default) {
             val out = mutableListOf<UnifiedCreationItem>()
             val seenHashes = HashSet<String>()
+            val seenProjectKeys = HashSet<String>()
 
-            // 1. Saved dev files (auto-saved chat creations + Code Studio files)
+            val tombCreationIds = activeTombstones.map { it.creationId }.toHashSet()
+            val tombProjectIds = activeTombstones.mapNotNull { it.projectId.takeIf(String::isNotBlank) }.toHashSet()
+            val tombHashes = activeTombstones.mapNotNull { it.sourceHash.takeIf(String::isNotBlank) }.toHashSet()
+            val tombConvIds = activeTombstones.mapNotNull { it.conversationId.takeIf(String::isNotBlank) }.toHashSet()
+
+            // 1. Saved dev files (canonical latest revision per projectId)
             devFiles.sortedByDescending { it.updatedAtMillis }.forEach { file ->
+                if (file.id in tombCreationIds) return@forEach
+                if (file.projectId.isNotBlank() && file.projectId in tombProjectIds) return@forEach
+                if (file.identityHash.isNotBlank() && file.identityHash in tombHashes) return@forEach
+
                 val isApprovedOrStarred = file.isStarred || file.approvalState.equals("APPROVED", ignoreCase = true)
                 if (!showUnstarredDrafts && !isApprovedOrStarred) return@forEach
                 if (isRunnableFile(file)) {
@@ -377,7 +402,16 @@ fun CreationsScreen(
                         )
                     }.getOrNull() ?: return@forEach
                     val hash = CreationThumbnailStore.contentHash(project.htmlContent)
+                    if (hash in tombHashes || "creation_$hash" in tombCreationIds) return@forEach
+
+                    val projKey = file.projectId.takeIf { it.isNotBlank() }?.let { "proj:$it" }
+                        ?: "title:${project.title.lowercase().trim()}:${file.workspaceId}"
+                    val titleKey = "title:${project.title.lowercase().trim()}"
                     if (!seenHashes.add(hash)) return@forEach
+                    if (!seenProjectKeys.add(projKey)) return@forEach
+                    seenProjectKeys.add(titleKey)
+
+                    val manifest = duskManifestsByProjectId[file.projectId]
                     val playable = project.category == ArkCategory.GAME ||
                         project.category == ArkCategory.OPEN_WORLD ||
                         project.category == ArkCategory.SIMULATION
@@ -405,7 +439,11 @@ fun CreationsScreen(
                         tier = project.studioBar?.tier,
                         score = project.studioBar?.score,
                         devFile = file,
-                        fromChatHistory = false
+                        fromChatHistory = false,
+                        projectId = file.projectId,
+                        storageBackend = manifest?.storageBackend.orEmpty(),
+                        movedToProjectId = manifest?.movedToProjectId.orEmpty(),
+                        movedNote = manifest?.movedNote.orEmpty()
                     )
                 } else {
                     val sizeKb = (file.content.length / 1024f).let { kb ->
@@ -421,14 +459,26 @@ fun CreationsScreen(
                 }
             }
 
-            // 2. Backfill historical creations authored inside older chats (deduplicated by compiled HTML hash)
-            creationMessages.forEach { msg ->
+            // 2. Historical creations authored in chats (newest first, collapsed per project/title, excluding tombstoned)
+            creationMessages.sortedByDescending { it.createdAtMillis }.forEach { msg ->
+                if (msg.conversationId in tombConvIds) return@forEach
+                val derivedProjId = "proj_${msg.conversationId.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}"
+                if (derivedProjId in tombProjectIds) return@forEach
+
                 val extractedList = runCatching {
                     CreationLibraryHelper.extractCreationsFromMarkdown(msg.content)
                 }.getOrDefault(emptyList())
                 extractedList.forEachIndexed { idx, extracted ->
-                    if (!seenHashes.add(extracted.contentHash)) return@forEachIndexed
+                    if (extracted.contentHash in tombHashes || "creation_${extracted.contentHash}" in tombCreationIds) {
+                        return@forEachIndexed
+                    }
                     val project = extracted.project
+                    val projKey = "proj:$derivedProjId"
+                    val titleKey = "title:${project.title.lowercase().trim()}"
+                    if (!seenHashes.add(extracted.contentHash)) return@forEachIndexed
+                    if (!seenProjectKeys.add(projKey) || !seenProjectKeys.add(titleKey)) return@forEachIndexed
+
+                    val manifest = duskManifestsByProjectId[derivedProjId]
                     val playable = project.category == ArkCategory.GAME ||
                         project.category == ArkCategory.OPEN_WORLD ||
                         project.category == ArkCategory.SIMULATION
@@ -441,7 +491,7 @@ fun CreationsScreen(
                     out += UnifiedCreationItem.Interactive(
                         stableKey = "msg_${msg.id}_${idx}_${extracted.contentHash}",
                         title = project.title.ifBlank { "AIO Creation" },
-                        subtitle = "${project.category.label} · From chat",
+                        subtitle = "${project.category.label} · Chat build",
                         timestampMillis = msg.createdAtMillis,
                         filterBucket = bucketForCategory(project.category, classifiedCat),
                         starred = starred,
@@ -455,7 +505,12 @@ fun CreationsScreen(
                         tier = project.studioBar?.tier,
                         score = project.studioBar?.score,
                         devFile = null,
-                        fromChatHistory = true
+                        fromChatHistory = true,
+                        projectId = derivedProjId,
+                        conversationId = msg.conversationId,
+                        storageBackend = manifest?.storageBackend.orEmpty(),
+                        movedToProjectId = manifest?.movedToProjectId.orEmpty(),
+                        movedNote = manifest?.movedNote.orEmpty()
                     )
                 }
             }
@@ -850,7 +905,16 @@ fun CreationsScreen(
                                     onShowHistory = { historyItem = item },
                                     onInstallApp = { installWizardItem = item },
                                     onShare = { shareText("${item.title}.html", item.htmlContent) },
-                                    onDelete = item.devFile?.let { f -> { confirmDeleteDevFile = f } }
+                                    onOpenInDusk = item.projectId.takeIf { it.isNotBlank() }?.let { pid -> { onOpenInDusk(pid) } },
+                                    onBuildApk = item.projectId.takeIf { it.isNotBlank() }?.let { pid -> { onBuildApkInCi(pid, item.title) } },
+                                    onDelete = {
+                                        val df = item.devFile
+                                        if (df != null) {
+                                            confirmDeleteDevFile = df
+                                        } else {
+                                            confirmDeleteHistorical = item
+                                        }
+                                    }
                                 )
                             }
                             is UnifiedCreationItem.Media -> {
@@ -1394,15 +1458,38 @@ fun CreationsScreen(
         AlertDialog(
             onDismissRequest = { confirmDeleteDevFile = null },
             title = { Text("Delete saved creation?") },
-            text = { Text("Removes \"${file.path.substringAfterLast('/')}\" permanently from your library.") },
+            text = { Text("Removes \"${file.path.substringAfterLast('/')}\" permanently from your library and Dusk workspace.") },
             confirmButton = {
-                TextButton(onClick = {
-                    onDeleteDevFile(file.id)
-                    confirmDeleteDevFile = null
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                TextButton(
+                    onClick = {
+                        onDeleteDevFile(file.id)
+                        confirmDeleteDevFile = null
+                    },
+                    modifier = Modifier.testTag("creations_confirm_delete_btn")
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDeleteDevFile = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    confirmDeleteHistorical?.let { hist ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteHistorical = null },
+            title = { Text("Delete creation?") },
+            text = { Text("Removes \"${hist.title}\" permanently from Creations and Dusk workspace.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteHistoricalCreation(hist.title, hist.contentHash, hist.projectId, hist.conversationId)
+                        confirmDeleteHistorical = null
+                    },
+                    modifier = Modifier.testTag("creations_confirm_delete_hist_btn")
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteHistorical = null }) { Text("Cancel") }
             }
         )
     }
@@ -1564,6 +1651,8 @@ private fun InteractiveCreationCard(
     onShowHistory: () -> Unit,
     onInstallApp: () -> Unit,
     onShare: () -> Unit,
+    onOpenInDusk: (() -> Unit)? = null,
+    onBuildApk: (() -> Unit)? = null,
     onDelete: (() -> Unit)?
 ) {
     val context = LocalContext.current
@@ -1601,7 +1690,6 @@ private fun InteractiveCreationCard(
                 .fillMaxWidth()
                 .aspectRatio(4f / 3f)
                 .clip(cardShape)
-                .subtleCardShine(seedKey = item.contentHash)
                 .semantics {
                     contentDescription = "Open ${item.title}. Long press for more options."
                 }
@@ -1627,13 +1715,7 @@ private fun InteractiveCreationCard(
                     genre = item.categoryLabel,
                     palette = palette,
                     partialSource = item.htmlContent,
-                    animated = true,
-                    modifier = Modifier.fillMaxSize()
-                )
-                TwinklingSparkleOverlay(
-                    active = true,
-                    seedKey = item.contentHash,
-                    accent = palette.accentPrimary,
+                    animated = false,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1652,13 +1734,36 @@ private fun InteractiveCreationCard(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color(0x7A070B14))
+                        .background(Color(0x990C111B))
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.InstallMobile,
                         contentDescription = "Install ${item.title} as standalone APK or shortcut",
                         tint = Color.White.copy(alpha = 0.92f),
                         modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (item.movedToProjectId.isNotBlank() || item.storageBackend.isNotBlank()) {
+                val badgeText = when {
+                    item.movedToProjectId.isNotBlank() -> item.movedNote.ifBlank { "Project moved" }
+                    item.storageBackend.equals("google_drive", true) -> "Google Drive"
+                    item.storageBackend.equals("dusk_local", true) -> "Dusk 4 GB"
+                    else -> "GitHub"
+                }
+                Surface(
+                    color = Color(0xAA0C111B),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -1682,7 +1787,7 @@ private fun InteractiveCreationCard(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(Color(0x7A070B14))
+                            .background(Color(0x990C111B))
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.MoreVert,
@@ -1704,7 +1809,7 @@ private fun InteractiveCreationCard(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(if (item.starred) Color(0xCC181205) else Color(0x7A070B14))
+                            .background(if (item.starred) Color(0xCC181205) else Color(0x990C111B))
                     ) {
                         Icon(
                             imageVector = if (item.starred) Icons.Filled.Star else Icons.Outlined.StarBorder,
@@ -1747,6 +1852,26 @@ private fun InteractiveCreationCard(
                             onInstallApp()
                         }
                     )
+                    if (onOpenInDusk != null) {
+                        DropdownMenuItem(
+                            text = { Text("Open in Dusk Explorer") },
+                            leadingIcon = { Icon(Icons.Outlined.Code, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenInDusk()
+                            }
+                        )
+                    }
+                    if (onBuildApk != null) {
+                        DropdownMenuItem(
+                            text = { Text("Build APK (GitHub Actions)") },
+                            leadingIcon = { Icon(Icons.Outlined.CloudUpload, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onBuildApk()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Improve in Chat") },
                         leadingIcon = { Icon(Icons.Outlined.AutoFixHigh, null) },
@@ -1786,7 +1911,8 @@ private fun InteractiveCreationCard(
                             onClick = {
                                 menuExpanded = false
                                 onDelete()
-                            }
+                            },
+                            modifier = Modifier.testTag("creations_delete_${item.contentHash}")
                         )
                     }
                 }
@@ -1862,7 +1988,6 @@ private fun MediaCreationCard(
                 .fillMaxWidth()
                 .aspectRatio(4f / 3f)
                 .clip(cardShape)
-                .subtleCardShine(seedKey = item.asset.id)
                 .semantics {
                     contentDescription = if (isAudio) "Open audio player for ${item.title}" else "Open ${item.title}"
                 }

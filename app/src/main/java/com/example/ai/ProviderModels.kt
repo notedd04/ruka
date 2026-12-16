@@ -133,7 +133,8 @@ sealed interface NormalizedStreamEvent {
         val retryAfterMs: Long? = null,
         val sourceHeader: String = "",
         val routePath: String = "",
-        val thinkingLevelUsed: String = ""
+        val thinkingLevelUsed: String = "",
+        val isTimeout: Boolean = false
     ) : NormalizedStreamEvent
 }
 

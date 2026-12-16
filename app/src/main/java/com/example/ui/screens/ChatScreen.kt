@@ -218,6 +218,10 @@ import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.aioGlow
 import com.example.viewmodel.HighDemandPauseState
+import com.example.viewmodel.PlanProposalUi
+import com.example.data.local.ProjectStorageBackend
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Assignment
 import com.example.voice.VoiceCallUiState
 
 @Composable
@@ -456,6 +460,15 @@ fun ChatScreen(
     syncCursor: SyncCursorEntity? = null,
     messageAttachments: Map<String, List<ChatAttachmentEntity>> = emptyMap(),
     onProceedPlan: () -> Unit = {},
+    planModeEnabled: Boolean = false,
+    onTogglePlanMode: () -> Unit = {},
+    pendingPlanProposal: PlanProposalUi? = null,
+    onRevisePlan: (feedback: String) -> Unit = {},
+    firstProjectStoragePromptVisible: Boolean = false,
+    onSelectFirstProjectStorage: (ProjectStorageBackend) -> Unit = {},
+    onDismissFirstProjectStoragePrompt: () -> Unit = {},
+    onOpenDuskWorkspace: () -> Unit = {},
+    onOpenDuskFile: (projectId: String, relativePath: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1388,6 +1401,7 @@ fun ChatScreen(
                                         starredCreationIds = starredCreationIds,
                                         onToggleStarCreation = onToggleStarCreation,
                                         onOpenArkInStudio = onOpenArkInStudio,
+                                        onOpenDuskFile = onOpenDuskFile,
                                         onSendFollowUp = onSendMessage,
                                         hideInlineDeviceActionCards = messageTools.isNotEmpty(),
                                         audioPlaybackState = audioPlaybackState,
@@ -1659,6 +1673,7 @@ fun ChatScreen(
                                             starredCreationIds = starredCreationIds,
                                             onToggleStarCreation = onToggleStarCreation,
                                             onOpenArkInStudio = onOpenArkInStudio,
+                                            onOpenDuskFile = onOpenDuskFile,
                                             onSendFollowUp = onSendMessage,
                                             hideInlineDeviceActionCards = liveConfirmations.isNotEmpty(),
                                             audioPlaybackState = audioPlaybackState,
@@ -2011,8 +2026,317 @@ fun ChatScreen(
                             },
                             testTag = "chat_enhance_prompt_btn"
                         )
+                        ComposerToolTile(
+                            icon = Icons.Outlined.Assignment,
+                            label = if (planModeEnabled) "Plan (ON)" else stringResource(R.string.composer_toggle_plan),
+                            active = planModeEnabled,
+                            onClick = onTogglePlanMode,
+                            testTag = "chat_plan_mode_toggle"
+                        )
+                        ComposerToolTile(
+                            icon = Icons.Outlined.Terminal,
+                            label = stringResource(R.string.composer_open_dusk),
+                            active = false,
+                            onClick = {
+                                showToolsTray = false
+                                onOpenDuskWorkspace()
+                            },
+                            testTag = "chat_open_dusk_btn"
+                        )
                     }
                 }
+            }
+
+            // Plan Proposal Card with Proceed and Revise actions
+            val activeProposal = pendingPlanProposal
+            if (activeProposal != null) {
+                var showReviseDialog by remember { mutableStateOf(false) }
+                var reviseText by remember { mutableStateOf("") }
+
+                if (showReviseDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showReviseDialog = false },
+                        title = {
+                            Text(
+                                text = stringResource(R.string.plan_proposal_revise_cta),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = stringResource(R.string.plan_proposal_revise_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = reviseText,
+                                    onValueChange = { reviseText = it },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 100.dp)
+                                        .testTag("plan_revise_input"),
+                                    placeholder = { Text("Describe changes to architecture, database, or modules...") }
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    val feedback = reviseText.trim()
+                                    if (feedback.isNotBlank()) {
+                                        showReviseDialog = false
+                                        onRevisePlan(feedback)
+                                    }
+                                },
+                                modifier = Modifier.testTag("plan_revise_submit_btn")
+                            ) {
+                                Text("Revise")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                onClick = { showReviseDialog = false },
+                                modifier = Modifier.testTag("plan_revise_cancel_btn")
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .testTag("plan_proposal_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.plan_proposal_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Text(
+                                    text = activeProposal.title.ifBlank { "Architecture Plan" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (activeProposal.markdown.isNotBlank()) {
+                            Text(
+                                text = activeProposal.markdown.take(300).trim() + if (activeProposal.markdown.length > 300) "…" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (activeProposal.milestones.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                activeProposal.milestones.take(4).forEach { ms ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                        Text(
+                                            text = ms.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { showReviseDialog = true },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("plan_proposal_revise_btn")
+                            ) {
+                                Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.plan_proposal_revise_cta))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = onProceedPlan,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("plan_proposal_proceed_btn")
+                            ) {
+                                Text(stringResource(R.string.roadmap_proceed_cta))
+                                Spacer(Modifier.width(6.dp))
+                                Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            } else if (planModeEnabled) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 760.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .padding(horizontal = 14.dp, vertical = 2.dp)
+                        .clickable { onTogglePlanMode() }
+                        .testTag("chat_plan_mode_active_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                        Text(
+                            text = "Plan Mode ON — AIO will align on an architecture plan before coding",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Turn off plan mode",
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
+            }
+
+            if (firstProjectStoragePromptVisible) {
+                AlertDialog(
+                    onDismissRequest = onDismissFirstProjectStoragePrompt,
+                    title = {
+                        Text(
+                            text = stringResource(R.string.storage_picker_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = stringResource(R.string.storage_picker_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            ProjectStorageBackend.entries.forEach { backend ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (backend == ProjectStorageBackend.GITHUB) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                        else MaterialTheme.colorScheme.outlineVariant
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSelectFirstProjectStorage(backend) }
+                                        .testTag("storage_picker_choice_${backend.id}")
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = backend.label,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (backend == ProjectStorageBackend.GITHUB) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                            )
+                                            if (backend == ProjectStorageBackend.GITHUB) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Default",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = backend.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(
+                            onClick = onDismissFirstProjectStoragePrompt,
+                            modifier = Modifier.testTag("storage_picker_dismiss_btn")
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                )
             }
 
             if (highDemandPause != null) {
@@ -2696,6 +3020,7 @@ fun ChatScreen(
             nodes = nodes,
             rawTrace = trace,
             isActive = streamActive,
+            roadmapMilestones = roadmapState?.milestones.orEmpty(),
             title = stringResource(R.string.summary_sheet_title),
             onDismiss = { summarySheetConfig = null }
         )

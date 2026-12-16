@@ -39,12 +39,22 @@ class AioToolExecutor(
         val online = container.networkMonitor.refresh().isOnline
         val user = safeCurrentFirebaseUser(container.appContext)
         val hasWorkspaceConsent = if (user != null && online) {
-            val outcome = authorizeWorkspaceScopes(
-                context = container.appContext,
-                scopes = GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES,
-                accountEmail = user.email
-            )
-            outcome is WorkspaceAuthOutcome.Authorized
+            if (com.example.core.security.hasCachedWorkspaceConsent(
+                    scopes = GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES,
+                    accountEmail = user.email
+                )
+            ) {
+                true
+            } else {
+                val outcome = kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+                    authorizeWorkspaceScopes(
+                        context = container.appContext,
+                        scopes = GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES,
+                        accountEmail = user.email
+                    )
+                }
+                outcome is WorkspaceAuthOutcome.Authorized
+            }
         } else {
             false
         }
@@ -801,7 +811,50 @@ class AioToolExecutor(
                 ToolExecResult(
                     success = res.exitCode == 0,
                     summary = res.summary,
-                    outputForModel = "[SHELL exit=${res.exitCode}]:\n${res.output}"
+                    outputForModel = "[SHELL cwd=${res.currentCwd} exit=${res.exitCode}]:\n${res.output}"
+                )
+            }
+
+            "dusk_scaffold" -> {
+                val title = args.optString("title").trim().ifBlank { "AIO Project" }
+                val template = args.optString("template", "android").trim().ifBlank { "android" }
+                val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
+                val storage = args.optString("storage").trim().ifBlank {
+                    prefs?.defaultStorageBackend?.id ?: "github"
+                }
+                val createdPaths = container.aioSandboxVfs.scaffoldCleanProject(
+                    projectId = projectId,
+                    title = title,
+                    templateType = template,
+                    storageBackend = storage
+                )
+                createdPaths.forEach { rel ->
+                    val content = container.aioSandboxVfs.readFileContent(projectId, rel)
+                    if (content != null) {
+                        container.projectFileCacheRepository.cacheFile(projectId, rel, content, markRead = true)
+                    }
+                }
+                val manifest = container.aioSandboxVfs.readManifest(projectId)
+                val entryContent = manifest?.entryPath?.let { container.aioSandboxVfs.readFileContent(projectId, it) }
+                if (!entryContent.isNullOrBlank() && manifest != null) {
+                    container.aioPatchEngine.writeFile(
+                        projectId = projectId,
+                        filePath = manifest.entryPath,
+                        newContent = entryContent,
+                        rewriteReason = "Scaffolded $title ($template)"
+                    )
+                }
+                val fileLinks = createdPaths.take(16).map { rel ->
+                    val text = container.aioSandboxVfs.readFileContent(projectId, rel).orEmpty()
+                    val lines = text.lines().size
+                    val lang = RepoMapBuilder.inferLanguage(rel, text)
+                    "[[DUSK_FILE:$projectId:$rel|$lines|$lang]]"
+                }.joinToString("\n")
+                ToolExecResult(
+                    success = createdPaths.isNotEmpty(),
+                    summary = "Scaffolded $title (${createdPaths.size} modular files)",
+                    outputForModel = "[DUSK_SCAFFOLD OK project=$projectId template=$template storage=$storage files=${createdPaths.size}]:\n$fileLinks",
+                    patchedFilePath = manifest?.entryPath
                 )
             }
 
@@ -821,13 +874,61 @@ class AioToolExecutor(
                     expectedHash = expectedHash,
                     rewriteReason = rewriteReason
                 )
+                val linkSuffix = if (outcome.success) {
+                    val lineCount = content.lines().size
+                    val lang = RepoMapBuilder.inferLanguage(outcome.filePath, content)
+                    "\n[[DUSK_FILE:$projectId:${outcome.filePath}|$lineCount|$lang]]"
+                } else ""
                 ToolExecResult(
                     success = outcome.success,
                     summary = outcome.message.take(120),
-                    outputForModel = outcome.toModelText(),
+                    outputForModel = outcome.toModelText() + linkSuffix,
                     patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
                     syntaxOk = outcome.syntaxOk
                 )
+            }
+
+            "write_files_batch" -> {
+                val filesArr = args.optJSONArray("files")
+                if (filesArr == null || filesArr.length() == 0) {
+                    ToolExecResult(false, "No files supplied", "[WRITE_FILES_BATCH ERROR]: Provide non-empty files array.")
+                } else {
+                    val written = mutableListOf<String>()
+                    val failed = mutableListOf<String>()
+                    var lastWrittenPath: String? = null
+                    for (i in 0 until minOf(filesArr.length(), 20)) {
+                        val item = filesArr.optJSONObject(i) ?: continue
+                        val fPath = item.optString("path").ifBlank { item.optString("file_path") }.trim()
+                        val fContent = item.optString("content")
+                        val fReason = item.optString("rewrite_reason").ifBlank { "Modular clean-architecture update" }.trim()
+                        if (fPath.isBlank()) continue
+                        val out = container.aioPatchEngine.writeFile(
+                            projectId = projectId,
+                            filePath = fPath,
+                            newContent = fContent,
+                            rewriteReason = fReason
+                        )
+                        if (out.success) {
+                            lastWrittenPath = out.filePath
+                            val lang = RepoMapBuilder.inferLanguage(out.filePath, fContent)
+                            written += "[[DUSK_FILE:$projectId:${out.filePath}|${fContent.lines().size}|$lang]]"
+                        } else {
+                            failed += "${out.filePath}: ${out.message}"
+                        }
+                    }
+                    val allOk = written.isNotEmpty() && failed.isEmpty()
+                    ToolExecResult(
+                        success = written.isNotEmpty(),
+                        summary = if (allOk) "Committed ${written.size} modular file(s)" else "Committed ${written.size}, failed ${failed.size}",
+                        outputForModel = buildString {
+                            append("[WRITE_FILES_BATCH ok=${written.size} failed=${failed.size}]:\n")
+                            written.forEach { append(it).append('\n') }
+                            failed.forEach { append("ERR ").append(it).append('\n') }
+                        },
+                        patchedFilePath = lastWrittenPath,
+                        syntaxOk = failed.isEmpty()
+                    )
+                }
             }
 
             "rollback_file" -> {
@@ -1052,7 +1153,7 @@ class AioToolExecutor(
                         }
                     }.getOrDefault(false)
 
-                if (headerOk && synthesized != null) {
+                if (headerOk) {
                     val workspaceId = runCatching {
                         container.preferencesStore.preferences.first().activeWorkspaceId
                     }.getOrDefault("ws_aio_dev")
@@ -2197,6 +2298,150 @@ class AioToolExecutor(
                         onFailure = { err ->
                             ToolExecResult(false, err.localizedMessage ?: "Failed to create GitHub release")
                         }
+                    )
+                }
+            }
+
+            "dusk_sync" -> {
+                val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
+                val manifest = container.aioSandboxVfs.ensureProjectWorkspace(projectId)
+                val backend = args.optString("backend").trim().lowercase()
+                    .ifBlank { manifest.storageBackend.ifBlank { prefs?.defaultStorageBackend?.id ?: "github" } }
+                val syncFiles = container.aioSandboxVfs.collectSyncableFiles(projectId)
+                if (syncFiles.isEmpty()) {
+                    ToolExecResult(false, "No Dusk workspace files to sync yet.")
+                } else {
+                    when (backend) {
+                        "google_drive", "drive" -> {
+                            val tokenOutcome = acquireToken(listOf(GoogleWorkspaceScopes.DRIVE_FILE))
+                            when (tokenOutcome) {
+                                is WorkspaceAuthOutcome.NeedsConsent -> ToolExecResult(
+                                    success = false,
+                                    summary = "Grant Google Drive access to sync Dusk project",
+                                    needsConsentSender = tokenOutcome.intentSender
+                                )
+                                is WorkspaceAuthOutcome.Unavailable -> ToolExecResult(false, tokenOutcome.reason)
+                                is WorkspaceAuthOutcome.Authorized -> {
+                                    GoogleWorkspaceClient.syncDuskProjectToDrive(
+                                        accessToken = tokenOutcome.accessToken,
+                                        httpClient = container.httpClient,
+                                        projectTitle = manifest.title,
+                                        files = syncFiles
+                                    ).fold(
+                                        onSuccess = { report ->
+                                            container.aioSandboxVfs.setStorageTarget(
+                                                projectId = projectId,
+                                                backend = "google_drive",
+                                                remoteRef = "drive:${report.projectFolderId}"
+                                            )
+                                            ToolExecResult(
+                                                true,
+                                                "Synced ${manifest.title} to Google Drive (+${report.uploadedCount} new, ${report.updatedCount} updated, ${report.skippedUnchangedCount} unchanged)"
+                                            )
+                                        },
+                                        onFailure = { err ->
+                                            ToolExecResult(false, err.localizedMessage ?: "Drive project sync failed")
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        "dusk_local", "local" -> {
+                            val quota = container.aioSandboxVfs.computeQuotaStatus(pruneIfNeeded = true)
+                            container.aioSandboxVfs.setStorageTarget(
+                                projectId = projectId,
+                                backend = "dusk_local",
+                                remoteRef = "dusk://${manifest.slug}"
+                            )
+                            ToolExecResult(
+                                true,
+                                "Saved ${syncFiles.size} files in Dusk 4 GB Virtual OS (${quota.formattedUsed()} / 4.00 GB used)"
+                            )
+                        }
+                        else -> {
+                            val requestedRepo = args.optString("repo").trim()
+                            val resolvedRepo = requestedRepo
+                                .ifBlank { manifest.remoteRef.takeIf { it.contains('/') && !it.startsWith("drive:") }.orEmpty() }
+                                .ifBlank { prefs?.workspaceRepoFullName.orEmpty() }
+                                .ifBlank {
+                                    container.codespaceWorkspaceManager.ensurePrivateWorkspaceRepo().getOrNull()?.fullName.orEmpty()
+                                }
+                            if (resolvedRepo.isBlank()) {
+                                ToolExecResult(false, "Connect GitHub in Settings > Dusk OS & Storage (or switch project storage to Google Drive / Dusk Local).")
+                            } else {
+                                val prefixed = if (resolvedRepo == prefs?.workspaceRepoFullName || resolvedRepo.endsWith("/${WorkspaceTemplates.WORKSPACE_REPO_NAME}")) {
+                                    syncFiles.mapKeys { (k, _) -> "projects/${manifest.slug}/$k" }
+                                } else {
+                                    syncFiles
+                                }
+                                val msg = args.optString("commit_message").ifBlank { "dusk-sync: ${manifest.title} (${syncFiles.size} files)" }
+                                container.codespaceWorkspaceManager.syncProjectTreeToGitHub(
+                                    ownerSlashRepo = resolvedRepo,
+                                    files = prefixed,
+                                    commitMessage = msg
+                                ).fold(
+                                    onSuccess = { summary ->
+                                        container.aioSandboxVfs.setStorageTarget(
+                                            projectId = projectId,
+                                            backend = "github",
+                                            remoteRef = resolvedRepo
+                                        )
+                                        ToolExecResult(true, summary)
+                                    },
+                                    onFailure = { err ->
+                                        ToolExecResult(false, err.localizedMessage ?: "GitHub project sync failed")
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            "dusk_build_apk" -> {
+                val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
+                val manifest = container.aioSandboxVfs.ensureProjectWorkspace(projectId)
+                val requestedRepo = args.optString("repo").trim()
+                val resolvedRepo = requestedRepo
+                    .ifBlank { manifest.remoteRef.takeIf { it.contains('/') && !it.startsWith("drive:") }.orEmpty() }
+                    .ifBlank { prefs?.workspaceRepoFullName.orEmpty() }
+                    .ifBlank {
+                        container.codespaceWorkspaceManager.ensurePrivateWorkspaceRepo().getOrNull()?.fullName.orEmpty()
+                    }
+                if (resolvedRepo.isBlank()) {
+                    ToolExecResult(false, "Connect GitHub in Settings > Dusk OS & Storage to compile APKs via GitHub Actions.")
+                } else {
+                    val syncFirst = args.optBoolean("sync_first", true)
+                    val filesMap = container.aioSandboxVfs.collectSyncableFiles(projectId).toMutableMap()
+                    if (!filesMap.containsKey(".github/workflows/aio-android-build.yml")) {
+                        val wf = WorkspaceTemplates.ANDROID_BUILD_WORKFLOW_YML
+                        container.aioSandboxVfs.writeDocFile(projectId, ".github/workflows/aio-android-build.yml", wf)
+                        filesMap[".github/workflows/aio-android-build.yml"] = wf.toByteArray(Charsets.UTF_8)
+                    }
+                    if (syncFirst && filesMap.isNotEmpty()) {
+                        val pushRes = container.codespaceWorkspaceManager.syncProjectTreeToGitHub(
+                            ownerSlashRepo = resolvedRepo,
+                            files = filesMap,
+                            commitMessage = "dusk-ci: build APK for ${manifest.title}"
+                        )
+                        if (pushRes.isFailure) {
+                            return ToolExecResult(
+                                false,
+                                pushRes.exceptionOrNull()?.localizedMessage ?: "Failed to push Android tree to GitHub"
+                            )
+                        }
+                        container.aioSandboxVfs.setStorageTarget(projectId, "github", resolvedRepo)
+                    }
+                    val dispatchRes = container.codespaceWorkspaceManager.triggerWorkflow(
+                        ownerSlashRepo = resolvedRepo,
+                        workflowIdOrFile = "aio-android-build.yml"
+                    )
+                    val runs = container.codespaceWorkspaceManager.listWorkflowRunsAndArtifacts(resolvedRepo, 3).getOrDefault(emptyList())
+                    val latest = runs.firstOrNull()
+                    val runInfo = if (latest != null) " · Latest run: ${latest.status} (${latest.htmlUrl})" else ""
+                    dispatchRes.fold(
+                        onSuccess = { msg -> ToolExecResult(true, "$msg$runInfo") },
+                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Failed to trigger Android APK workflow$runInfo") }
                     )
                 }
             }

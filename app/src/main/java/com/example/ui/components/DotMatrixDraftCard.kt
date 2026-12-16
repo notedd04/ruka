@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,6 +53,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ai.AgenticPhase
 import com.example.ai.AgenticRoadmapState
+import com.example.ai.MilestoneStatus
+import com.example.ai.RoadmapMilestone
 import com.example.data.local.SyncCursorEntity
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
@@ -376,18 +379,34 @@ fun DotMatrixDraftCard(
                     .height(3.dp)
             )
 
-            val milestones = roadmapState?.steps.orEmpty()
-            if (milestones.isNotEmpty()) {
-                val activeIdx = roadmapState?.activeStepIndex ?: 0
+            val realMilestones: List<RoadmapMilestone> = remember(roadmapState, isFinalizing) {
+                val explicit = roadmapState?.milestones.orEmpty()
+                if (explicit.isNotEmpty()) {
+                    explicit
+                } else {
+                    val activeIdx = roadmapState?.activeStepIndex ?: 0
+                    roadmapState?.steps.orEmpty().mapIndexed { idx, label ->
+                        val status = when {
+                            isFinalizing -> MilestoneStatus.COMPLETED
+                            idx < activeIdx -> MilestoneStatus.COMPLETED
+                            idx == activeIdx -> MilestoneStatus.IN_PROGRESS
+                            else -> MilestoneStatus.PENDING
+                        }
+                        RoadmapMilestone(id = "ms_${idx + 1}", label = label, status = status)
+                    }
+                }
+            }
+            if (realMilestones.isNotEmpty()) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("roadmap_milestones_list")
                 ) {
-                    milestones.take(7).forEachIndexed { idx, stepLabel ->
-                        val stepDone = isFinalizing || idx < activeIdx
-                        val stepActive = !isFinalizing && idx == activeIdx
+                    realMilestones.take(7).forEach { milestone ->
+                        val stepDone = milestone.status == MilestoneStatus.COMPLETED
+                        val stepActive = milestone.status == MilestoneStatus.IN_PROGRESS
+                        val stepFailed = milestone.status == MilestoneStatus.FAILED
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -398,6 +417,12 @@ fun DotMatrixDraftCard(
                                     imageVector = Icons.Outlined.Check,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                stepFailed -> Icon(
+                                    imageVector = Icons.Outlined.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 stepActive -> Box(
@@ -415,11 +440,12 @@ fun DotMatrixDraftCard(
                                 )
                             }
                             Text(
-                                text = stepLabel,
+                                text = milestone.label,
                                 fontFamily = SpaceGroteskFamily,
                                 fontSize = 12.sp,
                                 fontWeight = if (stepActive) FontWeight.SemiBold else FontWeight.Normal,
                                 color = when {
+                                    stepFailed -> MaterialTheme.colorScheme.error
                                     stepActive -> MaterialTheme.colorScheme.onSurface
                                     stepDone -> MaterialTheme.colorScheme.onSurfaceVariant
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)

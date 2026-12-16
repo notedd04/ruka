@@ -8,6 +8,7 @@ class AioApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        container
+        // App Check MUST be configured first in MainActivity.onCreate(savedInstanceState) with launch Intent,
+        // before AioContainer or any Firebase AI / Auth / Firestore service initializes.
     }
 }

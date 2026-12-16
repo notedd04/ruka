@@ -128,6 +128,8 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.OutlinedButton
@@ -160,6 +162,13 @@ internal sealed interface MarkdownBlock {
     data class ArkBlock(val project: ArkProject, val rawSource: String) : MarkdownBlock
     data class StreamingDraftBlock(val info: StreamingDraftInfo) : MarkdownBlock
     data class StreamingActionBlock(val label: String) : MarkdownBlock
+    data class DuskFileLink(
+        val projectId: String,
+        val relativePath: String,
+        val lineCount: Int = 0,
+        val language: String = "",
+        val label: String = ""
+    ) : MarkdownBlock
 }
 
 internal sealed interface ParsedDeviceAction {
@@ -204,6 +213,7 @@ fun MarkdownMessageContent(
     starredCreationIds: Set<String> = emptySet(),
     onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
     onOpenArkInStudio: (ArkProject) -> Unit = {},
+    onOpenDuskFile: (projectId: String, relativePath: String) -> Unit = { _, _ -> },
     onSendFollowUp: (String) -> Unit = {},
     audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
     onTogglePlayAudio: (String) -> Unit = {},
@@ -372,6 +382,93 @@ fun MarkdownMessageContent(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                is MarkdownBlock.DuskFileLink -> {
+                    DuskFileLinkCard(
+                        link = block,
+                        onOpen = { onOpenDuskFile(block.projectId, block.relativePath) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuskFileLinkCard(
+    link: MarkdownBlock.DuskFileLink,
+    onOpen: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onOpen)
+            .testTag("dusk_file_link_${link.relativePath}")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = if (link.language in setOf("markdown", "text", "md")) {
+                    Icons.Outlined.Description
+                } else {
+                    Icons.Outlined.Code
+                },
+                contentDescription = stringResource(R.string.dusk_open_file_badge),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = link.label.ifBlank { link.relativePath },
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val meta = buildList {
+                    if (link.label.isNotBlank() && link.label != link.relativePath) add(link.relativePath)
+                    if (link.lineCount > 0) add("${link.lineCount} lines")
+                    if (link.language.isNotBlank()) add(link.language)
+                }.joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.dusk_open_file_badge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(12.dp)
+                    )
                 }
             }
         }
@@ -1740,6 +1837,8 @@ internal fun parseMarkdownBlocks(
     val result = mutableListOf<MarkdownBlock>()
     val imageLineRegex = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
     val audioLineRegex = Regex("""^!?\[([^\]]*)]\((aio-audio://[^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
+    val duskFileMarkerRegex = Regex("""^\[\[DUSK_FILE:([^:|]+):([^|]+)\|(\d*)\|([^\]]*)]]\s*$""")
+    val duskMarkdownLinkRegex = Regex("""^(?:[-*]\s+)?\[([^\]]+)]\((dusk://project/([^/\s]+)/([^)\s]+))\)\s*$""")
     var emittedCreationOrDraft = false
     var i = 0
     while (i < lines.size) {
@@ -1922,6 +2021,39 @@ internal fun parseMarkdownBlocks(
                 result.add(MarkdownBlock.Quote(trimmed.removePrefix("> ")))
                 i++
             }
+            duskFileMarkerRegex.matches(trimmed) -> {
+                val m = duskFileMarkerRegex.find(trimmed)!!
+                val pid = m.groupValues[1].trim()
+                val rel = m.groupValues[2].trim()
+                val lc = m.groupValues[3].toIntOrNull() ?: 0
+                val lang = m.groupValues[4].trim()
+                result.add(
+                    MarkdownBlock.DuskFileLink(
+                        projectId = pid,
+                        relativePath = rel,
+                        lineCount = lc,
+                        language = lang
+                    )
+                )
+                i++
+            }
+            duskMarkdownLinkRegex.matches(trimmed) -> {
+                val m = duskMarkdownLinkRegex.find(trimmed)!!
+                val lbl = m.groupValues[1].trim()
+                val pid = m.groupValues[3].trim()
+                val rel = m.groupValues[4].trim()
+                val extLang = rel.substringAfterLast('.', "")
+                result.add(
+                    MarkdownBlock.DuskFileLink(
+                        projectId = pid,
+                        relativePath = rel,
+                        lineCount = 0,
+                        language = extLang,
+                        label = lbl
+                    )
+                )
+                i++
+            }
             trimmed.startsWith("- ") || trimmed.startsWith("* ") -> {
                 result.add(MarkdownBlock.Bullet(trimmed.drop(2)))
                 i++
@@ -1935,7 +2067,8 @@ internal fun parseMarkdownBlocks(
                     if (next.isEmpty() || next.startsWith("#") || next.startsWith("```") ||
                         next.startsWith("- ") || next.startsWith("* ") || next.startsWith("> ") ||
                         next.startsWith("$$") || next.startsWith("|") ||
-                        audioLineRegex.matches(next) || imageLineRegex.matches(next)
+                        audioLineRegex.matches(next) || imageLineRegex.matches(next) ||
+                        duskFileMarkerRegex.matches(next) || duskMarkdownLinkRegex.matches(next)
                     ) break
                     para.append('\n').append(lines[i])
                     i++

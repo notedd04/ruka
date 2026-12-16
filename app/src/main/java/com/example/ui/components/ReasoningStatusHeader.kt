@@ -44,12 +44,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Terminal
+import com.example.ai.MilestoneStatus
+import com.example.ai.RoadmapMilestone
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -768,6 +772,7 @@ fun SummaryTimelineSheet(
     rawTrace: String = "",
     isActive: Boolean = false,
     title: String = "Summary",
+    roadmapMilestones: List<RoadmapMilestone> = emptyList(),
     onDismiss: () -> Unit
 ) {
     val tokens = LocalAioVisualTokens.current
@@ -829,7 +834,13 @@ fun SummaryTimelineSheet(
                 TextButton(
                     onClick = {
                         val copyText = buildString {
+                            if (roadmapMilestones.isNotEmpty()) {
+                                roadmapMilestones.forEachIndexed { idx, m ->
+                                    append("${idx + 1}. [${m.status.name}] ${m.label}\n")
+                                }
+                            }
                             if (nodes.isNotEmpty()) {
+                                if (isNotEmpty()) append('\n')
                                 nodes.forEachIndexed { idx, n ->
                                     append("${idx + 1}. ${n.label}")
                                     if (n.detail.isNotBlank()) append(" — ${n.detail}")
@@ -869,6 +880,65 @@ fun SummaryTimelineSheet(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 22.dp, vertical = 10.dp)
             ) {
+                if (roadmapMilestones.isNotEmpty()) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .testTag("summary_roadmap_milestones")
+                    ) {
+                        roadmapMilestones.forEach { m ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                when (m.status) {
+                                    MilestoneStatus.COMPLETED -> Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    MilestoneStatus.FAILED -> Icon(
+                                        imageVector = Icons.Outlined.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    MilestoneStatus.IN_PROGRESS -> PulsingTimelineDot(accent = activeAccent)
+                                    MilestoneStatus.PENDING -> Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.outlineVariant)
+                                    )
+                                }
+                                Text(
+                                    text = m.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontFamily = SpaceGroteskFamily,
+                                        fontWeight = if (m.status == MilestoneStatus.IN_PROGRESS) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = when (m.status) {
+                                        MilestoneStatus.FAILED -> MaterialTheme.colorScheme.error
+                                        MilestoneStatus.PENDING -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        if (nodes.isNotEmpty()) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                    }
+                }
+
                 nodes.forEachIndexed { index, node ->
                     TimelineNodeRow(
                         node = node,

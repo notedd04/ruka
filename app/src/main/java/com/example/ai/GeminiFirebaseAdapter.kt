@@ -38,10 +38,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -54,10 +56,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStreamReader
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 private const val TAG = "GeminiFirebaseAdapter"
+
+private class StreamIdleTimeoutException(
+    val phase: String,
+    val timeoutMs: Long
+) : Exception("$phase timed out after ${(timeoutMs / 1000L).coerceAtLeast(1L)}s")
 
 class GeminiFirebaseAdapter(
     private val keyVault: EncryptedKeyVault? = null,
@@ -97,7 +109,8 @@ class GeminiFirebaseAdapter(
         (baseClient?.newBuilder() ?: OkHttpClient.Builder())
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
-            .callTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -706,88 +719,144 @@ class GeminiFirebaseAdapter(
             )
         }
 
-        suspend fun runFirebaseAttempt(targetId: String, timeoutMs: Long) {
+        val sanitizedTurns = sanitizeTurnsForGemini(request.messages, request.attachments.isNotEmpty())
+        if (sanitizedTurns.isEmpty()) {
+            emit(NormalizedStreamEvent.Error("Cannot send an empty prompt to Gemini."))
+            return@flow
+        }
+
+        suspend fun runFirebaseAttempt(
+            targetId: String,
+            firstChunkTimeoutMs: Long,
+            idleChunkTimeoutMs: Long
+        ) {
             val model = buildFirebaseModel(targetId)
-            val historyContents = request.messages.dropLast(1).map { turn ->
+            val historyContents = sanitizedTurns.dropLast(1).map { turn ->
                 content(role = if (turn.role == "assistant") "model" else "user") {
                     text(turn.content)
                 }
             }
-            val lastTurnText = request.messages.lastOrNull()?.content.orEmpty()
+            val lastTurnText = sanitizedTurns.lastOrNull()?.content.orEmpty()
             val promptContent = content("user") {
+                var addedContent = false
                 request.attachments.forEach { att ->
                     when {
-                        att.bitmap != null -> image(att.bitmap)
-                        att.bytes != null && att.bytes.size <= 19 * 1024 * 1024 ->
+                        att.bitmap != null -> {
+                            image(att.bitmap)
+                            addedContent = true
+                        }
+                        att.bytes != null && att.bytes.size <= 19 * 1024 * 1024 -> {
                             inlineData(att.bytes, att.mimeType)
-                        !att.textSnippet.isNullOrBlank() ->
+                            addedContent = true
+                        }
+                        !att.textSnippet.isNullOrBlank() -> {
                             text("[Attached File: ${att.name}]\n${att.textSnippet}")
+                            addedContent = true
+                        }
                     }
                 }
-                if (lastTurnText.isNotBlank()) text(lastTurnText)
+                if (lastTurnText.isNotBlank()) {
+                    text(lastTurnText)
+                    addedContent = true
+                }
+                if (!addedContent) {
+                    text("(See attached context.)")
+                }
             }
 
-            withTimeout(timeoutMs) {
-                // Preserve alternating user/model turn roles even when the final user turn has attachments
-                val stream = if (historyContents.isNotEmpty()) {
-                    val chat = model.startChat(history = historyContents)
-                    chat.sendMessageStream(promptContent)
-                } else {
-                    model.generateContentStream(promptContent)
-                }
+            val attemptStartMs = System.currentTimeMillis()
+            val lastActivityMs = AtomicLong(attemptStartMs)
+            val receivedAnyChunk = AtomicBoolean(false)
+            val maxStreamDurationMs = 600_000L
 
-                stream.collect { chunk ->
-                    val chunkText = chunk.text.orEmpty()
-                    if (chunkText.isNotEmpty()) {
-                        val (ansDelta, reasonDelta) = thinkingSplitter.push(chunkText)
-                        if (ansDelta.isNotEmpty()) accumulated.append(ansDelta)
-                        if (reasonDelta.isNotEmpty()) reasoningAcc.append(reasonDelta)
-                        if (ansDelta.isNotEmpty() || reasonDelta.isNotEmpty()) {
-                            emit(NormalizedStreamEvent.Delta(textDelta = ansDelta, reasoningDelta = reasonDelta))
-                        }
+            coroutineScope {
+                val collectJob = launch {
+                    // Preserve alternating user/model turn roles even when the final user turn has attachments
+                    val stream = if (historyContents.isNotEmpty()) {
+                        val chat = model.startChat(history = historyContents)
+                        chat.sendMessageStream(promptContent)
+                    } else {
+                        model.generateContentStream(promptContent)
                     }
-                    chunk.functionCalls.forEachIndexed { idx, call ->
-                        val argsStr = runCatching {
-                            val map = call.args
-                            JSONObject(map as Map<String, Any?>).toString()
-                        }.getOrDefault("{}")
-                        val callId = runCatching { call.id }.getOrNull().orEmpty()
-                        val stc = StructuredToolCall(
-                            id = callId.ifBlank { "${call.name}_${capturedToolCalls.size + idx}" },
-                            name = call.name,
-                            argumentsJson = argsStr
-                        )
-                        if (capturedToolCalls.none { it.name == stc.name && it.argumentsJson == stc.argumentsJson }) {
-                            capturedToolCalls.add(stc)
+
+                    stream.collect { chunk ->
+                        receivedAnyChunk.set(true)
+                        lastActivityMs.set(System.currentTimeMillis())
+                        val chunkText = chunk.text.orEmpty()
+                        if (chunkText.isNotEmpty()) {
+                            val (ansDelta, reasonDelta) = thinkingSplitter.push(chunkText)
+                            if (ansDelta.isNotEmpty()) accumulated.append(ansDelta)
+                            if (reasonDelta.isNotEmpty()) reasoningAcc.append(reasonDelta)
+                            if (ansDelta.isNotEmpty() || reasonDelta.isNotEmpty()) {
+                                emit(NormalizedStreamEvent.Delta(textDelta = ansDelta, reasoningDelta = reasonDelta))
+                            }
                         }
-                    }
-                    val candidate = chunk.candidates.firstOrNull()
-                    val grounding = candidate?.groundingMetadata
-                    if (grounding != null) {
-                        grounding.searchEntryPoint?.renderedContent?.let { searchEntryHtml = it }
-                        grounding.groundingChunks.forEach { gc ->
-                            val title = gc.web?.title
-                            val uri = gc.web?.uri
-                            if (!title.isNullOrBlank() && !uri.isNullOrBlank()) {
-                                val entry = GroundingCitation(title, uri)
-                                if (entry !in citations) citations.add(entry)
+                        chunk.functionCalls.forEachIndexed { idx, call ->
+                            val argsStr = runCatching {
+                                val map = call.args
+                                JSONObject(map as Map<String, Any?>).toString()
+                            }.getOrDefault("{}")
+                            val callId = runCatching { call.id }.getOrNull().orEmpty()
+                            val stc = StructuredToolCall(
+                                id = callId.ifBlank { "${call.name}_${capturedToolCalls.size + idx}" },
+                                name = call.name,
+                                argumentsJson = argsStr
+                            )
+                            if (capturedToolCalls.none { it.name == stc.name && it.argumentsJson == stc.argumentsJson }) {
+                                capturedToolCalls.add(stc)
+                            }
+                        }
+                        val candidate = chunk.candidates.firstOrNull()
+                        val grounding = candidate?.groundingMetadata
+                        if (grounding != null) {
+                            grounding.searchEntryPoint?.renderedContent?.let { searchEntryHtml = it }
+                            grounding.groundingChunks.forEach { gc ->
+                                val title = gc.web?.title
+                                val uri = gc.web?.uri
+                                if (!title.isNullOrBlank() && !uri.isNullOrBlank()) {
+                                    val entry = GroundingCitation(title, uri)
+                                    if (entry !in citations) citations.add(entry)
+                                }
+                            }
+                        }
+                        chunk.usageMetadata?.let { um ->
+                            if (um.promptTokenCount > 0) promptTokens = um.promptTokenCount
+                            um.candidatesTokenCount?.let { if (it > 0) outputTokens = it }
+                            if (um.thoughtsTokenCount > 0) thoughtTokens = um.thoughtsTokenCount
+                            runCatching {
+                                val m = um.javaClass.methods.firstOrNull { it.name == "getCachedContentTokenCount" }
+                                (m?.invoke(um) as? Int)?.let { if (it > 0) cachedTokens = it }
                             }
                         }
                     }
-                    chunk.usageMetadata?.let { um ->
-                        um.promptTokenCount?.let { if (it > 0) promptTokens = it }
-                        um.candidatesTokenCount?.let { if (it > 0) outputTokens = it }
-                        um.thoughtsTokenCount?.let { if (it > 0) thoughtTokens = it }
-                        runCatching {
-                            val m = um.javaClass.methods.firstOrNull { it.name == "getCachedContentTokenCount" }
-                            (m?.invoke(um) as? Int)?.let { if (it > 0) cachedTokens = it }
+                }
+
+                val watchdogJob = launch {
+                    while (collectJob.isActive) {
+                        delay(2_000L)
+                        val now = System.currentTimeMillis()
+                        val idleFor = now - lastActivityMs.get()
+                        val elapsed = now - attemptStartMs
+                        val limit = if (receivedAnyChunk.get()) idleChunkTimeoutMs else firstChunkTimeoutMs
+                        if (idleFor >= limit) {
+                            val phase = if (receivedAnyChunk.get()) "Stream idle" else "First response"
+                            collectJob.cancel(CancellationException("IDLE_TIMEOUT:$phase"))
+                            throw StreamIdleTimeoutException(phase, limit)
+                        }
+                        if (elapsed >= maxStreamDurationMs) {
+                            collectJob.cancel(CancellationException("MAX_STREAM_DURATION"))
+                            throw StreamIdleTimeoutException("Stream duration", maxStreamDurationMs)
                         }
                     }
                 }
+
+                collectJob.join()
+                watchdogJob.cancel()
             }
         }
 
-        val primaryTimeoutMs = if (useHighThinking) 90_000L else 35_000L
+        val firstChunkTimeoutMs = if (useHighThinking) 90_000L else 45_000L
+        val idleChunkTimeoutMs = 45_000L
         var firebaseError: Exception? = null
         fun isAppCheck403Failure(e: Exception): Boolean {
             val msg = e.message.orEmpty().lowercase()
@@ -796,10 +865,20 @@ class GeminiFirebaseAdapter(
                 "attestation" in msg ||
                 Regex("\\b403\\b").containsMatchIn(msg)
         }
+        fun isTransientBeforeOutput(e: Exception): Boolean {
+            if (e is StreamIdleTimeoutException || e is RequestTimeoutException || e is ServerException || e is IOException) {
+                return true
+            }
+            val msg = e.message.orEmpty().lowercase()
+            return Regex("\\b(500|502|503|504)\\b").containsMatchIn(msg) ||
+                "timed out" in msg ||
+                "unavailable" in msg ||
+                "connection reset" in msg
+        }
 
         try {
             // Strict pinned routing: never silently swap to a different model inside the adapter.
-            runFirebaseAttempt(modelId, primaryTimeoutMs)
+            runFirebaseAttempt(modelId, firstChunkTimeoutMs, idleChunkTimeoutMs)
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             firebaseError = e
@@ -808,15 +887,18 @@ class GeminiFirebaseAdapter(
         } catch (e: Exception) {
             Log.w(TAG, "Firebase Gemini path failed for $modelId: ${e.localizedMessage}")
             firebaseError = e
-            if (isAppCheck403Failure(e) && accumulated.isEmpty() && capturedToolCalls.isEmpty()) {
-                Log.w(TAG, "Detected 403/App Check failure; force-refreshing App Check token once for $modelId.")
-                val tokenRefreshed = runCatching {
-                    com.google.firebase.appcheck.FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
-                    true
-                }.getOrDefault(false)
+            val noOutputYet = accumulated.isEmpty() && capturedToolCalls.isEmpty()
+            if (noOutputYet && isAppCheck403Failure(e)) {
+                Log.w(TAG, "Detected 403/App Check failure; force-refreshing App Check token (3s bound) for $modelId.")
+                val tokenRefreshed = withTimeoutOrNull(3_000L) {
+                    runCatching {
+                        FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+                        true
+                    }.getOrDefault(false)
+                } ?: false
                 if (tokenRefreshed) {
                     try {
-                        runFirebaseAttempt(modelId, primaryTimeoutMs)
+                        runFirebaseAttempt(modelId, firstChunkTimeoutMs, idleChunkTimeoutMs)
                         if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
                             firebaseError = null
                         }
@@ -825,6 +907,19 @@ class GeminiFirebaseAdapter(
                     } catch (eRetry: Exception) {
                         firebaseError = eRetry
                     }
+                }
+            } else if (noOutputYet && isTransientBeforeOutput(e)) {
+                Log.w(TAG, "Transient failure before first output for $modelId; retrying once after 650ms.")
+                delay(650L)
+                try {
+                    runFirebaseAttempt(modelId, firstChunkTimeoutMs, idleChunkTimeoutMs)
+                    if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
+                        firebaseError = null
+                    }
+                } catch (eRetry: CancellationException) {
+                    throw eRetry
+                } catch (eRetry: Exception) {
+                    firebaseError = eRetry
                 }
             }
         }
@@ -882,17 +977,23 @@ class GeminiFirebaseAdapter(
         val isTokenOrAppCheckError = lowerErr.contains("app check") ||
             lowerErr.contains("appcheck") ||
             lowerErr.contains("attestation") ||
-            lowerErr.contains("403")
+            Regex("\\b403\\b").containsMatchIn(lowerErr)
         val isRateLimitErr = firebaseError is QuotaExceededException ||
             lowerErr.contains("429") ||
             lowerErr.contains("quota") ||
             lowerErr.contains("rate limit") ||
             lowerErr.contains("resource_exhausted") ||
             lowerErr.contains("resource exhausted")
+        val isTimeoutErr = firebaseError is StreamIdleTimeoutException ||
+            firebaseError is RequestTimeoutException ||
+            firebaseError is TimeoutCancellationException ||
+            firebaseError is SocketTimeoutException ||
+            lowerErr.contains("timed out") ||
+            lowerErr.contains("timeout")
         val statusCode = when {
             isRateLimitErr -> 429
             isTokenOrAppCheckError -> 403
-            firebaseError is TimeoutCancellationException -> 504
+            isTimeoutErr -> 504
             Regex("\\b(400|401|403|404|500|502|503|504)\\b").containsMatchIn(lowerErr) ->
                 Regex("\\b(400|401|403|404|500|502|503|504)\\b").find(lowerErr)?.value?.toIntOrNull() ?: 500
             else -> 0
@@ -901,7 +1002,9 @@ class GeminiFirebaseAdapter(
             com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(null, rawErr, defaultMs = 45_000L)
         } else null
         val errMsg = when {
-            firebaseError is TimeoutCancellationException -> "$modelId timed out after ${primaryTimeoutMs / 1000L}s. Please retry."
+            firebaseError is StreamIdleTimeoutException ->
+                "$modelId ${firebaseError.phase.lowercase()} timed out after ${(firebaseError.timeoutMs / 1000L).coerceAtLeast(1L)}s. Please retry."
+            isTimeoutErr -> "$modelId timed out waiting for a response. Please retry."
             firebaseError == null -> "$modelId returned an empty response."
             isTokenOrAppCheckError -> "Firebase App Check attestation rejected (403). Add a personal Gemini key or retry."
             else -> rawErr.ifBlank { "Firebase AI Logic inference failed for $modelId." }
@@ -910,11 +1013,12 @@ class GeminiFirebaseAdapter(
             NormalizedStreamEvent.Error(
                 message = errMsg,
                 isRateLimit = isRateLimitErr,
-                isUnavailable = statusCode == 404 || statusCode == 503,
+                isUnavailable = isTimeoutErr || statusCode in listOf(404, 500, 502, 503, 504),
                 statusCode = statusCode,
                 retryAfterMs = retryAfterMs,
                 routePath = "firebase_ai",
-                thinkingLevelUsed = levelUsed
+                thinkingLevelUsed = levelUsed,
+                isTimeout = isTimeoutErr
             )
         )
     }.flowOn(Dispatchers.IO)
@@ -929,10 +1033,15 @@ class GeminiFirebaseAdapter(
         emitErr: suspend (NormalizedStreamEvent.Error) -> Unit
     ) {
         try {
+            val sanitizedTurns = sanitizeTurnsForGemini(request.messages, request.attachments.isNotEmpty())
+            if (sanitizedTurns.isEmpty()) {
+                emitErr(NormalizedStreamEvent.Error("Cannot send an empty prompt to Gemini.", routePath = "rest_ai_studio"))
+                return
+            }
             val contentsArr = JSONArray()
-            request.messages.forEachIndexed { idx, turn ->
+            sanitizedTurns.forEachIndexed { idx, turn ->
                 val parts = JSONArray()
-                if (idx == request.messages.lastIndex && turn.role == "user") {
+                if (idx == sanitizedTurns.lastIndex && turn.role == "user") {
                     request.attachments.forEach { att ->
                         when {
                             att.bitmap != null -> {
@@ -961,6 +1070,9 @@ class GeminiFirebaseAdapter(
                 }
                 if (turn.content.isNotBlank()) {
                     parts.put(JSONObject().put("text", turn.content))
+                }
+                if (parts.length() == 0) {
+                    parts.put(JSONObject().put("text", "(See attached context.)"))
                 }
                 contentsArr.put(JSONObject().apply {
                     put("role", if (turn.role == "assistant") "model" else "user")
@@ -1059,6 +1171,7 @@ class GeminiFirebaseAdapter(
 
                     var activePayload = payload
                     var strippedThinking = false
+                    var transientRetried = false
 
                     val fullText = StringBuilder()
                     val fullReasoning = StringBuilder()
@@ -1069,98 +1182,119 @@ class GeminiFirebaseAdapter(
 
                     while (true) {
                         var retrySameWithoutThinking = false
-                        restClient.newCall(buildRequest(activePayload)).execute().use { resp ->
-                            if (!resp.isSuccessful) {
-                                val errBody = resp.body?.string().orEmpty()
-                                val readable = extractGoogleApiError(errBody).ifBlank { resp.message }
-                                if (resp.code == 400 && !strippedThinking &&
-                                    (errBody.contains("thinkingConfig", ignoreCase = true) ||
-                                        errBody.contains("includeThoughts", ignoreCase = true) ||
-                                        errBody.contains("thinkingLevel", ignoreCase = true) ||
-                                        errBody.contains("thinking", ignoreCase = true))
-                                ) {
-                                    strippedThinking = true
-                                    val cloned = JSONObject(activePayload.toString())
-                                    cloned.optJSONObject("generationConfig")?.remove("thinkingConfig")
-                                    if (cloned.optJSONObject("generationConfig")?.length() == 0) {
-                                        cloned.remove("generationConfig")
+                        var retryTransient = false
+                        try {
+                            restClient.newCall(buildRequest(activePayload)).execute().use { resp ->
+                                if (!resp.isSuccessful) {
+                                    val errBody = resp.body?.string().orEmpty()
+                                    val readable = extractGoogleApiError(errBody).ifBlank { resp.message }
+                                    if (resp.code == 400 && !strippedThinking &&
+                                        (errBody.contains("thinkingConfig", ignoreCase = true) ||
+                                            errBody.contains("includeThoughts", ignoreCase = true) ||
+                                            errBody.contains("thinkingLevel", ignoreCase = true) ||
+                                            errBody.contains("thinking", ignoreCase = true))
+                                    ) {
+                                        strippedThinking = true
+                                        val cloned = JSONObject(activePayload.toString())
+                                        cloned.optJSONObject("generationConfig")?.remove("thinkingConfig")
+                                        if (cloned.optJSONObject("generationConfig")?.length() == 0) {
+                                            cloned.remove("generationConfig")
+                                        }
+                                        activePayload = cloned
+                                        retrySameWithoutThinking = true
+                                        return@use
                                     }
-                                    activePayload = cloned
-                                    retrySameWithoutThinking = true
-                                    return@use
+                                    if (!transientRetried && resp.code in listOf(502, 503, 504)) {
+                                        transientRetried = true
+                                        retryTransient = true
+                                        return@use
+                                    }
+                                    val retryHeader = resp.header("Retry-After").orEmpty()
+                                    val retryMs = com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(
+                                        retryHeader.ifBlank { null },
+                                        errBody
+                                    )
+                                    val retrySec = (retryMs / 1000L).coerceAtLeast(1L)
+                                    lastStatusCode = resp.code
+                                    lastSourceHeader = if (retryHeader.isNotBlank()) "Retry-After: $retryHeader" else ""
+                                    lastRetryAfterMs = if (resp.code == 429) retryMs else null
+                                    lastErrorMsg = if (resp.code == 429) {
+                                        "Gemini API HTTP 429 ($targetModel, retry in ${retrySec}s): $readable"
+                                    } else {
+                                        "Gemini API HTTP ${resp.code} ($targetModel): $readable"
+                                    }
+                                    if (resp.code != 404) sawNotFoundOnAll = false
+                                    if (resp.code in listOf(400, 401, 403, 404)) {
+                                        retryNextEndpoint = true
+                                        return@use
+                                    }
+                                    emitErr(
+                                        NormalizedStreamEvent.Error(
+                                            message = lastErrorMsg,
+                                            isRateLimit = resp.code == 429,
+                                            isUnavailable = resp.code in listOf(404, 500, 502, 503, 504),
+                                            statusCode = resp.code,
+                                            retryAfterMs = lastRetryAfterMs,
+                                            sourceHeader = lastSourceHeader,
+                                            routePath = routeLabel,
+                                            thinkingLevelUsed = resolvedRestThinkingLevel,
+                                            isTimeout = resp.code == 504
+                                        )
+                                    )
+                                    return
                                 }
-                                val retryHeader = resp.header("Retry-After").orEmpty()
-                                val retryMs = com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(
-                                    retryHeader.ifBlank { null },
-                                    errBody
-                                )
-                                val retrySec = (retryMs / 1000L).coerceAtLeast(1L)
-                                lastStatusCode = resp.code
-                                lastSourceHeader = if (retryHeader.isNotBlank()) "Retry-After: $retryHeader" else ""
-                                lastRetryAfterMs = if (resp.code == 429) retryMs else null
-                                lastErrorMsg = if (resp.code == 429) {
-                                    "Gemini API HTTP 429 ($targetModel, retry in ${retrySec}s): $readable"
-                                } else {
-                                    "Gemini API HTTP ${resp.code} ($targetModel): $readable"
-                                }
-                                if (resp.code != 404) sawNotFoundOnAll = false
-                                if (resp.code in listOf(400, 401, 403, 404)) {
+                                val body = resp.body ?: run {
+                                    lastErrorMsg = "Gemini REST returned empty body."
                                     retryNextEndpoint = true
                                     return@use
                                 }
-                                emitErr(
-                                    NormalizedStreamEvent.Error(
-                                        message = lastErrorMsg,
-                                        isRateLimit = resp.code == 429,
-                                        isUnavailable = resp.code == 503,
-                                        statusCode = resp.code,
-                                        retryAfterMs = lastRetryAfterMs,
-                                        sourceHeader = lastSourceHeader,
-                                        routePath = routeLabel,
-                                        thinkingLevelUsed = resolvedRestThinkingLevel
-                                    )
-                                )
-                                return
-                            }
-                        val body = resp.body ?: run {
-                            lastErrorMsg = "Gemini REST returned empty body."
-                            retryNextEndpoint = true
-                            return@use
-                        }
-                        val nonSseBuffer = StringBuilder()
-                        BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                val line = reader.readLine() ?: break
-                                if (line.startsWith("data:")) {
-                                    val data = line.removePrefix("data:").trim()
-                                    if (data.isBlank() || data == "[DONE]") continue
-                                    parseGeminiChunkJson(data, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
-                                        emitDelta(d, r)
-                                    }
-                                } else if (fullText.isEmpty() && fullReasoning.isEmpty() && line.isNotBlank()) {
-                                    nonSseBuffer.append(line)
-                                }
-                            }
-                        }
-                        if (fullText.isEmpty() && fullReasoning.isEmpty() && toolCalls.isEmpty() && nonSseBuffer.isNotEmpty()) {
-                            val raw = nonSseBuffer.toString().trim()
-                            runCatching {
-                                if (raw.startsWith("[")) {
-                                    val arr = JSONArray(raw)
-                                    for (i in 0 until arr.length()) {
-                                        val obj = arr.optJSONObject(i) ?: continue
-                                        parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
-                                            emitDelta(d, r)
+                                val nonSseBuffer = StringBuilder()
+                                BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
+                                    while (true) {
+                                        currentCoroutineContext().ensureActive()
+                                        val line = reader.readLine() ?: break
+                                        if (line.startsWith("data:")) {
+                                            val data = line.removePrefix("data:").trim()
+                                            if (data.isBlank() || data == "[DONE]") continue
+                                            parseGeminiChunkJson(data, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
+                                                emitDelta(d, r)
+                                            }
+                                        } else if (fullText.isEmpty() && fullReasoning.isEmpty() && line.isNotBlank()) {
+                                            nonSseBuffer.append(line)
                                         }
                                     }
-                                } else if (raw.startsWith("{")) {
-                                    parseGeminiChunkJson(raw, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
-                                        emitDelta(d, r)
+                                }
+                                if (fullText.isEmpty() && fullReasoning.isEmpty() && toolCalls.isEmpty() && nonSseBuffer.isNotEmpty()) {
+                                    val raw = nonSseBuffer.toString().trim()
+                                    runCatching {
+                                        if (raw.startsWith("[")) {
+                                            val arr = JSONArray(raw)
+                                            for (i in 0 until arr.length()) {
+                                                val obj = arr.optJSONObject(i) ?: continue
+                                                parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
+                                                    emitDelta(d, r)
+                                                }
+                                            }
+                                        } else if (raw.startsWith("{")) {
+                                            parseGeminiChunkJson(raw, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
+                                                emitDelta(d, r)
+                                            }
+                                        }
                                     }
                                 }
                             }
+                        } catch (io: IOException) {
+                            val noOutputYet = fullText.isEmpty() && fullReasoning.isEmpty() && toolCalls.isEmpty()
+                            if (noOutputYet && !transientRetried) {
+                                transientRetried = true
+                                retryTransient = true
+                            } else {
+                                throw io
+                            }
                         }
+                        if (retryTransient) {
+                            delay(650L)
+                            continue
                         }
                         if (!retrySameWithoutThinking) break
                     }
@@ -1202,16 +1336,37 @@ class GeminiFirebaseAdapter(
                 NormalizedStreamEvent.Error(
                     message = lastErrorMsg,
                     isRateLimit = lastStatusCode == 429,
-                    isUnavailable = lastStatusCode == 404 || lastStatusCode == 503,
+                    isUnavailable = lastStatusCode in listOf(404, 500, 502, 503, 504),
                     statusCode = lastStatusCode,
                     retryAfterMs = lastRetryAfterMs,
                     sourceHeader = lastSourceHeader,
                     routePath = lastRoutePath,
-                    thinkingLevelUsed = resolvedRestThinkingLevel
+                    thinkingLevelUsed = resolvedRestThinkingLevel,
+                    isTimeout = lastStatusCode == 504
                 )
             )
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SocketTimeoutException) {
+            emitErr(
+                NormalizedStreamEvent.Error(
+                    message = "$modelId connection/stream timed out waiting for Gemini.",
+                    isUnavailable = true,
+                    statusCode = 504,
+                    routePath = "rest_ai_studio",
+                    isTimeout = true
+                )
+            )
+        } catch (e: InterruptedIOException) {
+            emitErr(
+                NormalizedStreamEvent.Error(
+                    message = "$modelId stream timed out waiting for next token.",
+                    isUnavailable = true,
+                    statusCode = 504,
+                    routePath = "rest_ai_studio",
+                    isTimeout = true
+                )
+            )
         } catch (e: Exception) {
             emitErr(
                 NormalizedStreamEvent.Error(
@@ -1915,6 +2070,43 @@ class GeminiFirebaseAdapter(
             "gemini-3-pro-image-preview" -> "gemini-3-pro-image"
             "gemini-3.8-flash-tts" -> "gemini-3.1-flash-tts-preview"
             else -> id.trim()
+        }
+
+        /**
+         * Normalizes conversation history for Gemini `startChat` / `contents`:
+         * - Drops blank intermediate turns (preserving the final user turn when attachments are present)
+         * - Merges adjacent same-role turns so roles strictly alternate user/assistant
+         * - Strips leading assistant turns so history always begins with a user turn
+         * - Ensures the final turn is a user turn
+         */
+        fun sanitizeTurnsForGemini(messages: List<ChatTurn>, hasAttachments: Boolean): List<ChatTurn> {
+            val cleaned = mutableListOf<ChatTurn>()
+            messages.forEachIndexed { idx, turn ->
+                val role = if (turn.role.equals("assistant", ignoreCase = true) ||
+                    turn.role.equals("model", ignoreCase = true)
+                ) "assistant" else "user"
+                val isFinalUser = idx == messages.lastIndex && role == "user"
+                if (turn.content.isBlank() && !(isFinalUser && hasAttachments)) {
+                    return@forEachIndexed
+                }
+                val last = cleaned.lastOrNull()
+                if (last != null && last.role == role) {
+                    val combined = listOf(last.content, turn.content)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n\n")
+                    cleaned[cleaned.lastIndex] = last.copy(content = combined)
+                } else {
+                    cleaned.add(ChatTurn(role = role, content = turn.content))
+                }
+            }
+            val startsWithUser = cleaned.dropWhile { it.role != "user" }.toMutableList()
+            if (startsWithUser.isEmpty()) {
+                return if (hasAttachments) listOf(ChatTurn(role = "user", content = "")) else emptyList()
+            }
+            if (startsWithUser.last().role != "user") {
+                startsWithUser.add(ChatTurn(role = "user", content = if (hasAttachments) "" else "Continue."))
+            }
+            return startsWithUser
         }
     }
 }

@@ -47,6 +47,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -123,12 +124,12 @@ fun isNetworkOnline(context: Context): Boolean {
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        val validated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val notSuspended = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
         } else {
             true
         }
-        hasInternet && validated
+        hasInternet && notSuspended
     }.getOrDefault(true)
 }
 
@@ -189,8 +190,10 @@ fun attemptAutoSignIn(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
+                val signedIn = withTimeoutOrNull(12_000L) {
+                    auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                }
+                if (signedIn != null) onAuthSuccess() else onUnauthenticated()
             } else {
                 onUnauthenticated()
             }
@@ -256,8 +259,14 @@ fun onGoogleSignInClicked(
             }
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
+                val signedIn = withTimeoutOrNull(20_000L) {
+                    auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                }
+                if (signedIn != null) {
+                    onAuthSuccess()
+                } else {
+                    onAuthError("Google Sign-In timed out contacting Firebase Auth. Please check your connection and try again.")
+                }
             } else {
                 onAuthError("Unexpected credential type returned by Google.")
             }
@@ -291,6 +300,8 @@ fun signOutGoogle(
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to clear credential state: ${e.message}")
             } finally {
+                workspaceTokenCache.clear()
+                workspaceNegativeOutcomeCache.clear()
                 runCatching { Firebase.auth.signOut() }
                 com.example.engine.AioAuthEventBus.clearWebAuthData(context)
                 onSignOutComplete()
@@ -305,9 +316,18 @@ private data class CachedWorkspaceAuth(
     val cachedAtMillis: Long
 )
 
+private data class CachedNegativeWorkspaceAuth(
+    val outcome: WorkspaceAuthOutcome,
+    val cachedAtMillis: Long
+)
+
 private const val WORKSPACE_TOKEN_CACHE_TTL_MS = 20L * 60_000L
+private const val WORKSPACE_NEEDS_CONSENT_CACHE_TTL_MS = 3L * 60_000L
+private const val WORKSPACE_UNAVAILABLE_CACHE_TTL_MS = 45_000L
+private const val WORKSPACE_AUTH_IPC_TIMEOUT_MS = 8_000L
 private val workspaceAuthMutex = Mutex()
 private val workspaceTokenCache = ConcurrentHashMap<String, CachedWorkspaceAuth>()
+private val workspaceNegativeOutcomeCache = ConcurrentHashMap<String, CachedNegativeWorkspaceAuth>()
 
 private fun workspaceCacheKey(scopes: List<String>, accountEmail: String?): String {
     val cleanScopes = scopes.map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString("|")
@@ -316,14 +336,33 @@ private fun workspaceCacheKey(scopes: List<String>, accountEmail: String?): Stri
 }
 
 /**
+ * Fast non-blocking check of whether [scopes] are already known authorized in memory for [accountEmail].
+ */
+fun hasCachedWorkspaceConsent(
+    scopes: List<String>,
+    accountEmail: String? = null
+): Boolean {
+    if (scopes.isEmpty()) return false
+    val key = workspaceCacheKey(scopes, accountEmail)
+    val cached = workspaceTokenCache[key] ?: return false
+    return System.currentTimeMillis() - cached.cachedAtMillis < WORKSPACE_TOKEN_CACHE_TTL_MS
+}
+
+fun clearWorkspaceAuthCaches() {
+    workspaceTokenCache.clear()
+    workspaceNegativeOutcomeCache.clear()
+}
+
+/**
  * Requests OAuth access tokens for Google Drive, Calendar, and Gmail using Google Identity AuthorizationClient.
- * Serializes concurrent refresh/authorization requests with [workspaceAuthMutex] and supports clean token
- * invalidation via [invalidateAndReauthorizeWorkspaceScopes] when Google APIs return HTTP 401.
+ * Serializes concurrent refresh/authorization requests with [workspaceAuthMutex], bounds Play Services IPC
+ * with timeouts, and supports clean token invalidation via [invalidateAndReauthorizeWorkspaceScopes] on HTTP 401.
  */
 suspend fun authorizeWorkspaceScopes(
     context: Context,
     scopes: List<String>,
-    accountEmail: String? = null
+    accountEmail: String? = null,
+    bypassNegativeCache: Boolean = false
 ): WorkspaceAuthOutcome = withContext(Dispatchers.IO) {
     if (!isNetworkOnline(context)) {
         return@withContext WorkspaceAuthOutcome.Unavailable("Offline — connect to internet to authorize Google Workspace.")
@@ -332,14 +371,47 @@ suspend fun authorizeWorkspaceScopes(
         return@withContext WorkspaceAuthOutcome.Unavailable("No Google Workspace scopes requested.")
     }
     val key = workspaceCacheKey(scopes, accountEmail)
+    val now = System.currentTimeMillis()
+    workspaceTokenCache[key]?.let { cached ->
+        if (now - cached.cachedAtMillis < WORKSPACE_TOKEN_CACHE_TTL_MS) {
+            return@withContext WorkspaceAuthOutcome.Authorized(
+                accessToken = cached.accessToken,
+                grantedScopes = cached.grantedScopes
+            )
+        }
+    }
+    if (!bypassNegativeCache) {
+        workspaceNegativeOutcomeCache[key]?.let { neg ->
+            val ttl = when (neg.outcome) {
+                is WorkspaceAuthOutcome.NeedsConsent -> WORKSPACE_NEEDS_CONSENT_CACHE_TTL_MS
+                else -> WORKSPACE_UNAVAILABLE_CACHE_TTL_MS
+            }
+            if (now - neg.cachedAtMillis < ttl) {
+                return@withContext neg.outcome
+            }
+        }
+    }
+
     workspaceAuthMutex.withLock {
+        val lockNow = System.currentTimeMillis()
         val cached = workspaceTokenCache[key]
-        val now = System.currentTimeMillis()
-        if (cached != null && now - cached.cachedAtMillis < WORKSPACE_TOKEN_CACHE_TTL_MS) {
+        if (cached != null && lockNow - cached.cachedAtMillis < WORKSPACE_TOKEN_CACHE_TTL_MS) {
             return@withLock WorkspaceAuthOutcome.Authorized(
                 accessToken = cached.accessToken,
                 grantedScopes = cached.grantedScopes
             )
+        }
+        if (!bypassNegativeCache) {
+            val neg = workspaceNegativeOutcomeCache[key]
+            if (neg != null) {
+                val ttl = when (neg.outcome) {
+                    is WorkspaceAuthOutcome.NeedsConsent -> WORKSPACE_NEEDS_CONSENT_CACHE_TTL_MS
+                    else -> WORKSPACE_UNAVAILABLE_CACHE_TTL_MS
+                }
+                if (lockNow - neg.cachedAtMillis < ttl) {
+                    return@withLock neg.outcome
+                }
+            }
         }
         authorizeWorkspaceScopesLocked(context, scopes, accountEmail, key)
     }
@@ -364,6 +436,7 @@ suspend fun invalidateAndReauthorizeWorkspaceScopes(
     val key = workspaceCacheKey(scopes, accountEmail)
     workspaceAuthMutex.withLock {
         workspaceTokenCache.remove(key)
+        workspaceNegativeOutcomeCache.remove(key)
         if (staleAccessToken.isNotBlank()) {
             runCatching { GoogleAuthUtil.clearToken(context.applicationContext, staleAccessToken) }
                 .onFailure { Log.w(TAG, "clearToken best-effort warning: ${it.message}") }
@@ -385,18 +458,28 @@ private suspend fun authorizeWorkspaceScopesLocked(
         if (cleanEmail.isNotBlank()) {
             builder.setAccount(Account(cleanEmail, "com.google"))
         }
-        val result = Identity.getAuthorizationClient(context)
-            .authorize(builder.build())
-            .await()
+        val result = withTimeoutOrNull(WORKSPACE_AUTH_IPC_TIMEOUT_MS) {
+            Identity.getAuthorizationClient(context)
+                .authorize(builder.build())
+                .await()
+        } ?: return WorkspaceAuthOutcome.Unavailable(
+            "Google Workspace authorization timed out. You can continue chatting or retry in Account & Connections."
+        ).also { outcome ->
+            workspaceNegativeOutcomeCache[cacheKey] = CachedNegativeWorkspaceAuth(outcome, System.currentTimeMillis())
+        }
+
         if (result.hasResolution()) {
             val sender = result.pendingIntent?.intentSender
             if (sender != null) {
-                return WorkspaceAuthOutcome.NeedsConsent(sender)
+                return WorkspaceAuthOutcome.NeedsConsent(sender).also { outcome ->
+                    workspaceNegativeOutcomeCache[cacheKey] = CachedNegativeWorkspaceAuth(outcome, System.currentTimeMillis())
+                }
             }
         }
         val token = result.accessToken
         if (!token.isNullOrBlank()) {
             val granted = result.grantedScopes.toSet()
+            workspaceNegativeOutcomeCache.remove(cacheKey)
             workspaceTokenCache[cacheKey] = CachedWorkspaceAuth(
                 accessToken = token,
                 grantedScopes = granted,
@@ -407,7 +490,9 @@ private suspend fun authorizeWorkspaceScopesLocked(
                 grantedScopes = granted
             )
         }
-        WorkspaceAuthOutcome.Unavailable("Google Workspace access token was empty. Try granting permissions in Settings.")
+        WorkspaceAuthOutcome.Unavailable("Google Workspace access token was empty. Try granting permissions in Settings.").also { outcome ->
+            workspaceNegativeOutcomeCache[cacheKey] = CachedNegativeWorkspaceAuth(outcome, System.currentTimeMillis())
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -422,7 +507,9 @@ private suspend fun authorizeWorkspaceScopesLocked(
                 "OAuth SHA-1 / Package ID mismatch (DEVELOPER_ERROR). Check Account & Connections -> 403 Troubleshooter."
             else -> rawMsg.ifBlank { "Google Workspace authorization unavailable." }
         }
-        WorkspaceAuthOutcome.Unavailable(friendly)
+        WorkspaceAuthOutcome.Unavailable(friendly).also { outcome ->
+            workspaceNegativeOutcomeCache[cacheKey] = CachedNegativeWorkspaceAuth(outcome, System.currentTimeMillis())
+        }
     }
 }
 
@@ -437,6 +524,7 @@ fun parseWorkspaceAuthorizationResult(
         val result = Identity.getAuthorizationClient(context).getAuthorizationResultFromIntent(data)
         val token = result.accessToken
         if (!token.isNullOrBlank()) {
+            workspaceNegativeOutcomeCache.clear()
             WorkspaceAuthOutcome.Authorized(
                 accessToken = token,
                 grantedScopes = result.grantedScopes.toSet()

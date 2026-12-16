@@ -53,6 +53,15 @@ sealed interface SyncStatusUi {
     data class Error(val message: String) : SyncStatusUi
 }
 
+data class DuskTerminalLine(
+    val id: String = UUID.randomUUID().toString(),
+    val command: String,
+    val output: String,
+    val exitCode: Int,
+    val cwd: String,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
 class MainWorkspaceViewModel(
     private val container: AioContainer
 ) : ViewModel() {
@@ -182,6 +191,31 @@ class MainWorkspaceViewModel(
     val remoteComputeState: StateFlow<com.example.engine.RemoteComputeState> =
         _remoteComputeState.asStateFlow()
 
+    private val _duskQuotaStatus = MutableStateFlow(
+        com.example.engine.DuskQuotaStatus(
+            usedBytes = 0L,
+            projectCount = 0,
+            fileCount = 0,
+            snapshotCount = 0
+        )
+    )
+    val duskQuotaStatus: StateFlow<com.example.engine.DuskQuotaStatus> = _duskQuotaStatus.asStateFlow()
+
+    private val _duskProjects = MutableStateFlow<List<com.example.engine.VfsManifest>>(emptyList())
+    val duskProjects: StateFlow<List<com.example.engine.VfsManifest>> = _duskProjects.asStateFlow()
+
+    private val _activeDuskFiles = MutableStateFlow<List<com.example.engine.DuskFileEntry>>(emptyList())
+    val activeDuskFiles: StateFlow<List<com.example.engine.DuskFileEntry>> = _activeDuskFiles.asStateFlow()
+
+    private val _duskTerminalHistory = MutableStateFlow<List<DuskTerminalLine>>(emptyList())
+    val duskTerminalHistory: StateFlow<List<DuskTerminalLine>> = _duskTerminalHistory.asStateFlow()
+
+    private val _duskTerminalCwd = MutableStateFlow("/dusk/home/projects")
+    val duskTerminalCwd: StateFlow<String> = _duskTerminalCwd.asStateFlow()
+
+    private val _duskWorkflowRuns = MutableStateFlow<List<com.example.engine.WorkflowRunSummary>>(emptyList())
+    val duskWorkflowRuns: StateFlow<List<com.example.engine.WorkflowRunSummary>> = _duskWorkflowRuns.asStateFlow()
+
     init {
         refreshCatalog(forceRefresh = false)
         observeGoogleProfileAndAvatar()
@@ -189,6 +223,7 @@ class MainWorkspaceViewModel(
         refreshRemoteComputeState()
         observeOffloadedTasksAndWorkspace()
         observeConstitutionForWorkspace()
+        refreshDuskWorkspace()
     }
 
     private fun observeOffloadedTasksAndWorkspace() {
@@ -1205,17 +1240,28 @@ class MainWorkspaceViewModel(
         }
     }
 
-    fun triggerCloudSync() {
-        viewModelScope.launch {
+    private var activeCloudSyncJob: kotlinx.coroutines.Job? = null
+
+    fun triggerCloudSync(silent: Boolean = false) {
+        if (activeCloudSyncJob?.isActive == true) return
+        activeCloudSyncJob = viewModelScope.launch {
             if (!container.networkMonitor.refresh().isOnline) {
-                _syncStatus.value = SyncStatusUi.Error("Offline — changes stay queued locally until internet returns.")
+                if (!silent) {
+                    _syncStatus.value = SyncStatusUi.Error("Offline — changes stay queued locally until internet returns.")
+                }
                 return@launch
             }
-            _syncStatus.value = SyncStatusUi.Syncing
+            if (!silent) {
+                _syncStatus.value = SyncStatusUi.Syncing
+            }
             val res = container.firestoreSyncRepository.syncAll()
-            _syncStatus.value = res.fold(
-                onSuccess = { SyncStatusUi.Success(it) },
-                onFailure = { SyncStatusUi.Error(it.localizedMessage ?: "Cloud sync failed") }
+            res.fold(
+                onSuccess = { _syncStatus.value = SyncStatusUi.Success(it) },
+                onFailure = { err ->
+                    if (!silent || _syncStatus.value is SyncStatusUi.Syncing) {
+                        _syncStatus.value = SyncStatusUi.Error(err.localizedMessage ?: "Cloud sync failed")
+                    }
+                }
             )
         }
     }
@@ -1290,6 +1336,263 @@ class MainWorkspaceViewModel(
             _activeConstitutionText.value = container.projectMemoryBank
                 .loadConstitutionExcerpt(projectId, maxChars = 4_000)
             _workspaceActionMessage.value = "Reset project memory, file cache, and patch journal for $projectId."
+        }
+    }
+
+    fun setDefaultStorageBackend(
+        backend: com.example.data.local.ProjectStorageBackend,
+        markChosen: Boolean = true
+    ) {
+        viewModelScope.launch {
+            container.preferencesStore.setDefaultStorageBackend(backend, markChosen)
+            _workspaceActionMessage.value = "Default project storage set to ${backend.label}."
+        }
+    }
+
+    fun refreshDuskQuota() {
+        viewModelScope.launch {
+            _duskQuotaStatus.value = container.aioSandboxVfs.computeQuotaStatus(pruneIfNeeded = false)
+        }
+    }
+
+    fun refreshDuskWorkspace(projectIdOverride: String? = null) {
+        viewModelScope.launch {
+            val pid = projectIdOverride?.trim()?.ifBlank { null }
+                ?: preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" }
+            _duskQuotaStatus.value = container.aioSandboxVfs.computeQuotaStatus(pruneIfNeeded = false)
+            _duskProjects.value = container.aioSandboxVfs.listAllProjectManifests()
+            _activeDuskFiles.value = container.aioSandboxVfs.listProjectFiles(pid)
+            _duskTerminalCwd.value = container.aioLocalShellEngine.getProjectCwdDisplay(pid)
+        }
+    }
+
+    fun executeDuskShellCommand(
+        rawCommand: String,
+        projectIdOverride: String? = null
+    ) {
+        val clean = rawCommand.trim()
+        if (clean.isBlank()) return
+        if (clean.equals("clear", ignoreCase = true) || clean.equals("cls", ignoreCase = true) || clean.equals("Clear-Host", ignoreCase = true)) {
+            clearDuskTerminal()
+            return
+        }
+        viewModelScope.launch {
+            val pid = projectIdOverride?.trim()?.ifBlank { null }
+                ?: preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" }
+            val result = container.aioLocalShellEngine.execute(pid, clean)
+            _duskTerminalCwd.value = result.currentCwd
+            _duskTerminalHistory.value = (_duskTerminalHistory.value + DuskTerminalLine(
+                command = clean,
+                output = result.output,
+                exitCode = result.exitCode,
+                cwd = result.currentCwd
+            )).takeLast(60)
+            _duskQuotaStatus.value = container.aioSandboxVfs.computeQuotaStatus(pruneIfNeeded = false)
+            _activeDuskFiles.value = container.aioSandboxVfs.listProjectFiles(pid)
+            _duskProjects.value = container.aioSandboxVfs.listAllProjectManifests()
+        }
+    }
+
+    fun clearDuskTerminal() {
+        _duskTerminalHistory.value = emptyList()
+    }
+
+    fun scaffoldDuskTemplate(
+        title: String,
+        templateType: String,
+        projectIdOverride: String? = null
+    ) {
+        viewModelScope.launch {
+            val pid = projectIdOverride?.trim()?.ifBlank { null }
+                ?: "proj_${UUID.randomUUID().toString().take(8)}"
+            val backend = preferences.value.defaultStorageBackend.id
+            val files = container.aioSandboxVfs.scaffoldCleanProject(
+                projectId = pid,
+                title = title,
+                templateType = templateType,
+                storageBackend = backend
+            )
+            files.forEach { rel ->
+                val content = container.aioSandboxVfs.readFileContent(pid, rel)
+                if (content != null) {
+                    container.projectFileCacheRepository.cacheFile(pid, rel, content, markRead = true)
+                }
+            }
+            _workspaceActionMessage.value = "Scaffolded $title (${files.size} modular files) in Dusk Virtual OS."
+            refreshDuskWorkspace(pid)
+        }
+    }
+
+    suspend fun readDuskFileText(projectId: String, relativePath: String): String? {
+        return container.aioSandboxVfs.readFileContent(projectId, relativePath)
+            ?: container.projectFileCacheRepository.getCached(projectId, relativePath)?.content
+    }
+
+    fun saveDuskFileText(
+        projectId: String,
+        relativePath: String,
+        content: String,
+        reason: String = "Edited in Dusk File Inspector"
+    ) {
+        viewModelScope.launch {
+            val outcome = container.aioPatchEngine.writeFile(
+                projectId = projectId,
+                filePath = relativePath,
+                newContent = content,
+                rewriteReason = reason
+            )
+            _workspaceActionMessage.value = outcome.message
+            refreshDuskWorkspace(projectId)
+        }
+    }
+
+    fun syncProjectToCloud(
+        projectId: String,
+        backend: com.example.data.local.ProjectStorageBackend,
+        targetRepo: String = ""
+    ) {
+        viewModelScope.launch {
+            val manifest = container.aioSandboxVfs.ensureProjectWorkspace(projectId)
+            val files = container.aioSandboxVfs.collectSyncableFiles(projectId)
+            if (files.isEmpty()) {
+                _workspaceActionMessage.value = "No files found in ${manifest.title} to sync."
+                return@launch
+            }
+            when (backend) {
+                com.example.data.local.ProjectStorageBackend.DUSK_LOCAL -> {
+                    container.aioSandboxVfs.setStorageTarget(projectId, "dusk_local", "dusk://${manifest.slug}")
+                    _workspaceActionMessage.value = "Saved ${manifest.title} locally inside Dusk 4 GB container."
+                    refreshDuskWorkspace(projectId)
+                }
+                com.example.data.local.ProjectStorageBackend.GOOGLE_DRIVE -> {
+                    if (!container.networkMonitor.refresh().isOnline) {
+                        _workspaceActionMessage.value = "Offline — connect to internet to sync with Google Drive."
+                        return@launch
+                    }
+                    val user = com.example.core.security.safeCurrentFirebaseUser(container.appContext)
+                    if (user == null) {
+                        _workspaceActionMessage.value = "Sign in with Google first to sync to Google Drive."
+                        return@launch
+                    }
+                    when (
+                        val auth = com.example.core.security.authorizeWorkspaceScopes(
+                            context = container.appContext,
+                            scopes = listOf(com.example.core.security.GoogleWorkspaceScopes.DRIVE_FILE),
+                            accountEmail = user.email
+                        )
+                    ) {
+                        is com.example.core.security.WorkspaceAuthOutcome.NeedsConsent -> {
+                            _pendingWorkspaceConsent.value = auth.intentSender
+                        }
+                        is com.example.core.security.WorkspaceAuthOutcome.Unavailable -> {
+                            _workspaceActionMessage.value = auth.reason
+                        }
+                        is com.example.core.security.WorkspaceAuthOutcome.Authorized -> {
+                            _workspaceActionMessage.value = "Syncing ${manifest.title} to Google Drive..."
+                            com.example.core.security.GoogleWorkspaceClient.syncDuskProjectToDrive(
+                                accessToken = auth.accessToken,
+                                httpClient = container.httpClient,
+                                projectTitle = manifest.title,
+                                files = files
+                            ).fold(
+                                onSuccess = { report ->
+                                    container.aioSandboxVfs.setStorageTarget(projectId, "google_drive", "drive:${report.projectFolderId}")
+                                    _workspaceActionMessage.value = "Google Drive synced: +${report.uploadedCount} new, ${report.updatedCount} updated, ${report.skippedUnchangedCount} unchanged."
+                                    refreshDuskWorkspace(projectId)
+                                },
+                                onFailure = { err ->
+                                    _workspaceActionMessage.value = err.localizedMessage ?: "Google Drive sync failed."
+                                }
+                            )
+                        }
+                    }
+                }
+                com.example.data.local.ProjectStorageBackend.GITHUB -> {
+                    if (!container.networkMonitor.refresh().isOnline) {
+                        _workspaceActionMessage.value = "Offline — connect to internet to push to GitHub."
+                        return@launch
+                    }
+                    val prefs = container.preferencesStore.preferences.first()
+                    val repo = targetRepo.trim()
+                        .ifBlank { manifest.remoteRef.takeIf { it.contains('/') && !it.startsWith("drive:") }.orEmpty() }
+                        .ifBlank { prefs.workspaceRepoFullName }
+                        .ifBlank { container.codespaceWorkspaceManager.ensurePrivateWorkspaceRepo().getOrNull()?.fullName.orEmpty() }
+                    if (repo.isBlank()) {
+                        _workspaceActionMessage.value = "Connect GitHub token in Settings to sync to GitHub."
+                        return@launch
+                    }
+                    _workspaceActionMessage.value = "Syncing ${files.size} files to $repo..."
+                    val payload = if (repo == prefs.workspaceRepoFullName || repo.endsWith("/${com.example.engine.WorkspaceTemplates.WORKSPACE_REPO_NAME}")) {
+                        files.mapKeys { (k, _) -> "projects/${manifest.slug}/$k" }
+                    } else {
+                        files
+                    }
+                    container.codespaceWorkspaceManager.syncProjectTreeToGitHub(
+                        ownerSlashRepo = repo,
+                        files = payload,
+                        commitMessage = "dusk-sync: ${manifest.title}"
+                    ).fold(
+                        onSuccess = { msg ->
+                            container.aioSandboxVfs.setStorageTarget(projectId, "github", repo)
+                            _workspaceActionMessage.value = msg
+                            refreshDuskWorkspace(projectId)
+                        },
+                        onFailure = { err ->
+                            _workspaceActionMessage.value = err.localizedMessage ?: "GitHub sync failed."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerDuskAndroidApkBuild(projectId: String, targetRepo: String = "") {
+        viewModelScope.launch {
+            if (!container.networkMonitor.refresh().isOnline) {
+                _workspaceActionMessage.value = "Offline — connect to internet to dispatch GitHub Actions APK build."
+                return@launch
+            }
+            val prefs = container.preferencesStore.preferences.first()
+            val manifest = container.aioSandboxVfs.ensureProjectWorkspace(projectId)
+            val repo = targetRepo.trim()
+                .ifBlank { manifest.remoteRef.takeIf { it.contains('/') && !it.startsWith("drive:") }.orEmpty() }
+                .ifBlank { prefs.workspaceRepoFullName }
+                .ifBlank { container.codespaceWorkspaceManager.ensurePrivateWorkspaceRepo().getOrNull()?.fullName.orEmpty() }
+            if (repo.isBlank()) {
+                _workspaceActionMessage.value = "Connect GitHub in Settings to build APKs on GitHub Actions."
+                return@launch
+            }
+            val files = container.aioSandboxVfs.collectSyncableFiles(projectId).toMutableMap()
+            if (!files.containsKey(".github/workflows/aio-android-build.yml")) {
+                val wf = com.example.engine.WorkspaceTemplates.ANDROID_BUILD_WORKFLOW_YML
+                container.aioSandboxVfs.writeDocFile(projectId, ".github/workflows/aio-android-build.yml", wf)
+                files[".github/workflows/aio-android-build.yml"] = wf.toByteArray(Charsets.UTF_8)
+            }
+            _workspaceActionMessage.value = "Pushing ${manifest.title} & starting GitHub Actions APK build..."
+            val syncRes = container.codespaceWorkspaceManager.syncProjectTreeToGitHub(
+                ownerSlashRepo = repo,
+                files = files,
+                commitMessage = "dusk-apk-ci: ${manifest.title}"
+            )
+            if (syncRes.isFailure) {
+                _workspaceActionMessage.value = syncRes.exceptionOrNull()?.localizedMessage ?: "Push failed."
+                return@launch
+            }
+            container.aioSandboxVfs.setStorageTarget(projectId, "github", repo)
+            val wfRes = container.codespaceWorkspaceManager.triggerWorkflow(repo, "aio-android-build.yml")
+            _duskWorkflowRuns.value = container.codespaceWorkspaceManager.listWorkflowRunsAndArtifacts(repo, 5).getOrDefault(emptyList())
+            _workspaceActionMessage.value = wfRes.fold(
+                onSuccess = { "$it · Check Actions for downloadable APK artifact." },
+                onFailure = { it.localizedMessage ?: "Workflow dispatch failed." }
+            )
+        }
+    }
+
+    fun refreshDuskWorkflowRuns(repoOverride: String = "") {
+        viewModelScope.launch {
+            val repo = repoOverride.trim().ifBlank { preferences.value.workspaceRepoFullName }
+            if (repo.isBlank() || !container.networkMonitor.refresh().isOnline) return@launch
+            _duskWorkflowRuns.value = container.codespaceWorkspaceManager.listWorkflowRunsAndArtifacts(repo, 5).getOrDefault(emptyList())
         }
     }
 

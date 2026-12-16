@@ -45,6 +45,16 @@ data class SecretSyncReport(
     val skippedReason: String = ""
 )
 
+data class WorkflowRunSummary(
+    val id: Long,
+    val name: String,
+    val status: String,
+    val conclusion: String,
+    val htmlUrl: String,
+    val updatedAt: String,
+    val artifactsUrl: String
+)
+
 class CodespaceWorkspaceManager(
     private val appContext: Context,
     private val keyVault: EncryptedKeyVault,
@@ -336,6 +346,152 @@ class CodespaceWorkspaceManager(
                     throw IllegalStateException("Trigger workflow HTTP ${resp.code}: ${extractMessage(raw)}")
                 }
                 "Dispatched workflow $cleanWf on $cleanRepo@$targetRef"
+            }
+        }
+    }
+
+    suspend fun syncProjectTreeToGitHub(
+        ownerSlashRepo: String,
+        files: Map<String, ByteArray>,
+        commitMessage: String = "Sync Dusk project workspace",
+        branch: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val cleanRepo = ownerSlashRepo.trim().trim('/')
+            require(cleanRepo.count { it == '/' } == 1 && !cleanRepo.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            require(files.isNotEmpty()) { "No project files to sync." }
+            val targetBranch = branch.trim().ifBlank { resolveDefaultBranch(pat, cleanRepo) }
+
+            val encodedBranch = URLEncoder.encode(targetBranch, "UTF-8").replace("+", "%20")
+            val refReq = githubReq("https://api.github.com/repos/$cleanRepo/git/ref/heads/$encodedBranch", pat)
+                .get()
+                .build()
+            val headSha = httpClient.newCall(refReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("Git ref HTTP ${resp.code}: ${extractMessage(raw)}")
+                JSONObject(raw).optJSONObject("object")?.optString("sha").orEmpty()
+            }
+            require(headSha.isNotBlank()) { "Empty HEAD SHA for $cleanRepo@$targetBranch" }
+
+            val commitReq = githubReq("https://api.github.com/repos/$cleanRepo/git/commits/$headSha", pat)
+                .get()
+                .build()
+            val baseTreeSha = httpClient.newCall(commitReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("Git commit HTTP ${resp.code}: ${extractMessage(raw)}")
+                JSONObject(raw).optJSONObject("tree")?.optString("sha").orEmpty()
+            }
+            require(baseTreeSha.isNotBlank()) { "Could not resolve base tree SHA." }
+
+            val treeArr = JSONArray()
+            files.forEach { (rawPath, bytes) ->
+                val cleanPath = rawPath.trim().trimStart('/')
+                if (cleanPath.isBlank() || cleanPath.contains("..")) return@forEach
+                val blobBody = JSONObject().apply {
+                    put("content", GitHubSealedBoxCrypto.encodeBase64(bytes))
+                    put("encoding", "base64")
+                }.toString()
+                val blobReq = githubReq("https://api.github.com/repos/$cleanRepo/git/blobs", pat)
+                    .post(blobBody.toRequestBody(JSON_MEDIA))
+                    .build()
+                val blobSha = httpClient.newCall(blobReq).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) throw IllegalStateException("Blob $cleanPath HTTP ${resp.code}: ${extractMessage(raw)}")
+                    JSONObject(raw).optString("sha")
+                }
+                treeArr.put(
+                    JSONObject().apply {
+                        put("path", cleanPath)
+                        put("mode", "100644")
+                        put("type", "blob")
+                        put("sha", blobSha)
+                    }
+                )
+            }
+
+            val treePayload = JSONObject().apply {
+                put("base_tree", baseTreeSha)
+                put("tree", treeArr)
+            }.toString()
+            val newTreeSha = httpClient.newCall(
+                githubReq("https://api.github.com/repos/$cleanRepo/git/trees", pat)
+                    .post(treePayload.toRequestBody(JSON_MEDIA))
+                    .build()
+            ).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("Git tree HTTP ${resp.code}: ${extractMessage(raw)}")
+                JSONObject(raw).optString("sha")
+            }
+
+            val newCommitPayload = JSONObject().apply {
+                put("message", commitMessage.ifBlank { "Sync Dusk project workspace" })
+                put("tree", newTreeSha)
+                put("parents", JSONArray().put(headSha))
+            }.toString()
+            val newCommitSha = httpClient.newCall(
+                githubReq("https://api.github.com/repos/$cleanRepo/git/commits", pat)
+                    .post(newCommitPayload.toRequestBody(JSON_MEDIA))
+                    .build()
+            ).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("Git commit create HTTP ${resp.code}: ${extractMessage(raw)}")
+                JSONObject(raw).optString("sha")
+            }
+
+            val patchRefPayload = JSONObject().apply {
+                put("sha", newCommitSha)
+                put("force", false)
+            }.toString()
+            httpClient.newCall(
+                githubReq("https://api.github.com/repos/$cleanRepo/git/refs/heads/$encodedBranch", pat)
+                    .patch(patchRefPayload.toRequestBody(JSON_MEDIA))
+                    .build()
+            ).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("Update ref HTTP ${resp.code}: ${extractMessage(raw)}")
+            }
+            "Committed ${treeArr.length()} files to $cleanRepo@$targetBranch (${newCommitSha.take(7)})"
+        }
+    }
+
+    suspend fun listWorkflowRunsAndArtifacts(
+        ownerSlashRepo: String,
+        limit: Int = 5
+    ): Result<List<WorkflowRunSummary>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val cleanRepo = ownerSlashRepo.trim().trim('/')
+            require(cleanRepo.count { it == '/' } == 1 && !cleanRepo.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            val safeLimit = limit.coerceIn(1, 15)
+            val req = githubReq("https://api.github.com/repos/$cleanRepo/actions/runs?per_page=$safeLimit", pat)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("Actions runs HTTP ${resp.code}: ${extractMessage(raw)}")
+                val runs = JSONObject(raw).optJSONArray("workflow_runs") ?: JSONArray()
+                buildList {
+                    for (i in 0 until runs.length()) {
+                        val o = runs.optJSONObject(i) ?: continue
+                        val runId = o.optLong("id")
+                        add(
+                            WorkflowRunSummary(
+                                id = runId,
+                                name = o.optString("name", "Workflow"),
+                                status = o.optString("status", "unknown"),
+                                conclusion = o.optString("conclusion", ""),
+                                htmlUrl = o.optString("html_url", ""),
+                                updatedAt = o.optString("updated_at", ""),
+                                artifactsUrl = "https://github.com/$cleanRepo/actions/runs/$runId"
+                            )
+                        )
+                    }
+                }
             }
         }
     }

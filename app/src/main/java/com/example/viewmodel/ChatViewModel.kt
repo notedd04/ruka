@@ -72,6 +72,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+data class PlanProposalUi(
+    val conversationId: String,
+    val projectId: String,
+    val title: String,
+    val markdown: String,
+    val milestones: List<com.example.ai.RoadmapMilestone> = emptyList()
+)
+
 data class HighDemandPauseState(
     val tier: com.example.data.local.AioTier,
     val message: String = "The model powering AIO is under high demand right now — request paused.",
@@ -229,6 +237,27 @@ class ChatViewModel(
     private val _roadmapState = MutableStateFlow<com.example.ai.AgenticRoadmapState?>(null)
     val roadmapState: StateFlow<com.example.ai.AgenticRoadmapState?> = _roadmapState.asStateFlow()
 
+    private val _planModeEnabled = MutableStateFlow(false)
+    val planModeEnabled: StateFlow<Boolean> = _planModeEnabled.asStateFlow()
+
+    private val _pendingPlanProposal = MutableStateFlow<PlanProposalUi?>(null)
+    val pendingPlanProposal: StateFlow<PlanProposalUi?> = _pendingPlanProposal.asStateFlow()
+
+    private val _firstProjectStoragePromptVisible = MutableStateFlow(false)
+    val firstProjectStoragePromptVisible: StateFlow<Boolean> = _firstProjectStoragePromptVisible.asStateFlow()
+
+    @Volatile
+    private var currentHasChosenStorageBackend: Boolean = false
+
+    @Volatile
+    private var currentDefaultStorageBackend: com.example.data.local.ProjectStorageBackend =
+        com.example.data.local.ProjectStorageBackend.GITHUB
+
+    @Volatile
+    private var planApprovedForNextRun: Boolean = false
+
+    private var deferredSendAfterStorageChoice: (() -> Unit)? = null
+
     private val _activeToolStatus = MutableStateFlow<String?>(null)
     val activeToolStatus: StateFlow<String?> = _activeToolStatus.asStateFlow()
 
@@ -261,7 +290,7 @@ class ChatViewModel(
     @Volatile
     private var latestConnectedProviders: Set<ProviderId> = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS)
 
-    private val _pendingNewConvAutoFallback = MutableStateFlow(false)
+    private val _pendingNewConvAutoFallback = MutableStateFlow(true)
 
     val activeAutoFallbackEnabled: StateFlow<Boolean> = kotlinx.coroutines.flow.combine(
         _activeConversationId,
@@ -269,8 +298,8 @@ class ChatViewModel(
         _pendingNewConvAutoFallback
     ) { convId, list, pending ->
         if (convId == null) pending
-        else list.firstOrNull { it.id == convId }?.autoFallbackEnabled == true
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+        else list.firstOrNull { it.id == convId }?.autoFallbackEnabled ?: pending
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     private val attachmentsByUserMsgId = object : LinkedHashMap<String, List<ChatAttachment>>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ChatAttachment>>?): Boolean = size > 24
@@ -438,6 +467,8 @@ class ChatViewModel(
                 currentDeveloperMode = prefs.developerMode
                 currentAutoApproveActions = prefs.autoApproveActions
                 currentAioTier = prefs.aioTier
+                currentHasChosenStorageBackend = prefs.hasChosenProjectStorageBackend
+                currentDefaultStorageBackend = prefs.defaultStorageBackend
                 if (!hasRestoredPersistedModel || (toggledDevMode && prefs.developerMode)) {
                     hasRestoredPersistedModel = true
                     val prefProv = ProviderId.entries.firstOrNull { it.id == prefs.selectedProviderId }
@@ -478,7 +509,7 @@ class ChatViewModel(
 
     fun startNewConversation(workspaceId: String) {
         _activeConversationId.value = null
-        _pendingNewConvAutoFallback.value = false
+        _pendingNewConvAutoFallback.value = true
         _chatError.value = null
         _compactionNotice.value = null
         _streamingContent.value = ""
@@ -503,6 +534,41 @@ class ChatViewModel(
 
     fun toggleHighThinking() {
         _highThinkingEnabled.value = !_highThinkingEnabled.value
+    }
+
+    fun togglePlanMode() {
+        val next = !_planModeEnabled.value
+        _planModeEnabled.value = next
+        if (!next && _pendingPlanProposal.value == null) {
+            _roadmapState.value = _roadmapState.value?.copy(isPlanMode = false)
+        }
+    }
+
+    fun setPlanMode(enabled: Boolean) {
+        _planModeEnabled.value = enabled
+    }
+
+    fun dismissPlanProposal() {
+        _pendingPlanProposal.value = null
+        _roadmapState.value = null
+    }
+
+    fun confirmFirstProjectStorage(backend: com.example.data.local.ProjectStorageBackend) {
+        currentDefaultStorageBackend = backend
+        currentHasChosenStorageBackend = true
+        _firstProjectStoragePromptVisible.value = false
+        val pendingAction = deferredSendAfterStorageChoice
+        deferredSendAfterStorageChoice = null
+        viewModelScope.launch {
+            container.preferencesStore.setDefaultStorageBackend(backend)
+            container.preferencesStore.setHasChosenProjectStorageBackend(true)
+            pendingAction?.invoke()
+        }
+    }
+
+    fun dismissFirstProjectStoragePrompt() {
+        _firstProjectStoragePromptVisible.value = false
+        deferredSendAfterStorageChoice = null
     }
 
     fun setCustomInstructions(text: String) {
@@ -816,11 +882,29 @@ class ChatViewModel(
         val attachments = _pendingAttachments.value
         if (trimmed.isEmpty() && attachments.isEmpty()) return
 
+        if (!currentHasChosenStorageBackend &&
+            !planApprovedForNextRun &&
+            CreationSourceTracker.classifyPromptIntent(trimmed, false, attachments.isNotEmpty()) == PromptIntent.CREATE_NEW
+        ) {
+            deferredSendAfterStorageChoice = {
+                sendMessage(
+                    userText = userText,
+                    workspaceId = workspaceId,
+                    workspaceSystemPrompt = workspaceSystemPrompt,
+                    knowledgeContextSummary = knowledgeContextSummary,
+                    catalog = catalog
+                )
+            }
+            _firstProjectStoragePromptVisible.value = true
+            return
+        }
+
         val (model, routingNote) = resolveEffectiveModelWithNote(catalog, attachments)
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
             _chatError.value = null
             _highDemandPause.value = null
+            _pendingPlanProposal.value = null
             _isGenerating.value = true
             _streamingContent.value = ""
             _streamingReasoning.value = ""
@@ -1094,13 +1178,53 @@ class ChatViewModel(
         knowledgeContextSummary: String,
         catalog: List<CatalogModel>
     ) {
-        _roadmapState.value = _roadmapState.value?.copy(
+        val proposal = _pendingPlanProposal.value
+        _pendingPlanProposal.value = null
+        planApprovedForNextRun = true
+        val prevRm = _roadmapState.value
+        val updatedMilestones = (prevRm?.milestones ?: proposal?.milestones.orEmpty()).mapIndexed { idx, m ->
+            when {
+                idx == 0 -> m.copy(status = com.example.ai.MilestoneStatus.COMPLETED)
+                idx == 1 -> m.copy(status = com.example.ai.MilestoneStatus.IN_PROGRESS)
+                else -> m.copy(status = com.example.ai.MilestoneStatus.PENDING)
+            }
+        }
+        val activeLabel = updatedMilestones.getOrNull(1)?.label ?: "Scaffolding Clean Architecture workspace"
+        _roadmapState.value = (prevRm ?: com.example.ai.AgenticRoadmapState()).copy(
             awaitingProceed = false,
+            planApproved = true,
+            isPlanMode = false,
             phase = com.example.ai.AgenticPhase.BUILD,
-            focusingOnStep = "Building implementation"
+            progressPercent = 25,
+            activeStepIndex = if (updatedMilestones.size > 1) 1 else 0,
+            focusingOnStep = activeLabel,
+            milestones = updatedMilestones,
+            steps = updatedMilestones.map { it.label }
         )
+        val planRef = proposal?.title?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
         sendMessage(
-            userText = "Proceed with the plan and build the complete implementation.",
+            userText = "Proceed with the approved implementation plan$planRef. Scaffold Clean Architecture modules in Dusk OS and build every component completely.",
+            workspaceId = workspaceId,
+            workspaceSystemPrompt = workspaceSystemPrompt,
+            knowledgeContextSummary = knowledgeContextSummary,
+            catalog = catalog
+        )
+    }
+
+    fun revisePlan(
+        feedback: String,
+        workspaceId: String,
+        workspaceSystemPrompt: String,
+        knowledgeContextSummary: String,
+        catalog: List<CatalogModel>
+    ) {
+        val cleanFeedback = feedback.trim()
+        if (cleanFeedback.isBlank()) return
+        _planModeEnabled.value = true
+        planApprovedForNextRun = false
+        _pendingPlanProposal.value = null
+        sendMessage(
+            userText = "Revise the implementation plan with this feedback: $cleanFeedback",
             workspaceId = workspaceId,
             workspaceSystemPrompt = workspaceSystemPrompt,
             knowledgeContextSummary = knowledgeContextSummary,
@@ -2285,7 +2409,8 @@ class ChatViewModel(
         var voiceModel = model
         var voiceAdapter: com.example.ai.ProviderAdapter = initialAdapter
         val triedVoiceKeys = mutableSetOf("${voiceModel.providerId.id}:${voiceModel.id}")
-        val allowVoiceFallback = conversations.value.firstOrNull { it.id == convId }?.autoFallbackEnabled == true
+        val allowVoiceFallback = !currentDeveloperMode ||
+            (conversations.value.firstOrNull { it.id == convId }?.autoFallbackEnabled == true)
         val voiceTierPool = if (!currentDeveloperMode && allowVoiceFallback) {
             com.example.ai.ModelRouter().candidatesForTier(
                 tier = currentAioTier,
@@ -2647,19 +2772,31 @@ class ChatViewModel(
                 runCatching { DeviceActionHelper.collectDeviceDiagnostics(container.appContext).toCompactPromptLine() }.getOrNull()
             } else null
 
+            val isPlanRun = _planModeEnabled.value && !planApprovedForNextRun
+            planApprovedForNextRun = false
+
             val buildJobId = "job_${UUID.randomUUID().toString().take(10)}"
-            if (isCreationRequest) {
+            if (isCreationRequest || isPlanRun) {
                 val isFollowUpRevision = activeCreation != null || hasCachedActiveTarget
-                val initialStep = if (isFollowUpRevision) {
-                    "Inspecting existing code & preparing patch"
+                val initMilestones = if (isPlanRun) {
+                    listOf(
+                        com.example.ai.RoadmapMilestone("ms_1", "Inspect context & requirements", com.example.ai.MilestoneStatus.IN_PROGRESS),
+                        com.example.ai.RoadmapMilestone("ms_2", "Draft Clean Architecture plan", com.example.ai.MilestoneStatus.PENDING),
+                        com.example.ai.RoadmapMilestone("ms_3", "Await user approval", com.example.ai.MilestoneStatus.PENDING)
+                    )
                 } else {
-                    "Planning architecture & requirements"
+                    com.example.ai.PromptInjectionBuilder.defaultMilestones(isRevision = isFollowUpRevision)
                 }
+                val initialStep = initMilestones.first().label
                 _roadmapState.value = com.example.ai.AgenticRoadmapState(
                     phase = com.example.ai.AgenticPhase.PLAN,
-                    progressPercent = 15,
+                    progressPercent = 10,
                     focusingOnStep = initialStep,
+                    steps = initMilestones.map { it.label },
+                    activeStepIndex = 0,
+                    milestones = initMilestones,
                     isRevision = isFollowUpRevision,
+                    isPlanMode = isPlanRun,
                     startedAtMillis = System.currentTimeMillis()
                 )
                 viewModelScope.launch(Dispatchers.IO) {
@@ -2670,7 +2807,7 @@ class ChatViewModel(
                             status = "RUNNING",
                             currentPhase = "PLAN",
                             focusingOn = initialStep,
-                            progressPercent = 15
+                            progressPercent = 10
                         )
                     }
                 }
@@ -2684,6 +2821,7 @@ class ChatViewModel(
                 attachments = attachments,
                 rawHistory = rawHistory,
                 isCreationRequest = isCreationRequest,
+                isPlanRun = isPlanRun,
                 activeCreation = activeCreation,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
@@ -2870,7 +3008,7 @@ class ChatViewModel(
                 com.example.engine.AioToolRegistry.toOpenAiToolsJsonArray(toolCaps).toString()
             }.getOrNull()
 
-            val allowAutoFallback = activeConvEntity?.autoFallbackEnabled == true
+            val allowAutoFallback = !currentDeveloperMode || (activeConvEntity?.autoFallbackEnabled == true)
             val firstPass = runSingleStreamPass(
                 turns = requestTurns,
                 passAttachments = requestAttachments,
@@ -3086,7 +3224,7 @@ class ChatViewModel(
                     val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
                     _highDemandPause.value = HighDemandPauseState(
                         tier = currentAioTier,
-                        message = streamError?.takeIf { it.isNotBlank() }
+                        message = streamError.takeIf { it.isNotBlank() }
                             ?: "The model powering AIO is under high demand right now — request paused.",
                         promptText = latestUserMsg,
                         attachments = attachments,
@@ -3182,7 +3320,8 @@ class ChatViewModel(
                     systemPrompt = systemPrompt,
                     effectiveHighThinking = effectiveHighThinking,
                     toolsSchemaString = toolsSchemaString,
-                    isCreationRequest = isCreationRequest,
+                    isCreationRequest = isCreationRequest || isPlanRun,
+                    isPlanRun = isPlanRun,
                     reasoningAcc = reasoningAcc,
                     accumulatedToolConfirmations = accumulatedToolConfirmations,
                     allowAutoFallback = allowAutoFallback
@@ -3205,12 +3344,14 @@ class ChatViewModel(
                     effectiveHighThinking = effectiveHighThinking,
                     toolsSchemaString = toolsSchemaString,
                     isCreationRequest = isCreationRequest,
+                    isPlanRun = isPlanRun,
                     detectedCategory = detectedCategory,
                     activeCreation = activeCreation,
                     latestUserMsg = latestUserMsg,
                     reasoningAcc = reasoningAcc,
                     accumulatedToolConfirmations = accumulatedToolConfirmations,
                     patchedFilePaths = loopOutcome.patchedFilePaths,
+                    duskFileMarkers = loopOutcome.duskFileMarkers,
                     actualModelUsed = actualModelUsedForMsg,
                     switchNotice = modelSwitchNotice,
                     allowAutoFallback = allowAutoFallback
@@ -3251,7 +3392,9 @@ class ChatViewModel(
         } finally {
             _activeToolStatus.value = null
             _activeConfirmationMessageId.value = null
-            _roadmapState.value = null
+            if (_pendingPlanProposal.value == null) {
+                _roadmapState.value = null
+            }
             _isGenerating.value = false
             _streamingContent.value = ""
             _streamingReasoning.value = ""
@@ -3268,6 +3411,7 @@ class ChatViewModel(
         val attachments: List<ChatAttachment>,
         val rawHistory: List<ChatTurn>,
         val isCreationRequest: Boolean,
+        val isPlanRun: Boolean = false,
         val activeCreation: ActiveCreationSource?,
         val workspaceSystemPrompt: String,
         val knowledgeContextSummary: String,
@@ -3305,7 +3449,8 @@ class ChatViewModel(
         val finalContent: String,
         val finalReasoning: String,
         val citations: List<GroundingCitation>,
-        val patchedFilePaths: List<String> = emptyList()
+        val patchedFilePaths: List<String> = emptyList(),
+        val duskFileMarkers: List<String> = emptyList()
     )
 
     private fun buildStreamSystemPrompt(
@@ -3320,7 +3465,7 @@ class ChatViewModel(
                     it.content.contains("reference", true) ||
                     it.content.contains("screenshot", true))
             }
-        if (ctx.isCreationRequest) {
+        if (ctx.isCreationRequest || ctx.isPlanRun) {
             val extraCtx = buildString {
                 append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
                 if (hasImageReference || ctx.activeCreation != null) {
@@ -3352,7 +3497,9 @@ class ChatViewModel(
                 ),
                 extraWorkspaceContext = extraCtx,
                 activeMemorySliceXml = ctx.activeMemorySliceXml,
-                hasCachedActiveTarget = ctx.hasCachedActiveTarget
+                hasCachedActiveTarget = ctx.hasCachedActiveTarget,
+                planModeEnabled = ctx.isPlanRun,
+                defaultStorageBackendLabel = currentDefaultStorageBackend.label
             )
         }
 
@@ -3441,7 +3588,8 @@ class ChatViewModel(
         var retryAfterMs: Long? = null
         var sourceHeader = ""
         val passStartMs = System.currentTimeMillis()
-        val watchdog = com.example.engine.ToolLoopWatchdog()
+        val stallLimitMs = if (effectiveHighThinking) 100_000L else com.example.engine.ToolLoopWatchdog.DEFAULT_STREAM_STALL_TIMEOUT_MS
+        val watchdog = com.example.engine.ToolLoopWatchdog(streamStallTimeoutMs = stallLimitMs)
         watchdog.markStreamActivity()
         try {
             com.example.ai.ProviderRequestQueue.withProviderLock(targetModel.providerId) {
@@ -3474,40 +3622,61 @@ class ChatViewModel(
                                             if (hint != null) _activeToolStatus.value = hint
                                             if (isCreationRequest) {
                                                 val parsedRoadmap = com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(rawSoFar)
+                                                val currentRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
+                                                if (parsedRoadmap.isNotEmpty() && currentRm.steps != parsedRoadmap) {
+                                                    val preservedCompleted = currentRm.milestones.count {
+                                                        it.status == com.example.ai.MilestoneStatus.COMPLETED
+                                                    }.coerceIn(0, parsedRoadmap.lastIndex)
+                                                    val rebuiltMilestones = parsedRoadmap.mapIndexed { idx, lbl ->
+                                                        val st = when {
+                                                            idx < preservedCompleted -> com.example.ai.MilestoneStatus.COMPLETED
+                                                            idx == preservedCompleted -> com.example.ai.MilestoneStatus.IN_PROGRESS
+                                                            else -> com.example.ai.MilestoneStatus.PENDING
+                                                        }
+                                                        com.example.ai.RoadmapMilestone("ms_${idx + 1}", lbl, st)
+                                                    }
+                                                    _roadmapState.value = currentRm.copy(
+                                                        phase = if (preservedCompleted == 0) com.example.ai.AgenticPhase.PLAN else currentRm.phase,
+                                                        progressPercent = maxOf(currentRm.progressPercent, 18),
+                                                        focusingOnStep = rebuiltMilestones[preservedCompleted].label,
+                                                        steps = parsedRoadmap,
+                                                        activeStepIndex = preservedCompleted,
+                                                        milestones = rebuiltMilestones
+                                                    )
+                                                }
                                                 val hasCodeFence = rawSoFar.contains("```aio", ignoreCase = true) ||
                                                     rawSoFar.contains("```html", ignoreCase = true) ||
-                                                    rawSoFar.contains("<!doctype", ignoreCase = true) ||
-                                                    rawSoFar.contains("\n@kind ", ignoreCase = true) ||
-                                                    rawSoFar.trimStart().startsWith("@kind ", ignoreCase = true) ||
-                                                    rawSoFar.contains("<ui>", ignoreCase = true)
-                                                val currentRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
-                                                if (hasCodeFence) {
-                                                    val activeStep = parsedRoadmap.getOrNull(1)
-                                                        ?: parsedRoadmap.firstOrNull()
-                                                        ?: currentRm.focusingOnStep.takeIf { it.isNotBlank() }
-                                                        ?: "Writing interactive source"
-                                                    val dynamicProgress = (64 + (rawSoFar.length / 450)).coerceIn(64, 92)
-                                                    _roadmapState.value = currentRm.copy(
-                                                        phase = com.example.ai.AgenticPhase.BUILD,
-                                                        progressPercent = maxOf(currentRm.progressPercent, dynamicProgress),
-                                                        focusingOnStep = activeStep,
-                                                        steps = parsedRoadmap.ifEmpty { currentRm.steps },
-                                                        activeStepIndex = if (parsedRoadmap.size > 1) 1 else 0
-                                                    )
-                                                } else if (parsedRoadmap.isNotEmpty()) {
-                                                    _roadmapState.value = currentRm.copy(
-                                                        phase = com.example.ai.AgenticPhase.DESIGN,
-                                                        progressPercent = maxOf(currentRm.progressPercent, 48),
-                                                        focusingOnStep = parsedRoadmap.first(),
-                                                        steps = parsedRoadmap,
-                                                        activeStepIndex = 0
-                                                    )
-                                                } else if (rawSoFar.contains("design", ignoreCase = true) || rawSoFar.length > 260) {
-                                                    _roadmapState.value = currentRm.copy(
-                                                        phase = com.example.ai.AgenticPhase.DESIGN,
-                                                        progressPercent = maxOf(currentRm.progressPercent, 32),
-                                                        focusingOnStep = "Designing UI hierarchy & native APIs"
-                                                    )
+                                                    rawSoFar.contains("<!doctype", ignoreCase = true)
+                                                if (hasCodeFence && !currentRm.isPlanMode) {
+                                                    val cur = _roadmapState.value ?: currentRm
+                                                    val msList = cur.milestones.ifEmpty {
+                                                        com.example.ai.PromptInjectionBuilder.defaultMilestones(cur.isRevision)
+                                                    }
+                                                    val hasCompletedPlan = msList.firstOrNull()?.status == com.example.ai.MilestoneStatus.COMPLETED
+                                                    if (!hasCompletedPlan && msList.size > 1) {
+                                                        val updated = msList.mapIndexed { idx, m ->
+                                                            when {
+                                                                idx == 0 -> m.copy(status = com.example.ai.MilestoneStatus.COMPLETED)
+                                                                idx == 1 -> m.copy(status = com.example.ai.MilestoneStatus.IN_PROGRESS)
+                                                                else -> m.copy(status = com.example.ai.MilestoneStatus.PENDING)
+                                                            }
+                                                        }
+                                                        val dynamicPct = (35 + (rawSoFar.length / 550)).coerceIn(35, 84)
+                                                        _roadmapState.value = cur.copy(
+                                                            phase = com.example.ai.AgenticPhase.BUILD,
+                                                            progressPercent = maxOf(cur.progressPercent, dynamicPct),
+                                                            focusingOnStep = updated[1].label,
+                                                            steps = updated.map { it.label },
+                                                            activeStepIndex = 1,
+                                                            milestones = updated
+                                                        )
+                                                    } else {
+                                                        val dynamicPct = (35 + (rawSoFar.length / 550)).coerceIn(35, 84)
+                                                        _roadmapState.value = cur.copy(
+                                                            phase = com.example.ai.AgenticPhase.BUILD,
+                                                            progressPercent = maxOf(cur.progressPercent, dynamicPct)
+                                                        )
+                                                    }
                                                 }
                                             }
                                             if (passReason.isEmpty()) {
@@ -3523,11 +3692,9 @@ class ChatViewModel(
                                             _streamingReasoning.value = reasoningAcc.toString()
                                             if (isCreationRequest) {
                                                 val curRm = _roadmapState.value
-                                                if (curRm != null && curRm.phase.index < com.example.ai.AgenticPhase.DESIGN.index) {
+                                                if (curRm != null && curRm.phase == com.example.ai.AgenticPhase.PLAN && curRm.progressPercent < 20) {
                                                     _roadmapState.value = curRm.copy(
-                                                        phase = com.example.ai.AgenticPhase.DESIGN,
-                                                        progressPercent = maxOf(curRm.progressPercent, 30),
-                                                        focusingOnStep = "Designing layout & architecture"
+                                                        progressPercent = 18
                                                     )
                                                 }
                                             }
@@ -3543,7 +3710,7 @@ class ChatViewModel(
                                     if (event.providerId.isNotBlank()) actualProviderId = event.providerId
                                     if (event.routePath.isNotBlank()) routePath = event.routePath
                                     if (event.thinkingLevelUsed.isNotBlank()) thinkingLevelUsed = event.thinkingLevelUsed
-                                    if (event.statusCode != null) statusCode = event.statusCode
+                                    if (event.statusCode > 0) statusCode = event.statusCode
                                     promptTokens = event.promptTokens
                                     cachedTokens = event.cachedTokens
                                     outputTokens = event.outputTokens
@@ -3551,7 +3718,7 @@ class ChatViewModel(
                                 }
                                 is NormalizedStreamEvent.Error -> {
                                     errMsg = event.message
-                                    statusCode = event.statusCode ?: statusCode
+                                    if (event.statusCode > 0) statusCode = event.statusCode
                                     isRateLimit = event.isRateLimit || event.statusCode == 429
                                     retryAfterMs = event.retryAfterMs ?: retryAfterMs
                                     if (event.sourceHeader.isNotBlank()) sourceHeader = event.sourceHeader
@@ -3565,7 +3732,7 @@ class ChatViewModel(
                         while (collectorJob.isActive) {
                             delay(4_000L)
                             if (watchdog.isStreamStalled()) {
-                                errMsg = "Stream stalled for 60s — auto-recovering"
+                                errMsg = "Stream stalled for ${stallLimitMs / 1000L}s — auto-recovering"
                                 collectorJob.cancel()
                                 break
                             }
@@ -3664,6 +3831,59 @@ class ChatViewModel(
         return "${call.toolName}:${call.rawJson}"
     }
 
+    private fun advanceRoadmapSequential(
+        stepLabel: String,
+        isCompletionStep: Boolean = false,
+        failed: Boolean = false
+    ) {
+        val cur = _roadmapState.value ?: return
+        val base = cur.milestones.ifEmpty {
+            com.example.ai.PromptInjectionBuilder.defaultMilestones(cur.isRevision)
+        }
+        if (base.isEmpty()) return
+        if (isCompletionStep) {
+            val completedAll = base.mapIndexed { idx, m ->
+                val st = if (failed && idx == base.lastIndex) {
+                    com.example.ai.MilestoneStatus.FAILED
+                } else {
+                    com.example.ai.MilestoneStatus.COMPLETED
+                }
+                m.copy(status = st)
+            }
+            _roadmapState.value = cur.copy(
+                phase = com.example.ai.AgenticPhase.CHECK,
+                progressPercent = if (failed) 95 else 100,
+                focusingOnStep = stepLabel,
+                activeStepIndex = base.lastIndex,
+                milestones = completedAll,
+                steps = completedAll.map { it.label }
+            )
+            return
+        }
+
+        val curActive = base.indexOfFirst { it.status == com.example.ai.MilestoneStatus.IN_PROGRESS }
+            .takeIf { it >= 0 }
+            ?: cur.activeStepIndex.coerceIn(0, base.lastIndex)
+        val buildLimitIdx = (base.lastIndex - 1).coerceAtLeast(0)
+        val nextActive = (curActive + 1).coerceAtMost(buildLimitIdx)
+        val updated = base.mapIndexed { idx, m ->
+            when {
+                idx < nextActive -> m.copy(status = com.example.ai.MilestoneStatus.COMPLETED)
+                idx == nextActive -> m.copy(status = com.example.ai.MilestoneStatus.IN_PROGRESS)
+                else -> m.copy(status = com.example.ai.MilestoneStatus.PENDING)
+            }
+        }
+        val pct = (20 + ((nextActive + 1) * 62 / base.size.coerceAtLeast(1))).coerceIn(20, 88)
+        _roadmapState.value = cur.copy(
+            phase = if (nextActive == 0) com.example.ai.AgenticPhase.PLAN else com.example.ai.AgenticPhase.BUILD,
+            progressPercent = maxOf(cur.progressPercent, pct),
+            focusingOnStep = stepLabel.ifBlank { updated[nextActive].label },
+            activeStepIndex = nextActive,
+            milestones = updated,
+            steps = updated.map { it.label }
+        )
+    }
+
     private suspend fun runAgenticToolLoop(
         convId: String,
         projectId: String,
@@ -3679,6 +3899,7 @@ class ChatViewModel(
         effectiveHighThinking: Boolean,
         toolsSchemaString: String?,
         isCreationRequest: Boolean,
+        isPlanRun: Boolean = false,
         reasoningAcc: StringBuilder,
         accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
         allowAutoFallback: Boolean = false
@@ -3691,6 +3912,15 @@ class ChatViewModel(
         val executedToolSignatures = hashSetOf<String>()
         val readLocalSourceSignatures = hashSetOf<String>()
         val patchedFilePaths = linkedSetOf<String>()
+        val duskFileMarkers = linkedSetOf<String>()
+        val duskFileMarkerRegex = Regex("""\[\[DUSK_FILE:[^\]]+\]\]""")
+        val planModeBlockedTools = setOf(
+            "write_file", "write_files_batch", "dusk_scaffold",
+            "apply_patch", "apply_patch_hunks", "patch_symbol", "patch_region",
+            "rollback_file", "dusk_sync", "dusk_build_apk",
+            "github_write_file", "github_create_repo", "github_delete_repo",
+            "github_trigger_workflow", "drive_upload", "drive_backup"
+        )
         val generatedMediaPaths = mutableListOf<String>()
         val generatedAudioPaths = mutableListOf<String>()
         val mediaOnlyToolNames = setOf(
@@ -3789,10 +4019,17 @@ class ChatViewModel(
                     toolCallPending = false
                     break
                 }
+                if (isPlanRun && call.toolName in planModeBlockedTools) {
+                    toolOutputs += "[PLAN_MODE_READ_ONLY]: Blocked '${call.toolName}' while Plan Mode is active. Present your implementation plan inside <aio_plan> for user approval first."
+                    continue
+                }
                 val stepTitle = when (call.toolName) {
                     "read_local_source" -> call.title
                     "read_file" -> "Reading ${call.subtitle.ifBlank { "project file" }}"
-                    "apply_patch", "apply_patch_hunks" -> "Patching ${call.subtitle.ifBlank { "project file" }}"
+                    "dusk_scaffold" -> "Scaffolding Clean Architecture workspace"
+                    "write_file" -> "Writing ${call.subtitle.ifBlank { "module file" }}"
+                    "write_files_batch" -> "Writing modular workspace files"
+                    "apply_patch", "apply_patch_hunks", "patch_symbol", "patch_region" -> "Patching ${call.subtitle.ifBlank { "project file" }}"
                     "save_memory" -> "Saving project memory"
                     "read_memory", "search_memory" -> "Checking project memory"
                     "get_repo_map" -> "Inspecting repository map"
@@ -3807,12 +4044,7 @@ class ChatViewModel(
                 appendTimelineStep(reasoningAcc, stepTitle)
                 _activeToolStatus.value = "Running ${call.title}…"
                 if (isCreationRequest) {
-                    val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
-                    _roadmapState.value = curRm.copy(
-                        phase = com.example.ai.AgenticPhase.BUILD,
-                        progressPercent = maxOf(curRm.progressPercent, 58 + (toolRound * 4).coerceAtMost(24)),
-                        focusingOnStep = stepTitle
-                    )
+                    advanceRoadmapSequential(stepLabel = stepTitle)
                 }
                 val result = toolExecutor.executeReadTool(call, conversationId = convId, projectId = projectId)
                 if (result.needsConsentSender != null) {
@@ -3825,6 +4057,7 @@ class ChatViewModel(
                         val retryRes = toolExecutor.executeReadTool(call, conversationId = convId, projectId = projectId)
                         if (retryRes.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(retryRes.mediaPaths)
                         if (retryRes.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(retryRes.audioPaths)
+                        duskFileMarkerRegex.findAll(retryRes.outputForModel).forEach { duskFileMarkers += it.value }
                         if (retryRes.outputForModel.isNotBlank()) toolOutputs += retryRes.outputForModel
                     } else if (result.outputForModel.isNotBlank()) {
                         toolOutputs += result.outputForModel
@@ -3839,6 +4072,7 @@ class ChatViewModel(
                     }
                     if (result.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(result.mediaPaths)
                     if (result.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(result.audioPaths)
+                    duskFileMarkerRegex.findAll(result.outputForModel).forEach { duskFileMarkers += it.value }
                     if (result.outputForModel.isNotBlank()) toolOutputs += result.outputForModel
                 }
             }
@@ -3853,17 +4087,16 @@ class ChatViewModel(
                     toolCallPending = false
                     break
                 }
+                if (isPlanRun && call.toolName in planModeBlockedTools) {
+                    toolOutputs += "[PLAN_MODE_READ_ONLY]: Paused '${call.toolName}' while Plan Mode is active. Present <aio_plan> for user Proceed confirmation first."
+                    continue
+                }
                 val isOsGated = com.example.engine.AioToolRegistry.requiresOsPromptGate(call.toolName)
                 if (!isOsGated && currentAutoApproveActions) {
                     appendTimelineStep(reasoningAcc, "Auto-running ${call.title}")
                     _activeToolStatus.value = "Auto-running ${call.title}…"
                     if (isCreationRequest) {
-                        val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
-                        _roadmapState.value = curRm.copy(
-                            phase = com.example.ai.AgenticPhase.BUILD,
-                            progressPercent = maxOf(curRm.progressPercent, 68),
-                            focusingOnStep = call.title
-                        )
+                        advanceRoadmapSequential(stepLabel = call.title)
                     }
                     val runningCard = call.copy(
                         status = com.example.engine.ToolConfirmationStatus.RUNNING,
@@ -4080,7 +4313,8 @@ class ChatViewModel(
             finalContent = finalContent,
             finalReasoning = finalReasoning,
             citations = citations,
-            patchedFilePaths = patchedFilePaths.toList()
+            patchedFilePaths = patchedFilePaths.toList(),
+            duskFileMarkers = duskFileMarkers.toList()
         )
     }
 
@@ -4098,12 +4332,14 @@ class ChatViewModel(
         effectiveHighThinking: Boolean,
         toolsSchemaString: String?,
         isCreationRequest: Boolean,
+        isPlanRun: Boolean = false,
         detectedCategory: com.example.ui.components.ArtifactCategory?,
         activeCreation: ActiveCreationSource?,
         latestUserMsg: String,
         reasoningAcc: StringBuilder,
         accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
         patchedFilePaths: List<String> = emptyList(),
+        duskFileMarkers: List<String> = emptyList(),
         actualModelUsed: String = "",
         switchNotice: String = "",
         allowAutoFallback: Boolean = false
@@ -4419,6 +4655,52 @@ class ChatViewModel(
             finalReasoning = reasoningAcc.toString().trim()
         }
 
+        // 7b. Plan Mode handling: extract <aio_plan>, persist PLAN.md in Dusk VFS, and publish Proceed/Revise gate
+        val extractedPlan = com.example.ai.PromptInjectionBuilder.extractAioPlanBlock(finalContent)
+        if (isPlanRun || extractedPlan != null) {
+            val planTitle = extractedPlan?.first ?: "Implementation Plan"
+            val planBody = extractedPlan?.second ?: com.example.ai.PromptInjectionBuilder.stripRoadmapJsonBlocks(finalContent)
+            if (planBody.isNotBlank()) {
+                runCatching {
+                    container.aioSandboxVfs.writeDocFile(projectId, "PLAN.md", "# $planTitle\n\n$planBody\n")
+                }
+                val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState(isPlanMode = true)
+                val baseMs = curRm.milestones.ifEmpty {
+                    listOf(
+                        com.example.ai.RoadmapMilestone("ms_1", "Inspect context & requirements", com.example.ai.MilestoneStatus.COMPLETED),
+                        com.example.ai.RoadmapMilestone("ms_2", "Draft Clean Architecture plan", com.example.ai.MilestoneStatus.COMPLETED),
+                        com.example.ai.RoadmapMilestone("ms_3", "Await user approval", com.example.ai.MilestoneStatus.IN_PROGRESS)
+                    )
+                }.mapIndexed { idx, m ->
+                    when {
+                        idx < 2 -> m.copy(status = com.example.ai.MilestoneStatus.COMPLETED)
+                        idx == 2 -> m.copy(status = com.example.ai.MilestoneStatus.IN_PROGRESS)
+                        else -> m.copy(status = com.example.ai.MilestoneStatus.PENDING)
+                    }
+                }
+                _pendingPlanProposal.value = PlanProposalUi(
+                    conversationId = convId,
+                    projectId = projectId,
+                    title = planTitle,
+                    markdown = planBody,
+                    milestones = baseMs
+                )
+                _roadmapState.value = curRm.copy(
+                    phase = com.example.ai.AgenticPhase.PLAN,
+                    progressPercent = 75,
+                    focusingOnStep = "Awaiting user approval",
+                    awaitingProceed = true,
+                    isPlanMode = true,
+                    planTitle = planTitle,
+                    planMarkdown = planBody,
+                    planSummary = planBody.take(400),
+                    milestones = baseMs,
+                    steps = baseMs.map { it.label },
+                    activeStepIndex = (baseMs.size - 1).coerceIn(0, 2)
+                )
+            }
+        }
+
         // 8. Truthfulness Gate (TRD v22): Run AioStaticValidator before signing off 100%; fail <= 95% if blocking issues exist.
         val verifiedCreations = withContext(Dispatchers.Default) {
             com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
@@ -4441,21 +4723,16 @@ class ChatViewModel(
             else -> staticGateReport?.blockingErrorCount ?: 0
         }
 
-        if (_roadmapState.value != null) {
-            val curRm = _roadmapState.value!!
-            if (gateFailed) {
-                _roadmapState.value = curRm.copy(
-                    phase = com.example.ai.AgenticPhase.CHECK,
-                    progressPercent = minOf(curRm.progressPercent.coerceAtLeast(80), 95),
-                    focusingOnStep = "Verify Failed — $issueCountForGate ${if (issueCountForGate == 1) "issue" else "issues"}"
-                )
-            } else {
-                _roadmapState.value = curRm.copy(
-                    phase = com.example.ai.AgenticPhase.CHECK,
-                    progressPercent = 100,
-                    focusingOnStep = "Verified & ready"
-                )
-            }
+        if (_roadmapState.value != null && _pendingPlanProposal.value == null) {
+            advanceRoadmapSequential(
+                stepLabel = if (gateFailed) {
+                    "Verify Failed — $issueCountForGate ${if (issueCountForGate == 1) "issue" else "issues"}"
+                } else {
+                    "Verified & ready"
+                },
+                isCompletionStep = true,
+                failed = gateFailed
+            )
         }
         if (buildJobId.isNotBlank() && (isCreationRequest || primaryVerified != null)) {
             runCatching {
@@ -4693,10 +4970,30 @@ class ChatViewModel(
             }
         }.toString()
 
-        val cleanedFinalContent = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(
+        val allFileMarkers = linkedSetOf<String>().apply {
+            addAll(duskFileMarkers)
+            if (isEmpty() && patchedFilePaths.isNotEmpty()) {
+                patchedFilePaths.take(10).forEach { rel ->
+                    val txt = runCatching { container.aioSandboxVfs.readFileContent(projectId, rel) }.getOrNull()
+                    if (txt != null) {
+                        val lang = com.example.engine.RepoMapBuilder.inferLanguage(rel, txt)
+                        add("[[DUSK_FILE:$projectId:$rel|${txt.lines().size}|$lang]]")
+                    }
+                }
+            }
+        }
+
+        var cleanedFinalContent = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(
             rawText = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent, keepWriteConfirmations = true),
             keepWriteConfirmations = true
         )
+        val missingMarkers = allFileMarkers.filterNot { marker -> cleanedFinalContent.contains(marker) }
+        if (missingMarkers.isNotEmpty()) {
+            cleanedFinalContent = buildString {
+                if (cleanedFinalContent.isNotBlank()) append(cleanedFinalContent.trimEnd()).append("\n\n")
+                missingMarkers.take(12).forEach { m -> append(m).append('\n') }
+            }.trim()
+        }
         container.database.messageDao().upsert(
             MessageEntity(
                 id = preparedAssistantMsgId,

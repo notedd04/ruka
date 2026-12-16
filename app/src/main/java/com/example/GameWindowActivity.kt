@@ -1050,6 +1050,45 @@ class GameWindowActivity : ComponentActivity() {
             .toString()
     }
 
+    private fun buildDesktopViewportJs(webView: WebView, useDesktop: Boolean): String {
+        val dm = resources.displayMetrics
+        val dpr = dm.density.coerceAtLeast(1f)
+        val pxW = (webView.width.takeIf { it > 0 } ?: dm.widthPixels)
+        val cssW = (pxW / dpr).coerceAtLeast(320f)
+        val fitScale = (cssW / 1120f).coerceIn(0.25f, 1.0f)
+        val scaleStr = String.format(java.util.Locale.US, "%.4f", fitScale)
+        return if (useDesktop) {
+            """
+            (function(){
+              try {
+                document.documentElement.style.zoom = '';
+                var m = document.querySelector('meta[name=viewport]');
+                if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
+                m.setAttribute('content', 'width=1120, initial-scale=$scaleStr, minimum-scale=$scaleStr, maximum-scale=3.0, viewport-fit=cover');
+                var st = document.getElementById('aio-desktop-width-fix');
+                if (!st) { st = document.createElement('style'); st.id = 'aio-desktop-width-fix'; document.head.appendChild(st); }
+                st.textContent = 'html{width:1120px!important;min-width:1120px!important;max-width:none!important;overflow-x:hidden!important;} body{width:1120px!important;min-width:1120px!important;max-width:none!important;margin:0!important;box-sizing:border-box!important;overflow-x:hidden!important;}';
+                window.scrollTo(0, 0);
+              } catch(_) {}
+            })();
+            """.trimIndent()
+        } else {
+            """
+            (function(){
+              try {
+                document.documentElement.style.zoom = '';
+                var st = document.getElementById('aio-desktop-width-fix');
+                if (st) st.remove();
+                var m = document.querySelector('meta[name=viewport]');
+                if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
+                m.setAttribute('content', 'width=device-width, initial-scale=1, viewport-fit=cover');
+                window.scrollTo(0, 0);
+              } catch(_) {}
+            })();
+            """.trimIndent()
+        }
+    }
+
     private fun pushNativeViewportToWebView(webView: WebView?) {
         val wv = webView ?: return
         if (wv.width <= 0 || wv.height <= 0) return
@@ -1427,40 +1466,19 @@ class GameWindowActivity : ComponentActivity() {
                     }
                     wv.settings.useWideViewPort = true
                     wv.settings.loadWithOverviewMode = useDesktop
-                    val desktopScale = if (useDesktop && wv.width > 0) {
-                        ((wv.width.toFloat() / 1120f) * 100f).toInt().coerceIn(25, 100)
+                    wv.settings.setSupportZoom(useDesktop)
+                    wv.settings.builtInZoomControls = useDesktop
+                    wv.settings.displayZoomControls = false
+                    val dpr = resources.displayMetrics.density.coerceAtLeast(1f)
+                    val wvCssW = (wv.width / dpr).coerceAtLeast(320f)
+                    val desktopScalePct = if (useDesktop && wv.width > 0) {
+                        ((wvCssW / 1120f) * 100f).roundToInt().coerceIn(25, 100)
                     } else 0
-                    wv.setInitialScale(desktopScale)
+                    wv.setInitialScale(desktopScalePct)
                     if (isRemoteUrl) {
                         wv.reload()
                     } else {
-                        wv.evaluateJavascript(
-                            if (useDesktop) {
-                                """
-                                (function(){
-                                  document.documentElement.style.zoom = '';
-                                  var m = document.querySelector('meta[name=viewport]');
-                                  if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
-                                  m.setAttribute('content', 'width=1120');
-                                  var st = document.getElementById('aio-desktop-width-fix');
-                                  if (!st) { st = document.createElement('style'); st.id = 'aio-desktop-width-fix'; document.head.appendChild(st); }
-                                  st.textContent = 'html,body{width:1120px!important;min-width:1120px!important;max-width:none!important;margin:0!important;overflow-x:hidden!important;}';
-                                })();
-                                """.trimIndent()
-                            } else {
-                                """
-                                (function(){
-                                  document.documentElement.style.zoom = '';
-                                  var st = document.getElementById('aio-desktop-width-fix');
-                                  if (st) st.remove();
-                                  var m = document.querySelector('meta[name=viewport]');
-                                  if (!m) { m = document.createElement('meta'); m.name = 'viewport'; document.head.appendChild(m); }
-                                  m.setAttribute('content', 'width=device-width,initial-scale=1,viewport-fit=cover');
-                                })();
-                                """.trimIndent()
-                            },
-                            null
-                        )
+                        wv.evaluateJavascript(buildDesktopViewportJs(wv, useDesktop), null)
                         wv.requestLayout()
                         wv.post { pushNativeViewportToWebView(wv) }
                     }
@@ -2018,7 +2036,10 @@ class GameWindowActivity : ComponentActivity() {
                                             isLoading = false
                                             canGoBackState = view?.canGoBack() == true
                                             canGoForwardState = view?.canGoForward() == true
-                                            // Inject real native WebView bounds + heal collapsed canvases/overflow
+                                            // Inject real native WebView bounds + fit Desktop width if active
+                                            if (desktopModeFlag && view != null) {
+                                                view.evaluateJavascript(buildDesktopViewportJs(view, true), null)
+                                            }
                                             pushNativeViewportToWebView(view)
                                             view?.postDelayed({ pushNativeViewportToWebView(view) }, 160L)
                                             // Sample page background brightness so contextual bar and backdrop blend seamlessly

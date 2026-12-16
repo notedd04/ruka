@@ -17,8 +17,14 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 
 data class SyncCategoryBreakdown(
     val category: String,
@@ -75,41 +81,48 @@ class FirestoreSyncRepository(
         return uid
     }
 
-    suspend fun syncAll(): Result<SyncReport> {
+    private val syncMutex = Mutex()
+
+    suspend fun syncAll(): Result<SyncReport> = syncMutex.withLock {
         var currentPath = "users"
-        return try {
-            val db = resolveDb() ?: return Result.failure(
+        try {
+            val db = resolveDb() ?: return@withLock Result.failure(
                 IllegalStateException("Cloud Sync is unavailable because Firebase is not configured in this build. Local workspace storage stays saved.")
             )
-            val auth = resolveAuth() ?: return Result.failure(
+            val auth = resolveAuth() ?: return@withLock Result.failure(
                 IllegalStateException("Cloud Sync authentication is unavailable because Firebase is not configured in this build.")
             )
             val uid = requireUserId(auth)
             val displayName = auth.currentUser?.displayName?.take(120)?.ifBlank { "AIO User" } ?: "AIO User"
             val email = auth.currentUser?.email?.trim()?.take(256).orEmpty()
 
-            val userRef = db.collection("users").document(uid)
-            currentPath = userRef.path
-            val existingUser = userRef.get().await()
-            if (!existingUser.exists()) {
-                userRef.set(
-                    buildMap {
-                        put("userId", uid)
-                        put("displayName", displayName)
-                        if (email.isNotBlank()) put("email", email)
-                        put("createdAt", FieldValue.serverTimestamp())
-                        put("updatedAt", FieldValue.serverTimestamp())
+            withTimeout(45_000L) {
+                val userRef = db.collection("users").document(uid)
+                currentPath = userRef.path
+                val existingUser = withTimeout(10_000L) { userRef.get().await() }
+                if (!existingUser.exists()) {
+                    withTimeout(10_000L) {
+                        userRef.set(
+                            buildMap {
+                                put("userId", uid)
+                                put("displayName", displayName)
+                                if (email.isNotBlank()) put("email", email)
+                                put("createdAt", FieldValue.serverTimestamp())
+                                put("updatedAt", FieldValue.serverTimestamp())
+                            }
+                        ).await()
                     }
-                ).await()
-            } else {
-                userRef.update(
-                    buildMap {
-                        put("displayName", displayName)
-                        if (email.isNotBlank()) put("email", email)
-                        put("updatedAt", FieldValue.serverTimestamp())
+                } else {
+                    withTimeout(10_000L) {
+                        userRef.update(
+                            buildMap {
+                                put("displayName", displayName)
+                                if (email.isNotBlank()) put("email", email)
+                                put("updatedAt", FieldValue.serverTimestamp())
+                            }
+                        ).await()
                     }
-                ).await()
-            }
+                }
 
             var uploaded = 0
             var downloaded = 0
@@ -201,101 +214,110 @@ class FirestoreSyncRepository(
                     .toObjects(FsConversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 val remoteById = remoteConvos.filter { it.id.isNotBlank() }.associateBy { it.id }
 
-                localConvos.forEach { conv ->
-                    val convId = sanitizeId(conv.id)
-                    val convRef = userRef.collection("conversations").document(convId)
-                    currentPath = convRef.path
-                    val remote = remoteById[convId]
-                    val fsModel = FsConversation(
-                        userId = uid,
-                        workspaceId = sanitizeId(conv.workspaceId),
-                        title = conv.title,
-                        pinned = conv.pinned,
-                        providerId = conv.providerId,
-                        modelId = conv.modelId,
-                        summary = conv.summary,
-                        boundProjectId = conv.boundProjectId,
-                        autoFallbackEnabled = conv.autoFallbackEnabled
-                    )
-                    if (remote == null) {
-                        convRef.set(fsModel.toCreateMap(uid)).await()
-                        pushed++
-                    } else {
-                        val remoteMs = remote.updatedAt?.toDate()?.time ?: 0L
-                        if (conv.updatedAtMillis > remoteMs + skewToleranceMs) {
-                            convRef.update(fsModel.toUpdateMap()).await()
-                            merged++
-                        } else if (remoteMs > conv.updatedAtMillis + skewToleranceMs) {
-                            localDb.conversationDao().upsert(
-                                conv.copy(
-                                    workspaceId = remote.workspaceId.ifBlank { conv.workspaceId },
-                                    title = remote.title.ifBlank { conv.title },
-                                    pinned = remote.pinned,
-                                    providerId = remote.providerId.ifBlank { conv.providerId },
-                                    modelId = remote.modelId.ifBlank { conv.modelId },
-                                    summary = remote.summary.orEmpty(),
-                                    boundProjectId = remote.boundProjectId.orEmpty(),
-                                    autoFallbackEnabled = remote.autoFallbackEnabled,
-                                    updatedAtMillis = remoteMs
-                                )
-                            )
-                            merged++
-                        }
-                    }
-
-                    // Merge messages bidirectionally for this conversation
-                    val localMsgs = localDb.messageDao().listByConversation(conv.id)
-                    val localMsgIds = localMsgs.map { sanitizeId(it.id) }.toSet()
-                    val remoteMsgs = convRef.collection("messages").get().await()
-                        .toObjects(FsMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    val remoteMsgIds = remoteMsgs.map { it.id }.toSet()
-
-                    localMsgs.forEach { msg ->
-                        val msgId = sanitizeId(msg.id)
-                        if (msgId !in remoteMsgIds) {
-                            val msgRef = convRef.collection("messages").document(msgId)
-                            currentPath = msgRef.path
-                            msgRef.set(
-                                FsMessage(
+                val msgCounts = java.util.concurrent.atomic.AtomicIntegerArray(2) // [pushed, pulled]
+                localConvos.chunked(4).forEach { chunk ->
+                    coroutineScope {
+                        chunk.map { conv ->
+                            async {
+                                val convId = sanitizeId(conv.id)
+                                val convRef = userRef.collection("conversations").document(convId)
+                                val remote = remoteById[convId]
+                                val fsModel = FsConversation(
                                     userId = uid,
-                                    conversationId = convId,
-                                    role = msg.role,
-                                    content = msg.content,
-                                    reasoningTrace = msg.reasoningTrace,
-                                    providerId = msg.providerId,
-                                    modelId = msg.modelId,
-                                    actualModelUsed = msg.actualModelUsed.takeIf { it.isNotBlank() },
-                                    switchNotice = msg.switchNotice.takeIf { it.isNotBlank() },
-                                    citationsJson = msg.citationsJson,
-                                    tokenCount = msg.tokenCount.toLong()
-                                ).toCreateMap(uid)
-                            ).await()
-                            pushed++
-                        }
-                    }
-
-                    remoteMsgs.forEach { m ->
-                        if (m.id.isNotBlank() && m.id !in localMsgIds) {
-                            localDb.messageDao().upsert(
-                                MessageEntity(
-                                    id = m.id,
-                                    conversationId = conv.id,
-                                    role = m.role,
-                                    content = m.content,
-                                    reasoningTrace = m.reasoningTrace.orEmpty(),
-                                    providerId = m.providerId,
-                                    modelId = m.modelId,
-                                    actualModelUsed = m.actualModelUsed.orEmpty(),
-                                    switchNotice = m.switchNotice.orEmpty(),
-                                    citationsJson = m.citationsJson ?: "[]",
-                                    tokenCount = m.tokenCount.toInt(),
-                                    createdAtMillis = m.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                                    workspaceId = sanitizeId(conv.workspaceId),
+                                    title = conv.title,
+                                    pinned = conv.pinned,
+                                    providerId = conv.providerId,
+                                    modelId = conv.modelId,
+                                    summary = conv.summary,
+                                    boundProjectId = conv.boundProjectId,
+                                    autoFallbackEnabled = conv.autoFallbackEnabled
                                 )
-                            )
-                            pulled++
-                        }
+                                if (remote == null) {
+                                    convRef.set(fsModel.toCreateMap(uid)).await()
+                                    pushed++
+                                } else {
+                                    val remoteMs = remote.updatedAt?.toDate()?.time ?: 0L
+                                    if (conv.updatedAtMillis > remoteMs + skewToleranceMs) {
+                                        convRef.update(fsModel.toUpdateMap()).await()
+                                        merged++
+                                    } else if (remoteMs > conv.updatedAtMillis + skewToleranceMs) {
+                                        localDb.conversationDao().upsert(
+                                            conv.copy(
+                                                workspaceId = remote.workspaceId.ifBlank { conv.workspaceId },
+                                                title = remote.title.ifBlank { conv.title },
+                                                pinned = remote.pinned,
+                                                providerId = remote.providerId.ifBlank { conv.providerId },
+                                                modelId = remote.modelId.ifBlank { conv.modelId },
+                                                summary = remote.summary.orEmpty(),
+                                                boundProjectId = remote.boundProjectId.orEmpty(),
+                                                autoFallbackEnabled = remote.autoFallbackEnabled,
+                                                updatedAtMillis = remoteMs
+                                            )
+                                        )
+                                        merged++
+                                    }
+                                }
+
+                                // Merge messages bidirectionally for this conversation
+                                val localMsgs = localDb.messageDao().listByConversation(conv.id)
+                                val localMsgIds = localMsgs.map { sanitizeId(it.id) }.toSet()
+                                val remoteMsgs = withTimeout(10_000L) {
+                                    convRef.collection("messages").get().await()
+                                }
+                                    .toObjects(FsMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                val remoteMsgIds = remoteMsgs.map { it.id }.toSet()
+
+                                localMsgs.forEach { msg ->
+                                    val msgId = sanitizeId(msg.id)
+                                    if (msgId !in remoteMsgIds) {
+                                        val msgRef = convRef.collection("messages").document(msgId)
+                                        msgRef.set(
+                                            FsMessage(
+                                                userId = uid,
+                                                conversationId = convId,
+                                                role = msg.role,
+                                                content = msg.content,
+                                                reasoningTrace = msg.reasoningTrace,
+                                                providerId = msg.providerId,
+                                                modelId = msg.modelId,
+                                                actualModelUsed = msg.actualModelUsed.takeIf { it.isNotBlank() },
+                                                switchNotice = msg.switchNotice.takeIf { it.isNotBlank() },
+                                                citationsJson = msg.citationsJson,
+                                                tokenCount = msg.tokenCount.toLong()
+                                            ).toCreateMap(uid)
+                                        ).await()
+                                        msgCounts.incrementAndGet(0)
+                                    }
+                                }
+
+                                remoteMsgs.forEach { m ->
+                                    if (m.id.isNotBlank() && m.id !in localMsgIds) {
+                                        localDb.messageDao().upsert(
+                                            MessageEntity(
+                                                id = m.id,
+                                                conversationId = conv.id,
+                                                role = m.role,
+                                                content = m.content,
+                                                reasoningTrace = m.reasoningTrace.orEmpty(),
+                                                providerId = m.providerId,
+                                                modelId = m.modelId,
+                                                actualModelUsed = m.actualModelUsed.orEmpty(),
+                                                switchNotice = m.switchNotice.orEmpty(),
+                                                citationsJson = m.citationsJson ?: "[]",
+                                                tokenCount = m.tokenCount.toInt(),
+                                                createdAtMillis = m.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                                            )
+                                        )
+                                        msgCounts.incrementAndGet(1)
+                                    }
+                                }
+                            }
+                        }.awaitAll()
                     }
                 }
+                pushed += msgCounts.get(0)
+                pulled += msgCounts.get(1)
 
                 remoteConvos.forEach { fs ->
                     if (fs.id.isNotBlank() && fs.id !in localById) {
@@ -576,6 +598,7 @@ class FirestoreSyncRepository(
                     timestampMillis = System.currentTimeMillis()
                 )
             )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

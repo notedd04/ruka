@@ -47,6 +47,15 @@ data class GoogleDocSummary(
     val previewText: String = ""
 )
 
+data class DriveProjectSyncReport(
+    val rootFolderId: String,
+    val projectFolderId: String,
+    val projectFolderName: String,
+    val uploadedCount: Int,
+    val updatedCount: Int,
+    val skippedUnchangedCount: Int
+)
+
 object GoogleWorkspaceClient {
 
     fun isApiActivationOrVerification403(errorMessage: String?): Boolean {
@@ -461,6 +470,195 @@ object GoogleWorkspaceClient {
                 )
             }
         }
+    }
+
+    suspend fun syncDuskProjectToDrive(
+        accessToken: String,
+        httpClient: OkHttpClient,
+        projectTitle: String,
+        files: Map<String, ByteArray>
+    ): Result<DriveProjectSyncReport> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanTitle = projectTitle.trim().replace(Regex("[/\\\\]+"), "-").ifBlank { "AIO-Project" }
+            val rootFolderId = ensureDriveFolder(accessToken, httpClient, "AIO Dusk Projects", parentId = null)
+            val projectFolderId = ensureDriveFolder(accessToken, httpClient, cleanTitle, parentId = rootFolderId)
+
+            val existingFiles = listChildrenInDriveFolder(accessToken, httpClient, projectFolderId)
+            var uploaded = 0
+            var updated = 0
+            var skipped = 0
+
+            files.forEach { (relPath, bytes) ->
+                val cleanRel = relPath.trim().replace('\\', '/').trimStart('/')
+                if (cleanRel.isBlank()) return@forEach
+                val sha = sha256Hex(bytes)
+                val existing = existingFiles[cleanRel]
+                if (existing != null && existing.second == sha) {
+                    skipped++
+                    return@forEach
+                }
+                val mime = when (cleanRel.substringAfterLast('.', "").lowercase()) {
+                    "html", "htm" -> "text/html"
+                    "json" -> "application/json"
+                    "css" -> "text/css"
+                    "js" -> "application/javascript"
+                    else -> "text/plain"
+                }
+                if (existing != null) {
+                    patchDriveFileContent(accessToken, httpClient, existing.first, cleanRel, bytes, mime, sha)
+                    updated++
+                } else {
+                    createDriveFileInFolder(accessToken, httpClient, projectFolderId, cleanRel, bytes, mime, sha)
+                    uploaded++
+                }
+            }
+
+            DriveProjectSyncReport(
+                rootFolderId = rootFolderId,
+                projectFolderId = projectFolderId,
+                projectFolderName = cleanTitle,
+                uploadedCount = uploaded,
+                updatedCount = updated,
+                skippedUnchangedCount = skipped
+            )
+        }
+    }
+
+    private fun ensureDriveFolder(
+        accessToken: String,
+        httpClient: OkHttpClient,
+        name: String,
+        parentId: String?
+    ): String {
+        val escName = name.replace("'", "\\'")
+        val parentClause = if (!parentId.isNullOrBlank()) " and '$parentId' in parents" else ""
+        val q = URLEncoder.encode(
+            "name = '$escName' and mimeType = 'application/vnd.google-apps.folder' and trashed = false$parentClause",
+            "UTF-8"
+        )
+        val findReq = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/files?pageSize=1&q=$q&fields=files(id,name)")
+            .header("Authorization", "Bearer $accessToken")
+            .build()
+        httpClient.newCall(findReq).execute().use { resp ->
+            if (resp.isSuccessful) {
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("files")
+                val id = arr?.optJSONObject(0)?.optString("id").orEmpty()
+                if (id.isNotBlank()) return id
+            }
+        }
+        val meta = JSONObject().apply {
+            put("name", name)
+            put("mimeType", "application/vnd.google-apps.folder")
+            if (!parentId.isNullOrBlank()) put("parents", JSONArray().put(parentId))
+        }.toString()
+        val createReq = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/files?fields=id")
+            .header("Authorization", "Bearer $accessToken")
+            .post(meta.toRequestBody("application/json; charset=UTF-8".toMediaType()))
+            .build()
+        return httpClient.newCall(createReq).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) throw IllegalStateException("Drive folder HTTP ${resp.code}: ${extractGoogleError(raw)}")
+            JSONObject(raw).optString("id").ifBlank { throw IllegalStateException("Drive returned empty folder id") }
+        }
+    }
+
+    private fun listChildrenInDriveFolder(
+        accessToken: String,
+        httpClient: OkHttpClient,
+        folderId: String
+    ): Map<String, Pair<String, String>> {
+        val q = URLEncoder.encode("'$folderId' in parents and trashed = false", "UTF-8")
+        val fields = URLEncoder.encode("files(id,name,appProperties)", "UTF-8")
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/files?pageSize=100&q=$q&fields=$fields")
+            .header("Authorization", "Bearer $accessToken")
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyMap()
+            val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("files") ?: return emptyMap()
+            buildMap {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val name = o.optString("name")
+                    val sha = o.optJSONObject("appProperties")?.optString("aioSha256").orEmpty()
+                    if (id.isNotBlank() && name.isNotBlank()) {
+                        put(name, id to sha)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun createDriveFileInFolder(
+        accessToken: String,
+        httpClient: OkHttpClient,
+        folderId: String,
+        name: String,
+        bytes: ByteArray,
+        mimeType: String,
+        sha256: String
+    ) {
+        val boundary = "aio_dusk_drive_${System.currentTimeMillis()}"
+        val metadata = JSONObject().apply {
+            put("name", name)
+            put("mimeType", mimeType)
+            put("parents", JSONArray().put(folderId))
+            put("appProperties", JSONObject().put("aioSha256", sha256))
+        }.toString()
+        val head = "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$metadata\r\n--$boundary\r\nContent-Type: $mimeType\r\n\r\n".toByteArray(Charsets.UTF_8)
+        val tail = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
+        val body = java.io.ByteArrayOutputStream(head.size + bytes.size + tail.size).apply {
+            write(head); write(bytes); write(tail)
+        }.toByteArray()
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id")
+            .header("Authorization", "Bearer $accessToken")
+            .post(body.toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Drive create $name HTTP ${resp.code}: ${extractGoogleError(resp.body?.string().orEmpty())}")
+            }
+        }
+    }
+
+    private fun patchDriveFileContent(
+        accessToken: String,
+        httpClient: OkHttpClient,
+        fileId: String,
+        name: String,
+        bytes: ByteArray,
+        mimeType: String,
+        sha256: String
+    ) {
+        val boundary = "aio_dusk_patch_${System.currentTimeMillis()}"
+        val metadata = JSONObject().apply {
+            put("name", name)
+            put("appProperties", JSONObject().put("aioSha256", sha256))
+        }.toString()
+        val head = "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$metadata\r\n--$boundary\r\nContent-Type: $mimeType\r\n\r\n".toByteArray(Charsets.UTF_8)
+        val tail = "\r\n--$boundary--".toByteArray(Charsets.UTF_8)
+        val body = java.io.ByteArrayOutputStream(head.size + bytes.size + tail.size).apply {
+            write(head); write(bytes); write(tail)
+        }.toByteArray()
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/upload/drive/v3/files/${URLEncoder.encode(fileId, "UTF-8")}?uploadType=multipart&fields=id")
+            .header("Authorization", "Bearer $accessToken")
+            .patch(body.toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Drive update $name HTTP ${resp.code}: ${extractGoogleError(resp.body?.string().orEmpty())}")
+            }
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     suspend fun listUpcomingEvents(

@@ -74,6 +74,39 @@ enum class AioTier(
     )
 }
 
+enum class ProjectStorageBackend(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val description: String
+) {
+    GITHUB(
+        id = "github",
+        label = "GitHub (Recommended)",
+        shortLabel = "GitHub",
+        description = "Versioned multi-file repos synced via GitHub REST API with free GitHub Actions Android APK builds."
+    ),
+    GOOGLE_DRIVE(
+        id = "google_drive",
+        label = "Google Drive",
+        shortLabel = "Drive",
+        description = "Structured project folders synced incrementally into your Google Drive workspace."
+    ),
+    DUSK_LOCAL(
+        id = "dusk_local",
+        label = "Dusk On-Device (4 GB)",
+        shortLabel = "Dusk Local",
+        description = "Sparse expandable 4 GB Virtual OS workspace kept privately on your phone."
+    );
+
+    companion object {
+        fun fromId(raw: String?): ProjectStorageBackend {
+            val clean = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.id == clean || it.name.equals(clean, true) } ?: GITHUB
+        }
+    }
+}
+
 data class AppPreferences(
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
@@ -110,7 +143,9 @@ data class AppPreferences(
     val workspaceBootstrapped: Boolean = false,
     val syncedSecretNamesCsv: String = "",
     val lastSecretSyncMillis: Long = 0L,
-    val showUnstarredDrafts: Boolean = false
+    val showUnstarredDrafts: Boolean = false,
+    val defaultStorageBackend: ProjectStorageBackend = ProjectStorageBackend.GITHUB,
+    val hasChosenProjectStorageBackend: Boolean = false
 )
 
 class UserPreferencesStore(context: Context) {
@@ -186,7 +221,9 @@ class UserPreferencesStore(context: Context) {
             workspaceBootstrapped = prefs[KEY_WORKSPACE_BOOTSTRAPPED] ?: false,
             syncedSecretNamesCsv = prefs[KEY_SYNCED_SECRET_NAMES_CSV] ?: "",
             lastSecretSyncMillis = prefs[KEY_LAST_SECRET_SYNC_MILLIS] ?: 0L,
-            showUnstarredDrafts = prefs[KEY_SHOW_UNSTARRED_DRAFTS] ?: false
+            showUnstarredDrafts = prefs[KEY_SHOW_UNSTARRED_DRAFTS] ?: false,
+            defaultStorageBackend = ProjectStorageBackend.fromId(prefs[KEY_DEFAULT_STORAGE_BACKEND]),
+            hasChosenProjectStorageBackend = prefs[KEY_HAS_CHOSEN_STORAGE_BACKEND] ?: false
         )
     }
 
@@ -356,6 +393,22 @@ class UserPreferencesStore(context: Context) {
         store.edit { it[KEY_SHOW_UNSTARRED_DRAFTS] = enabled }
     }
 
+    suspend fun setDefaultStorageBackend(
+        backend: ProjectStorageBackend,
+        markChosen: Boolean = true
+    ) {
+        store.edit {
+            it[KEY_DEFAULT_STORAGE_BACKEND] = backend.id
+            if (markChosen) {
+                it[KEY_HAS_CHOSEN_STORAGE_BACKEND] = true
+            }
+        }
+    }
+
+    suspend fun setHasChosenProjectStorageBackend(chosen: Boolean) {
+        store.edit { it[KEY_HAS_CHOSEN_STORAGE_BACKEND] = chosen }
+    }
+
     private companion object {
         val KEY_THEME = stringPreferencesKey("theme_preference")
         val KEY_THEME_PROFILE = stringPreferencesKey("theme_profile")
@@ -393,5 +446,7 @@ class UserPreferencesStore(context: Context) {
         val KEY_SYNCED_SECRET_NAMES_CSV = stringPreferencesKey("synced_secret_names_csv")
         val KEY_LAST_SECRET_SYNC_MILLIS = longPreferencesKey("last_secret_sync_millis")
         val KEY_SHOW_UNSTARRED_DRAFTS = booleanPreferencesKey("show_unstarred_drafts")
+        val KEY_DEFAULT_STORAGE_BACKEND = stringPreferencesKey("default_storage_backend")
+        val KEY_HAS_CHOSEN_STORAGE_BACKEND = booleanPreferencesKey("has_chosen_project_storage_backend")
     }
 }

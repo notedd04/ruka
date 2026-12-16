@@ -134,6 +134,48 @@ jobs:
           fi
 """.trimStart()
 
+    val ANDROID_BUILD_WORKFLOW_YML = """
+name: AIO Dusk Android APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build_android_apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Compile Debug APK & Run Unit Tests
+        run: |
+          gradle assembleDebug testDebugUnitTest --no-daemon
+
+      - name: Upload Built APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dusk-android-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
+""".trimStart()
+
     val AUTONOMOUS_WORKER_PY = """
 import argparse
 import functools
