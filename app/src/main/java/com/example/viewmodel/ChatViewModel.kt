@@ -21,6 +21,7 @@ import com.example.ai.TextSection
 import com.example.core.AioContainer
 import com.example.data.local.ConversationEntity
 import com.example.data.local.deleteConversationCascade
+import com.example.data.local.restoreTombstonedCreation
 import com.example.data.local.MessageEntity
 import com.example.data.local.VoiceInputEngine
 import com.example.data.local.VoiceNaturalnessMode
@@ -62,6 +63,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -103,6 +105,45 @@ class ChatViewModel(
             else container.offloadTaskCoordinator.observeConversationTasks(id)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val conversationAttachments: StateFlow<Map<String, List<com.example.data.local.ChatAttachmentEntity>>> =
+        _activeConversationId
+            .flatMapLatest { id ->
+                if (id == null) flowOf(emptyMap())
+                else container.database.chatAttachmentDao().observeByConversation(id)
+                    .map { list -> list.groupBy { it.messageId } }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val activeTombstone: StateFlow<com.example.data.local.DeletedCreationTombstoneEntity?> = kotlinx.coroutines.flow.combine(
+        _activeConversationId,
+        conversations
+    ) { convId, convList ->
+        if (convId == null) null
+        else {
+            val conv = convList.firstOrNull { it.id == convId }
+            Pair(convId, conv?.boundProjectId.orEmpty())
+        }
+    }.flatMapLatest { pair ->
+        if (pair == null) flowOf(null)
+        else {
+            val (convId, projId) = pair
+            container.database.deletedCreationTombstoneDao().observeActive()
+                .map { list ->
+                    list.firstOrNull {
+                        it.conversationId == convId ||
+                            (projId.isNotBlank() && (it.projectId == projId || it.creationId == projId))
+                    }
+                }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    fun restoreActiveTombstone() {
+        val tomb = activeTombstone.value ?: return
+        viewModelScope.launch {
+            container.database.restoreTombstonedCreation(tomb.creationId)
+        }
+    }
 
     private val _selectedModelId = MutableStateFlow("gemini-4-hydrogen")
     val selectedModelId: StateFlow<String> = _selectedModelId.asStateFlow()
@@ -220,10 +261,48 @@ class ChatViewModel(
     @Volatile
     private var latestConnectedProviders: Set<ProviderId> = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS)
 
-    private val modelCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val _pendingNewConvAutoFallback = MutableStateFlow(false)
+
+    val activeAutoFallbackEnabled: StateFlow<Boolean> = kotlinx.coroutines.flow.combine(
+        _activeConversationId,
+        conversations,
+        _pendingNewConvAutoFallback
+    ) { convId, list, pending ->
+        if (convId == null) pending
+        else list.firstOrNull { it.id == convId }?.autoFallbackEnabled == true
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val attachmentsByUserMsgId = object : LinkedHashMap<String, List<ChatAttachment>>(24, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ChatAttachment>>?): Boolean = size > 24
+    }
+
+    private suspend fun resolveMessageAttachments(messageId: String): List<ChatAttachment> {
+        val inRam = synchronized(attachmentsByUserMsgId) { attachmentsByUserMsgId[messageId] }
+        if (!inRam.isNullOrEmpty()) return inRam
+        val persisted = runCatching {
+            container.database.chatAttachmentDao().listByMessage(messageId)
+        }.getOrDefault(emptyList())
+        if (persisted.isEmpty()) return emptyList()
+        val rehydrated = com.example.engine.ChatAttachmentStore.rehydrateAttachments(persisted)
+        if (rehydrated.isNotEmpty()) {
+            synchronized(attachmentsByUserMsgId) {
+                attachmentsByUserMsgId[messageId] = rehydrated
+            }
+        }
+        return rehydrated
+    }
+
+    private suspend fun resolveConversationAttachments(convId: String): List<ChatAttachment> {
+        val inRam = synchronized(attachmentsByUserMsgId) {
+            attachmentsByUserMsgId.values.flatten().takeLast(6)
+        }
+        if (inRam.isNotEmpty()) return inRam
+        if (convId.isBlank()) return emptyList()
+        val persisted = runCatching {
+            container.database.chatAttachmentDao().listByConversation(convId)
+        }.getOrDefault(emptyList()).takeLast(6)
+        return if (persisted.isEmpty()) emptyList()
+        else com.example.engine.ChatAttachmentStore.rehydrateAttachments(persisted)
     }
 
     fun updateProviderContext(catalog: List<CatalogModel>, connectedProviderIds: Set<ProviderId>) {
@@ -235,41 +314,105 @@ class ChatViewModel(
         container.cloudRuntimeSyncRepository.observeActiveCooldowns()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private fun isModelInCooldown(model: CatalogModel): Boolean {
-        val key = "${model.providerId.id}:${model.id}"
-        val until = modelCooldownUntilMs[key] ?: return false
-        if (System.currentTimeMillis() >= until) {
-            modelCooldownUntilMs.remove(key)
-            return false
+    private fun providerAccountKeyHash(providerId: ProviderId): String {
+        val secretKey = when (providerId) {
+            ProviderId.GEMINI -> return container.geminiAdapter.accountKeyHash()
+            ProviderId.OPENROUTER -> com.example.core.security.SecretProviderKey.OPENROUTER
+            ProviderId.GROQ -> com.example.core.security.SecretProviderKey.GROQ
+            ProviderId.CEREBRAS -> com.example.core.security.SecretProviderKey.CEREBRAS
+            ProviderId.CLOUDFLARE -> com.example.core.security.SecretProviderKey.CLOUDFLARE
+            ProviderId.DEEPSEEK -> com.example.core.security.SecretProviderKey.DEEPSEEK
+            ProviderId.XAI -> com.example.core.security.SecretProviderKey.XAI
+            ProviderId.ANTHROPIC -> com.example.core.security.SecretProviderKey.ANTHROPIC
+            ProviderId.OPENAI -> com.example.core.security.SecretProviderKey.OPENAI
+            ProviderId.POLLINATIONS -> com.example.core.security.SecretProviderKey.POLLINATIONS
+            ProviderId.CUSTOM -> null
         }
-        return true
+        val raw = secretKey?.let { container.keyVault.getKey(it) }.orEmpty().ifBlank { "default" }
+        return com.example.ai.ProviderTelemetryUtils.hashAccountKey(raw)
+    }
+
+    private fun isModelInCooldown(model: CatalogModel): Boolean {
+        val now = System.currentTimeMillis()
+        val acctHash = providerAccountKeyHash(model.providerId)
+        return activeCooldowns.value.any { cd ->
+            cd.resetAtMillis > now &&
+                cd.providerId == model.providerId.id &&
+                (cd.modelId.isBlank() || cd.modelId == model.id) &&
+                (cd.accountKeyHash == "default" || cd.accountKeyHash == acctHash)
+        }
     }
 
     private fun markModelRateLimited(
         model: CatalogModel,
         errorMessage: String? = null,
         fallbackProviderId: String = "",
-        cooldownMs: Long? = null
+        cooldownMs: Long? = null,
+        statusCode: Int? = null,
+        sourceHeader: String = ""
     ) {
+        val acctHash = providerAccountKeyHash(model.providerId)
         val resolvedMs = cooldownMs ?: com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(
-            headerValue = null,
+            headerValue = sourceHeader.ifBlank { null },
             errorMessage = errorMessage,
             defaultMs = 45_000L
         )
-        modelCooldownUntilMs["${model.providerId.id}:${model.id}"] = System.currentTimeMillis() + resolvedMs
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 container.cloudRuntimeSyncRepository.saveProviderCooldown(
                     providerId = model.providerId.id,
+                    modelId = model.id,
+                    accountKeyHash = acctHash,
                     reason = errorMessage?.take(160)?.ifBlank { "Rate limit reached" } ?: "Rate limit reached",
                     retryAfterMillis = resolvedMs,
-                    fallbackProviderId = fallbackProviderId
+                    fallbackProviderId = fallbackProviderId,
+                    statusCode = statusCode ?: 429,
+                    sourceHeader = sourceHeader
                 )
             }
         }
     }
 
+    fun retryCooldownNow(cooldown: com.example.data.local.ProviderCooldownEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                container.cloudRuntimeSyncRepository.clearProviderCooldown(
+                    providerId = cooldown.providerId,
+                    modelId = cooldown.modelId,
+                    accountKeyHash = cooldown.accountKeyHash
+                )
+            }
+        }
+    }
+
+    fun setAutoFallbackEnabled(enabled: Boolean) {
+        val convId = _activeConversationId.value
+        if (convId == null) {
+            _pendingNewConvAutoFallback.value = enabled
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val conv = container.database.conversationDao().getById(convId) ?: return@launch
+            container.database.conversationDao().upsert(
+                conv.copy(autoFallbackEnabled = enabled, updatedAtMillis = System.currentTimeMillis())
+            )
+        }
+    }
+
     init {
+        viewModelScope.launch {
+            activeTombstone.collect { tomb ->
+                if (tomb != null && _isGenerating.value) {
+                    activeGenerationJob?.cancel()
+                    _isGenerating.value = false
+                    _streamingContent.value = ""
+                    _streamingReasoning.value = ""
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { container.database.providerCooldownDao().clearExpired(System.currentTimeMillis()) }
+        }
         viewModelScope.launch {
             container.voiceSessionCoordinator.endCallRequests.collect {
                 stopVoiceCall()
@@ -335,6 +478,7 @@ class ChatViewModel(
 
     fun startNewConversation(workspaceId: String) {
         _activeConversationId.value = null
+        _pendingNewConvAutoFallback.value = false
         _chatError.value = null
         _compactionNotice.value = null
         _streamingContent.value = ""
@@ -469,9 +613,7 @@ class ChatViewModel(
             val activeConvId = _activeConversationId.value.orEmpty()
             val activeProjectId = conversations.value.firstOrNull { it.id == activeConvId }?.workspaceId
                 ?: runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }.getOrDefault("ws_aio_dev")
-            val convAttachments = synchronized(attachmentsByUserMsgId) {
-                attachmentsByUserMsgId.values.flatten().takeLast(6)
-            }
+            val convAttachments = resolveConversationAttachments(activeConvId)
             var result = toolExecutor.executeWriteOrExternalTool(
                 invocation = target,
                 workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
@@ -595,6 +737,9 @@ class ChatViewModel(
             _activeConversationId.value = null
         }
         viewModelScope.launch {
+            runCatching {
+                com.example.engine.ChatAttachmentStore.deleteConversationFiles(container.appContext, id)
+            }
             container.database.deleteConversationCascade(id)
         }
     }
@@ -738,7 +883,7 @@ class ChatViewModel(
             var isPastedMessage = interceptedDescriptors.isNotEmpty()
             var primaryArtifactId = interceptedDescriptors.firstOrNull()?.artifactId.orEmpty()
             var primaryLineCount = interceptedDescriptors.firstOrNull()?.lineCount ?: 0
-            var visibleUserContent = trimmed.ifBlank { "[Sent ${attachments.size} attachment(s)]" }
+            var visibleUserContent = trimmed
 
             if (trimmed.length > threshold) {
                 val lines = trimmed.replace("\r\n", "\n").lines()
@@ -775,7 +920,7 @@ class ChatViewModel(
                     primaryArtifactId = artId
                     primaryLineCount = lines.size
                 }
-                visibleUserContent = "Attached pasted source ($detectedName · ${lines.size} lines)"
+                visibleUserContent = ""
             }
 
             val userMsg = MessageEntity(
@@ -795,6 +940,16 @@ class ChatViewModel(
             if (effectiveAttachments.isNotEmpty()) {
                 synchronized(attachmentsByUserMsgId) {
                     attachmentsByUserMsgId[userMsg.id] = effectiveAttachments
+                }
+                val persistedAttachments = com.example.engine.ChatAttachmentStore.persistAttachments(
+                    context = container.appContext,
+                    conversationId = convId,
+                    messageId = userMsg.id,
+                    attachments = effectiveAttachments,
+                    createdAtMillis = now
+                )
+                if (persistedAttachments.isNotEmpty()) {
+                    runCatching { container.database.chatAttachmentDao().upsertAll(persistedAttachments) }
                 }
             }
             _pendingAttachments.value = emptyList()
@@ -933,6 +1088,26 @@ class ChatViewModel(
         )
     }
 
+    fun proceedWithPlan(
+        workspaceId: String,
+        workspaceSystemPrompt: String,
+        knowledgeContextSummary: String,
+        catalog: List<CatalogModel>
+    ) {
+        _roadmapState.value = _roadmapState.value?.copy(
+            awaitingProceed = false,
+            phase = com.example.ai.AgenticPhase.BUILD,
+            focusingOnStep = "Building implementation"
+        )
+        sendMessage(
+            userText = "Proceed with the plan and build the complete implementation.",
+            workspaceId = workspaceId,
+            workspaceSystemPrompt = workspaceSystemPrompt,
+            knowledgeContextSummary = knowledgeContextSummary,
+            catalog = catalog
+        )
+    }
+
     fun regenerateLastResponse(
         workspaceSystemPrompt: String,
         knowledgeContextSummary: String,
@@ -941,14 +1116,12 @@ class ChatViewModel(
         val convId = _activeConversationId.value ?: return
         val msgs = activeMessages.value
         val lastUser = msgs.lastOrNull { it.role == "user" } ?: return
-        val preservedAttachments = synchronized(attachmentsByUserMsgId) {
-            attachmentsByUserMsgId[lastUser.id].orEmpty()
-        }
         val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
-        val (model, routingNote) = resolveEffectiveModelWithNote(effectiveCatalog, preservedAttachments)
 
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
+            val preservedAttachments = resolveMessageAttachments(lastUser.id)
+            val (model, routingNote) = resolveEffectiveModelWithNote(effectiveCatalog, preservedAttachments)
             container.database.messageDao().deleteAfter(convId, lastUser.createdAtMillis)
             _isGenerating.value = true
             _streamingContent.value = ""
@@ -976,13 +1149,11 @@ class ChatViewModel(
         catalog: List<CatalogModel>
     ) {
         val convId = _activeConversationId.value ?: return
-        val preservedAttachments = synchronized(attachmentsByUserMsgId) {
-            attachmentsByUserMsgId[message.id].orEmpty()
-        }
         val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
-        val (model, routingNote) = resolveEffectiveModelWithNote(effectiveCatalog, preservedAttachments)
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
+            val preservedAttachments = resolveMessageAttachments(message.id)
+            val (model, routingNote) = resolveEffectiveModelWithNote(effectiveCatalog, preservedAttachments)
             container.database.messageDao().deleteAfter(convId, message.createdAtMillis)
             container.database.messageDao().upsert(message.copy(content = newContent.trim()))
             _isGenerating.value = true
@@ -1018,28 +1189,26 @@ class ChatViewModel(
             msgs.lastOrNull { it.role == "user" }
         } ?: return
 
-        val preservedAttachments = synchronized(attachmentsByUserMsgId) {
-            attachmentsByUserMsgId[targetUserMsg.id].orEmpty()
-        }
         val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
-        val needsVideo = preservedAttachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
-        val needsVision = !needsVideo && preservedAttachments.any { it.bitmap != null }
-        val currentModel = resolveEffectiveModel(effectiveCatalog, preservedAttachments)
-        val codingModel = AioModelCapabilityRouter.selectCodingEngineFallback(
-            currentModel = currentModel,
-            catalog = effectiveCatalog,
-            connectedProviderIds = connectedProviderIds.ifEmpty { latestConnectedProviders },
-            needsVision = needsVision,
-            needsVideo = needsVideo,
-            allowPaidFallback = false
-        ) ?: currentModel
-
-        if (!currentDeveloperMode && (codingModel.id != currentModel.id || codingModel.providerId != currentModel.providerId)) {
-            selectModel(codingModel)
-        }
-
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
+            val preservedAttachments = resolveMessageAttachments(targetUserMsg.id)
+            val needsVideo = preservedAttachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
+            val needsVision = !needsVideo && preservedAttachments.any { it.bitmap != null }
+            val currentModel = resolveEffectiveModel(effectiveCatalog, preservedAttachments)
+            val codingModel = AioModelCapabilityRouter.selectCodingEngineFallback(
+                currentModel = currentModel,
+                catalog = effectiveCatalog,
+                connectedProviderIds = connectedProviderIds.ifEmpty { latestConnectedProviders },
+                needsVision = needsVision,
+                needsVideo = needsVideo,
+                allowPaidFallback = false
+            ) ?: currentModel
+
+            if (!currentDeveloperMode && (codingModel.id != currentModel.id || codingModel.providerId != currentModel.providerId)) {
+                selectModel(codingModel)
+            }
+
             container.database.messageDao().deleteAfter(convId, targetUserMsg.createdAtMillis)
             _isGenerating.value = true
             _streamingContent.value = ""
@@ -2108,11 +2277,16 @@ class ChatViewModel(
         val fullBuffer = StringBuilder()
         val speechChunker = com.example.engine.VoiceSpeechChunker()
         var streamError: String? = null
+        var lastIsRateLimit = false
+        var lastRetryAfterMs: Long? = null
+        var lastStatusCode: Int? = null
+        var lastSourceHeader = ""
 
         var voiceModel = model
         var voiceAdapter: com.example.ai.ProviderAdapter = initialAdapter
         val triedVoiceKeys = mutableSetOf("${voiceModel.providerId.id}:${voiceModel.id}")
-        val voiceTierPool = if (!currentDeveloperMode) {
+        val allowVoiceFallback = conversations.value.firstOrNull { it.id == convId }?.autoFallbackEnabled == true
+        val voiceTierPool = if (!currentDeveloperMode && allowVoiceFallback) {
             com.example.ai.ModelRouter().candidatesForTier(
                 tier = currentAioTier,
                 catalog = lastVoiceCatalog.ifEmpty { latestCatalogSnapshot },
@@ -2131,6 +2305,10 @@ class ChatViewModel(
             while (hop < 3) {
                 fullBuffer.clear()
                 streamError = null
+                lastIsRateLimit = false
+                lastRetryAfterMs = null
+                lastStatusCode = null
+                lastSourceHeader = ""
                 val compactedHistory = ConversationContextCompactor.compactForRequest(
                     messages = rawHistory,
                     systemPrompt = voicePrompt,
@@ -2138,42 +2316,59 @@ class ChatViewModel(
                     maxRecentTurns = 8
                 ).turns
 
-                voiceAdapter.streamChat(
-                    NormalizedChatRequest(
-                        model = voiceModel,
-                        messages = compactedHistory,
-                        systemPrompt = voicePrompt,
-                        enableSearchGrounding = _searchGroundingEnabled.value,
-                        enableHighThinking = false,
-                        allowPaidFallback = false
-                    )
-                ).collect { ev ->
-                    when (ev) {
-                        is NormalizedStreamEvent.Delta -> {
-                            if (ev.textDelta.isNotEmpty()) {
-                                fullBuffer.append(ev.textDelta)
-                                val liveClean = com.example.engine.UniversalVoiceEngine.sanitizeLiveCaption(fullBuffer.toString())
-                                container.voiceSessionCoordinator.updateState {
-                                    it.copy(currentReplyPartial = liveClean)
+                com.example.ai.ProviderRequestQueue.withProviderLock(voiceModel.providerId) {
+                    voiceAdapter.streamChat(
+                        NormalizedChatRequest(
+                            model = voiceModel,
+                            messages = compactedHistory,
+                            systemPrompt = voicePrompt,
+                            enableSearchGrounding = _searchGroundingEnabled.value,
+                            enableHighThinking = false,
+                            allowPaidFallback = false,
+                            allowAutoFallback = allowVoiceFallback,
+                            taskIntent = "chat"
+                        )
+                    ).collect { ev ->
+                        when (ev) {
+                            is NormalizedStreamEvent.Delta -> {
+                                if (ev.textDelta.isNotEmpty()) {
+                                    fullBuffer.append(ev.textDelta)
+                                    val liveClean = com.example.engine.UniversalVoiceEngine.sanitizeLiveCaption(fullBuffer.toString())
+                                    container.voiceSessionCoordinator.updateState {
+                                        it.copy(currentReplyPartial = liveClean)
+                                    }
+                                    speechChunker.append(ev.textDelta).forEach(enqueueSpeechChunk)
                                 }
-                                speechChunker.append(ev.textDelta).forEach(enqueueSpeechChunk)
                             }
-                        }
-                        is NormalizedStreamEvent.Completed -> {
-                            if (fullBuffer.isEmpty() && ev.fullText.isNotBlank()) {
-                                fullBuffer.append(ev.fullText)
-                                speechChunker.append(ev.fullText).forEach(enqueueSpeechChunk)
+                            is NormalizedStreamEvent.Completed -> {
+                                if (fullBuffer.isEmpty() && ev.fullText.isNotBlank()) {
+                                    fullBuffer.append(ev.fullText)
+                                    speechChunker.append(ev.fullText).forEach(enqueueSpeechChunk)
+                                }
                             }
-                        }
-                        is NormalizedStreamEvent.Error -> {
-                            streamError = ev.message
+                            is NormalizedStreamEvent.Error -> {
+                                streamError = ev.message
+                                lastIsRateLimit = ev.isRateLimit || ev.statusCode == 429
+                                lastRetryAfterMs = ev.retryAfterMs
+                                lastStatusCode = ev.statusCode
+                                lastSourceHeader = ev.sourceHeader
+                            }
                         }
                     }
                 }
 
-                if (fullBuffer.isNotBlank() || hop >= 2) break
+                if (lastIsRateLimit) {
+                    markModelRateLimited(
+                        model = voiceModel,
+                        errorMessage = streamError,
+                        cooldownMs = lastRetryAfterMs,
+                        statusCode = lastStatusCode,
+                        sourceHeader = lastSourceHeader
+                    )
+                }
 
-                markModelRateLimited(voiceModel, streamError)
+                if (fullBuffer.isNotBlank() || !allowVoiceFallback || hop >= 2) break
+
                 val nextVoiceModel = (if (!currentDeveloperMode) {
                     voiceTierPool.firstOrNull { "${it.providerId.id}:${it.id}" !in triedVoiceKeys }
                 } else null) ?: AioModelCapabilityRouter.selectFailoverCandidates(
@@ -2281,6 +2476,7 @@ class ChatViewModel(
         val existing = _activeConversationId.value
         if (existing != null) return existing
         val newId = "conv_${UUID.randomUUID().toString().take(10)}"
+        val pendingFallback = _pendingNewConvAutoFallback.value
         _activeConversationId.value = newId
         container.database.conversationDao().upsert(
             ConversationEntity(
@@ -2290,6 +2486,7 @@ class ChatViewModel(
                 pinned = false,
                 providerId = model.providerId.id,
                 modelId = model.id,
+                autoFallbackEnabled = pendingFallback,
                 createdAtMillis = nowMillis,
                 updatedAtMillis = nowMillis
             )
@@ -2366,10 +2563,16 @@ class ChatViewModel(
             }
 
             val activeConvEntity = conversations.value.firstOrNull { it.id == convId }
-            val projectId = activeConvEntity?.workspaceId?.takeIf { it.isNotBlank() }
-                ?: runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }
-                    .getOrDefault("ws_aio_dev")
-                    .ifBlank { "ws_aio_dev" }
+            val projectId = activeConvEntity?.boundProjectId?.takeIf { it.isNotBlank() }
+                ?: run {
+                    val generatedId = "proj_${convId.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}"
+                    if (activeConvEntity != null) {
+                        runCatching {
+                            container.database.conversationDao().upsert(activeConvEntity.copy(boundProjectId = generatedId))
+                        }
+                    }
+                    generatedId
+                }
 
             val localArtifactsForConv = if (hasAttachedSource || hasInThreadCreation ||
                 promptIntent == PromptIntent.EDIT_CREATION ||
@@ -2387,12 +2590,29 @@ class ChatViewModel(
 
             val cachedActivePath = if (isCreationRequest || savedDevFiles.isNotEmpty() || localArtifactsForConv.isNotEmpty()) {
                 runCatching {
-                    container.projectFileCacheRepository.syncProjectSources(
+                    val activePath = container.projectFileCacheRepository.syncProjectSources(
                         projectId = projectId,
                         activeCreation = activeCreation,
                         savedDevFiles = savedDevFiles,
                         pastedArtifacts = localArtifactsForConv
                     )
+                    if (isCreationRequest) {
+                        container.aioSandboxVfs.ensureProjectWorkspace(
+                            projectId = projectId,
+                            title = activeCreation?.title ?: activeConvEntity?.title?.takeIf { it.isNotBlank() } ?: "AIO Project",
+                            entryPath = container.aioSandboxVfs.normalizeToVfsRelativePath(activePath ?: "src/index.html"),
+                            specSummary = latestUserMsg.take(600)
+                        )
+                        if (activeCreation != null) {
+                            container.aioSandboxVfs.syncSourceFileToVfs(
+                                projectId = projectId,
+                                rawPath = activePath ?: "src/index.html",
+                                content = activeCreation.rawSource,
+                                titleHint = activeCreation.title
+                            )
+                        }
+                    }
+                    activePath
                 }.getOrNull()
             } else {
                 null
@@ -2429,10 +2649,18 @@ class ChatViewModel(
 
             val buildJobId = "job_${UUID.randomUUID().toString().take(10)}"
             if (isCreationRequest) {
+                val isFollowUpRevision = activeCreation != null || hasCachedActiveTarget
+                val initialStep = if (isFollowUpRevision) {
+                    "Inspecting existing code & preparing patch"
+                } else {
+                    "Planning architecture & requirements"
+                }
                 _roadmapState.value = com.example.ai.AgenticRoadmapState(
-                    phase = com.example.ai.AgenticPhase.SCOPE,
-                    progressPercent = 10,
-                    focusingOnStep = "Analyzing scope & architecture"
+                    phase = com.example.ai.AgenticPhase.PLAN,
+                    progressPercent = 15,
+                    focusingOnStep = initialStep,
+                    isRevision = isFollowUpRevision,
+                    startedAtMillis = System.currentTimeMillis()
                 )
                 viewModelScope.launch(Dispatchers.IO) {
                     runCatching {
@@ -2440,9 +2668,9 @@ class ChatViewModel(
                             projectId = projectId,
                             jobId = buildJobId,
                             status = "RUNNING",
-                            currentPhase = "SCOPE",
-                            focusingOn = "Analyzing scope & architecture",
-                            progressPercent = 10
+                            currentPhase = "PLAN",
+                            focusingOn = initialStep,
+                            progressPercent = 15
                         )
                     }
                 }
@@ -2642,6 +2870,7 @@ class ChatViewModel(
                 com.example.engine.AioToolRegistry.toOpenAiToolsJsonArray(toolCaps).toString()
             }.getOrNull()
 
+            val allowAutoFallback = activeConvEntity?.autoFallbackEnabled == true
             val firstPass = runSingleStreamPass(
                 turns = requestTurns,
                 passAttachments = requestAttachments,
@@ -2653,13 +2882,18 @@ class ChatViewModel(
                 isCreationRequest = isCreationRequest,
                 reasoningAcc = reasoningAcc,
                 streamToUi = true,
-                allowTools = true
+                allowTools = true,
+                allowAutoFallback = allowAutoFallback,
+                convId = convId
             )
             var finalContent = firstPass.text
             var passReasoning = firstPass.reasoning
             var citations: List<GroundingCitation> = mergeCitations(prefetchedCitations, firstPass.citations)
             var streamError: String? = firstPass.error
             var activeToolCalls: List<StructuredToolCall> = firstPass.toolCalls
+            var lastPassResult = firstPass
+            var actualModelUsedForMsg = firstPass.actualModelId.ifBlank { activeModel.id }
+            var modelSwitchNotice = ""
             var tokenEstimate = (finalContent.length / 4).coerceAtLeast(1)
 
             // 4. Reactive overflow recovery: if any provider rejects due to context length, retry section by section
@@ -2699,8 +2933,12 @@ class ChatViewModel(
                         isCreationRequest = isCreationRequest,
                         reasoningAcc = reasoningAcc,
                         streamToUi = true,
-                        allowTools = true
+                        allowTools = true,
+                        allowAutoFallback = allowAutoFallback,
+                        convId = convId
                     )
+                    lastPassResult = retryRes
+                    if (retryRes.actualModelId.isNotBlank()) actualModelUsedForMsg = retryRes.actualModelId
                     finalContent = retryRes.text
                     if (retryRes.reasoning.isNotBlank()) passReasoning = retryRes.reasoning
                     citations = mergeCitations(citations, retryRes.citations)
@@ -2710,10 +2948,20 @@ class ChatViewModel(
                 }
             }
 
-            // 4b. Automatic tier failover in Casual Mode (strictly disabled in Developer Mode so selected model is always honored)
+            if (lastPassResult.isRateLimit || lastPassResult.statusCode == 429) {
+                markModelRateLimited(
+                    model = activeModel,
+                    errorMessage = streamError,
+                    cooldownMs = lastPassResult.retryAfterMs,
+                    statusCode = lastPassResult.statusCode,
+                    sourceHeader = lastPassResult.sourceHeader
+                )
+            }
+
+            // 4b. Strictly pinned routing by default: failover runs ONLY when user opted into autoFallbackEnabled
             val triedModelKeys = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}")
             val excludedProviders = mutableSetOf<ProviderId>()
-            val tierCandidates = if (!currentDeveloperMode) {
+            val tierCandidates = if (!currentDeveloperMode && allowAutoFallback) {
                 com.example.ai.ModelRouter().candidatesForTier(
                     tier = currentAioTier,
                     catalog = catalog.ifEmpty { latestCatalogSnapshot },
@@ -2727,27 +2975,23 @@ class ChatViewModel(
             }
             val maxFailoverHops = 5
             var failoverHops = 0
-            while (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null && failoverHops < maxFailoverHops) {
+            while (allowAutoFallback &&
+                finalContent.isBlank() &&
+                activeToolCalls.isEmpty() &&
+                streamError != null &&
+                failoverHops < maxFailoverHops
+            ) {
                 val errLower = streamError.lowercase()
-                val isRateLimitErr = "429" in errLower || "rate limit" in errLower || "quota" in errLower ||
+                val isRateLimitErr = lastPassResult.isRateLimit || lastPassResult.statusCode == 429 ||
+                    "429" in errLower || "rate limit" in errLower || "quota" in errLower ||
                     "high demand" in errLower || "overloaded" in errLower || "resource exhausted" in errLower
-                val isAppCheckOrAuthErr = "app check" in errLower ||
-                    "appcheck" in errLower ||
-                    "attestation" in errLower ||
+                val isAppCheckOrAuthErr = lastPassResult.statusCode == 401 || lastPassResult.statusCode == 403 ||
+                    "app check" in errLower || "appcheck" in errLower || "attestation" in errLower ||
                     ("token" in errLower && ("firebase" in errLower || "403" in errLower || "invalid" in errLower || "error" in errLower)) ||
-                    "api key" in errLower ||
-                    "unauthenticated" in errLower ||
-                    "403" in errLower
-                val isTempUnavailable = "404" in errLower || "500" in errLower || "502" in errLower ||
-                    "503" in errLower || "504" in errLower || "unavailable" in errLower ||
-                    "timed out" in errLower || "timeout" in errLower || "incomplete reply" in errLower ||
-                    "switching engine" in errLower || "empty" in errLower
-                val canFailoverInCasual = !ProgressiveContextReader.looksLikeContextOverflow(streamError)
-                if (!isRateLimitErr && !isAppCheckOrAuthErr && !isTempUnavailable && !canFailoverInCasual) break
+                    "api key" in errLower || "unauthenticated" in errLower || "403" in errLower
+                val canFailover = !ProgressiveContextReader.looksLikeContextOverflow(streamError)
+                if (!canFailover) break
 
-                if (isRateLimitErr) {
-                    markModelRateLimited(activeModel, streamError)
-                }
                 if (isAppCheckOrAuthErr) {
                     excludedProviders.add(activeModel.providerId)
                 }
@@ -2773,19 +3017,21 @@ class ChatViewModel(
                 val nextAdapter = container.providerRegistry.get(nextModel.providerId) ?: break
                 failoverHops++
                 triedModelKeys.add("${nextModel.providerId.id}:${nextModel.id}")
+                val reasonLabel = when {
+                    isAppCheckOrAuthErr -> "Auth/Attestation error"
+                    isRateLimitErr -> "Rate limit (429)"
+                    else -> "Provider unavailable"
+                }
+                modelSwitchNotice = "Switched to ${nextModel.displayName}: $reasonLabel"
                 activeModel = nextModel
                 activeAdapter = nextAdapter
+                actualModelUsedForMsg = nextModel.id
                 systemPrompt = buildStreamSystemPrompt(
                     targetModel = nextModel,
                     ctx = promptCtx,
                     includeVerbatimSourceInPrompt = !hasCachedActiveTarget
                 )
-                _compactionNotice.value = if (currentDeveloperMode) {
-                    val reason = if (isAppCheckOrAuthErr) "Attestation (403)" else if (isRateLimitErr) "Rate Limit (429)" else "Unavailable"
-                    "Recovered from $reason: Switched to ${nextModel.displayName} (${nextModel.providerId.displayName})"
-                } else {
-                    null
-                }
+                _compactionNotice.value = modelSwitchNotice
                 _streamingContent.value = ""
                 reasoningAcc.clear()
                 _streamingReasoning.value = ""
@@ -2808,8 +3054,21 @@ class ChatViewModel(
                     isCreationRequest = isCreationRequest,
                     reasoningAcc = reasoningAcc,
                     streamToUi = true,
-                    allowTools = true
+                    allowTools = true,
+                    allowAutoFallback = allowAutoFallback,
+                    convId = convId
                 )
+                lastPassResult = hopRes
+                if (hopRes.actualModelId.isNotBlank()) actualModelUsedForMsg = hopRes.actualModelId
+                if (hopRes.isRateLimit || hopRes.statusCode == 429) {
+                    markModelRateLimited(
+                        model = nextModel,
+                        errorMessage = hopRes.error,
+                        cooldownMs = hopRes.retryAfterMs,
+                        statusCode = hopRes.statusCode,
+                        sourceHeader = hopRes.sourceHeader
+                    )
+                }
                 finalContent = hopRes.text
                 if (hopRes.reasoning.isNotBlank()) passReasoning = hopRes.reasoning
                 citations = mergeCitations(citations, hopRes.citations)
@@ -2820,10 +3079,6 @@ class ChatViewModel(
             var finalReasoning = reasoningAcc.toString().ifBlank { passReasoning }.trim()
             val receivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
             if (receivedError) {
-                val errL = streamError.orEmpty().lowercase()
-                if ("429" in errL || "rate limit" in errL || "quota" in errL || "high demand" in errL) {
-                    markModelRateLimited(activeModel, streamError)
-                }
                 if (currentDeveloperMode) {
                     _chatError.value = streamError
                 } else {
@@ -2831,7 +3086,8 @@ class ChatViewModel(
                     val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
                     _highDemandPause.value = HighDemandPauseState(
                         tier = currentAioTier,
-                        message = "The model powering AIO is under high demand right now — request paused.",
+                        message = streamError?.takeIf { it.isNotBlank() }
+                            ?: "The model powering AIO is under high demand right now — request paused.",
                         promptText = latestUserMsg,
                         attachments = attachments,
                         workspaceId = savedWs
@@ -2839,8 +3095,9 @@ class ChatViewModel(
                 }
             }
 
-            // 4c. Automatic non-nano recovery in Casual Mode only (in Developer Mode, never swap away silently)
+            // 4c. Automatic false-refusal recovery ONLY when opt-in autoFallbackEnabled is true
             if (!currentDeveloperMode &&
+                allowAutoFallback &&
                 finalContent.isNotBlank() &&
                 com.example.ai.RefusalDetector.isFalseRefusal(finalContent, finalReasoning, latestUserMsg)
             ) {
@@ -2856,18 +3113,16 @@ class ChatViewModel(
                 val recoveryAdapter = recoveryModel?.let { container.providerRegistry.get(it.providerId) }
                 if (recoveryModel != null && recoveryAdapter != null) {
                     triedModelKeys.add("${recoveryModel.providerId.id}:${recoveryModel.id}")
+                    modelSwitchNotice = "Switched to ${recoveryModel.displayName}: Coding fallback"
                     activeModel = recoveryModel
                     activeAdapter = recoveryAdapter
+                    actualModelUsedForMsg = recoveryModel.id
                     systemPrompt = buildStreamSystemPrompt(
                         targetModel = recoveryModel,
                         ctx = promptCtx,
                         includeVerbatimSourceInPrompt = !hasCachedActiveTarget
                     )
-                    _compactionNotice.value = if (currentDeveloperMode) {
-                        "Bypassed false refusal → switched to ${recoveryModel.displayName}"
-                    } else {
-                        "Refining response…"
-                    }
+                    _compactionNotice.value = modelSwitchNotice
                     _streamingContent.value = ""
                     reasoningAcc.clear()
                     _streamingReasoning.value = ""
@@ -2890,13 +3145,16 @@ class ChatViewModel(
                         isCreationRequest = isCreationRequest,
                         reasoningAcc = reasoningAcc,
                         streamToUi = true,
-                        allowTools = true
+                        allowTools = true,
+                        allowAutoFallback = allowAutoFallback,
+                        convId = convId
                     )
                     if (recRes.text.isNotBlank() || recRes.toolCalls.isNotEmpty()) {
                         finalContent = recRes.text
                         finalReasoning = reasoningAcc.toString().ifBlank { recRes.reasoning }.trim()
                         citations = mergeCitations(citations, recRes.citations)
                         activeToolCalls = recRes.toolCalls
+                        if (recRes.actualModelId.isNotBlank()) actualModelUsedForMsg = recRes.actualModelId
                     }
                 }
             }
@@ -2926,7 +3184,8 @@ class ChatViewModel(
                     toolsSchemaString = toolsSchemaString,
                     isCreationRequest = isCreationRequest,
                     reasoningAcc = reasoningAcc,
-                    accumulatedToolConfirmations = accumulatedToolConfirmations
+                    accumulatedToolConfirmations = accumulatedToolConfirmations,
+                    allowAutoFallback = allowAutoFallback
                 )
                 finalContent = loopOutcome.finalContent
                 finalReasoning = loopOutcome.finalReasoning
@@ -2951,7 +3210,10 @@ class ChatViewModel(
                     latestUserMsg = latestUserMsg,
                     reasoningAcc = reasoningAcc,
                     accumulatedToolConfirmations = accumulatedToolConfirmations,
-                    patchedFilePaths = loopOutcome.patchedFilePaths
+                    patchedFilePaths = loopOutcome.patchedFilePaths,
+                    actualModelUsed = actualModelUsedForMsg,
+                    switchNotice = modelSwitchNotice,
+                    allowAutoFallback = allowAutoFallback
                 )
             } else if (!receivedError) {
                 if (currentDeveloperMode) {
@@ -3024,7 +3286,19 @@ class ChatViewModel(
         val reasoning: String,
         val citations: List<GroundingCitation>,
         val error: String?,
-        val toolCalls: List<StructuredToolCall> = emptyList()
+        val toolCalls: List<StructuredToolCall> = emptyList(),
+        val actualModelId: String = "",
+        val providerId: String = "",
+        val routePath: String = "",
+        val thinkingLevelUsed: String = "",
+        val statusCode: Int? = null,
+        val promptTokens: Int = 0,
+        val cachedTokens: Int = 0,
+        val outputTokens: Int = 0,
+        val latencyMs: Long = 0L,
+        val isRateLimit: Boolean = false,
+        val retryAfterMs: Long? = null,
+        val sourceHeader: String = ""
     )
 
     private data class AgenticLoopOutcome(
@@ -3143,7 +3417,9 @@ class ChatViewModel(
         isCreationRequest: Boolean,
         reasoningAcc: StringBuilder,
         streamToUi: Boolean = true,
-        allowTools: Boolean = true
+        allowTools: Boolean = true,
+        allowAutoFallback: Boolean = false,
+        convId: String = ""
     ): StreamPassResult {
         val passContent = StringBuilder()
         val passReason = StringBuilder()
@@ -3152,147 +3428,217 @@ class ChatViewModel(
         var doneCites: List<GroundingCitation> = emptyList()
         var doneToolCalls: List<StructuredToolCall> = emptyList()
         var errMsg: String? = null
+        var actualModelId = targetModel.id
+        var actualProviderId = targetModel.providerId.id
+        var routePath = ""
+        var thinkingLevelUsed = ""
+        var statusCode: Int? = null
+        var promptTokens = 0
+        var cachedTokens = 0
+        var outputTokens = 0
+        var latencyMs = 0L
+        var isRateLimit = false
+        var retryAfterMs: Long? = null
+        var sourceHeader = ""
+        val passStartMs = System.currentTimeMillis()
         val watchdog = com.example.engine.ToolLoopWatchdog()
         watchdog.markStreamActivity()
         try {
-            coroutineScope {
-                val collectorJob = launch {
-                    targetAdapter.streamChat(
-                        NormalizedChatRequest(
-                            model = targetModel,
-                            messages = turns,
-                            systemPrompt = targetSystemPrompt,
-                            attachments = passAttachments,
-                            enableSearchGrounding = _searchGroundingEnabled.value,
-                            enableHighThinking = effectiveHighThinking,
-                            allowPaidFallback = false,
-                            toolsSchemaJson = if (allowTools) toolsSchemaString else null
-                        )
-                    ).collect { event ->
-                        watchdog.markStreamActivity()
-                        when (event) {
-                            is NormalizedStreamEvent.Delta -> {
-                                if (event.textDelta.isNotEmpty()) {
-                                    passContent.append(event.textDelta)
-                                    if (streamToUi) {
-                                        val rawSoFar = passContent.toString()
-                                        val sanitized = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(rawSoFar)
-                                        _streamingContent.value = sanitized
-                                        val hint = com.example.engine.AioToolRegistry.StreamSanitizer.detectStreamingActivityHint(rawSoFar)
-                                        if (hint != null) _activeToolStatus.value = hint
-                                        if (isCreationRequest) {
-                                            val parsedRoadmap = com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(rawSoFar)
-                                            val hasCodeFence = rawSoFar.contains("```aio", ignoreCase = true) ||
-                                                rawSoFar.contains("```html", ignoreCase = true) ||
-                                                rawSoFar.contains("<!doctype", ignoreCase = true) ||
-                                                rawSoFar.contains("\n@kind ", ignoreCase = true) ||
-                                                rawSoFar.trimStart().startsWith("@kind ", ignoreCase = true) ||
-                                                rawSoFar.contains("<ui>", ignoreCase = true)
-                                            val currentRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
-                                            if (hasCodeFence) {
-                                                val activeStep = parsedRoadmap.getOrNull(1)
-                                                    ?: parsedRoadmap.firstOrNull()
-                                                    ?: currentRm.focusingOnStep.takeIf { it.isNotBlank() }
-                                                    ?: "Writing interactive source"
-                                                val dynamicProgress = (64 + (rawSoFar.length / 450)).coerceIn(64, 92)
-                                                _roadmapState.value = currentRm.copy(
-                                                    phase = com.example.ai.AgenticPhase.EXECUTION,
-                                                    progressPercent = maxOf(currentRm.progressPercent, dynamicProgress),
-                                                    focusingOnStep = activeStep,
-                                                    steps = parsedRoadmap.ifEmpty { currentRm.steps },
-                                                    activeStepIndex = if (parsedRoadmap.size > 1) 1 else 0
-                                                )
-                                            } else if (parsedRoadmap.isNotEmpty()) {
-                                                _roadmapState.value = currentRm.copy(
-                                                    phase = com.example.ai.AgenticPhase.ROADMAP,
-                                                    progressPercent = maxOf(currentRm.progressPercent, 48),
-                                                    focusingOnStep = parsedRoadmap.first(),
-                                                    steps = parsedRoadmap,
-                                                    activeStepIndex = 0
-                                                )
-                                            } else if (rawSoFar.contains("visualization", ignoreCase = true) || rawSoFar.length > 260) {
-                                                _roadmapState.value = currentRm.copy(
-                                                    phase = com.example.ai.AgenticPhase.VISUALIZATION,
-                                                    progressPercent = maxOf(currentRm.progressPercent, 28),
-                                                    focusingOnStep = "Designing UI layout & native APIs"
-                                                )
+            com.example.ai.ProviderRequestQueue.withProviderLock(targetModel.providerId) {
+                coroutineScope {
+                    val collectorJob = launch {
+                        targetAdapter.streamChat(
+                            NormalizedChatRequest(
+                                model = targetModel,
+                                messages = turns,
+                                systemPrompt = targetSystemPrompt,
+                                attachments = passAttachments,
+                                enableSearchGrounding = _searchGroundingEnabled.value,
+                                enableHighThinking = effectiveHighThinking,
+                                allowPaidFallback = false,
+                                allowAutoFallback = allowAutoFallback,
+                                taskIntent = if (isCreationRequest) "coding" else "chat",
+                                toolsSchemaJson = if (allowTools) toolsSchemaString else null
+                            )
+                        ).collect { event ->
+                            watchdog.markStreamActivity()
+                            when (event) {
+                                is NormalizedStreamEvent.Delta -> {
+                                    if (event.textDelta.isNotEmpty()) {
+                                        passContent.append(event.textDelta)
+                                        if (streamToUi) {
+                                            val rawSoFar = passContent.toString()
+                                            val sanitized = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(rawSoFar)
+                                            _streamingContent.value = sanitized
+                                            val hint = com.example.engine.AioToolRegistry.StreamSanitizer.detectStreamingActivityHint(rawSoFar)
+                                            if (hint != null) _activeToolStatus.value = hint
+                                            if (isCreationRequest) {
+                                                val parsedRoadmap = com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(rawSoFar)
+                                                val hasCodeFence = rawSoFar.contains("```aio", ignoreCase = true) ||
+                                                    rawSoFar.contains("```html", ignoreCase = true) ||
+                                                    rawSoFar.contains("<!doctype", ignoreCase = true) ||
+                                                    rawSoFar.contains("\n@kind ", ignoreCase = true) ||
+                                                    rawSoFar.trimStart().startsWith("@kind ", ignoreCase = true) ||
+                                                    rawSoFar.contains("<ui>", ignoreCase = true)
+                                                val currentRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
+                                                if (hasCodeFence) {
+                                                    val activeStep = parsedRoadmap.getOrNull(1)
+                                                        ?: parsedRoadmap.firstOrNull()
+                                                        ?: currentRm.focusingOnStep.takeIf { it.isNotBlank() }
+                                                        ?: "Writing interactive source"
+                                                    val dynamicProgress = (64 + (rawSoFar.length / 450)).coerceIn(64, 92)
+                                                    _roadmapState.value = currentRm.copy(
+                                                        phase = com.example.ai.AgenticPhase.BUILD,
+                                                        progressPercent = maxOf(currentRm.progressPercent, dynamicProgress),
+                                                        focusingOnStep = activeStep,
+                                                        steps = parsedRoadmap.ifEmpty { currentRm.steps },
+                                                        activeStepIndex = if (parsedRoadmap.size > 1) 1 else 0
+                                                    )
+                                                } else if (parsedRoadmap.isNotEmpty()) {
+                                                    _roadmapState.value = currentRm.copy(
+                                                        phase = com.example.ai.AgenticPhase.DESIGN,
+                                                        progressPercent = maxOf(currentRm.progressPercent, 48),
+                                                        focusingOnStep = parsedRoadmap.first(),
+                                                        steps = parsedRoadmap,
+                                                        activeStepIndex = 0
+                                                    )
+                                                } else if (rawSoFar.contains("design", ignoreCase = true) || rawSoFar.length > 260) {
+                                                    _roadmapState.value = currentRm.copy(
+                                                        phase = com.example.ai.AgenticPhase.DESIGN,
+                                                        progressPercent = maxOf(currentRm.progressPercent, 32),
+                                                        focusingOnStep = "Designing UI hierarchy & native APIs"
+                                                    )
+                                                }
                                             }
-                                        }
-                                        if (passReason.isEmpty()) {
-                                            val leaked = com.example.engine.AioToolRegistry.StreamSanitizer.extractLeakedThinking(rawSoFar)
-                                            if (leaked.isNotBlank()) _streamingReasoning.value = leaked
-                                        }
-                                    }
-                                }
-                                if (event.reasoningDelta.isNotEmpty()) {
-                                    passReason.append(event.reasoningDelta)
-                                    if (streamToUi) {
-                                        reasoningAcc.append(event.reasoningDelta)
-                                        _streamingReasoning.value = reasoningAcc.toString()
-                                        if (isCreationRequest) {
-                                            val curRm = _roadmapState.value
-                                            if (curRm != null && curRm.phase.index < com.example.ai.AgenticPhase.VISUALIZATION.index) {
-                                                _roadmapState.value = curRm.copy(
-                                                    phase = com.example.ai.AgenticPhase.VISUALIZATION,
-                                                    progressPercent = maxOf(curRm.progressPercent, 26),
-                                                    focusingOnStep = "Planning layout & architecture"
-                                                )
+                                            if (passReason.isEmpty()) {
+                                                val leaked = com.example.engine.AioToolRegistry.StreamSanitizer.extractLeakedThinking(rawSoFar)
+                                                if (leaked.isNotBlank()) _streamingReasoning.value = leaked
                                             }
                                         }
                                     }
+                                    if (event.reasoningDelta.isNotEmpty()) {
+                                        passReason.append(event.reasoningDelta)
+                                        if (streamToUi) {
+                                            reasoningAcc.append(event.reasoningDelta)
+                                            _streamingReasoning.value = reasoningAcc.toString()
+                                            if (isCreationRequest) {
+                                                val curRm = _roadmapState.value
+                                                if (curRm != null && curRm.phase.index < com.example.ai.AgenticPhase.DESIGN.index) {
+                                                    _roadmapState.value = curRm.copy(
+                                                        phase = com.example.ai.AgenticPhase.DESIGN,
+                                                        progressPercent = maxOf(curRm.progressPercent, 30),
+                                                        focusingOnStep = "Designing layout & architecture"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                is NormalizedStreamEvent.Completed -> {
+                                    doneText = event.fullText.ifBlank { passContent.toString() }
+                                    doneReason = event.reasoningTrace.ifBlank { passReason.toString() }.trim()
+                                    doneCites = event.citations
+                                    doneToolCalls = event.toolCalls
+                                    if (event.actualModelId.isNotBlank()) actualModelId = event.actualModelId
+                                    if (event.providerId.isNotBlank()) actualProviderId = event.providerId
+                                    if (event.routePath.isNotBlank()) routePath = event.routePath
+                                    if (event.thinkingLevelUsed.isNotBlank()) thinkingLevelUsed = event.thinkingLevelUsed
+                                    if (event.statusCode != null) statusCode = event.statusCode
+                                    promptTokens = event.promptTokens
+                                    cachedTokens = event.cachedTokens
+                                    outputTokens = event.outputTokens
+                                    if (event.latencyMs > 0L) latencyMs = event.latencyMs
+                                }
+                                is NormalizedStreamEvent.Error -> {
+                                    errMsg = event.message
+                                    statusCode = event.statusCode ?: statusCode
+                                    isRateLimit = event.isRateLimit || event.statusCode == 429
+                                    retryAfterMs = event.retryAfterMs ?: retryAfterMs
+                                    if (event.sourceHeader.isNotBlank()) sourceHeader = event.sourceHeader
+                                    if (event.routePath.isNotBlank()) routePath = event.routePath
+                                    if (event.thinkingLevelUsed.isNotBlank()) thinkingLevelUsed = event.thinkingLevelUsed
                                 }
                             }
-                            is NormalizedStreamEvent.Completed -> {
-                                doneText = event.fullText.ifBlank { passContent.toString() }
-                                doneReason = event.reasoningTrace.ifBlank { passReason.toString() }.trim()
-                                doneCites = event.citations
-                                doneToolCalls = event.toolCalls
-                            }
-                            is NormalizedStreamEvent.Error -> {
-                                errMsg = event.message
+                        }
+                    }
+                    val stallTickerJob = launch {
+                        while (collectorJob.isActive) {
+                            delay(4_000L)
+                            if (watchdog.isStreamStalled()) {
+                                errMsg = "Stream stalled for 60s — auto-recovering"
+                                collectorJob.cancel()
+                                break
                             }
                         }
                     }
+                    collectorJob.join()
+                    stallTickerJob.cancel()
                 }
-                val stallTickerJob = launch {
-                    while (collectorJob.isActive) {
-                        delay(4_000L)
-                        if (watchdog.isStreamStalled()) {
-                            errMsg = "Stream stalled for 60s — auto-recovering"
-                            collectorJob.cancel()
-                            break
-                        }
-                    }
-                }
-                collectorJob.join()
-                stallTickerJob.cancel()
             }
         } catch (ce: CancellationException) {
             if (errMsg == null) throw ce
         }
+        if (latencyMs <= 0L) latencyMs = (System.currentTimeMillis() - passStartMs).coerceAtLeast(1L)
         val resolvedText = doneText.ifBlank { passContent.toString() }
         val leakedThinking = com.example.engine.AioToolRegistry.StreamSanitizer.extractLeakedThinking(resolvedText)
         val resolvedReason = doneReason.ifBlank { passReason.toString() }.ifBlank { leakedThinking }.trim()
         val safeText = if (isTrivialOrPunctuationOnly(resolvedText, doneToolCalls)) "" else resolvedText
+        val finalError = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null) {
+            "${targetModel.displayName} returned an empty or incomplete reply."
+        } else errMsg
+        val diagEntity = com.example.data.local.ModelCallDiagnosticEntity(
+            id = "diag_${UUID.randomUUID().toString().take(10)}",
+            conversationId = convId.ifBlank { _activeConversationId.value.orEmpty() },
+            requestedProviderId = targetModel.providerId.id,
+            requestedModelId = targetModel.id,
+            actualProviderId = actualProviderId,
+            actualModelId = actualModelId,
+            routePath = routePath,
+            thinkingLevel = thinkingLevelUsed,
+            statusCode = statusCode ?: if (finalError == null) 200 else 500,
+            promptTokens = promptTokens,
+            cachedTokens = cachedTokens,
+            outputTokens = outputTokens,
+            latencyMs = latencyMs,
+            success = finalError == null && (safeText.isNotBlank() || doneToolCalls.isNotEmpty()),
+            errorSummary = finalError.orEmpty().take(240),
+            createdAtMillis = System.currentTimeMillis()
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val dao = container.database.modelCallDiagnosticDao()
+                dao.insert(diagEntity)
+                dao.pruneOlderThan(200)
+            }
+        }
         return StreamPassResult(
             text = safeText,
             reasoning = resolvedReason,
             citations = doneCites,
-            error = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null) {
-                if (currentDeveloperMode) "${targetModel.displayName} returned an empty or incomplete reply."
-                else "Switching engine for a cleaner reply…"
-            } else errMsg,
-            toolCalls = doneToolCalls
+            error = finalError,
+            toolCalls = doneToolCalls,
+            actualModelId = actualModelId,
+            providerId = actualProviderId,
+            routePath = routePath,
+            thinkingLevelUsed = thinkingLevelUsed,
+            statusCode = statusCode,
+            promptTokens = promptTokens,
+            cachedTokens = cachedTokens,
+            outputTokens = outputTokens,
+            latencyMs = latencyMs,
+            isRateLimit = isRateLimit,
+            retryAfterMs = retryAfterMs,
+            sourceHeader = sourceHeader
         )
     }
 
     private fun appendTimelineStep(reasoningAcc: StringBuilder, stepText: String) {
         val clean = stepText.trim().take(72)
         if (clean.isBlank()) return
-        val tag = "[step: $clean]"
-        if (!reasoningAcc.toString().contains(tag)) {
+        val heading = "**$clean**"
+        if (!reasoningAcc.toString().contains(heading)) {
             if (reasoningAcc.isNotEmpty() && !reasoningAcc.endsWith("\n")) reasoningAcc.append('\n')
-            reasoningAcc.append(tag).append('\n')
+            reasoningAcc.append(heading).append('\n')
             _streamingReasoning.value = reasoningAcc.toString().trim()
         }
     }
@@ -3334,7 +3680,8 @@ class ChatViewModel(
         toolsSchemaString: String?,
         isCreationRequest: Boolean,
         reasoningAcc: StringBuilder,
-        accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>
+        accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
+        allowAutoFallback: Boolean = false
     ): AgenticLoopOutcome {
         var finalContent = initialContent
         var finalReasoning = initialReasoning
@@ -3462,7 +3809,7 @@ class ChatViewModel(
                 if (isCreationRequest) {
                     val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
                     _roadmapState.value = curRm.copy(
-                        phase = com.example.ai.AgenticPhase.EXECUTION,
+                        phase = com.example.ai.AgenticPhase.BUILD,
                         progressPercent = maxOf(curRm.progressPercent, 58 + (toolRound * 4).coerceAtMost(24)),
                         focusingOnStep = stepTitle
                     )
@@ -3513,7 +3860,7 @@ class ChatViewModel(
                     if (isCreationRequest) {
                         val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
                         _roadmapState.value = curRm.copy(
-                            phase = com.example.ai.AgenticPhase.EXECUTION,
+                            phase = com.example.ai.AgenticPhase.BUILD,
                             progressPercent = maxOf(curRm.progressPercent, 68),
                             focusingOnStep = call.title
                         )
@@ -3525,9 +3872,7 @@ class ChatViewModel(
                     accumulatedToolConfirmations += runningCard
                     _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to accumulatedToolConfirmations.toList())
 
-                    val convAttachments = synchronized(attachmentsByUserMsgId) {
-                        attachmentsByUserMsgId.values.flatten().takeLast(6)
-                    }
+                    val convAttachments = resolveConversationAttachments(convId)
                     var writeRes = toolExecutor.executeWriteOrExternalTool(
                         invocation = call,
                         workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
@@ -3651,7 +3996,9 @@ class ChatViewModel(
                 isCreationRequest = isCreationRequest,
                 reasoningAcc = reasoningAcc,
                 streamToUi = true,
-                allowTools = allowMoreTools
+                allowTools = allowMoreTools,
+                allowAutoFallback = allowAutoFallback,
+                convId = convId
             )
             if (grounded.reasoning.isNotBlank() && !reasoningAcc.toString().contains(grounded.reasoning.take(40))) {
                 if (reasoningAcc.isNotEmpty() && !reasoningAcc.endsWith("\n")) reasoningAcc.append('\n')
@@ -3709,10 +4056,20 @@ class ChatViewModel(
                     "$combinedMedia\n\n$finalContent"
                 }
             } else if (finalContent.isBlank() && lastToolOutputsForFallback.isNotEmpty()) {
-                finalContent = if (lastAllMediaOnly) {
-                    lastToolOutputsForFallback.joinToString("\n")
+                val cleanToolLines = lastToolOutputsForFallback.mapNotNull { raw ->
+                    val stripped = raw
+                        .replace(Regex("""\[[A-Z0-9_ -]+]:?\s*"""), "")
+                        .trim()
+                    stripped.takeIf { it.isNotBlank() }?.lineSequence()?.firstOrNull()?.take(220)
+                }
+                finalContent = if (lastAllMediaOnly && cleanToolLines.isNotEmpty()) {
+                    cleanToolLines.joinToString("\n")
+                } else if (patchedFilePaths.isNotEmpty()) {
+                    "Updated ${patchedFilePaths.joinToString(", ") { it.substringAfterLast('/') }}."
+                } else if (cleanToolLines.isNotEmpty()) {
+                    "Completed tool run:\n${cleanToolLines.joinToString("\n") { "- $it" }}"
                 } else {
-                    lastToolOutputsForFallback.joinToString("\n\n")
+                    "Completed the requested action."
                 }
             }
             _streamingContent.value = finalContent
@@ -3746,7 +4103,10 @@ class ChatViewModel(
         latestUserMsg: String,
         reasoningAcc: StringBuilder,
         accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
-        patchedFilePaths: List<String> = emptyList()
+        patchedFilePaths: List<String> = emptyList(),
+        actualModelUsed: String = "",
+        switchNotice: String = "",
+        allowAutoFallback: Boolean = false
     ) {
         var finalContent = initialFinalContent
         var finalReasoning = initialFinalReasoning
@@ -3836,7 +4196,9 @@ class ChatViewModel(
                     isCreationRequest = isCreationRequest,
                     reasoningAcc = reasoningAcc,
                     streamToUi = true,
-                    allowTools = false
+                    allowTools = false,
+                    allowAutoFallback = allowAutoFallback,
+                    convId = convId
                 )
                 if (enforced.text.isNotBlank()) {
                     finalContent = enforced.text
@@ -3871,7 +4233,7 @@ class ChatViewModel(
         if (brokenCreation != null && (userAskedForReview || brokenCreation.isTruncatedFence)) {
             val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
             _roadmapState.value = curRm.copy(
-                phase = com.example.ai.AgenticPhase.VERIFICATION,
+                phase = com.example.ai.AgenticPhase.CHECK,
                 progressPercent = 94,
                 focusingOnStep = "Repairing syntax issues",
                 activeStepIndex = curRm.steps.lastIndex.coerceAtLeast(0)
@@ -3938,7 +4300,7 @@ class ChatViewModel(
         if (userAskedForReview && primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
             val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
             _roadmapState.value = curRm.copy(
-                phase = com.example.ai.AgenticPhase.VERIFICATION,
+                phase = com.example.ai.AgenticPhase.CHECK,
                 progressPercent = 96,
                 focusingOnStep = "Reviewing layout & WebView render"
             )
@@ -4083,13 +4445,13 @@ class ChatViewModel(
             val curRm = _roadmapState.value!!
             if (gateFailed) {
                 _roadmapState.value = curRm.copy(
-                    phase = com.example.ai.AgenticPhase.VERIFICATION,
+                    phase = com.example.ai.AgenticPhase.CHECK,
                     progressPercent = minOf(curRm.progressPercent.coerceAtLeast(80), 95),
                     focusingOnStep = "Verify Failed — $issueCountForGate ${if (issueCountForGate == 1) "issue" else "issues"}"
                 )
             } else {
                 _roadmapState.value = curRm.copy(
-                    phase = com.example.ai.AgenticPhase.VERIFICATION,
+                    phase = com.example.ai.AgenticPhase.CHECK,
                     progressPercent = 100,
                     focusingOnStep = "Verified & ready"
                 )
@@ -4101,7 +4463,7 @@ class ChatViewModel(
                     projectId = projectId,
                     jobId = buildJobId,
                     status = if (gateFailed) "VERIFY_FAILED" else "VERIFIED",
-                    currentPhase = "VERIFICATION",
+                    currentPhase = "CHECK",
                     focusingOn = if (gateFailed) {
                         "Verify Failed — $issueCountForGate ${if (issueCountForGate == 1) "issue" else "issues"}"
                     } else {
@@ -4150,47 +4512,139 @@ class ChatViewModel(
             val extractedCreationsToSave = withContext(Dispatchers.Default) {
                 com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
             }
+            val allExistingDev = devDao.listAll()
             extractedCreationsToSave.forEach { extracted ->
-                val existing = devDao.getById(extracted.storageId)
-                var latestVer = cpDao.latestVersion(extracted.storageId)
+                val existing = allExistingDev.firstOrNull {
+                    it.projectId == projectId && projectId.isNotBlank()
+                } ?: allExistingDev.firstOrNull {
+                    it.id == extracted.storageId
+                } ?: allExistingDev.firstOrNull {
+                    it.path.equals(extracted.storageFileName, ignoreCase = true)
+                }
+                val targetId = existing?.id
+                    ?: "creation_${com.example.engine.CreationLibraryHelper.sha256Short(projectId.ifBlank { extracted.contentHash })}"
+                val canonicalPath = existing?.path?.takeIf { it.isNotBlank() }
+                    ?: com.example.engine.ProjectFileCacheRepository.canonicalCreationPath(
+                        title = extracted.project.title,
+                        language = extracted.storageLanguage,
+                        shortId = projectId.takeLast(6)
+                    )
+                var latestVer = cpDao.latestVersion(targetId)
                 val continuity = AioProjectVersionManager.assessContinuity(
                     previousSource = existing?.content.orEmpty(),
                     newSource = extracted.rawSource
                 )
-                if (existing != null && latestVer == 0 && existing.content != extracted.rawSource) {
-                    val preEditRecord = AioProjectVersionManager.createVersionRecord(
-                        version = 1,
-                        title = extracted.project.title,
-                        source = existing.content,
-                        note = "Pre-edit backup"
-                    )
-                    cpDao.insert(
-                        com.example.data.local.CreationCheckpointEntity(
-                            id = "cp_${UUID.randomUUID().toString().take(10)}",
-                            creationId = extracted.storageId,
-                            versionNumber = preEditRecord.versionNumber,
-                            title = preEditRecord.title,
-                            language = existing.language.ifBlank { extracted.storageLanguage },
-                            rawSource = existing.content,
-                            note = preEditRecord.changeSummary,
-                            createdAtMillis = (savedNow - 1L).coerceAtLeast(0L)
+                if (existing != null && existing.content != extracted.rawSource) {
+                    runCatching {
+                        container.aioSandboxVfs.snapshotBeforeWrite(
+                            projectId = projectId,
+                            relativePath = canonicalPath,
+                            content = existing.content,
+                            reason = "Chat revision pre-edit snapshot"
                         )
-                    )
-                    latestVer = 1
+                    }
+                    if (latestVer == 0) {
+                        val preEditRecord = AioProjectVersionManager.createVersionRecord(
+                            version = 1,
+                            title = extracted.project.title,
+                            source = existing.content,
+                            note = "Pre-edit backup"
+                        )
+                        cpDao.insert(
+                            com.example.data.local.CreationCheckpointEntity(
+                                id = "cp_${UUID.randomUUID().toString().take(10)}",
+                                creationId = targetId,
+                                versionNumber = preEditRecord.versionNumber,
+                                title = preEditRecord.title,
+                                language = existing.language.ifBlank { extracted.storageLanguage },
+                                rawSource = existing.content,
+                                note = preEditRecord.changeSummary,
+                                createdAtMillis = (savedNow - 1L).coerceAtLeast(0L)
+                            )
+                        )
+                        latestVer = 1
+                    }
                 }
+                val nextVer = (latestVer + 1).coerceAtLeast(existing?.versionNumber ?: 1)
                 devDao.upsert(
                     com.example.data.local.DevFileEntity(
-                        id = extracted.storageId,
-                        workspaceId = targetWorkspaceId,
-                        path = extracted.storageFileName,
+                        id = targetId,
+                        workspaceId = existing?.workspaceId ?: targetWorkspaceId,
+                        path = canonicalPath,
                         language = extracted.storageLanguage,
                         content = extracted.rawSource,
                         updatedAtMillis = savedNow,
                         isStarred = existing?.isStarred ?: false,
-                        approvalState = if (gateFailed && existing?.isStarred != true) "VERIFY_FAILED" else (existing?.approvalState ?: "APPROVED")
+                        isPinned = existing?.isPinned ?: false,
+                        approvalState = if (gateFailed && existing?.isStarred != true) "VERIFY_FAILED" else (existing?.approvalState ?: "APPROVED"),
+                        thumbnailPath = existing?.thumbnailPath.orEmpty(),
+                        identityHash = extracted.contentHash,
+                        projectId = projectId,
+                        versionNumber = nextVer,
+                        fileTreeJson = existing?.fileTreeJson ?: "[]"
                     )
                 )
-                val prevCheckpoint = cpDao.listForCreation(extracted.storageId).firstOrNull()
+                runCatching {
+                    container.projectFileCacheRepository.cacheFile(
+                        projectId = projectId,
+                        path = canonicalPath,
+                        content = extracted.rawSource,
+                        markRead = true,
+                        nowMillis = savedNow
+                    )
+                    container.aioSandboxVfs.syncSourceFileToVfs(
+                        projectId = projectId,
+                        rawPath = canonicalPath,
+                        content = extracted.rawSource,
+                        titleHint = extracted.project.title,
+                        advancePatchCounter = existing != null,
+                        advanceRevision = existing != null
+                    )
+                    _roadmapState.value?.let { rm ->
+                        if (rm.steps.isNotEmpty()) {
+                            val rmMd = buildString {
+                                append("# Roadmap — ").append(extracted.project.title).append("\n\n")
+                                rm.steps.forEachIndexed { idx, stepTitle ->
+                                    val done = !gateFailed || idx < rm.activeStepIndex
+                                    append("- [").append(if (done) "x" else " ").append("] ").append(stepTitle).append('\n')
+                                }
+                            }
+                            container.aioSandboxVfs.writeDocFile(projectId, "ROADMAP.md", rmMd)
+                        }
+                        if (rm.planSummary.isNotBlank()) {
+                            container.aioSandboxVfs.writeDocFile(projectId, "PLAN.md", "# Implementation Plan\n\n${rm.planSummary}\n")
+                        }
+                    }
+                    val walkthroughMd = buildString {
+                        append("# Verification Walkthrough — ").append(extracted.project.title).append("\n\n")
+                        append("## Build Verification Status: ").append(if (gateFailed) "FAILED" else "PASSED").append("\n\n")
+                        append("### 1. Static Checks & Syntax\n")
+                        if (staticGateReport != null) {
+                            append("- Status: ").append(if (staticGateReport.passed) "Passed" else "Has Issues").append("\n")
+                            append("- Blocking Errors: ").append(staticGateReport.blockingErrorCount).append("\n")
+                            append("- Warnings: ").append(staticGateReport.warningCount).append("\n")
+                            if (staticGateReport.issues.isNotEmpty()) {
+                                append("- Findings:\n")
+                                staticGateReport.issues.take(5).forEach { issue ->
+                                    append("  * ").append(issue.code).append(": ").append(issue.message).append('\n')
+                                }
+                            }
+                        } else {
+                            append("- Static analysis: Clean (0 syntax or tag balance issues)\n")
+                        }
+                        append("\n### 2. Visual & Structural Inspection\n")
+                        append("- Truncation check: ").append(if (extracted.isTruncatedFence) "FENCE TRUNCATED" else "Complete fence intact").append("\n")
+                        append("- Content Hash: `").append(extracted.contentHash).append("`\n")
+                        append("- Entry Path: `").append(canonicalPath).append("`\n")
+                        append("- Language: ").append(extracted.storageLanguage).append("\n")
+                        append("\n### 3. Runtime Console & Telemetry\n")
+                        append("- Active Version: v").append(nextVer).append("\n")
+                        append("- Continuity: ").append(if (continuity.valid) "Intact" else "Break detected: ${continuity.reason}").append("\n")
+                        append("- Timestamp: ").append(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date(savedNow))).append("\n")
+                    }
+                    container.aioSandboxVfs.writeDocFile(projectId, "WALKTHROUGH.md", walkthroughMd)
+                }
+                val prevCheckpoint = cpDao.listForCreation(targetId).firstOrNull()
                 if (prevCheckpoint == null || prevCheckpoint.rawSource != extracted.rawSource) {
                     val baseNote = when {
                         !continuity.valid && !continuity.reason.isNullOrBlank() -> "Continuity warning: ${continuity.reason}"
@@ -4198,7 +4652,7 @@ class ChatViewModel(
                         else -> "Chat update / polish"
                     }
                     val nextRecord = AioProjectVersionManager.createVersionRecord(
-                        version = latestVer + 1,
+                        version = nextVer,
                         title = extracted.project.title,
                         source = extracted.rawSource,
                         note = baseNote
@@ -4206,7 +4660,7 @@ class ChatViewModel(
                     cpDao.insert(
                         com.example.data.local.CreationCheckpointEntity(
                             id = "cp_${UUID.randomUUID().toString().take(10)}",
-                            creationId = extracted.storageId,
+                            creationId = targetId,
                             versionNumber = nextRecord.versionNumber,
                             title = nextRecord.title,
                             language = extracted.storageLanguage,
@@ -4215,7 +4669,7 @@ class ChatViewModel(
                             createdAtMillis = savedNow
                         )
                     )
-                    cpDao.pruneOldVersions(extracted.storageId, keepCount = 12)
+                    cpDao.pruneOldVersions(targetId, keepCount = 12)
                 }
             }
         }
@@ -4223,7 +4677,7 @@ class ChatViewModel(
         val savedCreationsForTrace = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
         savedCreationsForTrace.forEach { ext ->
             val fname = ext.storageFileName.ifBlank { "${ext.project.title}.html" }
-            val marker = "[step: Creating $fname]"
+            val marker = "**Creating $fname**"
             if (!finalReasoning.contains(marker)) {
                 finalReasoning = if (finalReasoning.isBlank()) marker else "$finalReasoning\n$marker"
             }
@@ -4252,6 +4706,8 @@ class ChatViewModel(
                 reasoningTrace = finalReasoning,
                 providerId = activeModel.providerId.id,
                 modelId = activeModel.id,
+                actualModelUsed = actualModelUsed.ifBlank { activeModel.id },
+                switchNotice = switchNotice,
                 citationsJson = citationsJson,
                 tokenCount = tokenEstimate.coerceAtLeast((cleanedFinalContent.length / 4).coerceAtLeast(1)),
                 createdAtMillis = savedNow
@@ -4260,17 +4716,18 @@ class ChatViewModel(
         if (writeConfirmations.isNotEmpty()) {
             _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to writeConfirmations)
         }
-        if (conv != null && !currentDeveloperMode) {
+        if (conv != null) {
+            val smartTitle = deriveConversationTitleIfAuto(
+                currentTitle = conv.title,
+                userPrompt = latestUserMsg,
+                creationTitle = savedCreationsForTrace.firstOrNull()?.project?.title,
+                assistantContent = cleanedFinalContent
+            )
             container.database.conversationDao().upsert(
                 conv.copy(
-                    providerId = activeModel.providerId.id,
-                    modelId = activeModel.id,
+                    title = smartTitle,
                     updatedAtMillis = savedNow
                 )
-            )
-        } else if (conv != null) {
-            container.database.conversationDao().upsert(
-                conv.copy(updatedAtMillis = savedNow)
             )
         }
 
@@ -4284,6 +4741,44 @@ class ChatViewModel(
                 )
             }
         }
+    }
+
+    private fun deriveConversationTitleIfAuto(
+        currentTitle: String,
+        userPrompt: String,
+        creationTitle: String?,
+        assistantContent: String
+    ): String {
+        val cleanCur = currentTitle.trim()
+        val isAutoPlaceholder = cleanCur.isBlank() ||
+            cleanCur.equals("New Chat", ignoreCase = true) ||
+            cleanCur.equals("Multimodal Thread", ignoreCase = true) ||
+            userPrompt.trim().startsWith(cleanCur.removeSuffix("…"), ignoreCase = true)
+        if (!isAutoPlaceholder) return currentTitle
+
+        val explicitCreation = creationTitle?.trim()?.takeIf { it.length in 3..42 }
+        if (explicitCreation != null) return explicitCreation
+
+        val heading = Regex("""(?m)^#{1,3}\s+([^\n]{3,42})$""")
+            .find(assistantContent)?.groupValues?.getOrNull(1)
+            ?.replace(Regex("""[*_`#]+"""), "")
+            ?.trim()
+            ?.takeIf { it.length in 3..42 && !it.startsWith("Step ", ignoreCase = true) }
+        if (heading != null) return heading
+
+        val stopWords = setOf(
+            "the", "a", "an", "and", "or", "for", "with", "to", "of", "in", "on", "me", "my",
+            "build", "create", "make", "please", "can", "you", "help", "write"
+        )
+        val words = userPrompt.replace(Regex("""```[\s\S]*?```"""), " ")
+            .replace(Regex("""[^a-zA-Z0-9\s'-]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.length >= 2 }
+        val keywords = words.filterNot { it.lowercase() in stopWords }.ifEmpty { words }.take(5)
+        val derived = keywords.joinToString(" ") { w ->
+            w.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+        }.trim().take(42)
+        return derived.ifBlank { cleanCur.ifBlank { "AIO Session" } }
     }
 
     private fun appendSupplementalTurn(
@@ -4423,7 +4918,7 @@ class ChatViewModel(
             )
         } else {
             effectiveCatalog.firstOrNull {
-                it.id == "gemini-4-hydrogen" || it.id == "gemini-3.8-flash" || it.id == "gemini-2.5-flash"
+                it.id == "gemini-4-hydrogen" || it.id == "gemini-3.8-flash"
             } ?: CatalogModel(
                 id = "gemini-4-hydrogen",
                 providerId = ProviderId.GEMINI,

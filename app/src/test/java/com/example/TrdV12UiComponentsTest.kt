@@ -25,7 +25,7 @@ class TrdV12UiComponentsTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `dot matrix draft card renders 5 phase roadmap progress and focusing step`() {
+    fun `dot matrix draft card renders 4 stage plan design build check without fake percentage`() {
         composeRule.setContent {
             ThemeProvider(
                 themeProfile = ThemeProfile.COBALT_OBSIDIAN,
@@ -37,7 +37,7 @@ class TrdV12UiComponentsTest {
                     draftTitle = "Orbital Physics",
                     kindLabel = "GAME",
                     roadmapState = AgenticRoadmapState(
-                        phase = AgenticPhase.ROADMAP,
+                        phase = AgenticPhase.DESIGN,
                         progressPercent = 52,
                         focusingOnStep = "Wiring physics collision loop"
                     )
@@ -46,16 +46,47 @@ class TrdV12UiComponentsTest {
         }
 
         composeRule.onNodeWithTag("creation_draft_card").assertIsDisplayed()
-        composeRule.onNodeWithTag("creation_draft_progress_pill").assertIsDisplayed()
-        composeRule.onNodeWithText("52%").assertIsDisplayed()
+        composeRule.onNodeWithTag("creation_draft_stage_pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("creation_draft_progress_pill").assertDoesNotExist()
+        composeRule.onNodeWithText("DESIGN").assertIsDisplayed()
         composeRule.onNodeWithTag("roadmap_focusing_label").assertIsDisplayed()
         composeRule.onNodeWithText("Focusing on: Wiring physics collision loop").assertIsDisplayed()
-        composeRule.onNodeWithText("Scope").assertIsDisplayed()
-        composeRule.onNodeWithText("Verify").assertIsDisplayed()
+        composeRule.onNodeWithText("Plan").assertIsDisplayed()
+        composeRule.onNodeWithText("Design").assertIsDisplayed()
+        composeRule.onNodeWithText("Build").assertIsDisplayed()
+        composeRule.onNodeWithText("Check").assertIsDisplayed()
     }
 
     @Test
-    fun `reasoning status header toggles inline monospace accordion without modal`() {
+    fun `dot matrix draft card renders revise mode when editing existing project`() {
+        composeRule.setContent {
+            ThemeProvider(
+                themeProfile = ThemeProfile.COBALT_OBSIDIAN,
+                moreVisualsEnabled = false,
+                renderAmbientBackdrop = false
+            ) {
+                DotMatrixDraftCard(
+                    progressPercent = 64,
+                    draftTitle = "Orbital Physics",
+                    kindLabel = "GAME",
+                    roadmapState = AgenticRoadmapState(
+                        phase = AgenticPhase.BUILD,
+                        isRevision = true,
+                        focusingOnStep = "Patching score multiplier"
+                    )
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("creation_draft_stage_pill").assertIsDisplayed()
+        composeRule.onNodeWithText("REVISE").assertIsDisplayed()
+        composeRule.onNodeWithText("Read").assertIsDisplayed()
+        composeRule.onNodeWithText("Patch").assertIsDisplayed()
+        composeRule.onNodeWithText("Check").assertIsDisplayed()
+    }
+
+    @Test
+    fun `reasoning status header toggles inline monospace accordion without modal and shows timer`() {
         composeRule.setContent {
             ThemeProvider(
                 themeProfile = ThemeProfile.COBALT_OBSIDIAN,
@@ -66,7 +97,8 @@ class TrdV12UiComponentsTest {
                     reasoningTrace = "Step 1: Checking local files\nStep 2: Patching manifest",
                     streamingContent = "",
                     isStreaming = false,
-                    activeToolStatus = null
+                    activeToolStatus = null,
+                    elapsedSeconds = 12
                 )
             }
         }

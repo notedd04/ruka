@@ -62,40 +62,78 @@ object GoogleWorkspaceClient {
             "verification" in lower
     }
 
-    suspend fun probeDriveService(
-        accessToken: String,
-        httpClient: OkHttpClient
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder()
-                .url("https://www.googleapis.com/drive/v3/files?pageSize=1&fields=files(id)")
-                .header("Authorization", "Bearer $accessToken")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Drive API HTTP ${resp.code}: ${extractGoogleError(raw)}")
+    private suspend inline fun <T> executeWithAuthRetry(
+        initialToken: String,
+        httpClient: OkHttpClient,
+        noinline onUnauthorizedRefresh: (suspend (staleToken: String) -> String?)? = null,
+        crossinline buildRequest: (token: String) -> Request,
+        crossinline handleResponse: (code: Int, body: String) -> T
+    ): T {
+        var activeToken = initialToken
+        httpClient.newCall(buildRequest(activeToken)).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (resp.code == 401 && onUnauthorizedRefresh != null) {
+                val refreshed = onUnauthorizedRefresh(activeToken)
+                if (!refreshed.isNullOrBlank()) {
+                    activeToken = refreshed
+                    httpClient.newCall(buildRequest(activeToken)).execute().use { retryResp ->
+                        val retryRaw = retryResp.body?.string().orEmpty()
+                        return handleResponse(retryResp.code, retryRaw)
+                    }
                 }
             }
+            return handleResponse(resp.code, raw)
+        }
+    }
+
+    suspend fun probeDriveService(
+        accessToken: String,
+        httpClient: OkHttpClient,
+        onUnauthorizedRefresh: (suspend (String) -> String?)? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            executeWithAuthRetry(
+                initialToken = accessToken,
+                httpClient = httpClient,
+                onUnauthorizedRefresh = onUnauthorizedRefresh,
+                buildRequest = { token ->
+                    Request.Builder()
+                        .url("https://www.googleapis.com/drive/v3/files?pageSize=1&fields=files(id)")
+                        .header("Authorization", "Bearer $token")
+                        .build()
+                },
+                handleResponse = { code, raw ->
+                    if (code !in 200..299) {
+                        throw IllegalStateException("Drive API HTTP $code: ${extractGoogleError(raw)}")
+                    }
+                }
+            )
         }
     }
 
     suspend fun probeDocsService(
         accessToken: String,
-        httpClient: OkHttpClient
+        httpClient: OkHttpClient,
+        onUnauthorizedRefresh: (suspend (String) -> String?)? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val q = URLEncoder.encode("mimeType='application/vnd.google-apps.document' and trashed=false", "UTF-8")
-            val req = Request.Builder()
-                .url("https://www.googleapis.com/drive/v3/files?pageSize=1&q=$q&fields=files(id,name)")
-                .header("Authorization", "Bearer $accessToken")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Docs API HTTP ${resp.code}: ${extractGoogleError(raw)}")
+            executeWithAuthRetry(
+                initialToken = accessToken,
+                httpClient = httpClient,
+                onUnauthorizedRefresh = onUnauthorizedRefresh,
+                buildRequest = { token ->
+                    Request.Builder()
+                        .url("https://www.googleapis.com/drive/v3/files?pageSize=1&q=$q&fields=files(id,name)")
+                        .header("Authorization", "Bearer $token")
+                        .build()
+                },
+                handleResponse = { code, raw ->
+                    if (code !in 200..299) {
+                        throw IllegalStateException("Docs API HTTP $code: ${extractGoogleError(raw)}")
+                    }
                 }
-            }
+            )
         }
     }
 
@@ -226,37 +264,51 @@ object GoogleWorkspaceClient {
 
     suspend fun probeCalendarService(
         accessToken: String,
-        httpClient: OkHttpClient
+        httpClient: OkHttpClient,
+        onUnauthorizedRefresh: (suspend (String) -> String?)? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder()
-                .url("https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1")
-                .header("Authorization", "Bearer $accessToken")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Calendar API HTTP ${resp.code}: ${extractGoogleError(raw)}")
+            executeWithAuthRetry(
+                initialToken = accessToken,
+                httpClient = httpClient,
+                onUnauthorizedRefresh = onUnauthorizedRefresh,
+                buildRequest = { token ->
+                    Request.Builder()
+                        .url("https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1")
+                        .header("Authorization", "Bearer $token")
+                        .build()
+                },
+                handleResponse = { code, raw ->
+                    if (code !in 200..299) {
+                        throw IllegalStateException("Calendar API HTTP $code: ${extractGoogleError(raw)}")
+                    }
                 }
-            }
+            )
         }
     }
 
     suspend fun probeGmailService(
         accessToken: String,
-        httpClient: OkHttpClient
+        httpClient: OkHttpClient,
+        onUnauthorizedRefresh: (suspend (String) -> String?)? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder()
-                .url("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=1")
-                .header("Authorization", "Bearer $accessToken")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Gmail API HTTP ${resp.code}: ${extractGoogleError(raw)}")
+            executeWithAuthRetry(
+                initialToken = accessToken,
+                httpClient = httpClient,
+                onUnauthorizedRefresh = onUnauthorizedRefresh,
+                buildRequest = { token ->
+                    Request.Builder()
+                        .url("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=1")
+                        .header("Authorization", "Bearer $token")
+                        .build()
+                },
+                handleResponse = { code, raw ->
+                    if (code !in 200..299) {
+                        throw IllegalStateException("Gmail API HTTP $code: ${extractGoogleError(raw)}")
+                    }
                 }
-            }
+            )
         }
     }
 

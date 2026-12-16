@@ -56,6 +56,9 @@ object AioToolRegistry {
         "read_url",
         "read_local_source",
         "read_file",
+        "write_file",
+        "rollback_file",
+        "shell",
         "apply_patch",
         "apply_patch_hunks",
         "save_memory",
@@ -205,7 +208,10 @@ object AioToolRegistry {
         append("\n\nREAD & SYNTHESIS TOOLS (auto-executed silently — call them directly; NEVER ask the user permission or ask which line range to inspect):")
         append("\n  - web_search: {\"query\":\"...\"}")
         append("\n  - read_url: {\"url\":\"https://...\"}")
+        append("\n  - shell: {\"cmd\":\"tree | head -n 40\" or \"rg -n 'playTrack' src/\" or \"aio check\"} — Fast local project sandbox shell rooted in /work/<slug>/ (supports pwd, ls, tree, cat, head, tail, sed -n, wc, stat, find, grep/rg, git status/diff/log, aio map/plan/spec/roadmap/history/rollback/check).")
         append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
+        append("\n  - write_file: {\"path\":\"src/index.html\",\"content\":\"...\",\"expected_hash\":\"optional\",\"rewrite_reason\":\"required when replacing >45% of existing file\"} — Transactional atomic file writer with automatic .history/ snapshot & pre-commit syntax gate.")
+        append("\n  - rollback_file: {\"snapshot_id\":\"latest\"} — Instantly restores a prior snapshot from .history/.")
         append("\n  - apply_patch: {\"file_path\":\"...\",\"old_string\":\"exact unique snippet\",\"new_string\":\"replacement\",\"replace_all\":false,\"expected_hash\":\"optional\",\"reason\":\"...\"} — Precise incremental search-and-replace edit; NEVER rewrite a whole file for small changes.")
         append("\n  - apply_patch_hunks: {\"file_path\":\"...\",\"hunks\":[{\"context_before\":[],\"old_lines\":[],\"new_lines\":[],\"context_after\":[]}],\"expected_hash\":\"optional\",\"dry_run\":false} — Multi-hunk patch for distant regions.")
         append("\n  - AIO_INDEX v2 TARGETED TOOLS (mandatory for indexed files — inspect overview/symbols/regions instead of reading whole files): bootstrap_index, get_index_overview, search_index, read_region, read_symbol, read_category, read_for_task, patch_symbol, patch_region, update_index, validate_index.")
@@ -298,6 +304,27 @@ object AioToolRegistry {
                 .put("start_line", JSONObject().put("type", "integer").put("description", "1-based starting line number"))
                 .put("end_line", JSONObject().put("type", "integer").put("description", "1-based inclusive end line number (max 200 lines ahead of start_line)")),
             listOf("target", "start_line", "end_line")
+        )
+        addTool(
+            "shell",
+            "Execute a fast read/inspect command inside the project's /work/<slug>/ sandbox (pwd, ls, tree, cat, head, tail, sed -n, wc, stat, find, grep/rg, mkdir, git status/diff/log, aio ls/tree/map/spec/roadmap/plan/history/rollback/check).",
+            JSONObject().put("cmd", strProp("Shell command string")),
+            listOf("cmd")
+        )
+        addTool(
+            "write_file",
+            "Atomically write or replace a file in the project workspace with automatic .history/ snapshot and pre-commit syntax verification (rolls back on syntax error; replacing >45% of an existing file requires rewrite_reason).",
+            JSONObject()
+                .put("path", strProp("Project file path"))
+                .put("content", strProp("Complete file content"))
+                .put("expected_hash", strProp("Optional SHA-256 hash before overwriting"))
+                .put("rewrite_reason", strProp("Explicit reason required when replacing >45% of an existing file")),
+            listOf("path", "content")
+        )
+        addTool(
+            "rollback_file",
+            "Restore a project file to a prior snapshot in .history/.",
+            JSONObject().put("snapshot_id", strProp("Snapshot ID or 'latest'"))
         )
         addTool(
             "read_file",
@@ -1075,6 +1102,18 @@ object AioToolRegistry {
                     val sub = if (sym.isNotBlank()) "$p · symbol=$sym" else p
                     Triple("Read File", sub.take(64), false)
                 }
+                "shell" -> {
+                    val c = obj.optString("cmd").ifBlank { obj.optString("command") }.trim().ifBlank { "ls" }
+                    Triple("Sandbox Shell", c.take(64), false)
+                }
+                "write_file" -> {
+                    val p = obj.optString("path").ifBlank { obj.optString("file_path") }.trim().ifBlank { "file" }
+                    Triple("Write File", p.take(64), false)
+                }
+                "rollback_file" -> {
+                    val sid = obj.optString("snapshot_id").ifBlank { "latest" }
+                    Triple("Rollback Snapshot", sid.take(48), false)
+                }
                 "apply_patch" -> {
                     val p = obj.optString("file_path").ifBlank { obj.optString("path") }.trim().ifBlank { "file" }
                     val rsn = obj.optString("reason").trim()
@@ -1450,8 +1489,17 @@ object AioToolRegistry {
     object StreamSanitizer {
         private val CLOSED_THINK_REGEX = Regex("""<(?:think|thought)>[\s\S]*?</(?:think|thought)>""", RegexOption.IGNORE_CASE)
         private val OPEN_THINK_TAIL_REGEX = Regex("""<(?:think|thought)>[\s\S]*$""", RegexOption.IGNORE_CASE)
-        private val OPEN_TOOL_TAIL_REGEX = Regex("""<(?:tool_call|offload_codespace|invoke)(?:\s[^>]*)?>[\s\S]*$|<(?:/?(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?|o(?:f(?:f(?:l(?:o(?:a(?:d(?:_(?:c(?:o(?:d(?:e(?:s(?:p(?:a(?:c(?:e)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?|i(?:n(?:v(?:o(?:k(?:e)?)?)?)?)?))(?:\s[^>]*)?$""", RegexOption.IGNORE_CASE)
+        private val CLOSED_TOOL_RESPONSE_REGEX = Regex("""<tool_response(?:\s[^>]*)?>[\s\S]*?</tool_response>""", RegexOption.IGNORE_CASE)
+        private val OPEN_TOOL_TAIL_REGEX = Regex("""<(?:tool_call|tool_response|offload_codespace|invoke)(?:\s[^>]*)?>[\s\S]*$|<(?:/?(?:t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?|r(?:e(?:s(?:p(?:o(?:n(?:s(?:e)?)?)?)?)?)?)?)?)?)?)?)?|o(?:f(?:f(?:l(?:o(?:a(?:d(?:_(?:c(?:o(?:d(?:e(?:s(?:p(?:a(?:c(?:e)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?)?|i(?:n(?:v(?:o(?:k(?:e)?)?)?)?)?))(?:\s[^>]*)?$""", RegexOption.IGNORE_CASE)
         private val OPEN_ACTION_FENCE_TAIL_REGEX = Regex("""```(?:aio-action|device-action|aio-tool|action|tool)\b[\s\S]*$""", RegexOption.IGNORE_CASE)
+        private val INTERNAL_BRACKET_PLUMBING_REGEX = Regex(
+            """^\s*\[(?:PATCH_ERROR|PATCH_OK|CREATIONS_LIST|READ_FILE|LOCAL_SOURCE_SLICE|REPO_MAP|MEMORY_[A-Z0-9_]+|TOOL_ERROR|INDEX_[A-Z0-9_]+|VALIDATION_[A-Z0-9_]+)\b[^\n]*\]?\s*$""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+        )
+        private val BARE_TOOL_JSON_LINE_REGEX = Regex(
+            """^\s*\{\s*"(?:tool|toolName|type)"\s*:\s*"(?:read_file|read_symbol|read_region|read_for_task|read_local_source|patch_symbol|patch_region|apply_patch|apply_patch_hunks|get_index_overview|search_index|bootstrap_index|update_index|validate_index|save_memory|read_memory|search_memory|get_repo_map|list_creations|web_search|read_url)"[^}\n]*\}\s*$""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+        )
         private val PROMPT_LEAK_LINE_REGEX = Regex(
             """^\s*(?:=== AIO LIVE TOOLS[\s\S]{0,120}|Tool Invocation Format:|READ & SYNTHESIS TOOLS\b|AUTONOMOUS CODESPACE OFFLOAD\b|EXTERNAL & DEVICE ACTIONS\b|Live Status:\s*Network=|STAGED CREATION WORKFLOW|FINAL SYNTHESIS RULE|SILENT STAGED ARCHITECTURE|CRITICAL OUTPUT RULE|AUTONOMOUS READ RULE|One short control guide|One crisp intro|Plan internally across these 4 stages|Engineering checklist:|Inside EACH stage while reasoning:|Begin the stage with its exact bold title|Emit working draft blocks for that stage using:|Each stage must have its bold title on its own line|In your internal reasoning trace, execute these 4 stages|Wait, looking at the system prompt|I need to follow the STAGED CREATION WORKFLOW|So I need to:\s*$|-\s*Keep all HUD headers below `max\(16px|-\s*Use crisp inline `<svg>` UI icons|-\s*CRITICAL OUTPUT RULE:|-\s*Think through stages with headers|-\s*Emit draft blocks|Assemble final `?aio`? creation directly from verified).*$""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
@@ -1479,6 +1527,7 @@ object AioToolRegistry {
             var out = rawText
             out = CLOSED_THINK_REGEX.replace(out, "")
             out = OPEN_THINK_TAIL_REGEX.replace(out, "")
+            out = CLOSED_TOOL_RESPONSE_REGEX.replace(out, "")
             out = stripAllToolAndDraftMarkup(out, keepWriteConfirmations = keepWriteConfirmations)
             out = OPEN_TOOL_TAIL_REGEX.replace(out, "")
             out = OPEN_ACTION_FENCE_TAIL_REGEX.replace(out, "")
@@ -1490,7 +1539,10 @@ object AioToolRegistry {
                 if (idx % 2 == 1) {
                     rebuilt.append(segment)
                 } else {
-                    rebuilt.append(PROMPT_LEAK_LINE_REGEX.replace(segment, ""))
+                    var cleanSeg = PROMPT_LEAK_LINE_REGEX.replace(segment, "")
+                    cleanSeg = INTERNAL_BRACKET_PLUMBING_REGEX.replace(cleanSeg, "")
+                    cleanSeg = BARE_TOOL_JSON_LINE_REGEX.replace(cleanSeg, "")
+                    rebuilt.append(cleanSeg)
                 }
             }
             return rebuilt.toString().replace(Regex("\n{3,}"), "\n\n").trimStart()

@@ -1,7 +1,13 @@
 package com.example.ui.components
 
+import android.animation.ValueAnimator
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -9,15 +15,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -29,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
@@ -136,8 +148,9 @@ fun detectStreamingDraftInfo(lang: String, partialBody: String): StreamingDraftI
 }
 
 /**
- * Compact 5-phase agentic roadmap & build progress card (`Scope` → `Visualization` →
- * `Roadmap` → `Execution` → `Verification`) with a clean `0–100%` bar and active step focus.
+ * Calm build-stage progress card (`Plan · Design · Build · Check`, or `Revise` pill for
+ * follow-up edits) with optional live milestone checklist and Proceed trigger — zero fake
+ * percentages or stacked progress cards.
  */
 @Composable
 fun DotMatrixDraftCard(
@@ -150,7 +163,8 @@ fun DotMatrixDraftCard(
     categoryHint: ArtifactCategory? = null,
     lifecycleHint: ThumbnailLifecycleState? = null,
     roadmapState: AgenticRoadmapState? = null,
-    syncCursor: SyncCursorEntity? = null
+    syncCursor: SyncCursorEntity? = null,
+    onProceedPlan: (() -> Unit)? = null
 ) {
     val activeCursor = syncCursor?.takeIf {
         it.activeBuildJobId.isNotBlank() && !it.activeBuildPhase.equals("IDLE", ignoreCase = true)
@@ -160,11 +174,10 @@ fun DotMatrixDraftCard(
         (roadmapState?.focusingOnStep?.contains("Verify Failed", ignoreCase = true) == true)
     val cursorPhase = remember(activeCursor?.activeBuildPhase) {
         when (activeCursor?.activeBuildPhase?.uppercase()) {
-            "SCOPE" -> AgenticPhase.SCOPE
-            "VISUALIZATION" -> AgenticPhase.VISUALIZATION
-            "ROADMAP" -> AgenticPhase.ROADMAP
-            "EXECUTION", "BUILDING" -> AgenticPhase.EXECUTION
-            "VERIFICATION", "VERIFY_FAILED", "VERIFIED" -> AgenticPhase.VERIFICATION
+            "SCOPE", "PLAN" -> AgenticPhase.PLAN
+            "VISUALIZATION", "ROADMAP", "DESIGN" -> AgenticPhase.DESIGN
+            "EXECUTION", "BUILDING", "BUILD" -> AgenticPhase.BUILD
+            "VERIFICATION", "VERIFY_FAILED", "VERIFIED", "CHECK" -> AgenticPhase.CHECK
             else -> null
         }
     }
@@ -175,28 +188,53 @@ fun DotMatrixDraftCard(
         when {
             roadmapState != null -> roadmapState.phase
             cursorPhase != null -> cursorPhase
-            isFinalizing || isVerifying -> AgenticPhase.VERIFICATION
-            progressPercent < 22 -> AgenticPhase.SCOPE
-            progressPercent < 42 -> AgenticPhase.VISUALIZATION
-            progressPercent < 60 -> AgenticPhase.ROADMAP
-            else -> AgenticPhase.EXECUTION
+            isFinalizing || isVerifying -> AgenticPhase.CHECK
+            progressPercent < 25 -> AgenticPhase.PLAN
+            progressPercent < 50 -> AgenticPhase.DESIGN
+            progressPercent < 85 -> AgenticPhase.BUILD
+            else -> AgenticPhase.CHECK
         }
     }
-    val rawPct = roadmapState?.progressPercent
-        ?: activeCursor?.progressPercent?.takeIf { it > 0 }
-        ?: progressPercent
-    val effectivePct = if (isFinalizing && !verifyFailed && effectivePhase == AgenticPhase.VERIFICATION) {
-        100
-    } else if (verifyFailed) {
-        rawPct.coerceIn(2, 95)
-    } else {
-        rawPct.coerceIn(2, 99)
+
+    val isRevision = roadmapState?.isRevision == true
+    val stageFractionTarget = when {
+        isFinalizing && !verifyFailed -> 1f
+        isRevision -> when (effectivePhase) {
+            AgenticPhase.PLAN, AgenticPhase.DESIGN -> 0.34f
+            AgenticPhase.BUILD -> 0.68f
+            AgenticPhase.CHECK -> if (verifyFailed) 0.85f else 1f
+        }
+        else -> when (effectivePhase) {
+            AgenticPhase.PLAN -> 0.25f
+            AgenticPhase.DESIGN -> 0.50f
+            AgenticPhase.BUILD -> 0.78f
+            AgenticPhase.CHECK -> if (verifyFailed) 0.88f else 1f
+        }
     }
     val animatedFraction by animateFloatAsState(
-        targetValue = (effectivePct / 100f).coerceIn(0f, 1f),
+        targetValue = stageFractionTarget.coerceIn(0.08f, 1f),
         animationSpec = tween(durationMillis = 280, easing = LinearEasing),
-        label = "roadmap_progress_fraction"
+        label = "roadmap_stage_fraction"
     )
+    val animatorsEnabled = remember {
+        runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
+    }
+    val pulseAlpha = if (animatorsEnabled && !isFinalizing) {
+        val infinite = rememberInfiniteTransition(label = "draft_stage_pulse")
+        val a by infinite.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "draft_dot_alpha"
+        )
+        a
+    } else {
+        1f
+    }
+
     val focusStep = remember(roadmapState, activeCursor, draftTitle, effectivePhase, isFinalizing, isVerifying, resolvedCategory) {
         roadmapState?.focusingOnStep?.trim()?.takeIf { it.isNotBlank() }
             ?: activeCursor?.focusingOn?.trim()?.takeIf { it.isNotBlank() }
@@ -210,6 +248,13 @@ fun DotMatrixDraftCard(
                 isVerifying -> "Inspecting DOM & runtime checks"
                 else -> "${effectivePhase.label} · ${resolvedCategory.label}"
             }
+    }
+
+    val stageStatusTag = when {
+        verifyFailed -> "CHECK ISSUE"
+        isFinalizing -> "READY"
+        isRevision -> stringResource(R.string.revise_pill_label).uppercase()
+        else -> effectivePhase.label.uppercase()
     }
 
     Surface(
@@ -234,7 +279,11 @@ fun DotMatrixDraftCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = kindLabel.ifBlank { resolvedCategory.label }.uppercase(),
+                    text = if (isRevision) {
+                        "${stringResource(R.string.revise_pill_label).uppercase()} · ${kindLabel.ifBlank { resolvedCategory.label }.uppercase()}"
+                    } else {
+                        kindLabel.ifBlank { resolvedCategory.label }.uppercase()
+                    },
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Medium,
                     fontSize = 10.5.sp,
@@ -244,69 +293,74 @@ fun DotMatrixDraftCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                Text(
-                    text = "$effectivePct%",
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.testTag("creation_draft_progress_pill")
-                )
+                Surface(
+                    color = if (verifyFailed) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = stageStatusTag,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 10.sp,
+                        letterSpacing = 0.6.sp,
+                        color = if (verifyFailed) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .testTag("creation_draft_stage_pill")
+                    )
+                }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AgenticPhase.entries.forEach { phase ->
-                    val isDone = isFinalizing || phase.index < effectivePhase.index
-                    val isCurrent = !isFinalizing && phase.index == effectivePhase.index
-                    val shortPhaseName = when (phase) {
-                        AgenticPhase.SCOPE -> "Scope"
-                        AgenticPhase.VISUALIZATION -> "Visual"
-                        AgenticPhase.ROADMAP -> "Roadmap"
-                        AgenticPhase.EXECUTION -> "Build"
-                        AgenticPhase.VERIFICATION -> "Verify"
+            if (isRevision) {
+                val reviseSteps = listOf(
+                    "Read" to (effectivePhase.index > AgenticPhase.DESIGN.index),
+                    "Patch" to (effectivePhase.index > AgenticPhase.BUILD.index),
+                    "Check" to isFinalizing
+                )
+                val activeReviseIdx = when (effectivePhase) {
+                    AgenticPhase.PLAN, AgenticPhase.DESIGN -> 0
+                    AgenticPhase.BUILD -> 1
+                    AgenticPhase.CHECK -> 2
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    reviseSteps.forEachIndexed { idx, (label, done) ->
+                        val isCurrent = !isFinalizing && idx == activeReviseIdx
+                        StageStepPill(
+                            label = label,
+                            isDone = done,
+                            isCurrent = isCurrent,
+                            pulseAlpha = pulseAlpha,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        when {
-                            isDone -> Icon(
-                                imageVector = Icons.Outlined.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(11.dp)
-                            )
-                            isCurrent -> Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                            else -> Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.outlineVariant)
-                            )
-                        }
-                        Text(
-                            text = shortPhaseName,
-                            fontFamily = SpaceGroteskFamily,
-                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                            fontSize = 10.5.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            color = when {
-                                isCurrent -> MaterialTheme.colorScheme.primary
-                                isDone -> MaterialTheme.colorScheme.onSurface
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                            }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AgenticPhase.entries.forEach { phase ->
+                        val isDone = isFinalizing || phase.index < effectivePhase.index
+                        val isCurrent = !isFinalizing && phase.index == effectivePhase.index
+                        StageStepPill(
+                            label = phase.label,
+                            isDone = isDone,
+                            isCurrent = isCurrent,
+                            pulseAlpha = pulseAlpha,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -314,26 +368,161 @@ fun DotMatrixDraftCard(
 
             LinearProgressIndicator(
                 progress = { animatedFraction },
-                color = MaterialTheme.colorScheme.onSurface,
+                color = if (verifyFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 strokeCap = StrokeCap.Round,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
+                    .height(3.dp)
             )
+
+            val milestones = roadmapState?.steps.orEmpty()
+            if (milestones.isNotEmpty()) {
+                val activeIdx = roadmapState?.activeStepIndex ?: 0
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("roadmap_milestones_list")
+                ) {
+                    milestones.take(7).forEachIndexed { idx, stepLabel ->
+                        val stepDone = isFinalizing || idx < activeIdx
+                        val stepActive = !isFinalizing && idx == activeIdx
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            when {
+                                stepDone -> Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                stepActive -> Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .alpha(pulseAlpha)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                else -> Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.outlineVariant)
+                                )
+                            }
+                            Text(
+                                text = stepLabel,
+                                fontFamily = SpaceGroteskFamily,
+                                fontSize = 12.sp,
+                                fontWeight = if (stepActive) FontWeight.SemiBold else FontWeight.Normal,
+                                color = when {
+                                    stepActive -> MaterialTheme.colorScheme.onSurface
+                                    stepDone -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
 
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
-            Text(
-                text = stringResource(R.string.roadmap_focusing_prefix, focusStep),
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 11.5.sp,
-                lineHeight = 16.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("roadmap_focusing_label")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.roadmap_focusing_prefix, focusStep),
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("roadmap_focusing_label")
+                )
+
+                if (roadmapState?.awaitingProceed == true && onProceedPlan != null) {
+                    Spacer(Modifier.width(10.dp))
+                    Button(
+                        onClick = onProceedPlan,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("roadmap_proceed_btn")
+                    ) {
+                        Text(stringResource(R.string.roadmap_proceed_cta))
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StageStepPill(
+    label: String,
+    isDone: Boolean,
+    isCurrent: Boolean,
+    pulseAlpha: Float,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        when {
+            isDone -> Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(11.dp)
+            )
+            isCurrent -> Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .alpha(pulseAlpha)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+            )
+            else -> Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outlineVariant)
             )
         }
+        Text(
+            text = label,
+            fontFamily = SpaceGroteskFamily,
+            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            color = when {
+                isCurrent -> MaterialTheme.colorScheme.primary
+                isDone -> MaterialTheme.colorScheme.onSurface
+                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+            }
+        )
     }
 }

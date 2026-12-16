@@ -89,6 +89,8 @@ class GeminiFirebaseAdapter(
 
     private fun personalKey(): String = keyVault?.getKey(SecretProviderKey.GEMINI).orEmpty().trim()
 
+    fun accountKeyHash(): String = ProviderTelemetryUtils.hashAccountKey(personalKey().ifBlank { "firebase" })
+
     private fun isVertexExpressKey(key: String): Boolean = key.startsWith("AQ.", ignoreCase = false)
 
     private val restClient: OkHttpClient by lazy {
@@ -336,7 +338,7 @@ class GeminiFirebaseAdapter(
 
     private fun restByokFallbackCatalog(isAqKey: Boolean = false): List<CatalogModel> {
         val badge = if (isAqKey) "Gemini API (AQ.)" else "Gemini API"
-        val modernModels = geminiCatalog.filter {
+        return geminiCatalog.filter {
             ModelCapability.TEXT in it.capabilities
         }.map { model ->
             model.copy(
@@ -344,68 +346,7 @@ class GeminiFirebaseAdapter(
                 providerBadge = if (model.id.startsWith("gemini-4")) "Gemini 4 · $badge" else badge,
                 notes = "Served directly with your saved Gemini API key."
             )
-        }
-        val legacyStable = listOf(
-            CatalogModel(
-                id = "gemini-2.5-flash",
-                providerId = ProviderId.GEMINI,
-                displayName = "Gemini 2.5 Flash",
-                description = "Previous-gen fast multimodal model for compatibility with legacy API quotas.",
-                contextLength = 1_048_576,
-                promptPricePerMillion = 0.0,
-                completionPricePerMillion = 0.0,
-                isFree = true,
-                capabilities = setOf(
-                    ModelCapability.TEXT,
-                    ModelCapability.STREAMING,
-                    ModelCapability.VISION,
-                    ModelCapability.SEARCH_GROUNDING,
-                    ModelCapability.CODING,
-                    ModelCapability.FAST
-                ),
-                providerBadge = badge,
-                notes = "Served directly with your saved Gemini API key."
-            ),
-            CatalogModel(
-                id = "gemini-2.5-pro",
-                providerId = ProviderId.GEMINI,
-                displayName = "Gemini 2.5 Pro",
-                description = "Previous-gen reasoning & coding model via direct Gemini REST.",
-                contextLength = 1_048_576,
-                promptPricePerMillion = null,
-                completionPricePerMillion = null,
-                isFree = false,
-                capabilities = setOf(
-                    ModelCapability.TEXT,
-                    ModelCapability.STREAMING,
-                    ModelCapability.REASONING,
-                    ModelCapability.CODING,
-                    ModelCapability.VISION,
-                    ModelCapability.SEARCH_GROUNDING
-                ),
-                providerBadge = badge,
-                notes = "Served directly with your saved Gemini API key."
-            ),
-            CatalogModel(
-                id = "gemini-2.5-flash-lite",
-                providerId = ProviderId.GEMINI,
-                displayName = "Gemini 2.5 Flash-Lite",
-                description = "Previous-gen ultra-low-latency Gemini model.",
-                contextLength = 1_048_576,
-                promptPricePerMillion = 0.0,
-                completionPricePerMillion = 0.0,
-                isFree = true,
-                capabilities = setOf(
-                    ModelCapability.TEXT,
-                    ModelCapability.STREAMING,
-                    ModelCapability.VISION,
-                    ModelCapability.FAST
-                ),
-                providerBadge = badge,
-                notes = "Served directly with your saved Gemini API key."
-            )
-        )
-        return (modernModels + legacyStable).distinctBy { it.id }
+        }.distinctBy { it.id }
     }
 
     private fun modelRank(id: String): Int = when (id.lowercase()) {
@@ -698,6 +639,7 @@ class GeminiFirebaseAdapter(
             return@flow
         }
 
+        val startMs = System.currentTimeMillis()
         val thinkingSplitter = ThinkTagStreamSplitter()
         val accumulated = StringBuilder()
         val reasoningAcc = StringBuilder()
@@ -705,13 +647,31 @@ class GeminiFirebaseAdapter(
         val capturedToolCalls = mutableListOf<StructuredToolCall>()
         var searchEntryHtml: String? = null
         var thoughtTokens = 0
+        var promptTokens = 0
+        var cachedTokens = 0
+        var outputTokens = 0
+
+        fun resolvedThinkingLevelName(targetId: String): String {
+            val lower = targetId.lowercase()
+            val override = request.thinkingLevelOverride?.trim()?.uppercase().orEmpty()
+            return when {
+                lower == "gemini-3.5-flash-lite" -> "MINIMAL"
+                override in setOf("LOW", "MEDIUM", "HIGH") &&
+                    (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> override
+                useHighThinking && (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> "HIGH"
+                request.taskIntent.equals("coding", ignoreCase = true) &&
+                    (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> "MEDIUM"
+                lower.startsWith("gemini-4") || lower == "gemini-3.8-flash" -> "LOW"
+                else -> ""
+            }
+        }
 
         fun thinkingLevelFor(targetId: String): ThinkingLevel? {
-            val lower = targetId.lowercase()
-            return when {
-                lower == "gemini-3.5-flash-lite" -> ThinkingLevel.MINIMAL
-                useHighThinking && (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> ThinkingLevel.HIGH
-                lower.startsWith("gemini-4") || lower == "gemini-3.8-flash" -> ThinkingLevel.LOW
+            return when (resolvedThinkingLevelName(targetId)) {
+                "MINIMAL" -> ThinkingLevel.MINIMAL
+                "HIGH" -> ThinkingLevel.HIGH
+                "MEDIUM" -> ThinkingLevel.MEDIUM
+                "LOW" -> ThinkingLevel.LOW
                 else -> null
             }
         }
@@ -720,8 +680,11 @@ class GeminiFirebaseAdapter(
 
         fun buildFirebaseModel(targetId: String): com.google.firebase.ai.GenerativeModel {
             val level = thinkingLevelFor(targetId)
+            val isGemini4 = targetId.startsWith("gemini-4", ignoreCase = true)
             val config = generationConfig {
-                request.temperature?.let { temperature = it }
+                if (!isGemini4) {
+                    request.temperature?.let { temperature = it }
+                }
                 if (level != null) {
                     thinkingConfig = thinkingConfig {
                         thinkingLevel = level
@@ -741,20 +704,6 @@ class GeminiFirebaseAdapter(
                     content { text(it) }
                 }
             )
-        }
-
-        fun isTransientFirebaseFailure(e: Exception): Boolean {
-            if (e is RequestTimeoutException || e is QuotaExceededException) return true
-            if (e is ServerException) {
-                val msg = e.message.orEmpty().lowercase()
-                if ("app check" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) {
-                    return false
-                }
-                return Regex("\\b(?:429|503|504)\\b").containsMatchIn(msg) ||
-                    listOf("unavailable", "overloaded", "high demand", "resource exhausted", "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded")
-                        .any { it in msg }
-            }
-            return false
         }
 
         suspend fun runFirebaseAttempt(targetId: String, timeoutMs: Long) {
@@ -779,30 +728,12 @@ class GeminiFirebaseAdapter(
             }
 
             withTimeout(timeoutMs) {
-                val stream = if (historyContents.isNotEmpty() && request.attachments.isEmpty()) {
+                // Preserve alternating user/model turn roles even when the final user turn has attachments
+                val stream = if (historyContents.isNotEmpty()) {
                     val chat = model.startChat(history = historyContents)
-                    chat.sendMessageStream(lastTurnText)
+                    chat.sendMessageStream(promptContent)
                 } else {
-                    val fullPrompt = if (historyContents.isEmpty()) {
-                        promptContent
-                    } else {
-                        content("user") {
-                            request.messages.dropLast(1).forEach { prev ->
-                                val speaker = if (prev.role == "assistant") "Assistant" else "User"
-                                if (prev.content.isNotBlank()) text("[$speaker]\n${prev.content}")
-                            }
-                            request.attachments.forEach { att ->
-                                if (att.bitmap != null) image(att.bitmap)
-                                else if (att.bytes != null && att.bytes.size <= 19 * 1024 * 1024) {
-                                    inlineData(att.bytes, att.mimeType)
-                                } else if (!att.textSnippet.isNullOrBlank()) {
-                                    text("[Attached: ${att.name}]\n${att.textSnippet}")
-                                }
-                            }
-                            if (lastTurnText.isNotBlank()) text(lastTurnText)
-                        }
-                    }
-                    model.generateContentStream(fullPrompt)
+                    model.generateContentStream(promptContent)
                 }
 
                 stream.collect { chunk ->
@@ -843,19 +774,21 @@ class GeminiFirebaseAdapter(
                             }
                         }
                     }
-                    chunk.usageMetadata?.thoughtsTokenCount?.let { thoughtTokens = it }
+                    chunk.usageMetadata?.let { um ->
+                        um.promptTokenCount?.let { if (it > 0) promptTokens = it }
+                        um.candidatesTokenCount?.let { if (it > 0) outputTokens = it }
+                        um.thoughtsTokenCount?.let { if (it > 0) thoughtTokens = it }
+                        runCatching {
+                            val m = um.javaClass.methods.firstOrNull { it.name == "getCachedContentTokenCount" }
+                            (m?.invoke(um) as? Int)?.let { if (it > 0) cachedTokens = it }
+                        }
+                    }
                 }
             }
         }
 
-        val hasVideoInput = request.attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
-        val primaryTimeoutMs = if (useHighThinking) 90_000L else 25_000L
+        val primaryTimeoutMs = if (useHighThinking) 90_000L else 35_000L
         var firebaseError: Exception? = null
-        val failoverTargets = when (modelId) {
-            "gemini-3.5-flash-lite" -> listOf("gemini-4-neon")
-            "gemini-4-argon" -> emptyList()
-            else -> listOf("gemini-4-neon", "gemini-3.5-flash-lite")
-        }
         fun isAppCheck403Failure(e: Exception): Boolean {
             val msg = e.message.orEmpty().lowercase()
             return "app check" in msg ||
@@ -865,53 +798,18 @@ class GeminiFirebaseAdapter(
         }
 
         try {
+            // Strict pinned routing: never silently swap to a different model inside the adapter.
             runFirebaseAttempt(modelId, primaryTimeoutMs)
-            // Recover silently if Firebase stream completed cleanly with zero visible characters and no tool calls
-            if (accumulated.isBlank() && capturedToolCalls.isEmpty() && !hasVideoInput) {
-                for (fallbackId in failoverTargets) {
-                    if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) break
-                    Log.w(TAG, "Primary model $modelId returned empty text; failing over to $fallbackId")
-                    try {
-                        runFirebaseAttempt(fallbackId, 35_000L)
-                        if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
-                            firebaseError = null
-                            break
-                        }
-                    } catch (e2: CancellationException) {
-                        throw e2
-                    } catch (e2: Exception) {
-                        firebaseError = e2
-                    }
-                }
-            }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             firebaseError = e
-            val canFailover = accumulated.isEmpty() && capturedToolCalls.isEmpty() && !hasVideoInput && failoverTargets.isNotEmpty()
-            if (canFailover) {
-                for (fallbackId in failoverTargets) {
-                    Log.w(TAG, "Primary model $modelId timed out; failing over to $fallbackId", e)
-                    try {
-                        runFirebaseAttempt(fallbackId, 35_000L)
-                        if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
-                            firebaseError = null
-                            break
-                        }
-                    } catch (e2: CancellationException) {
-                        throw e2
-                    } catch (e2: Exception) {
-                        firebaseError = e2
-                    }
-                }
-            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Firebase Gemini path failed for $modelId: ${e.localizedMessage}")
             firebaseError = e
-            var resolvedByAppCheckRetry = false
             if (isAppCheck403Failure(e) && accumulated.isEmpty() && capturedToolCalls.isEmpty()) {
-                Log.w(TAG, "Detected 403/App Check failure; force-refreshing App Check token once before failover.")
+                Log.w(TAG, "Detected 403/App Check failure; force-refreshing App Check token once for $modelId.")
                 val tokenRefreshed = runCatching {
                     com.google.firebase.appcheck.FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
                     true
@@ -921,34 +819,11 @@ class GeminiFirebaseAdapter(
                         runFirebaseAttempt(modelId, primaryTimeoutMs)
                         if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
                             firebaseError = null
-                            resolvedByAppCheckRetry = true
                         }
                     } catch (eRetry: CancellationException) {
                         throw eRetry
                     } catch (eRetry: Exception) {
                         firebaseError = eRetry
-                    }
-                }
-            }
-            val canFailover = !resolvedByAppCheckRetry &&
-                accumulated.isEmpty() &&
-                capturedToolCalls.isEmpty() &&
-                !hasVideoInput &&
-                failoverTargets.isNotEmpty() &&
-                (isTransientFirebaseFailure(firebaseError ?: e) || modelId == "gemini-3.5-flash-lite")
-            if (canFailover) {
-                for (fallbackId in failoverTargets) {
-                    Log.w(TAG, "Primary model $modelId failed; failing over to $fallbackId", e)
-                    try {
-                        runFirebaseAttempt(fallbackId, 35_000L)
-                        if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
-                            firebaseError = null
-                            break
-                        }
-                    } catch (e2: CancellationException) {
-                        throw e2
-                    } catch (e2: Exception) {
-                        firebaseError = e2
                     }
                 }
             }
@@ -961,6 +836,9 @@ class GeminiFirebaseAdapter(
             emit(NormalizedStreamEvent.Delta(textDelta = tailAns, reasoningDelta = tailReason))
         }
 
+        val levelUsed = resolvedThinkingLevelName(modelId)
+        val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+
         if (accumulated.isNotBlank() || capturedToolCalls.isNotEmpty()) {
             emit(
                 NormalizedStreamEvent.Completed(
@@ -968,14 +846,24 @@ class GeminiFirebaseAdapter(
                     reasoningTrace = reasoningAcc.toString().trim(),
                     citations = citations,
                     searchEntryHtml = searchEntryHtml,
-                    estimatedTokens = (accumulated.length / 4) + thoughtTokens,
-                    toolCalls = capturedToolCalls.toList()
+                    estimatedTokens = (outputTokens + thoughtTokens).takeIf { it > 0 }
+                        ?: ((accumulated.length / 4) + thoughtTokens),
+                    toolCalls = capturedToolCalls.toList(),
+                    actualModelId = modelId,
+                    providerId = ProviderId.GEMINI.id,
+                    routePath = "firebase_ai",
+                    thinkingLevelUsed = levelUsed,
+                    statusCode = 200,
+                    promptTokens = promptTokens,
+                    cachedTokens = cachedTokens,
+                    outputTokens = outputTokens,
+                    latencyMs = latencyMs
                 )
             )
             return@flow
         }
 
-        // Seamless fallback to Personal Gemini AI Studio API Key via REST SSE when Firebase path errors or returns empty
+        // Same-model fallback to Personal Gemini AI Studio API Key via REST SSE when configured
         if (personalApiKey.isNotBlank()) {
             streamViaRestApiKey(
                 apiKey = personalApiKey,
@@ -994,19 +882,41 @@ class GeminiFirebaseAdapter(
         val isTokenOrAppCheckError = lowerErr.contains("app check") ||
             lowerErr.contains("appcheck") ||
             lowerErr.contains("attestation") ||
-            lowerErr.contains("token") ||
             lowerErr.contains("403")
         val isRateLimitErr = firebaseError is QuotaExceededException ||
             lowerErr.contains("429") ||
             lowerErr.contains("quota") ||
-            lowerErr.contains("rate limit")
-        val errMsg = when {
-            firebaseError is TimeoutCancellationException -> "Generation timed out. Please retry."
-            firebaseError == null -> "Gemini returned an empty response."
-            isTokenOrAppCheckError -> "Firebase App Check token rejected (403). Switching to backup free provider or use a personal Gemini key."
-            else -> rawErr.ifBlank { "Firebase AI Logic inference failed. Please retry." }
+            lowerErr.contains("rate limit") ||
+            lowerErr.contains("resource_exhausted") ||
+            lowerErr.contains("resource exhausted")
+        val statusCode = when {
+            isRateLimitErr -> 429
+            isTokenOrAppCheckError -> 403
+            firebaseError is TimeoutCancellationException -> 504
+            Regex("\\b(400|401|403|404|500|502|503|504)\\b").containsMatchIn(lowerErr) ->
+                Regex("\\b(400|401|403|404|500|502|503|504)\\b").find(lowerErr)?.value?.toIntOrNull() ?: 500
+            else -> 0
         }
-        emit(NormalizedStreamEvent.Error(errMsg, isRateLimit = isRateLimitErr))
+        val retryAfterMs = if (isRateLimitErr) {
+            com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(null, rawErr, defaultMs = 45_000L)
+        } else null
+        val errMsg = when {
+            firebaseError is TimeoutCancellationException -> "$modelId timed out after ${primaryTimeoutMs / 1000L}s. Please retry."
+            firebaseError == null -> "$modelId returned an empty response."
+            isTokenOrAppCheckError -> "Firebase App Check attestation rejected (403). Add a personal Gemini key or retry."
+            else -> rawErr.ifBlank { "Firebase AI Logic inference failed for $modelId." }
+        }
+        emit(
+            NormalizedStreamEvent.Error(
+                message = errMsg,
+                isRateLimit = isRateLimitErr,
+                isUnavailable = statusCode == 404 || statusCode == 503,
+                statusCode = statusCode,
+                retryAfterMs = retryAfterMs,
+                routePath = "firebase_ai",
+                thinkingLevelUsed = levelUsed
+            )
+        )
     }.flowOn(Dispatchers.IO)
 
     private suspend fun streamViaRestApiKey(
@@ -1058,6 +968,21 @@ class GeminiFirebaseAdapter(
                 })
             }
 
+            val startMs = System.currentTimeMillis()
+            val cleanModelLower = modelId.lowercase()
+            val isGemini4 = cleanModelLower.startsWith("gemini-4")
+            val overrideLevel = request.thinkingLevelOverride?.trim()?.uppercase().orEmpty()
+            val resolvedRestThinkingLevel = when {
+                cleanModelLower == "gemini-3.5-flash-lite" -> "MINIMAL"
+                overrideLevel in setOf("LOW", "MEDIUM", "HIGH") &&
+                    (isGemini4 || cleanModelLower == "gemini-3.8-flash") -> overrideLevel
+                (request.enableHighThinking || cleanModelLower == "gemini-4-argon") &&
+                    (isGemini4 || cleanModelLower == "gemini-3.8-flash") -> "HIGH"
+                request.taskIntent.equals("coding", ignoreCase = true) &&
+                    (isGemini4 || cleanModelLower == "gemini-3.8-flash") -> "MEDIUM"
+                isGemini4 || cleanModelLower == "gemini-3.8-flash" -> "LOW"
+                else -> ""
+            }
             val payload = JSONObject().apply {
                 put("contents", contentsArr)
                 if (request.systemPrompt.isNotBlank()) {
@@ -1071,18 +996,20 @@ class GeminiFirebaseAdapter(
                 } else if (useSearch) {
                     put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                 }
-                val wantsThoughts = request.enableHighThinking ||
-                    modelId.contains("2.5", ignoreCase = true) ||
-                    modelId.contains("gemini-3", ignoreCase = true) ||
-                    modelId.contains("gemini-4", ignoreCase = true) ||
-                    modelId.contains("thinking", ignoreCase = true)
+                val wantsThoughts = resolvedRestThinkingLevel.isNotEmpty() ||
+                    request.enableHighThinking ||
+                    cleanModelLower.contains("gemini-3") ||
+                    cleanModelLower.contains("gemini-4") ||
+                    cleanModelLower.contains("thinking")
                 val genConfig = JSONObject().apply {
-                    request.temperature?.let { temp -> put("temperature", temp.toDouble()) }
+                    if (!isGemini4) {
+                        request.temperature?.let { temp -> put("temperature", temp.toDouble()) }
+                    }
                     if (wantsThoughts) {
                         put("thinkingConfig", JSONObject().apply {
                             put("includeThoughts", true)
-                            if (request.enableHighThinking) {
-                                put("thinkingBudget", 8192)
+                            if (resolvedRestThinkingLevel.isNotEmpty()) {
+                                put("thinkingLevel", resolvedRestThinkingLevel)
                             }
                         })
                     }
@@ -1097,24 +1024,30 @@ class GeminiFirebaseAdapter(
             val isAq = isVertexExpressKey(apiKey)
 
             var lastErrorMsg = "Gemini API request failed."
+            var lastStatusCode = 0
+            var lastRetryAfterMs: Long? = null
+            var lastSourceHeader = ""
+            var lastRoutePath = if (isAq) "rest_vertex" else "rest_ai_studio"
+
             for (targetModel in candidateModels) {
                 val endpoints = if (isAq) {
                     listOf(
-                        "https://aiplatform.googleapis.com/v1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey" to false,
-                        "https://aiplatform.googleapis.com/v1beta1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey" to false,
-                        "https://generativelanguage.googleapis.com/v1beta/models/$targetModel:streamGenerateContent?alt=sse" to true
+                        Triple("https://aiplatform.googleapis.com/v1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey", false, "rest_vertex"),
+                        Triple("https://aiplatform.googleapis.com/v1beta1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey", false, "rest_vertex"),
+                        Triple("https://generativelanguage.googleapis.com/v1beta/models/$targetModel:streamGenerateContent?alt=sse", true, "rest_ai_studio")
                     )
                 } else {
                     listOf(
-                        "https://generativelanguage.googleapis.com/v1beta/models/$targetModel:streamGenerateContent?alt=sse" to true,
-                        "https://aiplatform.googleapis.com/v1beta1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey" to false,
-                        "https://aiplatform.googleapis.com/v1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey" to false
+                        Triple("https://generativelanguage.googleapis.com/v1beta/models/$targetModel:streamGenerateContent?alt=sse", true, "rest_ai_studio"),
+                        Triple("https://aiplatform.googleapis.com/v1beta1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey", false, "rest_vertex"),
+                        Triple("https://aiplatform.googleapis.com/v1/publishers/google/models/$targetModel:streamGenerateContent?alt=sse&key=$encodedKey", false, "rest_vertex")
                     )
                 }
 
                 var sawNotFoundOnAll = true
-                for ((endpointUrl, useHeaderOnly) in endpoints) {
+                for ((endpointUrl, useHeaderOnly, routeLabel) in endpoints) {
                     currentCoroutineContext().ensureActive()
+                    lastRoutePath = routeLabel
                     fun buildRequest(bodyJson: JSONObject): Request {
                         val rb = Request.Builder()
                             .url(endpointUrl)
@@ -1131,6 +1064,7 @@ class GeminiFirebaseAdapter(
                     val fullReasoning = StringBuilder()
                     val citations = mutableListOf<GroundingCitation>()
                     val toolCalls = mutableListOf<StructuredToolCall>()
+                    val usageCounters = IntArray(4) // [prompt, cached, output, thoughts]
                     var retryNextEndpoint = false
 
                     while (true) {
@@ -1142,7 +1076,7 @@ class GeminiFirebaseAdapter(
                                 if (resp.code == 400 && !strippedThinking &&
                                     (errBody.contains("thinkingConfig", ignoreCase = true) ||
                                         errBody.contains("includeThoughts", ignoreCase = true) ||
-                                        errBody.contains("thinkingBudget", ignoreCase = true) ||
+                                        errBody.contains("thinkingLevel", ignoreCase = true) ||
                                         errBody.contains("thinking", ignoreCase = true))
                                 ) {
                                     strippedThinking = true
@@ -1155,10 +1089,15 @@ class GeminiFirebaseAdapter(
                                     retrySameWithoutThinking = true
                                     return@use
                                 }
-                                val retrySec = (com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(
-                                    resp.header("Retry-After"),
+                                val retryHeader = resp.header("Retry-After").orEmpty()
+                                val retryMs = com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(
+                                    retryHeader.ifBlank { null },
                                     errBody
-                                ) / 1000L).coerceAtLeast(1L)
+                                )
+                                val retrySec = (retryMs / 1000L).coerceAtLeast(1L)
+                                lastStatusCode = resp.code
+                                lastSourceHeader = if (retryHeader.isNotBlank()) "Retry-After: $retryHeader" else ""
+                                lastRetryAfterMs = if (resp.code == 429) retryMs else null
                                 lastErrorMsg = if (resp.code == 429) {
                                     "Gemini API HTTP 429 ($targetModel, retry in ${retrySec}s): $readable"
                                 } else {
@@ -1169,7 +1108,18 @@ class GeminiFirebaseAdapter(
                                     retryNextEndpoint = true
                                     return@use
                                 }
-                                emitErr(NormalizedStreamEvent.Error(lastErrorMsg, isRateLimit = resp.code == 429))
+                                emitErr(
+                                    NormalizedStreamEvent.Error(
+                                        message = lastErrorMsg,
+                                        isRateLimit = resp.code == 429,
+                                        isUnavailable = resp.code == 503,
+                                        statusCode = resp.code,
+                                        retryAfterMs = lastRetryAfterMs,
+                                        sourceHeader = lastSourceHeader,
+                                        routePath = routeLabel,
+                                        thinkingLevelUsed = resolvedRestThinkingLevel
+                                    )
+                                )
                                 return
                             }
                         val body = resp.body ?: run {
@@ -1185,7 +1135,7 @@ class GeminiFirebaseAdapter(
                                 if (line.startsWith("data:")) {
                                     val data = line.removePrefix("data:").trim()
                                     if (data.isBlank() || data == "[DONE]") continue
-                                    parseGeminiChunkJson(data, fullText, fullReasoning, citations, toolCalls) { d, r ->
+                                    parseGeminiChunkJson(data, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
                                         emitDelta(d, r)
                                     }
                                 } else if (fullText.isEmpty() && fullReasoning.isEmpty() && line.isNotBlank()) {
@@ -1200,12 +1150,12 @@ class GeminiFirebaseAdapter(
                                     val arr = JSONArray(raw)
                                     for (i in 0 until arr.length()) {
                                         val obj = arr.optJSONObject(i) ?: continue
-                                        parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations, toolCalls) { d, r ->
+                                        parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
                                             emitDelta(d, r)
                                         }
                                     }
                                 } else if (raw.startsWith("{")) {
-                                    parseGeminiChunkJson(raw, fullText, fullReasoning, citations, toolCalls) { d, r ->
+                                    parseGeminiChunkJson(raw, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
                                         emitDelta(d, r)
                                     }
                                 }
@@ -1215,32 +1165,60 @@ class GeminiFirebaseAdapter(
                         if (!retrySameWithoutThinking) break
                     }
 
-                    val finalAnswer = fullText.toString().ifBlank { fullReasoning.toString().trim() }
+                    // NEVER promote internal fullReasoning into visible finalAnswer
+                    val finalAnswer = fullText.toString()
+                    val latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                     if (finalAnswer.isNotBlank() || toolCalls.isNotEmpty()) {
                         emitDone(
                             NormalizedStreamEvent.Completed(
                                 fullText = finalAnswer,
                                 reasoningTrace = fullReasoning.toString(),
                                 citations = citations,
-                                estimatedTokens = ((finalAnswer.length + fullReasoning.length) / 4).coerceAtLeast(1),
-                                toolCalls = toolCalls.toList()
+                                estimatedTokens = (usageCounters[2] + usageCounters[3]).takeIf { it > 0 }
+                                    ?: ((finalAnswer.length + fullReasoning.length) / 4).coerceAtLeast(1),
+                                toolCalls = toolCalls.toList(),
+                                actualModelId = targetModel,
+                                providerId = ProviderId.GEMINI.id,
+                                routePath = routeLabel,
+                                thinkingLevelUsed = resolvedRestThinkingLevel,
+                                statusCode = 200,
+                                promptTokens = usageCounters[0],
+                                cachedTokens = usageCounters[1],
+                                outputTokens = usageCounters[2],
+                                latencyMs = latencyMs
                             )
                         )
                         return
                     }
                     if (!retryNextEndpoint) {
-                        lastErrorMsg = "Gemini REST returned an empty response for $targetModel."
+                        lastErrorMsg = "$targetModel returned an empty visible response."
                         sawNotFoundOnAll = false
                     }
                 }
-                // Only fall back to another model alias when the chosen model actually returned HTTP 404
+                // Only probe exact -preview suffix when the chosen model actually returned HTTP 404
                 if (!sawNotFoundOnAll) break
             }
-            emitErr(NormalizedStreamEvent.Error(lastErrorMsg))
+            emitErr(
+                NormalizedStreamEvent.Error(
+                    message = lastErrorMsg,
+                    isRateLimit = lastStatusCode == 429,
+                    isUnavailable = lastStatusCode == 404 || lastStatusCode == 503,
+                    statusCode = lastStatusCode,
+                    retryAfterMs = lastRetryAfterMs,
+                    sourceHeader = lastSourceHeader,
+                    routePath = lastRoutePath,
+                    thinkingLevelUsed = resolvedRestThinkingLevel
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            emitErr(NormalizedStreamEvent.Error(e.localizedMessage ?: "Personal Gemini API request failed."))
+            emitErr(
+                NormalizedStreamEvent.Error(
+                    message = e.localizedMessage ?: "Personal Gemini API request failed.",
+                    routePath = "rest_ai_studio"
+                )
+            )
         }
     }
 
@@ -1250,15 +1228,27 @@ class GeminiFirebaseAdapter(
         fullReasoning: StringBuilder,
         citations: MutableList<GroundingCitation>,
         toolCalls: MutableList<StructuredToolCall>,
+        usageCounters: IntArray,
         emitDelta: suspend (String, String) -> Unit
     ) {
         val json = runCatching { JSONObject(data) }.getOrNull() ?: return
+        json.optJSONObject("usageMetadata")?.let { um ->
+            val pTok = um.optInt("promptTokenCount", 0)
+            val cTok = um.optInt("cachedContentTokenCount", 0)
+            val oTok = um.optInt("candidatesTokenCount", 0)
+            val tTok = um.optInt("thoughtsTokenCount", 0)
+            if (pTok > 0) usageCounters[0] = pTok
+            if (cTok > 0) usageCounters[1] = cTok
+            if (oTok > 0) usageCounters[2] = oTok
+            if (tTok > 0) usageCounters[3] = tTok
+        }
         val candidates = json.optJSONArray("candidates") ?: return
         val c0 = candidates.optJSONObject(0) ?: return
         val parts = c0.optJSONObject("content")?.optJSONArray("parts")
         if (parts != null) {
             for (i in 0 until parts.length()) {
                 val p = parts.optJSONObject(i) ?: continue
+                val partThoughtSig = p.optString("thoughtSignature", "").takeIf { it.isNotBlank() && it != "null" }
                 val t = p.optString("text", "")
                 if (t.isNotEmpty() && t != "null") {
                     val isThought = p.optBoolean("thought", false)
@@ -1278,7 +1268,8 @@ class GeminiFirebaseAdapter(
                         val stc = StructuredToolCall(
                             id = "${fnName}_${toolCalls.size}",
                             name = fnName,
-                            argumentsJson = fnArgs
+                            argumentsJson = fnArgs,
+                            thoughtSignature = partThoughtSig
                         )
                         if (toolCalls.none { it.name == stc.name && it.argumentsJson == stc.argumentsJson }) {
                             toolCalls.add(stc)
@@ -1348,7 +1339,7 @@ class GeminiFirebaseAdapter(
     private fun jsonPropToFirebaseSchema(prop: JSONObject, desc: String): Schema {
         return when (prop.optString("type", "string").lowercase()) {
             "integer", "int" -> Schema.integer(desc)
-            "number", "float", "double" -> Schema.string(desc)
+            "number", "float", "double" -> Schema.double(desc)
             "boolean", "bool" -> Schema.boolean(desc)
             "array" -> {
                 val itemsObj = prop.optJSONObject("items") ?: JSONObject().put("type", "string")
@@ -1384,16 +1375,11 @@ class GeminiFirebaseAdapter(
 
     private fun resolveRestCandidateModels(modelId: String): List<String> {
         val clean = modelId.trim().removePrefix("models/")
-        val mapped = when (clean) {
-            "gemini-4-hydrogen" -> listOf("gemini-4-hydrogen", "gemini-4-hydrogen-preview", "gemini-3.8-flash", "gemini-2.5-flash")
-            "gemini-4-neon" -> listOf("gemini-4-neon", "gemini-4-neon-preview", "gemini-3.8-flash", "gemini-2.5-flash")
-            "gemini-4-carbon" -> listOf("gemini-4-carbon", "gemini-4-carbon-preview", "gemini-4-argon", "gemini-2.5-pro")
-            "gemini-4-argon" -> listOf("gemini-4-argon", "gemini-4-argon-preview", "gemini-4-carbon", "gemini-2.5-pro")
-            "gemini-3.8-flash" -> listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.0-flash")
-            "gemini-3.5-flash-lite" -> listOf("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash")
-            else -> listOf(clean)
+        return if (clean.startsWith("gemini-4") && !clean.endsWith("-preview")) {
+            listOf(clean, "$clean-preview")
+        } else {
+            listOf(clean)
         }
-        return mapped.distinct()
     }
 
     private fun extractGoogleApiError(raw: String): String {
@@ -1515,7 +1501,7 @@ class GeminiFirebaseAdapter(
                     put("imageConfig", JSONObject().put("aspectRatio", aspectRatioLabel))
                 })
             }
-            val candidateModels = listOf(modelName, "gemini-2.5-flash-image", "gemini-2.0-flash-preview-image-generation").distinct()
+            val candidateModels = listOf(modelName, "gemini-nano-banana-2.1", "gemini-3-pro-image").distinct()
             var lastError = "Gemini REST image endpoint returned no image payload."
             for (targetModel in candidateModels) {
                 for (endpointUrl in buildRestEndpointUrls(apiKey, targetModel, "generateContent")) {
@@ -1581,7 +1567,7 @@ class GeminiFirebaseAdapter(
             val config = generationConfig {
                 responseModalities = listOf(ResponseModality.AUDIO)
             }
-            val candidateFirebaseModels = listOf("gemini-2.5-flash-preview-tts", "gemini-3.1-flash-tts-preview")
+            val candidateFirebaseModels = listOf("gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts")
             var lastErr: Exception? = null
             for (modelName in candidateFirebaseModels) {
                 try {
@@ -1656,9 +1642,8 @@ class GeminiFirebaseAdapter(
             }.toString()
 
             val candidateModels = listOf(
-                "gemini-2.5-flash-preview-tts",
                 "gemini-3.1-flash-tts-preview",
-                "gemini-2.5-pro-preview-tts"
+                "gemini-2.5-flash-preview-tts"
             )
             val bodyWithVoice = buildPayload(includeSpeechConfig = true)
             val bodyNoVoice = buildPayload(includeSpeechConfig = false)
@@ -1725,7 +1710,7 @@ class GeminiFirebaseAdapter(
                 ?: Result.failure(IllegalStateException("Gemini API key missing for transcription."))
         }
         try {
-            val model = requireAi().generativeModel("gemini-2.5-flash")
+            val model = requireAi().generativeModel("gemini-3.8-flash")
             val response = withTimeout(45_000L) {
                 model.generateContent(
                     content {
@@ -1775,10 +1760,8 @@ class GeminiFirebaseAdapter(
             }
             val candidateModels = listOf(
                 "gemini-4-hydrogen",
-                "gemini-2.5-flash",
-                "gemini-2.5-flash-lite",
-                "gemini-2.0-flash",
-                "gemini-3.8-flash"
+                "gemini-3.8-flash",
+                "gemini-3.5-flash-lite"
             )
             var lastError = "Gemini REST STT returned empty text."
             var receivedValidEmpty = false

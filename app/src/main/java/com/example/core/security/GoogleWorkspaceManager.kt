@@ -220,12 +220,22 @@ object GoogleWorkspaceManager {
             consentPrompt: String,
             fallbackDetail: String,
             actionUrl: String = "",
-            probeFn: suspend (String, OkHttpClient) -> Result<Any?>
+            probeFn: suspend (String, OkHttpClient, (suspend (String) -> String?)?) -> Result<Any?>
         ): Pair<String?, GoogleResourceStatus> {
             return when (val outcome = authorizeWorkspaceScopes(context, scopes, email)) {
                 is WorkspaceAuthOutcome.Authorized -> {
+                    var latestToken = outcome.accessToken
+                    val refreshFn: suspend (String) -> String? = { stale ->
+                        when (val reauth = invalidateAndReauthorizeWorkspaceScopes(context, stale, scopes, email)) {
+                            is WorkspaceAuthOutcome.Authorized -> {
+                                latestToken = reauth.accessToken
+                                reauth.accessToken
+                            }
+                            else -> null
+                        }
+                    }
                     val err = if (probeClient != null) {
-                        probeFn(outcome.accessToken, probeClient).exceptionOrNull()?.message
+                        probeFn(outcome.accessToken, probeClient, refreshFn).exceptionOrNull()?.message
                     } else null
                     val st = buildStatusFromProbeResult(
                         serviceName = serviceName,
@@ -239,7 +249,7 @@ object GoogleWorkspaceManager {
                         serviceKey = serviceKey,
                         actionUrl = actionUrl
                     )
-                    outcome.accessToken to st
+                    latestToken to st
                 }
                 is WorkspaceAuthOutcome.NeedsConsent -> {
                     null to GoogleResourceStatus(
@@ -284,7 +294,7 @@ object GoogleWorkspaceManager {
                     consentPrompt = "Tap Connect Drive to allow workspace backups & file listing",
                     fallbackDetail = "Enable Drive API / add Test User in GCP, or use Local Backup (.json)",
                     actionUrl = "https://drive.google.com",
-                    probeFn = { token, client -> GoogleWorkspaceClient.probeDriveService(token, client) }
+                    probeFn = { token, client, refresh -> GoogleWorkspaceClient.probeDriveService(token, client, refresh) }
                 )
             }
             val docsJob = async {
@@ -299,7 +309,7 @@ object GoogleWorkspaceManager {
                     consentPrompt = "Tap Connect Docs to let AIO draft & summarize Google Docs",
                     fallbackDetail = "Enable Docs API / add Test User in GCP or export Markdown",
                     actionUrl = "https://docs.google.com",
-                    probeFn = { token, client -> GoogleWorkspaceClient.probeDocsService(token, client) }
+                    probeFn = { token, client, refresh -> GoogleWorkspaceClient.probeDocsService(token, client, refresh) }
                 )
             }
             val calJob = async {
@@ -313,7 +323,7 @@ object GoogleWorkspaceManager {
                     connectedDetail = "Upcoming events & event creation ready",
                     consentPrompt = "Tap Connect Calendar to sync upcoming events",
                     fallbackDetail = "Native Android Calendar intent fallback active",
-                    probeFn = { token, client -> GoogleWorkspaceClient.probeCalendarService(token, client) }
+                    probeFn = { token, client, refresh -> GoogleWorkspaceClient.probeCalendarService(token, client, refresh) }
                 )
             }
             val gmailJob = async {
@@ -327,7 +337,7 @@ object GoogleWorkspaceManager {
                     connectedDetail = "Inbox read & draft composition ready",
                     consentPrompt = "Tap Connect Gmail to read & draft emails (sensitive scope)",
                     fallbackDetail = "Native Android Mail composer fallback active",
-                    probeFn = { token, client -> GoogleWorkspaceClient.probeGmailService(token, client) }
+                    probeFn = { token, client, refresh -> GoogleWorkspaceClient.probeGmailService(token, client, refresh) }
                 )
             }
             listOf(driveJob.await(), docsJob.await(), calJob.await(), gmailJob.await())

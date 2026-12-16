@@ -294,8 +294,8 @@ def _http_post_json(url: str, headers: Dict[str, str], payload: Dict[str, Any], 
 def _resolve_provider_chain(preferred_provider: str, preferred_model: str) -> List[Tuple[str, str, str]]:
     candidates: List[Tuple[str, str, str]] = []
     env_map = {
-        "openrouter": ("OPENROUTER_API_KEY", preferred_model if "/" in preferred_model else "google/gemini-2.5-flash"),
-        "gemini": ("GEMINI_API_KEY", preferred_model if preferred_model.startswith("gemini-") else "gemini-2.5-flash"),
+        "openrouter": ("OPENROUTER_API_KEY", preferred_model if "/" in preferred_model else "google/gemini-3.8-flash"),
+        "gemini": ("GEMINI_API_KEY", preferred_model if preferred_model.startswith("gemini-") else "gemini-4-hydrogen"),
         "anthropic": ("ANTHROPIC_API_KEY", "claude-sonnet-4-20250514"),
         "openai": ("OPENAI_API_KEY", "gpt-4.1-mini"),
         "deepseek": ("DEEPSEEK_API_KEY", "deepseek-chat"),

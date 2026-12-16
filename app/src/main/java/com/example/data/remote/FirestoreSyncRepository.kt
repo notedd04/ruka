@@ -213,7 +213,9 @@ class FirestoreSyncRepository(
                         pinned = conv.pinned,
                         providerId = conv.providerId,
                         modelId = conv.modelId,
-                        summary = conv.summary
+                        summary = conv.summary,
+                        boundProjectId = conv.boundProjectId,
+                        autoFallbackEnabled = conv.autoFallbackEnabled
                     )
                     if (remote == null) {
                         convRef.set(fsModel.toCreateMap(uid)).await()
@@ -232,6 +234,8 @@ class FirestoreSyncRepository(
                                     providerId = remote.providerId.ifBlank { conv.providerId },
                                     modelId = remote.modelId.ifBlank { conv.modelId },
                                     summary = remote.summary.orEmpty(),
+                                    boundProjectId = remote.boundProjectId.orEmpty(),
+                                    autoFallbackEnabled = remote.autoFallbackEnabled,
                                     updatedAtMillis = remoteMs
                                 )
                             )
@@ -260,6 +264,8 @@ class FirestoreSyncRepository(
                                     reasoningTrace = msg.reasoningTrace,
                                     providerId = msg.providerId,
                                     modelId = msg.modelId,
+                                    actualModelUsed = msg.actualModelUsed.takeIf { it.isNotBlank() },
+                                    switchNotice = msg.switchNotice.takeIf { it.isNotBlank() },
                                     citationsJson = msg.citationsJson,
                                     tokenCount = msg.tokenCount.toLong()
                                 ).toCreateMap(uid)
@@ -279,6 +285,8 @@ class FirestoreSyncRepository(
                                     reasoningTrace = m.reasoningTrace.orEmpty(),
                                     providerId = m.providerId,
                                     modelId = m.modelId,
+                                    actualModelUsed = m.actualModelUsed.orEmpty(),
+                                    switchNotice = m.switchNotice.orEmpty(),
                                     citationsJson = m.citationsJson ?: "[]",
                                     tokenCount = m.tokenCount.toInt(),
                                     createdAtMillis = m.createdAt?.toDate()?.time ?: System.currentTimeMillis()
@@ -300,6 +308,8 @@ class FirestoreSyncRepository(
                                 providerId = fs.providerId,
                                 modelId = fs.modelId,
                                 summary = fs.summary.orEmpty(),
+                                boundProjectId = fs.boundProjectId.orEmpty(),
+                                autoFallbackEnabled = fs.autoFallbackEnabled,
                                 createdAtMillis = fs.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
                                 updatedAtMillis = fs.updatedAt?.toDate()?.time ?: System.currentTimeMillis()
                             )
@@ -319,6 +329,8 @@ class FirestoreSyncRepository(
                                         reasoningTrace = m.reasoningTrace.orEmpty(),
                                         providerId = m.providerId,
                                         modelId = m.modelId,
+                                        actualModelUsed = m.actualModelUsed.orEmpty(),
+                                        switchNotice = m.switchNotice.orEmpty(),
                                         citationsJson = m.citationsJson ?: "[]",
                                         tokenCount = m.tokenCount.toInt(),
                                         createdAtMillis = m.createdAt?.toDate()?.time ?: System.currentTimeMillis()

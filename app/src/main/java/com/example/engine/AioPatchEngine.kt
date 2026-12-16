@@ -32,10 +32,15 @@ data class PatchOutcome(
 ) {
     fun toModelText(): String = buildString {
         if (!success) {
-            append("[PATCH_ERROR code=").append(errorCode ?: "error")
+            append("[PATCH_").append(if (status == "rolled_back") "ROLLED_BACK" else "ERROR")
+                .append(" code=").append(errorCode ?: "error")
                 .append(" file=\"").append(filePath).append("\"")
             if (newHash.isNotBlank()) append(" current_hash=").append(newHash)
             append("]: ").append(message)
+            if (!syntaxOk && syntaxErrors.isNotEmpty()) {
+                append("\nPOST-PATCH SYNTAX ERRORS (fix immediately with apply_patch):\n")
+                syntaxErrors.forEach { append("- ").append(it).append('\n') }
+            }
             if (unifiedDiff.isNotBlank()) {
                 append("\nRecent diff since your hash:\n```diff\n").append(unifiedDiff).append("\n```")
             }
@@ -58,15 +63,16 @@ data class PatchOutcome(
 }
 
 /**
- * Ticket M3: Incremental Patch Engine (Claude Code `apply_patch` + Cline `apply_patch_hunks`).
+ * Ticket M3: Atomic Incremental Patch Engine.
  * Enforces exact/unique string matching, optimistic concurrency via `expected_hash`, edit
- * deduplication, mandatory post-patch syntax verification, incremental repo map rebuild,
- * DevFile/checkpoint synchronization, and PatchRecordEntity journaling.
+ * deduplication, mandatory pre-commit syntax verification (rolls back on failure instead of leaving
+ * broken syntax on disk), VFS `.history/` snapshots, and PatchRecordEntity journaling.
  */
 class AioPatchEngine(
     private val db: AioDatabase,
     private val fileCache: ProjectFileCacheRepository,
-    private val memoryBank: ProjectMemoryBank? = null
+    private val memoryBank: ProjectMemoryBank? = null,
+    private val vfs: AioSandboxVfs? = null
 ) {
     private val lineOnlyRegex = Regex("""^\s*(?:L?\d+\s*[-–:,]\s*L?\d+|line\s+\d+(?:\s+to\s+\d+)?)\s*$""", RegexOption.IGNORE_CASE)
 
@@ -572,6 +578,106 @@ class AioPatchEngine(
         )
     }
 
+    suspend fun writeFile(
+        projectId: String,
+        filePath: String,
+        newContent: String,
+        expectedHash: String? = null,
+        rewriteReason: String? = null
+    ): PatchOutcome = withContext(Dispatchers.IO) {
+        val normNew = ProjectFileCacheRepository.normalizeNewlines(newContent)
+        val current = fileCache.getCached(projectId, filePath)
+        if (current != null && !expectedHash.isNullOrBlank()) {
+            val exp = expectedHash.trim()
+            val matches = current.contentHash.equals(exp, ignoreCase = true) ||
+                (exp.length >= 8 && current.contentHash.startsWith(exp, ignoreCase = true))
+            if (!matches) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "stale_hash",
+                    filePath = current.path,
+                    oldHash = exp,
+                    newHash = current.contentHash,
+                    message = "409_STALE_HASH (stale_hash): expected $exp but current hash is ${current.contentHash}."
+                )
+            }
+        }
+        val targetPath = current?.path ?: filePath.trim().ifBlank { "creations/app.html" }
+        val existingContent = current?.content.orEmpty()
+        if (existingContent.length > 400 && normNew != existingContent) {
+            val diffRatio = kotlin.math.abs(normNew.length - existingContent.length).toDouble() / existingContent.length.toDouble()
+            val commonLines = existingContent.lines().toSet().intersect(normNew.lines().toSet()).size
+            val totalLines = existingContent.lines().size.coerceAtLeast(1)
+            val replacedFraction = 1.0 - (commonLines.toDouble() / totalLines.toDouble())
+            if ((replacedFraction > 0.45 || diffRatio > 0.45) && rewriteReason.isNullOrBlank()) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "rewrite_guard",
+                    filePath = targetPath,
+                    oldHash = current?.contentHash.orEmpty(),
+                    newHash = current?.contentHash.orEmpty(),
+                    message = "Full overwrite guard: replacing >45% of \"$targetPath\" requires rewrite_reason (`--rewrite \"<reason>\"`). Use apply_patch or patch_symbol for surgical edits."
+                )
+            }
+        }
+        val newHash = ProjectFileCacheRepository.sha256Hex(normNew)
+        if (current != null && newHash == current.contentHash) {
+            return@withContext PatchOutcome(
+                success = true,
+                status = "no_op",
+                filePath = targetPath,
+                oldHash = current.contentHash,
+                newHash = current.contentHash,
+                message = "File unchanged (no-op)."
+            )
+        }
+        commitPostPatch(
+            projectId = projectId,
+            filePath = targetPath,
+            oldContent = existingContent,
+            oldHash = current?.contentHash.orEmpty(),
+            newContent = normNew,
+            newHash = newHash,
+            oldSnippet = existingContent.take(800),
+            newSnippet = normNew.take(800),
+            reason = rewriteReason?.takeIf { it.isNotBlank() } ?: "write_file:$targetPath"
+        )
+    }
+
+    suspend fun rollbackFile(
+        projectId: String,
+        snapshotId: String = "latest"
+    ): PatchOutcome = withContext(Dispatchers.IO) {
+        val snap = vfs?.readSnapshotContent(projectId, snapshotId)
+            ?: return@withContext PatchOutcome(
+                success = false,
+                status = "error",
+                errorCode = "not_found",
+                filePath = "",
+                message = "No snapshot found matching '$snapshotId' in .history/."
+            )
+        val (rec, oldContent) = snap
+        val current = fileCache.listProjectFiles(projectId).firstOrNull {
+            vfs.normalizeToVfsRelativePath(it.path) == rec.relativePath || it.path == rec.relativePath
+        }
+        val targetPath = current?.path ?: rec.relativePath
+        val oldHash = current?.contentHash.orEmpty()
+        val newHash = ProjectFileCacheRepository.sha256Hex(oldContent)
+        commitPostPatch(
+            projectId = projectId,
+            filePath = targetPath,
+            oldContent = current?.content.orEmpty(),
+            oldHash = oldHash,
+            newContent = oldContent,
+            newHash = newHash,
+            oldSnippet = "",
+            newSnippet = "",
+            reason = "rollback:${rec.id}"
+        )
+    }
+
     private suspend fun commitPostPatch(
         projectId: String,
         filePath: String,
@@ -588,8 +694,46 @@ class AioPatchEngine(
         val syntaxOk = syntaxErrors.isEmpty()
         val unifiedDiff = ProjectFileCacheRepository.computeUnifiedDiff(filePath, oldContent, newContent)
 
-        // 1. Update FileCacheEntity + rebuild structureSummary incrementally
+        // Transactional Atomic Guard: refuse to leave invalid syntax on disk/cache; roll back before committing
+        if (!syntaxOk) {
+            return PatchOutcome(
+                success = false,
+                status = "rolled_back",
+                errorCode = "syntax_error",
+                filePath = filePath,
+                oldHash = oldHash,
+                newHash = oldHash,
+                unifiedDiff = unifiedDiff,
+                syntaxOk = false,
+                syntaxErrors = syntaxErrors,
+                message = "Patch rolled back atomically: post-patch syntax check reported ${syntaxErrors.size} error(s). File remains untouched at ${oldHash.take(12)}.",
+                updatedContent = oldContent
+            )
+        }
+
+        // 0. Snapshot prior content to VFS .history/ before overwriting
+        if (oldContent.isNotBlank()) {
+            runCatching {
+                vfs?.snapshotBeforeWrite(
+                    projectId = projectId,
+                    relativePath = filePath,
+                    content = oldContent,
+                    reason = reason?.take(120) ?: "patch"
+                )
+            }
+        }
+
+        // 1. Update FileCacheEntity + sync VFS /work/<slug>/ atomically via temp-stage + index.json
         fileCache.cacheFile(projectId, filePath, newContent, markRead = true, nowMillis = now)
+        runCatching {
+            vfs?.syncSourceFileToVfs(
+                projectId = projectId,
+                rawPath = filePath,
+                content = newContent,
+                advancePatchCounter = true,
+                advanceRevision = true
+            )
+        }
 
         // 2. Append to PatchRecordEntity journal
         db.patchJournalDao().insert(
@@ -603,12 +747,12 @@ class AioPatchEngine(
                 newString = newSnippet.take(4_000),
                 unifiedDiff = unifiedDiff.take(8_000),
                 reason = reason?.take(240),
-                syntaxOk = syntaxOk,
+                syntaxOk = true,
                 createdAt = now
             )
         )
 
-        // 3. Synchronize DevFileEntity + CreationCheckpointEntity so Creations gallery stays live
+        // 3. Synchronize canonical DevFileEntity + CreationCheckpointEntity (never spawns duplicates)
         syncDevFileAndCheckpoint(projectId, filePath, oldContent, newContent, reason, now)
 
         // 4. Refresh repo_map snapshot & AIO_INDEX v2 cache automatically
@@ -630,18 +774,14 @@ class AioPatchEngine(
 
         return PatchOutcome(
             success = true,
-            status = if (syntaxOk) "applied" else "applied_with_syntax_error",
+            status = "applied",
             filePath = filePath,
             oldHash = oldHash,
             newHash = newHash,
             unifiedDiff = unifiedDiff,
-            syntaxOk = syntaxOk,
-            syntaxErrors = syntaxErrors,
-            message = if (syntaxOk) {
-                "Patched $filePath cleanly (syntax verified)."
-            } else {
-                "Patched $filePath, but post-patch syntax check reported ${syntaxErrors.size} error(s)."
-            },
+            syntaxOk = true,
+            syntaxErrors = emptyList(),
+            message = "Patched $filePath cleanly (atomic commit + syntax verified).",
             updatedContent = newContent
         )
     }
@@ -657,16 +797,21 @@ class AioPatchEngine(
         runCatching {
             val devDao = db.devFileDao()
             val cpDao = db.creationCheckpointDao()
-            val oldShortHash = CreationLibraryHelper.sha256Short(oldContent)
+            val oldShortHash = if (oldContent.isNotBlank()) CreationLibraryHelper.sha256Short(oldContent) else ""
             val allDev = devDao.listAll()
-            val matchedDev = allDev.firstOrNull { it.path.equals(filePath, ignoreCase = true) }
-                ?: allDev.firstOrNull {
-                    it.id == "creation_$oldShortHash" ||
-                        ProjectFileCacheRepository.sha256Hex(ProjectFileCacheRepository.normalizeNewlines(it.content)) ==
-                        ProjectFileCacheRepository.sha256Hex(ProjectFileCacheRepository.normalizeNewlines(oldContent))
-                }
+            val matchedDev = allDev.firstOrNull { it.projectId == projectId && it.projectId.isNotBlank() }
+                ?: allDev.firstOrNull { it.path.equals(filePath, ignoreCase = true) }
+                ?: if (oldShortHash.isNotBlank()) {
+                    allDev.firstOrNull {
+                        it.id == "creation_$oldShortHash" ||
+                            ProjectFileCacheRepository.sha256Hex(ProjectFileCacheRepository.normalizeNewlines(it.content)) ==
+                            ProjectFileCacheRepository.sha256Hex(ProjectFileCacheRepository.normalizeNewlines(oldContent))
+                    }
+                } else null
             val lang = RepoMapBuilder.inferLanguage(filePath, newContent)
-            val targetId = matchedDev?.id ?: "creation_${CreationLibraryHelper.sha256Short(newContent)}"
+            val targetId = matchedDev?.id ?: "creation_${CreationLibraryHelper.sha256Short(projectId.ifBlank { newContent })}"
+            val latestVer = cpDao.latestVersion(targetId)
+            val nextVer = (latestVer + 1).coerceAtLeast(1)
             devDao.upsert(
                 DevFileEntity(
                     id = targetId,
@@ -675,15 +820,21 @@ class AioPatchEngine(
                     language = matchedDev?.language ?: lang,
                     content = newContent,
                     updatedAtMillis = nowMillis,
-                    isStarred = matchedDev?.isStarred ?: false
+                    isStarred = matchedDev?.isStarred ?: false,
+                    isPinned = matchedDev?.isPinned ?: false,
+                    approvalState = matchedDev?.approvalState ?: "APPROVED",
+                    thumbnailPath = matchedDev?.thumbnailPath.orEmpty(),
+                    identityHash = matchedDev?.identityHash.orEmpty(),
+                    projectId = matchedDev?.projectId?.ifBlank { projectId } ?: projectId,
+                    versionNumber = nextVer,
+                    fileTreeJson = matchedDev?.fileTreeJson ?: "[]"
                 )
             )
-            val latestVer = cpDao.latestVersion(targetId)
             cpDao.insert(
                 CreationCheckpointEntity(
                     id = "cp_${UUID.randomUUID().toString().take(10)}",
                     creationId = targetId,
-                    versionNumber = latestVer + 1,
+                    versionNumber = nextVer,
                     title = filePath.substringAfterLast('/').substringBeforeLast('.'),
                     language = lang,
                     rawSource = newContent,

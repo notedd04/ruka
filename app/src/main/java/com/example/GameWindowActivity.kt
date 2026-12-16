@@ -198,6 +198,8 @@ class GameWindowActivity : ComponentActivity() {
     private var currentTitle: String = "App"
     private var currentThumbPath: String = ""
     private var currentAppScope: String = "default"
+    @Volatile private var currentRawHtml: String = ""
+    @Volatile private var currentPreparedHtml: String = ""
     private var launchIntentState by mutableStateOf<Intent?>(null)
     private var lastLoadedKey: String? = null
     private var toastSink: ((String) -> Unit)? = null
@@ -448,7 +450,14 @@ class GameWindowActivity : ComponentActivity() {
         val args = parsed.args
         when (parsed.method) {
             "reportError" -> {
-                val msg = args.optString("message", "").trim()
+                val rawMsg = args.optString("message", "").trim()
+                val msg = if (rawMsg.isNotEmpty() && currentRawHtml.isNotBlank() && currentPreparedHtml.isNotBlank()) {
+                    Regex("""\(L(\d+)\)""").replace(rawMsg) { m ->
+                        val l = m.groupValues[1].toIntOrNull() ?: return@replace m.value
+                        val userLine = ArkEngineBuilder.mapRuntimeLineToUserLine(currentRawHtml, currentPreparedHtml, l)
+                        "(L$userLine)"
+                    }
+                } else rawMsg
                 if (msg.isNotEmpty()) onError(msg.take(360))
                 postBridgeReply(replyProxy, id, true, true)
             }
@@ -563,6 +572,15 @@ class GameWindowActivity : ComponentActivity() {
                 val q = args.optString("query", "")
                 ioExecutor.execute {
                     val json = MediaLibraryManager.searchOnlineTracksJson(q)
+                    val parsedJson = runCatching { JSONObject(json) }.getOrNull() ?: JSONObject()
+                    postBridgeReply(replyProxy, id, true, parsedJson)
+                }
+            }
+            "mediaGetLyrics" -> {
+                val t = args.optString("title", "")
+                val a = args.optString("artist", "")
+                ioExecutor.execute {
+                    val json = MediaLibraryManager.resolveLyricsJson(t, a)
                     val parsedJson = runCatching { JSONObject(json) }.getOrNull() ?: JSONObject()
                     postBridgeReply(replyProxy, id, true, parsedJson)
                 }
@@ -1224,6 +1242,8 @@ class GameWindowActivity : ComponentActivity() {
                     currentTitle = gameTitle
                     currentThumbPath = thumbPath
                     currentAppScope = resolvedScope
+                    currentRawHtml = rawHtml
+                    currentPreparedHtml = preparedHtml
                     extractDeclaredOrientation(preparedHtml)?.let { declared ->
                         applyRequestedOrientation(declared)
                     }
@@ -1830,7 +1850,11 @@ class GameWindowActivity : ComponentActivity() {
                                         override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
                                             val cm = consoleMessage ?: return super.onConsoleMessage(consoleMessage)
                                             val rawText = cm.message().orEmpty()
-                                            val entry = "[${cm.messageLevel()}] $rawText (L${cm.lineNumber()})"
+                                            val rawLine = cm.lineNumber()
+                                            val userLine = if (currentRawHtml.isNotBlank() && currentPreparedHtml.isNotBlank()) {
+                                                ArkEngineBuilder.mapRuntimeLineToUserLine(currentRawHtml, currentPreparedHtml, rawLine)
+                                            } else rawLine
+                                            val entry = "[${cm.messageLevel()}] $rawText (L$userLine)"
                                             runOnUiThread {
                                                 if (runtimeLogs.size < 80) runtimeLogs.add(entry)
                                                 if (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
@@ -1839,8 +1863,8 @@ class GameWindowActivity : ComponentActivity() {
                                                         lower.contains("favicon") ||
                                                         lower.contains("audiocontext was not allowed to start") ||
                                                         lower.contains("play() request was interrupted")
-                                                     if (!benign) {
-                                                        val shortMsg = "$rawText (L${cm.lineNumber()})"
+                                                    if (!benign) {
+                                                        val shortMsg = "$rawText (L$userLine)"
                                                         recordRuntimeError(shortMsg)
                                                     }
                                                 }
@@ -2959,6 +2983,9 @@ class GameWindowActivity : ComponentActivity() {
         pendingReplyProxies.clear()
         activeWebView?.apply {
             stopLoading()
+            loadUrl("about:blank")
+            clearHistory()
+            removeAllViews()
             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 runCatching { WebViewCompat.removeWebMessageListener(this, "__aioNativeBridgePort") }
             }
@@ -3028,7 +3055,7 @@ class GameWindowActivity : ComponentActivity() {
         val initialMediaPerm = runCatching { MediaLibraryManager.hasAudioPermission(this) }.getOrDefault(false)
         val initialMediaStateJson = runCatching { MediaPlaybackBus.state.value.toJsonString() }.getOrDefault("{\"isPlaying\":false,\"currentTrack\":null}")
         val bridgeScript = """
-            <script>
+            <script data-aio-runtime="bridge">
             (function(){
               if (window.__AIO_BRIDGE_READY__) return;
               window.__AIO_BRIDGE_READY__ = true;
@@ -3192,6 +3219,11 @@ class GameWindowActivity : ComponentActivity() {
                 searchOnline: function(query) {
                   return callNative('mediaSearchOnline', { query: String(query || '') }).then(function(res){
                     return res || { tracks: [] };
+                  });
+                },
+                getLyrics: function(title, artist) {
+                  return callNative('mediaGetLyrics', { title: String(title || ''), artist: String(artist || '') }).then(function(res){
+                    return res || { found: false, syncedLyrics: '', plainLyrics: '' };
                   });
                 },
                 setQueue: function(tracks, startIndex) {

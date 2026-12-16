@@ -373,6 +373,7 @@ fun AioAppShell(
     val activeToolStatus by chatViewModel.activeToolStatus.collectAsStateWithLifecycle()
     val pendingToolConsent by chatViewModel.pendingToolConsent.collectAsStateWithLifecycle()
     val conversationOffloadTasks by chatViewModel.conversationOffloadTasks.collectAsStateWithLifecycle()
+    val messageAttachments by chatViewModel.conversationAttachments.collectAsStateWithLifecycle()
     val chatAudioPlaybackState by chatViewModel.audioPlaybackState.collectAsStateWithLifecycle()
 
     fun openOffloadedCreation(task: OffloadedTaskState) {
@@ -385,8 +386,7 @@ fun AioAppShell(
                 putExtra("EXTRA_APP_HASH", task.localCreationId.ifBlank { task.taskId })
                 addFlags(
                     android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                        android.content.Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
-                        android.content.Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
                 )
             }
             runCatching { context.startActivity(gwIntent) }
@@ -443,6 +443,7 @@ fun AioAppShell(
     val pendingRetentionCleanup by studiosViewModel.pendingRetentionCleanup.collectAsStateWithLifecycle()
     val knowledgeNodes by studiosViewModel.knowledgeNodes.collectAsStateWithLifecycle()
     val activeCooldowns by chatViewModel.activeCooldowns.collectAsStateWithLifecycle()
+    val activeAutoFallbackEnabled by chatViewModel.activeAutoFallbackEnabled.collectAsStateWithLifecycle()
     val activeSyncCursor by mainViewModel.activeSyncCursor.collectAsStateWithLifecycle()
     val pendingFixPrompt by PendingCreationFixBus.pendingPrompt.collectAsStateWithLifecycle()
     val pendingFixRequest by PendingCreationFixBus.pendingRequest.collectAsStateWithLifecycle()
@@ -756,7 +757,19 @@ fun AioAppShell(
                                 onSeekAudio = { chatViewModel.seekAudio(it) },
                                 onLoadPastedArtifact = { artId -> chatViewModel.loadPastedArtifactContent(artId) },
                                 activeCooldowns = activeCooldowns,
-                                syncCursor = activeSyncCursor
+                                autoFallbackEnabled = activeAutoFallbackEnabled,
+                                onToggleAutoFallback = { chatViewModel.setAutoFallbackEnabled(it) },
+                                onRetryCooldown = { chatViewModel.retryCooldownNow(it) },
+                                syncCursor = activeSyncCursor,
+                                messageAttachments = messageAttachments,
+                                onProceedPlan = {
+                                    chatViewModel.proceedWithPlan(
+                                        workspaceId = preferences.activeWorkspaceId,
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
+                                }
                             )
                         }
 

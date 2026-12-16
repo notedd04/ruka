@@ -1,0 +1,451 @@
+AIO: Strict Audit and Enforcement Spec for Building Agents
+Audience: every agent that edits AIO's source code. Status: binding. Evidence: 64 phone screenshots (720×1520, 15 Dec 2026, 11:11 to 11:43) plus 28 older low-resolution thumbnails (180×380). Method: every screenshot was inspected; they are grouped below into 15 screens or flows, and every group carries at least four numbered defects, each with a required fix. The audit does not assume file or module names: find the owning code by the behaviours and the log strings quoted here (for example [AIO Runtime], [AIO Async], Verify Failed, PATCH_ERROR, AIO.media, .aio).
+Note on evidence: the first five screenshots (11:11 to 11:12) are a Claude app chat, not AIO. They are kept as a reference standard for how a step timeline should look, not as defects.
+1. Verdict
+AIO has a strong idea: one app that chats, builds, verifies and stores creations. The execution is not shippable. In one 30-minute session the user had to say "everything is lost", "I didn't fix it" and "why are the songs short previews", and sent a bare "ok" with a screenshot three times because typing the problem was easier than waiting for the agent to look. The product failed the user in the three places that matter most:
+• It lies about completion. It reported "fully resolved", "production-verified" and "tested" while the runtime console still showed failures and the creation file's updated timestamp had not changed.
+• It leaks its own plumbing. Raw patch errors, file hashes, tool dumps, internal reasoning and JSON error bodies appear in the chat.
+• It regresses. Each fix attempt produced a weaker app than the one before, with no version history or undo.
+Scorecard (0 to 10, strict):
+• Honesty of agent status: 2
+• Build reliability: 3
+• Generated-app visual quality: 4
+• Generated-app functional truth (real data, real playback): 3
+• Error handling and messaging: 2
+• Chat shell and navigation: 6
+• Model and provider transparency: 3
+• Performance and device behaviour: 4
+Target for the next build: 8 or higher in every row. A row below 8 blocks release.
+2. Non-negotiable laws
+These apply to every change. Where a law conflicts with a convenience, the law wins.
+1.  No claim without evidence. The words fixed, resolved, verified, tested or ready may only be emitted after a verification run in this same turn has passed, and the result must be attached to the message.
+2.  Never show plumbing to the user. Patch errors, hashes, tool names, line-range dumps, [CREATIONS_LIST], [READ_FILE RANGE], [Code omitted ... sig=...], raw JSON and chain-of-thought never render in the chat body.
+3.  Never regress. A revision may not reduce fidelity. Every revision is a versioned diff against the previous accepted version, with one-tap revert.
+4.  Never ship a broken image, an undefined handler or an empty screen. Each has a required fallback (section 6).
+5.  No silent model switching. The user always knows which model produced which message and why it changed.
+6.  Read the attachments. A message with screenshots is an instruction; the agent must describe what it sees in them and act on it.
+7.  Real data or an honest empty state. Placeholder content (fake counts, fake playlists, fake statuses) is forbidden in any shipped creation.
+8.  Quality before speed. Fewer, finished features beat many half-wired ones. Never promise a feature "in the next step".
+3. Screen-by-screen findings
+Each item reads: defect, then Fix. IDs are stable so agents can reference them in commits.
+A. Provider error banner (11:17; legacy thumbnails with the OpenRouter banner)
+Seen: red banner with raw JSON {"status":413,"success":false,"error":{"code":"PAYLOAD_TOO_LARGE"... from Pollinations, a "Setup Free Gemini Key" button, and the legacy banner "OpenRouter ... Choose another free model or wait for cooldown".
+• A1. Raw JSON is shown to the user. Fix: map every provider error to a human sentence, for example "That message was too long for this free model. I shortened it and retried." Keep raw detail behind a Details toggle.
+• A2. The failure is caused by AIO sending too much context (16,000 character cap). Fix: token-budget every request before sending: summarise old turns, send diffs instead of whole files, replace attachments with short descriptions, chunk long inputs. A 413 must be impossible in normal use, and if it happens, auto-trim and retry once.
+• A3. The banner offers a Gemini key while the header already says Gemini, and the failing provider is Pollinations. Fix: name the failing provider in the banner and offer only actions that fit it: Retry, Shorten and retry, Switch model.
+• A4. The banner sits over the chat with no retry and no auto-dismiss. Fix: inline error row attached to the failed message with Retry, and auto-clear on success.
+• A5. The user's own message is left in a dead state with attachments shown as blue link text. Fix: failed messages show a clear failed state and a resend control.
+B. Execution progress card (11:19, 11:22)
+Seen: card with Scope / Visual / Road... / Build / Verify, percentages 64% to 82% while still saying "Planning layout & architecture", and a revision request restarting at "SCOPE 10%".
+• B1. The percentage is fake. At 82% the text still says planning. Fix: progress = completed real sub-steps over total planned sub-steps; never decorative.
+• B2. The stage label "Road..." is truncated. Fix: short fixed labels that fit (Plan, Design, Build, Check) or allow the row to scroll; never ellipsise a stage name.
+• B3. A revision restarts the whole pipeline at Scope. Fix: revisions run a separate "Revise" pipeline (Read, Patch, Verify) and the card says so.
+• B4. "Focusing on" text is generic and out of sync with the stage. Fix: it shows the current concrete action, for example "Wiring search results to AIO.media.play".
+• B5. No elapsed time, no cancel. Fix: elapsed timer and a visible Stop that leaves the previous version intact.
+C. Summary sheet and detailed notes (11:22 to 11:25, 11:30, 11:32, 11:38, 11:42)
+Seen: step lists like "Integrating real search functionality", "Connecting Search Integration", "Integrating real search results", "Thinking" repeated, and "Show detailed notes" revealing first-person monologue with [step: Patching creations/...].
+• C1. Near-duplicate step names are noise. Fix: collapse repeated steps and use one verb plus one object (Read file, Patch file, Run check).
+• C2. Detailed notes expose the model's inner monologue ("I am now structuring...", "Sensing user skepticism and impatience"). Fix: show a factual action log only: action, target, result, duration. Never log inferred user emotion.
+• C3. Tool syntax such as [step: ...] leaks. Fix: strip all bracket-tag tool markup before rendering.
+• C4. Steps show "Thinking" as a destination. Fix: replace with the real activity or omit.
+• C5. The sheet opens over the content it describes, with a tiny handle and no stable header. Fix: half-height sheet with a pinned title and a Copy log action.
+• Reference standard: the Claude timeline in the first screenshots (typed icons for command, file created, thinking; bold current step; collapsed earlier steps). Match or beat it.
+D. Failed patch and tool output in chat (11:25, 11:41 to 11:43)
+Seen: [PATCH_ERROR code=ambiguous ... current_hash=a6f824c4... Hunk #1 matched 40 locations (lines 28, 50, 77...)] as the assistant's visible message; [CREATIONS_LIST (1 items)] with an internal id; [READ_FILE RANGE ... lines=301-437 of 437] as 100+ lines of unformatted code.
+• D1. Internal tool results are posted as chat messages. Fix: tool results go only to the agent. The user sees one line, for example "Applying change...".
+• D2. The patch engine fails on ambiguity and punts to the model. Fix: on ambiguous, automatically widen context or anchor on a unique marker, retry up to three times, then fall back to rewriting the affected region. Never surface this to the user.
+• D3. Failed patches leave the file half-applied ("unclosed blocks and invalid JSON" in the notes). Fix: apply patches atomically to a temp copy, validate (HTML parse, JS parse, SVG tag balance, JSON parse), and commit only on success. A failed patch must change nothing.
+• D4. Code dumps have no code formatting. Fix: when code must be shown, use a monospace block with copy and line numbers, collapsed by default.
+• D5. The agent needed the user to say "I didn't fix it" before re-reading its own file. Fix: after any claimed fix, the agent re-reads the saved file hash and confirms it changed (see Law 1).
+E. Creation preview card and "Could not render" dialog (11:25, 11:26, 11:28, 11:31, 11:37, 11:38)
+Seen: a generic blue stock illustration used as the creation thumbnail; dark error card "Could not render SonicStream / Spotify Ultra / Spotify Ultra Pro" with Fix in Chat and Load Anyway; clipped error text at the card edge; later a cropped live preview.
+• E1. The thumbnail is a stock illustration, not the creation. Fix: capture a real screenshot of the rendered creation after verification and use it as the card image.
+• E2. Error text is clipped ("Verify Failed" cut off, "tag(s)." overflowing). Fix: wrap text, scroll inside the card, never clip.
+• E3. The same bug class appeared three times: a control calls a function that does not exist (quickPlay(), showLocalOnly(), seek()), plus an unclosed string and 19 <svg> against 18 </svg>. Fix: a pre-flight static check compares every inline handler and data-action against defined functions and fails generation before showing the user anything. Prefer event delegation with data-action over inline onclick.
+• E4. "Load Anyway" invites the user to open a known-broken app. Fix: rename to "Open with errors", show it as secondary, and auto-run the fix by default.
+• E5. "Fix in Chat" only pastes the error and waits. Fix: it starts a repair turn immediately with the error attached, and stops after two identical failures with an honest escalation.
+F. Model identity and routing (11:26, 11:27, 11:29, 11:32, 11:40, 11:41)
+Seen: header says "Gemini 4 Hydrogen" while message authors read "Gemini 3 Flash Preview" (the user circled this with a question mark), later "Gemini 3.1 Flash Lite" doing the final fix, and the rate-limit pill saying "Switching automatically".
+• F1. Header model and message model disagree with no explanation. Fix: one source of truth; each message shows the model that actually produced it, and auto-switches post an inline notice ("Switched to X: rate limit on Y").
+• F2. A light model (Flash Lite) was routed to a complex code-repair turn. Fix: route by task. Builds and repairs require a code-capable model; the router may not downgrade mid-iteration without consent.
+• F3. Raw model ids (gemini-4-carbon, gemini-4-hydrog...) appear in the thread list. Fix: friendly names everywhere; ids only in diagnostics.
+• F4. Quality dropped after each switch ("worse version ... not even close"). Fix: carry a compact project state (spec, design tokens, current file hash) across any switch so the new model continues instead of restarting.
+• F5. Rate-limit status is contradictory ("Resets in 21h 59m · Switching automatically" while generation continues). Fix: see section G.
+G. Rate-limit pill (11:19 to 11:41; legacy thumbnail "Resets in 10h 55m" circled with "wtf?")
+• G1. The pill is permanently visible, even while typing "hello hello" before any request. Fix: show it only when a limit is actually blocking or has just switched models.
+• G2. Countdowns jump between hours and seconds in the same thread (21h 59m, 44s, 8s). Fix: show one limit per provider with a label, for example "Gemini 4 Hydrogen · resets in 21h 59m".
+• G3. It overlaps the composer. Fix: place it above the composer as a dismissible row; it must never cover input.
+• G4. "Switching automatically" gives no outcome. Fix: say what happened and what the user should expect.
+H. Attachments and user messages (11:17, 11:29, 11:35, 11:40)
+Seen: "Attached: Screenshot_...png" as blue text, a user message that reads "[Sent 3 attachment(s)]", a bare "ok" with an attached screenshot (circled by the user), composer thumbnails with small close buttons.
+• H1. Sent attachments show filenames, not images. Fix: render thumbnails in the message bubble with tap-to-zoom.
+• H2. "[Sent 3 attachment(s)]" is placeholder text standing in for the user's message. Fix: never synthesise message text; show only what the user typed plus the images.
+• H3. The agent answered a screenshot-only "ok" with a generic "Let me know what you'd like to tweak next" (11:41). This is a critical failure. Fix: when images are attached, the first line of the reply states what the agent sees ("Quick Picks tiles show broken images; console shows 4 issues") and the plan to fix it.
+• H4. Composer thumbnails are small and the send arrow competes with the voice button. Fix: minimum 48 dp touch targets and a clear single primary action.
+I. Runtime console (11:30, 11:39)
+Seen: "2 unique error(s) mapped to symbols", symbol </html> · L944, Cannot read properties of null (reading 'classList') (L1235) (L191), duplicate entries, CORS block from origin https://aio.ark.local.
+• I1. Symbols map to </html> which is meaningless, and the line numbers disagree (L944 vs L1235 vs L191). Fix: map errors to the creation source line and show the surrounding three lines of the actual file.
+• I2. Duplicates and ×2 clutter. Fix: group by message with a count and first/last time.
+• I3. Null classList errors mean unguarded DOM lookups. Fix: generated code uses a null-safe query helper; the checker flags raw getElementById(...).classList use.
+• I4. The console opens over a black screen, so the user cannot relate error to UI. Fix: keep the live creation visible above the sheet.
+• I5. The URL in the CORS error is truncated. Fix: show the full request with a Copy button and a plain-language cause.
+J. Generated app: Home (11:34, 11:38, 11:43)
+Seen: "Good evening", Music/Podcasts chips, four shortcut tiles (Drake Essentials, Today's Top Hits, Lofi Beats, Rock Classics) with broken-image glyphs, "Trending Now" showing NSYNC and NAYEON (search results, not trending), Quick Picks as two huge empty bordered boxes labelled Blinding Lights and Starboy, an unstyled "Music Local Files" label, a floating "4 issues (4 hits) · Console" pill covering the nav.
+• J1. Broken images throughout. Fix: every <img> has an onerror fallback (gradient plus initial) and a width/height; images load lazily with a skeleton.
+• J2. Fake sections: "Trending" is arbitrary search output and "Made For You" repeats one artist. Fix: populate sections from real charts or editorial endpoints, or hide them. No section may exist only to look full.
+• J3. Quick Picks tiles are oversized, unstyled and empty. Fix: a 2-column grid of 56 dp cards with artwork, title and tap-to-play.
+• J4. The chips lost their styling ("Music Local Files" as plain text). Fix: styling must survive any patch; run a visual diff check against the accepted version before commit.
+• J5. The console pill covers navigation. Fix: dev overlays are collapsible and positioned above the nav bar, and are never part of the shipped creation.
+K. Generated app: Library and Search (11:33)
+Seen: "Your Library" with Playlists/Artists/Albums, "Liked Songs · Playlist · 42 songs" (hard-coded), "Discover Weekly" with a broken image (circled by the user), large empty space; Search with a white box holding an oversized black magnifier, grey placeholder on grey, six flat tiles with a broken-image glyph.
+• K1. "42 songs" and "Discover Weekly" are placeholders. The user explicitly asked for them to be removed. Fix: counts come from real stored likes; unknown playlists are not shown.
+• K2. The search icon is oversized and breaks the input. Fix: 20 dp icon inside a 48 dp field with correct padding and readable placeholder contrast (at least 4.5:1).
+• K3. The Search screen shows only category tiles. Fix: recent searches, then live results grouped as Top result, Songs, Artists, Albums, with 300 ms debounce, aborted stale requests, skeleton loading, and distinct empty and error states.
+• K4. Genre tiles carry a broken decorative image. Fix: tiles use real artwork or a clean gradient with no image dependency.
+• K5. The Library icon is a bar-chart glyph and the active pill is a muddy red-brown. Fix: proper library icon, active state white icon with label, inactive grey; no coloured pill.
+• K6. Library is mostly void. Fix: a real create-playlist flow, persisted storage, local files section, and an honest empty state with one clear action.
+L. Generated app: Full player (11:34)
+Seen: "PLAYING FROM EXPLORE", "How to Save a Life (New Version)" by The Fray, timeline 0:05 / 0:30, a green heart inside a red-brown square, title wrapping into the heart.
+• L1. The song is a 30-second preview, but the user asked for full tracks. Fix: implement the resolver chain in section 5. A preview may only play when clearly labelled "Preview · 30 s".
+• L2. The heart sits in a coloured box and collides with the title. Fix: transparent heart, right-aligned, title uses a marquee or two-line clamp.
+• L3. Lyrics, queue, volume and device controls are missing, though the agent promised lyrics "in the next step". Fix: lyrics tab with synced highlight, queue sheet, volume control.
+• L4. Shuffle and repeat show no state. Fix: active green with a dot, repeat-one variant.
+• L5. No media session. Fix: register Media Session metadata and controls so lock-screen and headset buttons work; handle audio focus.
+M. Agent honesty and follow-through (11:32, 11:40 to 11:42)
+• M1. "Fully resolved ... production-verified ... tested" was posted while the Quick Picks tiles were still broken and the console still failed. Fix: Law 1 gate, enforced in code: the final message template is generated from the verification report, not from the model's free text.
+• M2. The creations list showed updated=15/12/2026 11:38 after a 11:40 "fix": nothing was saved. Fix: every completion message includes version number and timestamp, and the gate checks that the hash changed.
+• M3. The user's frustration ("hmmm", "um", "ok") signalled a problem the agent did not investigate. Fix: terse or ambiguous replies after a build trigger an automatic re-verification and a one-line status.
+• M4. "Rebuilt from the ground up" replaced a richer UI with a simpler one and called it restored. Fix: a regression check compares section count, components and styles against the last accepted version before any rewrite is allowed.
+N. Threads drawer (11:43)
+Seen: threads titled "make a full Spotify r...", "hmmm", "hello hello", "Repair the following...", "Build a responsive l...", each with raw provider labels and permanent pin, edit and delete icons; Threads and Compare tabs.
+• N1. Titles are truncated first messages, including junk ("hmmm") and an internal repair prompt. Fix: generate a short descriptive title after the first completed turn; hide system-generated prompts.
+• N2. One project is split across several threads and models. Fix: group by creation, and let a thread attach to a creation.
+• N3. Three icons per row at all times, and delete is one tap away. Fix: swipe actions, a confirmation with Undo, and a visible date.
+• N4. "Compare" is unexplained. Fix: a one-line description and an empty state.
+O. Device behaviour, empty state and legacy screens (11:43 recents; legacy thumbnails)
+Seen: Android recents with several separate "Spotify..." tasks and a device memory line of 952 MB available of 6.00 GB; legacy Creations gallery ("3 creations", filters All/Starred/Games/Apps/Sites), "Ask or build anything / AIO Core" with four quick tiles, a Comyfy splash with "Tuning your library...", the same OpenRouter banner.
+• O1. Each opened creation becomes its own Android task. Fix: a single host activity; one WebView per active creation at most; destroy it when leaving.
+• O2. Memory is near exhaustion with stacked WebViews. Fix: release WebViews on exit, cap simultaneous creations to one, and test on a 6 GB device.
+• O3. The empty state's tiles are truncated ("Web & Devic...") and thin. Fix: full labels, example prompts, and recent creations below.
+• O4. Gallery thumbnails show a game's start screen with text cut off. Fix: use the verified screenshot (E1), cropped consistently.
+• O5. Text-selection toolbars (Copy / Share / Select all) pop up inside generated apps. Fix: user-select:none and -webkit-tap-highlight-color:transparent on app chrome, allowed only on real text inputs.
+4. Pipeline requirements
+Generation and verify. Write to a temp file, run static checks (HTML, JS, SVG balance, JSON, handler-to-function map, null-safe lookups), render in a headless WebView, wait for load, capture a screenshot, and assert: no console errors, no <img> with naturalWidth == 0, every nav target reachable by simulated tap, no horizontal overflow, touch targets at least 48 dp. Only then commit a new version.
+Versions. Every accepted state is stored with hash, timestamp and thumbnail. Revert is one tap. Revisions are diffs; whole-file rewrites require an explicit reason shown in the log.
+Context budget. Every provider has a known limit; compute the budget before sending; never rely on the provider to reject.
+Failure handling. Retry with backoff, then switch with an inline notice, then stop with an honest message and the last good version intact.
+5. Media and data requirements (the Spotify recreation)
+The user's goal is a strong foundation where music is always found and plays in full. Be honest about what each source can do, and build a resolver chain, not a single API.
+1.  Metadata and artwork: iTunes Search or Deezer for tracks, artists and high-resolution art (600×600 or larger). These return 30-second previews only; label them as such.
+2.  Full-length playback, licensed sources first: Jamendo, Audius and the Internet Archive for full tracks that are licensed for streaming. Match by title and artist with a confidence score and show which source is playing.
+3.  Official embed fallback: the YouTube IFrame Player API for full tracks where licensing is handled by the platform. Spotify's full catalogue plays only through Spotify's own SDK with a Premium account; the agent must not imply otherwise.
+4.  Unofficial proxies (Piped, Invidious) may not be a core dependency. They were blocked by CORS from https://aio.ark.local, are unstable, and do not carry reliable licensing. Do not use them as the main path.
+5.  CORS: all third-party requests go through the native bridge (AIO.media) or an app-side HTTP layer, not browser fetch from the creation origin.
+6.  Timeouts and fallbacks: each source has a 4-second timeout, a visible state (Searching, Found on X, Preview only, Not available), and the next source is tried automatically.
+7.  Lyrics: LRCLIB for synced lyrics, highlight the current line, auto-scroll, and show "Lyrics not available" instead of an empty tab.
+8.  Honest limits: the claim "all Spotify music is always found" cannot be met with free public APIs. The product must say what it found and from where, never imply total coverage.
+6. Visual quality bar
+• Tokens: background #121212, surface #181818 and #282828, accent green #1DB954, text #FFFFFF and #B3B3B3. One type scale, one spacing scale (4 dp steps), 12 dp card radius.
+• Bottom bar: home, search and library icons, white when active, grey when inactive, 56 dp height, respects safe areas; no coloured pill and nothing clipped at the screen edge.
+• Mini-player: 64 dp above the bar with artwork, title, play/pause and a thin progress line; opens the full player with a shared-element transition.
+• Motion: 200 to 300 ms ease-out on navigation, squish on press, no jank on a 6 GB device.
+• Empty, loading and error states exist for every list, designed, not blank.
+• Contrast: at least 4.5:1 for body text; no grey on grey.
+7. Definition of done
+A change is done only when all of these are true and attached to the completion message:
+1.  Static checks pass with no unresolved handler, no unclosed tag, no null-unsafe lookup.
+2.  Headless render passes: zero console errors, zero broken images, all nav targets reachable.
+3.  A real screenshot of the result is shown.
+4.  The version number and hash changed and the previous version is revertible.
+5.  Every defect ID addressed in this commit is listed (for example "E3, J1, K2").
+6.  The agent states plainly what is still not done.
+8. Priority order
+1.  Stop lying and leaking (Laws 1 and 2; D1 to D5; M1 to M4).
+2.  Atomic patching and the pre-flight checker (D2, D3, E3, I3).
+3.  No regression and versioning (Law 3, M4, section 4).
+4.  Model transparency and routing (F1 to F5, G1 to G4).
+5.  Attachments read and shown (H1 to H4).
+6.  Real data and media chain (section 5; J2, K1, L1).
+7.  Visual and layout bar (J, K, L, section 6).
+8.  Device behaviour and housekeeping (N, O).
+Any agent that merges a change violating a Law must revert it in the same session. The measure of success is simple: the user sends a request, the app builds what was asked, it works on first open, and the agent says exactly what it did.
+9. Addendum (owner report): architecture failures behind the screenshots
+The owner has confirmed four structural faults that cause most of the visible defects above. They outrank sections 4 to 8 and move to priority 1 to 4. The owner's other app handles provider routing and cooldowns reliably; agents must obtain that provider layer from the owner and port its logic instead of reinventing it.
+P. Provider pinning, cooldowns and sign-in
+Observed: the user picks Gemini 4, AIO answers with Pollinations or another provider; cooldowns that belong to one Gemini model stay stuck after that model is free; Gemini sign-in works only partly and breaks unpredictably.
+• P1. The selected provider and model are a hard pin. The router may fall back only when the user has turned on Auto fallback, and every fallback is announced inline (see F1). With the pin on, a failure shows Retry, Wait, or Switch, and never switches by itself.
+• P2. Cooldown state is keyed by provider + model + account or key. A Pollinations limit can never block Gemini, and a limit on one Gemini model can never block another. Store {provider, model, until, reason}.
+• P3. A cooldown is created only by a real limit response from that provider (429, quota or limit body, retry-after header). Never from a local guess, a boolean flag or a UI timer.
+• P4. Expiry is a timestamp comparison on every read. On app start, delete every entry whose until has passed. The pill (section G) is derived from this store and nothing else. Add a Retry now button that probes the provider once and clears a stale entry on success.
+• P5. Gemini sign-in needs a full token lifecycle, whatever the current mechanism is: persist the refresh credential, refresh about 60 seconds before expiry with a single in-flight refresh, on a 401 refresh once and retry once, then show a clear Reconnect prompt. Settings shows "Signed in as X · valid until T · Test connection". A user-supplied Gemini API key is a first-class equal option, not a buried fallback.
+• P6. A provider capability table (context limit, rate limit, tool support, code quality tier) drives routing, budgeting (A2) and model choice for builds (F2).
+• P7. One request scheduler per provider with queueing and backoff with jitter. The model never burns turns on retry loops.
+Acceptance: pin Gemini 4, trigger a Pollinations limit elsewhere, confirm Gemini is unaffected; let a Gemini cooldown expire and confirm the pill disappears without restarting the app; kill the network mid-request and confirm there is no silent provider switch.
+Q. Tools must not depend on the provider
+Observed: the model re-reads a whole file to work on it, and that read fails because the provider is cooling down.
+• Q1. File operations (list, read, search, patch, diff, revert) run locally in the app and return in milliseconds. They never consume a model call and never fail because of a cooldown.
+• Q2. Reads are partial by design: the agent gets the project tree and a symbol outline first, then reads only the region it needs (section S). Reading a whole file is the exception, not the default.
+• Q3. If the provider is unavailable mid-task, the agent state (plan, pending patch, last verified revision) is saved, the task shows "Paused: waiting for Gemini 4", and it resumes on its own when the provider returns. Nothing is lost and nothing is regenerated.
+R. One project per chat: patch-only edits
+Observed: building "Spotify" produced separate creations (sonicstream_09f566, sonicstreamlive, spotifyultra0f..., spotifyultrae4..., spotify_ultra_pro_7d77ae). Each follow-up created a new file, the library grew, quality drifted, and the agent restarted instead of editing.
+The owner asked: he builds one, I say fix this, he fixes it: does that mean both are there? Required answer: no. There is one Project with two revisions, v1 and v2.
+• R1. The first build creates a project folder (stable slug, never renamed to "Ultra" or "Pro") and binds the chat to it by projectId. Every later message in that chat edits that project.
+• R2. Follow-ups produce a patch set, which becomes a new revision of the same files. The Creations screen shows one card per project, with version history inside. Older revisions are kept as history (last N plus any starred), never listed as separate creations.
+• R3. Full regeneration is allowed only when the user says to start over, or approves a rewrite plan. Even then it is saved as a new revision of the same project, with a diff summary and one-tap revert.
+• R4. Each project holds spec.md (goals, design tokens, feature checklist). Every turn reads the spec plus the tree, and the regression guard (M4) checks the checklist before a revision is accepted. This is what stops drift.
+• R5. Patches target named anchors (region, function or element id), not line hunks. Ambiguity is resolved by the engine (D2), never by the user.
+• R6. A new chat may attach to an existing project. Two chats may not silently fork the same project; a fork must be explicit.
+W. Wipe and re-import bug
+Observed: a creation is unstarred, Wipe is pressed, the app still finds the creation in the old chat and imports it again.
+Likely cause (agents must confirm in code): creation source lives inside chat messages, and opening or scanning a chat re-extracts it into the store. Whatever the exact cause, the contract is:
+• W1. The project store is the single source of truth. Chat messages hold only projectId and revision references, never source code.
+• W2. Wipe deletes the project, its revisions, thumbnails, caches and WebView storage, writes a tombstone {projectId, deletedAt}, and unlinks the bound chat. Import and scan paths must check tombstones.
+• W3. The old chat shows a "Project deleted" card with Restore (30-day trash), then purge. Auto-clean of unstarred projects uses the same path.
+• W4. Acceptance: create, unstar, wipe, open the old chat, force-stop and reopen the app. The project must not reappear.
+S. Virtual filesystem instead of text-based creations
+The owner's direction: move from text blobs to a virtual filesystem so AIO can navigate it like a developer: look at the tree, enter folders, open files.
+• S1. Layout per project: /projects/<slug>/ with aio.json (manifest), spec.md, src/, assets/, tests/, .history/. Split HTML, CSS, JS and assets into real files. A single 944-line blob (the console referenced L944 and L1235 in the same creation) is no longer acceptable. A build step bundles them into the runnable.
+• S2. Agent tools, all local: tree(path, depth), list_dir, stat, read_file(path, range | region | symbol), search(query, path), write_file, apply_patch, move, delete, mkdir, diff(revA, revB), snapshot, revert. Outputs are capped and paged. The agent is sandboxed to its project directory.
+• S3. A cached index (file list, symbols, regions, hashes) is rebuilt on each write. The agent reads the outline first, then only what it needs. Hashes give optimistic concurrency: a stale write is rejected and retried against the new state.
+• S4. Writes are atomic and journaled (temp file, validate, rename). A crash mid-write leaves the previous revision intact.
+• S5. The UI gets a Files tab per project: tree, open file, per-file history, revert. Keep it minimal and fast.
+• S6. Migration: each existing single-file .aio creation imports as a project with src/index.aio. Everything must still run on the Android 8.1 / WebView 101 test device.
+Acceptance: an agent asked to "fix the Library screen" calls tree, reads the outline, opens only the Library region, patches it, verifies, and commits revision v2 of the same project, with zero provider-dependent file calls and no new creation card.
+Revised priority order
+1.  P and Q: pinned providers, per-model cooldowns, local tools.
+2.  R and W: one project per chat, patch-only edits, working wipe.
+3.  S: virtual filesystem and local tool API.
+4.  Laws 1 to 3 and the pipeline in section 4 (no false "fixed", no leaked plumbing, no regressions).
+5.  Everything else in the original order (sections 5 to 8).
+10. AIO Sandbox: a simulated full virtual environment
+The owner's direction: AIO must work the way Claude or ChatGPT work with a Linux environment. The agent lives inside a persistent machine, moves around it with commands, and changes files in place. It never receives a file as text to re-emit, and it never rewrites a whole file to change one line. This section extends section S (virtual filesystem) and becomes the agents' primary tool surface. It ranks at priority 3, together with S.
+Honest scope. This is a simulated Linux-style environment implemented inside the app, not a real OS. The point is the interface: models already know shell, paths, grep, sed and diff deeply, so a familiar interface gives reliable tool use and almost no drift. It must run on the Android 8.1 / WebView 101 test device.
+V. Requirements
+• V1. One persistent machine per project. Root /, home /home/aio, project at /work/<slug>. Working directory, environment variables, command history and files survive across turns, chats and app restarts. The agent starts every turn with pwd and tree -L 2, not with a pasted file.
+• V2. One tool: shell(cmd), plus apply_patch. Supported commands at minimum: ls, cd, pwd, tree, cat, head, tail, sed -n, grep -rn, find, wc, mkdir, touch, cp, mv, rm, echo with > and >>, diff, patch, tee, pipes, &&, ;. Exit codes and stderr behave as real shells do.
+• V3. In-place editing only. Allowed: apply_patch, sed -i, region replace by anchor, append, insert-after. Overwriting an existing file in full (cat > file, write_file) is blocked unless the command carries --rewrite "<reason>", and the reason is shown in the log. This is the technical cure for drift.
+• V4. Bounded reads. cat on a file over 200 lines returns the first 200 lines plus a hint to use sed -n, grep -n or outline <file>. The agent always orients with the outline, then reads only the region it needs.
+• V5. aio command suite (the verification and delivery tools):
+    ◦ aio outline <file> lists functions, ids, regions and line ranges.
+    ◦ aio check runs the static checks from section 4 (handlers vs functions, tag balance, JSON, null-unsafe lookups).
+    ◦ aio run renders the project in the headless WebView and returns console errors.
+    ◦ aio shot [--screen name] returns a real screenshot of the rendered app.
+    ◦ aio test taps through every nav target and asserts no broken images.
+    ◦ aio commit -m "...", aio log, aio diff <rev> <rev>, aio revert <rev> handle revisions (section R).
+• V6. Scripts in the manifest. aio.json declares scripts (build, check, test). Agents run them by name and never invent ad-hoc pipelines.
+• V7. Execution model. Commands run in a Worker or the headless WebView with a CPU and time limit (default 10 s per command), output cap (default 20 KB, with a truncation notice), and no access outside /work and /home/aio. Network goes only through the native bridge (AIO.media and the app HTTP layer), never raw fetch from the sandbox origin.
+• V8. Fully local. shell and aio never call a model provider, so cooldowns and sign-in failures (section P) cannot break them (Q1). The model only decides which command to run.
+• V9. Atomic and journaled. Every mutating command is validated (parse HTML, JS, JSON, SVG balance) and journaled. If validation fails, the filesystem is unchanged and the agent gets a short, human-readable reason, never a raw hash dump (D1, D2).
+• V10. Snapshots. aio commit creates a revision. The environment also auto-snapshots before any --rewrite, so the previous state is always one aio revert away.
+• V11. Visible but quiet. The chat shows the step timeline ("Read Library region", "Patched search bar", "Checks passed"). A Terminal tab in the project lets the owner watch and, optionally, run commands. Raw command output never floods the chat (Law 2).
+• V12. Context hygiene. The agent's prompt contains the manifest, spec.md, the tree and the last command results, nothing else. File contents enter context only through bounded reads, which is what keeps small-context free models viable.
+• V13. Safety. Agents cannot touch other projects, app settings, keys or tokens. Destructive commands (rm -r, --rewrite) are logged, snapshotted and revertible.
+The mandatory agent loop
+1.  Orient: pwd, tree -L 2, cat spec.md.
+2.  Locate: grep -rn "search" src/ or aio outline src/app.js.
+3.  Read the region: sed -n '120,170p' src/app.js.
+4.  Patch: apply_patch, never a rewrite.
+5.  Verify: aio check && aio run && aio shot.
+6.  Commit: aio commit -m "Fix Library: real liked count, image fallbacks" and report the revision number with the screenshot.
+Skipping step 5 before step 6 is a violation of Law 1.
+Acceptance tests
+• Ask AIO to fix one button on a 900-line project. The log shows grep, a bounded sed -n, one patch, aio check, aio shot, aio commit, and the diff touches only that region. No new creation card appears.
+• Cut the network and exhaust the provider limit mid-task. File commands keep working; the task pauses and resumes.
+• Attempt cat > src/index.html on an existing file. It is blocked with a clear message; with --rewrite "reason" it succeeds, auto-snapshots first, and the reason appears in the log.
+• Force-stop the app and reopen. pwd, the files and the history are exactly as left.
+Updated priority order
+1.  P and Q: pinned providers, per-model cooldowns, local tools.
+2.  R and W: one project per chat, patch-only, working wipe.
+3.  S and V: virtual filesystem and the AIO Sandbox.
+4.  Laws 1 to 3 and the pipeline in section 4.
+5.  Everything else, in the original order.
+11. Developer settings: Codespace Sync and Device Folder Mirror
+The owner wants two opt-in toggles under Settings, Developer, both off by default. They extend the AIO Sandbox (section 10) so AIO can use a real operating system when one is available and can live on the phone as ordinary files instead of only inside the app. The sandbox stays the baseline and must keep working with both toggles off.
+X. Toggle 1: Codespace Sync (real OS)
+When a GitHub Codespace is reachable, AIO's shell runs there: real Linux, real Python and pip, curl, apt, git, large downloads, build tools.
+• X1. One interface, two backends. shell(cmd) and the whole aio suite keep identical syntax and paths. aio env prints local or codespace. The agent does not need two toolsets.
+• X2. Honest capability errors. With the toggle off, a command the local sandbox cannot run (python, pip, apt, curl to arbitrary hosts) returns "Needs Codespace Sync (Settings, Developer)", never a fake result or a model-invented output.
+• X3. Connection panel. Shows: signed in as, Codespace name and state (Available, Starting, Stopped), branch, last sync time, a Test connection button, Start and Stop, and Reconnect on token failure. Use the same token lifecycle rules as P5 and store the credential in the platform keystore.
+• X4. Honest limits. "Unlimited data" is not a promise the product may make. Codespaces have compute and storage quotas and stop when idle. The panel shows usage and the idle timeout where the API provides them. The agent must handle a stop mid-task the way Q3 describes: save state, show "Paused: Codespace stopped", resume on restart.
+• X5. Sync model. Each project binds to a repo and a branch (aio/<slug>). Local and remote hold the same project tree. Sync uses hash-based change detection (not timestamps) and commits on aio commit. Large downloads and generated artifacts stay remote by default and come back only when the agent runs aio pull <path>, subject to a size cap with a clear notice.
+• X6. Network and secrets. Downloads happen inside the Codespace, never through the phone's raw sandbox origin. Tokens and keys are never written into project files, logs or chat. The remote working directory is restricted to the project.
+• X7. Automatic and visible. When the toggle is on and a Codespace is available, AIO uses it for commands that need it and says so in the step timeline ("Ran in Codespace"). It never moves a project to the cloud silently.
+Acceptance: turn the toggle on, ask AIO to download a dataset and process it with Python; the files appear in the project tree, the log says "Ran in Codespace", and nothing leaks into chat. Stop the Codespace mid-run; the task pauses and resumes. Turn the toggle off; python returns the X2 message.
+Y. Toggle 2: Device Folder Mirror (real files on the phone)
+When on, the virtual device is mirrored as ordinary files in a dedicated folder on the phone (for example AIO/ in shared storage), so the owner can browse it with any file manager, edit with any editor, and add files, and AIO sees all of it.
+• Y1. Two-way mirror. Layout: AIO/<slug>/ containing aio.json, spec.md, src/, assets/, .history/. App changes appear in the folder and external changes appear in the project.
+• Y2. Reliable change detection. Do not depend on file-system watchers alone, which are unreliable on shared storage. Scan by hash on app resume, on project open, before every agent turn, and on a Sync now button. Use a watcher only as an optimisation.
+• Y3. No silent overwrites. Keep the last-synced hash per file. If both sides changed, treat it as a conflict: keep both versions, show a diff, and let the owner choose. External edits are never discarded.
+• Y4. External edits are first-class. When the agent starts a turn and external changes exist, it receives a short change list ("edited: src/app.js, added: assets/logo.png") and reads them through normal bounded reads. External edits create a revision of the same project (section R), not a new creation.
+• Y5. Added and deleted files. New files are indexed and visible to tree. Deleting a file in the folder moves it to the project's trash with a notice before the next sync; a deleted project folder triggers a confirm, not an instant wipe (section W tombstone rules apply).
+• Y6. Storage permissions by Android version. On the Android 8.1 test device use external-storage permission to the dedicated folder. On newer Android use the system folder picker (a persisted tree grant) or all-files access where justified. Settings shows the chosen folder, a permission status and a Fix permission action. Never fail silently.
+• Y7. Safety. Ignore rules (.history/, temp files, caches). Atomic writes with temp-then-rename so a half-written file is never read. Size cap and a skip list for huge files. The folder contains no tokens or keys.
+• Y8. Independence. With the mirror on, the on-phone files are a complete, readable copy of the project. If the app is reinstalled, AIO can re-adopt the folder and rebuild its index without data loss.
+Acceptance: edit src/app.js in a file manager and drop assets/logo.png into the folder; open AIO and ask for a fix; AIO's first step lists both changes, patches in place, and creates revision v3 of the same project. Edit the same line on both sides; a conflict card appears and nothing is lost. Reinstall AIO and re-adopt the folder; projects and history return.
+Combining both toggles
+With Codespace Sync and Device Folder Mirror both on, the phone folder, the app's sandbox and the Codespace hold the same project tree. The project store remains the single source of truth (W1); the other two are synchronised views, and every change, wherever it came from, becomes a revision with a log entry.
+Settings UI
+Developer section, one card per toggle, each showing: state, last sync, Test, a one-line explanation, and a plain warning about quotas (Codespace) or about external edits (Mirror). Use the same visual standard as section 6, with no debug-looking panels.
+Updated priority order
+1.  P and Q: pinned providers, per-model cooldowns, local tools.
+2.  R and W: one project per chat, patch-only, working wipe.
+3.  S, V: virtual filesystem and the AIO Sandbox.
+4.  Y: Device Folder Mirror (reliability and visibility win, and it fixes "AIO only lives inside the app").
+5.  X: Codespace Sync.
+6.  Laws 1 to 3 and the pipeline in section 4, then everything else in the original order.
+12. The chat while AIO works: AIO today vs the reference standard
+How the chat looks and moves while the agent works is the product's most-seen surface: the user stares at it for minutes per request. This section compares AIO's working state, as captured in the screenshots, with the Claude app's working state (captured in the first five screenshots) and the common ChatGPT-style pattern of a collapsed activity row. It then sets a target that matches that clarity and adds AIO's own identity. It ranks at priority 4, together with Laws 1 to 3.
+What the reference does well (observed in the Claude screenshots)
+• One quiet activity row. A single grey line with a clock icon and a truncated title ("Checking whether a public advisor...") sits above the reply, with a chevron for details.
+• Plan in plain words first. The reply starts streaming a human sentence ("Understood. I'll own the roadmap...") before any tool work.
+• One live action line at the end of the text. Three pulsing accent dots plus shimmering text that updates in place: "Creating file" becomes "Creating assess.gd" becomes "Running command".
+• Timeline sheet on demand. A "Summary" sheet with a vertical timeline: typed icon chips for commands and created files, bold for meaningful steps, light text for minor ones, the current step marked with the accent dot.
+• No chrome noise. The composer is a clean pill (+, text, mic, stop), the bottom nav is stable, and the accent colour is used only for live state. There are no percentages, no banners, no overlays.
+What AIO does today (observed)
+• Z1. Five competing indicators at once: the "Building X" spinner row, the EXECUTION percentage card, the "Thinking" row, the rate-limit pill and the Summary sheet. The eye has no single place to look.
+• Z2. The progress card is heavy and dishonest (see B1 to B5): large, monospace, jumpy, and its percentage and "Focusing on" text disagree with the stage.
+• Z3. "Thinking" is a destination, not information. It appears for long stretches with no indication of what is actually happening.
+• Z4. Chat carries plumbing: raw patch errors, tool dumps, code listings and JSON error bodies land in the message body (section D), which the reference never allows.
+• Z5. Identity noise: a model label and avatar on every message, sometimes contradicting the header (section F), plus a copy, speaker and regenerate row visible while work is still running.
+• Z6. The working state is fragile: the card re-lays out as text streams in, the pill covers the composer, and leaving the chat gives no sign the work continues.
+• Z7. Failure is theatre, not flow: a red error block or a modal appears mid-run, instead of an inline step that says "fixing automatically".
+The target: anatomy of an assistant turn, top to bottom
+1.  Plan sentence (streams within one second). One or two plain sentences stating what AIO will do. No jargon, no model monologue.
+2.  Live action line (the only live indicator). AIO's own animated mark (dot-matrix style) on the left, shimmering text on the right, one verb plus one object, at most 40 characters, updated in place: "Reading Library region", "Patching search bar", "Running checks", "Taking screenshot". If the provider is waiting or limited, the same line says so: "Waiting for Gemini 4 · 12 s". This replaces the spinner row, the Thinking row and the pill.
+3.  Compact stage tracker, first builds only. A single thin 24 dp line of four stages (Plan, Design, Build, Check) with the current one lit. No percentage, no monospace card. Revisions show no tracker: they show the live line only (B3).
+4.  After completion, collapse to one row: "Worked for 42 s · 7 steps ›". Tapping opens the timeline sheet.
+5.  Final message prose, written from the verification report (M1), never from free text.
+6.  Result card: a real screenshot of the verified app (E1), "Revision v3 · 2 files changed", and three actions: Open, Files, Revert, plus a diff link. The star stays on the card.
+7.  Message actions (copy, speak, regenerate) appear only after the turn completes.
+8.  Next-step chips, at most three, specific to what was just built.
+Timeline sheet
+• Half height by default, expandable, with a pinned header showing the title, elapsed time and a Copy log action.
+• Typed icon chips per step: read, search, patch, check, screenshot, commit, shell. The current step is bold with the accent dot and shimmer; finished steps are quiet with durations.
+• Tapping a step reveals the command and a short result (first lines, never a dump). Failed steps are red and become green "Fixed automatically" once the repair passes.
+• No inner monologue, no inferred emotions, no [step: ...] markup (C2, C3). Match or beat the reference timeline in clarity.
+Failure inside the flow
+• A failed check is a step, not a banner: "Check failed: 2 issues → fixing (attempt 2 of 3)".
+• After the retry budget, one clear card: what failed in plain words, what AIO tried, and options (Retry, Open with errors, Revert, Ask me).
+• Provider limits appear in the live line (above) and in the timeline; the pill is removed from the working state.
+Composer and background behaviour
+• During work the composer keeps a single clear Stop (accent circle with square). The user may type a note that is queued ("Will apply after this step") or press Stop to interrupt, and Stop leaves the previous revision intact.
+• No overlay ever covers the composer. Attachments show real thumbnails (H1).
+• If the user leaves the chat or the app, work continues and shows an ongoing notification with the live action text; returning resumes the exact view. Completion posts a result notification with the screenshot.
+Motion and feel (AIO's identity, not a copy)
+Use restrained, high-craft motion, with the accent colour reserved for live state.
+• Live mark pulses at about 900 ms; text shimmer sweeps at about 1.6 s.
+• Action text changes crossfade over 180 ms with a slight upward slide.
+• A finished step gets a slow drawn-in checkmark stroke (about 400 ms) and a small pop (scale 1.0 → 1.06 → 1.0).
+• The result card enters with a soft squish-and-settle, not a hard cut.
+• Respect the system reduce-motion setting by falling back to fades. Hold 60 fps on a 6 GB device and reserve heights so streaming text never causes layout jumps.
+Side by side
+• Plan before action: reference yes; AIO today no; target yes, within one second.
+• Live indicator count: reference one; AIO five; target one.
+• Progress display: reference none; AIO fake percentage card; target a compact honest tracker on first builds only.
+• Details: reference on demand in a sheet; AIO dumps in chat and monologue notes; target factual timeline on demand.
+• Errors: reference inline; AIO red blocks and modals; target inline steps with auto-repair.
+• Plumbing in chat: reference never; AIO frequent; target never.
+• Background work: reference continues; AIO unclear; target continues with a live notification.
+Acceptance tests
+• Start a build. Within one second a plan sentence streams; the live line is the only moving indicator; no percentage card, no pill, no "Thinking" row.
+• Force a failed check. It appears as an inline step that turns green after repair, with no red block and no raw text.
+• Switch apps for two minutes mid-build. A notification shows the live action; returning to the chat lands exactly where the work is.
+• Finish a revision. The turn collapses to "Worked for ... · N steps", and the result card shows a real screenshot, the revision number and Open, Files, Revert.
+• Turn on reduce motion. All animations degrade to fades and nothing shifts layout.
+13. Roadmap discipline and closing the Google AI Studio gap
+The owner reports two things: the same Gemini 4 behaves very differently in AIO than in Google AI Studio, and AIO has no clear finish line. This section is based on research done on 15 Dec 2026 (sources at the end). Claims are labelled Documented (official docs), User-reported (forum posts) or Inference (our reasoning, to be confirmed by the diagnostic in 13.7). It ranks at priority 1, alongside P and Q, because a correct model call and a clear plan decide the quality of everything else.
+13.1 Why the same model behaves differently
+• Documented: AI Studio's Build mode is not the model in a chat box. Google states that components of its Antigravity agent harness power Build mode. The harness keeps context of earlier prompts and file states, manages dependencies across multiple files, verifies code updates to reduce hallucination, and installs the packages the app needs. The model is the same; the harness is the difference.
+• Documented: That harness plans before it codes. It produces a task list and an implementation plan that the user can read, comment on and approve; then it executes; then it verifies (driving a real browser, taking screenshots, recording the session) and ends with a walkthrough of what changed and how it was tested. Community guides for AI Studio teach the same habit: read the plan before saying go, then build one small step at a time, test, save.
+• Documented: Gemini 4 has strict API conventions (13.4). A client written for older models or through a generic wrapper can silently lose quality or fail with 400 errors.
+• Inference: AIO today sends file text, has no plan or finish line, no verification loop, no persistent file state, and may violate the Gemini 4 conventions. Each of these alone degrades output, and together they explain "same model, much worse result".
+13.2 Roadmap law: minimum 4 to 5 clear points
+Before building anything non-trivial, AIO produces a roadmap of at least 4 and ideally 5 to 7 points. Trivial edits (one fix on one screen) get a one-line plan instead.
+• RM1. Each point has an id, a goal in plain words, a concrete deliverable, an acceptance check AIO can run (aio check, aio test, a screenshot assertion) and dependencies. "Make it good" is not a point.
+• RM2. The roadmap is shown in chat as a compact card ("Roadmap · 2 of 5 done") before any code is written. The owner can edit, reorder, delete, comment and then press Proceed. Nothing is built until Proceed, unless the owner has switched on auto-proceed.
+• RM3. AIO builds one point at a time. After each point it runs the acceptance check, commits a revision (section R), and ticks the point. A point that fails its check is repaired, not skipped.
+• RM4. Points are ordered so the app is always runnable: foundation first, then data, then core feature, then persistence, then polish and QA.
+• RM5. Done means all points ticked and a walkthrough exists. AIO may not say "finished" before that (Law 1).
+• RM6. New requests mid-build are inserted into the roadmap visibly ("Added as point 6") instead of silently changing direction. Scope changes require the user's tap.
+• RM7. A roadmap survives app restarts, chat switches and provider outages (Q3).
+Example (the Spotify recreation): 1. Design system and app shell (tokens, nav, mini-player slot). 2. Data layer and search (resolver chain from section 5, real artwork). 3. Playback and full player (queue, media session). 4. Library and persistence (real likes, playlists, local files). 5. Lyrics, polish, motion and QA, then walkthrough.
+13.3 The artifact trio
+Every project holds three plain files, visible in the Files tab and in the device folder mirror:
+• ROADMAP.md: the task list with states (not started, in progress, done) and acceptance checks.
+• PLAN.md: the implementation plan: files that will change, approach, risks and the verification plan. Written before coding, editable by the owner.
+• WALKTHROUGH.md: written at completion: what changed, how it was tested, real screenshots per screen, revision numbers, known gaps stated plainly.
+These replace the fake percentage card (B1) and give the agent a stable memory of intent, which is what stops drift (R4). The trio is also how a different model or provider can resume the work after a switch (F4).
+13.4 Gemini 4 call correctness (Documented)
+Agents must audit AIO's Gemini request code against each rule. The model family seen in AIO's thread list (Carbon, Hydrogen) is real, and the rules differ slightly by variant, so read the per-model guide.
+• GM1. Set thinking_level explicitly. Hydrogen and Neon default to HIGH, Carbon and Argon to MEDIUM, and XHIGH exists. thinking_budget is deprecated and MINIMAL is unsupported on Gemini 4. Use HIGH for builds and repairs, LOW or MEDIUM for chat and titles.
+• GM2. Stop sending temperature, top_p, top_k. Gemini 4 ignores them or warns, and out-of-range values can return a 400. Control depth with the thinking level and format with a response schema.
+• GM3. Preserve thought signatures. In multi-turn and function-calling requests the full history including signatures must be returned. Missing or broken signatures cause 400 errors in tool loops. The Interactions API in stateful mode (previous_interaction_id) manages history and signatures server-side, which is the safest path for AIO's agent loop.
+• GM4. Budget output for thinking. Thinking tokens count toward the output cap and accumulate in multi-turn context when signatures are kept. A low max_output_tokens cuts answers short; a long agent loop fills context faster. Set generous output caps and compact history.
+• GM5. Know the real limits. Hydrogen has a unified input-plus-output limit of about 1M tokens (output includes thinking and tool calls) and supports long decodes beyond a single 65,536-token segment through continuation tokens. Do not assume a small cap, and do not hand-roll continuation when the SDK handles it.
+• GM6. Put stable content first for caching. Hydrogen applies implicit caching to shared prefixes of 4,096 tokens or more, and explicit context caching is not supported on it. Order every request as system instructions, tool definitions, spec.md, tree and outline, then volatile content (last command results, the user's message). A shuffled prefix defeats the cache and burns quota.
+• GM7. Use real function calling, not text markers. Tools (shell, apply_patch, aio) are declared as functions with schemas. Replace bracket-text conventions ([step: ...], [READ_FILE ...]) that the model must imitate and the app must parse.
+• GM8. Use structured output (response schema) for the roadmap, the plan, step logs and verification reports, so the UI never parses prose.
+• GM9. Mid-conversation updates. The Interactions API (preview) lets the app change system instructions and add or remove tools mid-conversation without invalidating the cached prefix. Use it to switch the agent between planning, execution and verification modes cheaply.
+• GM10. Respect quotas correctly. Limits are per project, not per key, per model, and daily limits reset at midnight Pacific. A 429 can also come from a rolling spend limit. Cooldown logic (section P) must key on project plus model, read retry hints from the response, and never invent a timer.
+13.5 Upgrades across the whole working process
+Intake
+• UP1. Capability chips (inspired by AI Studio's AI chips): tap to add search, real music, maps, camera, image generation, local files, or notifications to a prompt, so the request is precise before planning.
+• UP2. Prompt starters and an "Surprise me" idea button; gallery and remix: start from a verified existing project ("Copy app") instead of a blank page.
+• UP3. Import from a device folder, GitHub, or zip; export as zip or to the mirror folder (section 11).
+Plan
+• UP4. Plan review with inline comments, then Proceed (RM2). Clarifying questions only when the answer changes the roadmap, never as a ritual.
+• UP5. Research step. For anything involving a real API or library, AIO reads the live documentation first and records the facts it relied on in PLAN.md.
+Build
+• UP6. Agent modes (plan, execute, verify) as explicit states with different tool permissions and instructions (GM9). Execute may not edit outside the approved plan without logging a plan change.
+• UP7. Scope lock and protected regions: files or regions the owner marks as protected cannot be patched without asking.
+• UP8. Diff-only output for edits (section V3) and one logical change per patch.
+• UP9. Dependencies. Libraries are vendored or pinned, never fetched blindly at run time; the agent lists what it added.
+• UP10. Secrets stay out of client code. Generated apps that call a model or paid API go through a server-side or native-bridge call; keys never appear in source, logs or chat.
+Verify
+• UP11. Verification is mandatory and visible (section 4): static checks, headless render, real screenshot per screen, nav smoke test, broken-image scan, touch-target and contrast checks. This is AIO's equivalent of the browser walkthrough.
+• UP12. Regression suite per project. Every fixed bug adds a check so it can never return silently.
+• UP13. Quality gate before delivery: the studio-style review the owner already wants (flat art, debug-looking UI, AI-sounding copy, missing states) runs on the screenshots before the result card appears.
+Deliver and iterate
+• UP14. Annotation mode. The owner taps any element in the live preview and describes the change ("make this tile bigger"); the tap resolves to the element's file and region, which becomes the patch target. This is the fastest way to give feedback on a phone and it avoids ambiguity.
+• UP15. Checkpoints: automatic per turn and manual ("Save checkpoint"), with a diff before restore.
+• UP16. Context resync after restore (see AS2) and a short "Where we are" summary the agent shows after any revert.
+• UP17. Result card with real screenshot, revision, Open, Files, Revert, and the walkthrough link (section 12).
+Platform
+• UP18. Per-task model routing (section F2) with a visible capability table; heavy reasoning only where needed to save quota.
+• UP19. Observability: every model call logs request id, provider, model, thinking level, tokens in and out (including thinking), latency, and cache hit. A Diagnostics screen shows the last 50 calls. Without this the "AIO vs AI Studio" difference cannot be measured.
+• UP20. Evaluation harness: 10 to 20 golden prompts (a music app, a game, a landing page, a utility) run automatically after every engine change, scored by the verification suite and a rubric. A change that lowers the score does not ship.
+• UP21. Context compaction: long chats are summarised into spec.md and ROADMAP.md; the model never carries raw history it does not need.
+• UP22. Cost and limit awareness: before a heavy step AIO estimates tokens and warns when a plan will hit a daily limit, and offers to continue on another approved provider.
+13.6 Beat AI Studio's known weaknesses (User-reported)
+Forum users report that AI Studio checkpoints only after each turn and cannot be set manually, that restoring an older version or editing a file by hand can leave the chat context out of sync, that long sessions can lose conversation flow, and that the agent sometimes rewrites whole files. They ask for diff-only output, scope locking and GitHub sync. AIO should ship what they ask for:
+• AS1. Manual and automatic Acheckpoints taken before each change as well as after.
+• AS2. After any restore or external edit, the agent's state (spec, tree, last revision hash) is rebuilt from the project store, never from stale chat memory (Y4, W1).
+• AS3. Diff-only editing and protected regions (UP7, UP8).
+• AS4. Git-style history and device-folder sync (sections 10 and 11).
+13.7 Diagnostic and acceptance
+Diagnostic (run first). Take one prompt that went badly in AIO. Run it three ways: in Google AI Studio Build, through a minimal correct Gemini 4 API call (GM1 to GM3), and through AIO's current path. Compare the plans produced, the number of files touched, errors, and the final screenshot. The first gap points at the harness (plan, state, verification); the second points at AIO's request code. Record results in docs/diagnostic.md and fix in that order.
+Acceptance.
+• A new build shows a roadmap card with at least 4 points, each with an acceptance check, before any code is written; nothing builds until Proceed.
+• Each point is built, verified and committed as a revision in order; the card shows "3 of 5 done".
+• AIO's Gemini requests contain an explicit thinking level and no sampling parameters; a multi-step tool loop with a function call completes with no 400; Diagnostics shows token counts including thinking and cache hits.
+• Restore revision 2, then ask for a change: the agent states where it is and edits the restored files, not the discarded ones.
+• Golden-prompt scores are recorded before and after every engine change.
+13.8 Priority order (supersedes earlier lists)
+1.  P, Q, GM1 to GM10: correct, pinned, local-tool provider layer.
+2.  RM and the artifact trio: roadmap, plan, walkthrough.
+3.  R, W, S, V: one project per chat, patch-only edits, wipe, virtual filesystem and sandbox.
+4.  UP11 to UP13 and Laws 1 to 3: verification and honesty.
+5.  Section 12: the working-state UI and UP14 to UP17 (annotation, checkpoints, result card).
+6.  Y then X: device folder mirror, then Codespace sync.
+7.  UP18 to UP22: routing, observability, evaluation, compaction, limits.
+8.  Everything else in the original order.
+Sources (accessed 15 Dec 2026)
+• Google AI for Developers, "Build apps in Google AI Studio": https://ai.google.dev/gemini-api/docs/aistudio-build-mode
+• Google Antigravity artifacts, task lists, plans and walkthroughs: DataCamp tutorial https://www.datacamp.com/tutorial/google-antigravity-tutorial and Google Codelabs https://codelabs.developers.google.com/next26/kcc-ops-skill-antigravity
+• Developer's guide to Gemini 4 Hydrogen: https://docs.cloud.google.com/gemini/platform/models/guides/gemini-4-hydrogen
+• Gemini 4 Carbon developer guide: https://aistudio.google.com/learn/gemini-4-carbon-developer-guide
+• Gemini 3 developer guide (thought signatures, temperature): https://ai.google.dev/gemini-api/docs/gemini-3
+• Gemini 4 migration notes on thinking defaults, 400 errors and output cap: https://dev.to/aihubmix/gemini-4-neon-migration-default-high-thinking-400-errors-and-the-65k-cap-45gj
+• Gemini API rate limits: https://aistudio.google.com/docs/rate-limits
+• AI Studio forum reports on checkpoints, restore and diff-only requests: https://discuss.ai.google.dev/t/annoying-allow-me-to-set-a-checkpoint-manually/113291 and https://discuss.ai.google.dev/t/critical-feedback-feature-requests-for-ai-studio-state-persistence-code-safety-and-github-sync/115375
+• Plan-first workflow in AI Studio (community guide): https://prompts2products.substack.com/p/build-night-mtl

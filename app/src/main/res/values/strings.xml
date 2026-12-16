@@ -45,7 +45,11 @@
     <string name="roadmap_focusing_prefix">Focusing on: %1$s</string>
     <string name="summary_sheet_title">Summary</string>
     <string name="cd_close_summary">Close summary</string>
-    <string name="cooldown_chip_format">Rate limit · Resets in %1$s · Switching automatically</string>
+    <string name="cooldown_chip_format">%1$s rate limit · Resets in %2$s</string>
+    <string name="cooldown_retry_now">Retry now</string>
+    <string name="cd_retry_cooldown">Clear cooldown and retry now</string>
+    <string name="auto_fallback_title">Auto-fallback on failure</string>
+    <string name="auto_fallback_subtitle">Switch to another model only if the pinned model fails or hits a rate limit (always shows an inline notice).</string>
     <string name="attachments_view_all">+%1$d View all</string>
     <string name="attachments_tray_title">Attachments (%1$d)</string>
     <string name="creations_undo_cleanup">Undo</string>
@@ -53,4 +57,11 @@
     <string name="settings_show_unstarred_drafts_subtitle">Include unapproved or verify-failed drafts alongside starred and approved creations.</string>
     <string name="pasted_source_search_hint">Search code or text…</string>
     <string name="pasted_source_jump_hint">Line #</string>
+    <string name="roadmap_proceed_cta">Proceed</string>
+    <string name="summary_copy_log">Copy Log</string>
+    <string name="summary_copied_toast">Copied trace log</string>
+    <string name="revise_pill_label">Revise</string>
+    <string name="welcome_surprise_me">Surprise me</string>
+    <string name="cd_preview_attachment">Preview attachment</string>
+    <string name="cd_remove_attachment">Remove attachment</string>
 </resources>

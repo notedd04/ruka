@@ -7,19 +7,22 @@ enum class AgenticPhase(
     val index: Int,
     val label: String
 ) {
-    SCOPE(0, "Scope"),
-    VISUALIZATION(1, "Visualization"),
-    ROADMAP(2, "Roadmap"),
-    EXECUTION(3, "Execution"),
-    VERIFICATION(4, "Verification")
+    PLAN(0, "Plan"),
+    DESIGN(1, "Design"),
+    BUILD(2, "Build"),
+    CHECK(3, "Check")
 }
 
 data class AgenticRoadmapState(
-    val phase: AgenticPhase = AgenticPhase.SCOPE,
+    val phase: AgenticPhase = AgenticPhase.PLAN,
     val progressPercent: Int = 12,
-    val focusingOnStep: String = "Analyzing architecture & requirements",
+    val focusingOnStep: String = "Planning architecture & requirements",
     val steps: List<String> = emptyList(),
-    val activeStepIndex: Int = 0
+    val activeStepIndex: Int = 0,
+    val isRevision: Boolean = false,
+    val awaitingProceed: Boolean = false,
+    val planSummary: String = "",
+    val startedAtMillis: Long = System.currentTimeMillis()
 )
 
 data class PastedArtifactDescriptor(
@@ -92,9 +95,9 @@ object PromptInjectionBuilder {
             "- When modifying cached files, NEVER rewrite the entire file; use `get_index_overview` + `read_symbol` / `read_region` and edit via `patch_symbol`, `patch_region`, or `apply_patch`. When creating a brand-new standalone HTML/AIO app, include an `AIO_INDEX` v2 `<script type=\"application/aio-index+json\" id=\"aio-index\">` block or call `bootstrap_index`."
         }
         val executionStepLine = if (hasCachedActiveTarget) {
-            "4. EXECUTION: Inspect only affected symbols (`read_symbol` / `read_region`), apply targeted patches (`patch_symbol` / `patch_region` / `apply_patch` with `expected_hash`), keep Feature Contract and Identity Lock intact, verify with `validate_index`, and save decisions via `save_memory`."
+            "4. CHECK & PATCH: Emit one brief opening planning sentence first, inspect only affected symbols (`read_symbol` / `read_region`), apply targeted patches (`patch_symbol` / `patch_region` / `apply_patch` with `expected_hash`), keep Feature Contract and Identity Lock intact, verify with `validate_index`, and save decisions via `save_memory`."
         } else {
-            "4. EXECUTION: Write the complete code inside one runnable ```aio or ```html fence using `window.AIOBridge.callNative()` / `AIO.*` (plus `<script type=\"application/aio-index+json\" id=\"aio-index\">` coverage or `bootstrap_index`), or patch incrementally via `patch_symbol`/`apply_patch`."
+            "4. BUILD & CHECK: Emit one brief opening planning sentence first, then write the complete code inside one runnable ```aio or ```html fence using `window.AIOBridge.callNative()` / `AIO.*` (plus `<script type=\"application/aio-index+json\" id=\"aio-index\">` coverage or `bootstrap_index`), or patch incrementally via `patch_symbol`/`apply_patch`."
         }
 
         return if (isAnthropicModel(model)) {
@@ -147,9 +150,9 @@ object PromptInjectionBuilder {
                 append("</constraints>\n\n")
 
                 append("<instructions>\n")
-                append("1. SCOPE: Analyze requirements carefully (ask max 6 brief questions ONLY if critical ambiguity blocks execution; otherwise proceed directly).\n")
-                append("2. VISUALIZATION: Define the UI layout hierarchy, typography, and Native Kotlin / `window.AIOBridge` APIs.\n")
-                append("3. ROADMAP: Generate a concise 3-step roadmap. Emit JSON once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\"]}`.\n")
+                append("1. PLAN: Start immediately with one short plain-English planning sentence summarizing what you are building or updating.\n")
+                append("2. DESIGN: Define the UI layout hierarchy, typography, and Native Kotlin / `window.AIOBridge` APIs.\n")
+                append("3. MILESTONES: Emit a concise 4-7 step roadmap JSON object once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"]}`.\n")
                 append(executionStepLine).append("\n")
                 append("</instructions>\n\n")
 
@@ -163,10 +166,32 @@ object PromptInjectionBuilder {
                 if (extraWorkspaceContext.isNotBlank()) append("\n\n").append(extraWorkspaceContext)
             }
         } else {
-            // AI Studio (Gemini) & OpenAI-compatible style: large context FIRST, then role/constraints/task at the end.
+            // Gemini & OpenAI-compatible style: place stable static prefix FIRST (role, constraints, workflow, tools)
+            // and per-turn dynamic source/memory/context AFTER so Gemini implicit prefix caching stays warm across turns.
             buildString {
+                append("<role>\n")
+                append("You are an elite Android App &amp; Interactive Creation Architect (running on ").append(identityName).append("). You are precise, analytical, and persistent.\n")
+                append("</role>\n\n")
+
+                append("<constraints>\n")
+                append("- Assume 100% creative freedom and ship complete, runnable code inside a single ```aio or ```html fence (or apply incremental patches via `apply_patch` when editing an existing cached file).\n")
+                append("- NEVER hallucinate external frameworks. ONLY use injected `aio.*`, `window.AIOBridge`, Three.js vendor assets, and vanilla browser APIs.\n")
+                append("- Preserve existing palette, brand title/icon identity, surface hierarchy, and working features (Feature Contract Lock &amp; Identity Lock) during iterations or repairs unless explicitly asked to change them.\n")
+                append(patchConstraintLine).append("\n")
+                append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
+                append("- ").append(autoApproveRule).append("\n")
+                append("- AUTONOMOUS READ RULE: `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation — NEVER ask the user 'which range' or 'should I pull it?'. Use the AIO_INDEX v2 tools to inspect only relevant symbols/regions and patch cleanly.\n")
+                append("</constraints>\n\n")
+
+                if (stagedWorkflowInstruction.isNotBlank()) append(stagedWorkflowInstruction).append("\n\n")
+                if (toolManifest.isNotBlank()) append(toolManifest).append("\n\n")
+                if (creationCatalogSuffix.isNotBlank()) append(creationCatalogSuffix).append("\n\n")
+
                 if (hasDocuments || extraWorkspaceContext.isNotBlank()) {
                     append("<context>\n")
+                    if (extraWorkspaceContext.isNotBlank()) {
+                        append(extraWorkspaceContext).append("\n\n")
+                    }
                     if (activeMemorySliceXml.isNotBlank()) {
                         append("<active_memory_slice>\n")
                         append(activeMemorySliceXml).append("\n")
@@ -186,34 +211,13 @@ object PromptInjectionBuilder {
                         append(art.previewExcerpt).append("\n")
                         append("[Persisted locally (${art.lineCount} lines). Call read_file(path=\"artifacts/${art.artifactId}_${art.label}\", start_line=1, end_line=120) or read_local_source(...) to inspect specific ranges without repeating identical slices.]\n\n")
                     }
-                    if (extraWorkspaceContext.isNotBlank()) {
-                        append(extraWorkspaceContext).append("\n")
-                    }
                     append("</context>\n\n")
                 }
 
-                append("<role>\n")
-                append("You are an elite Android App &amp; Interactive Creation Architect (running on ").append(identityName).append("). You are precise, analytical, and persistent.\n")
-                append("</role>\n\n")
-
-                append("<constraints>\n")
-                append("- Assume 100% creative freedom and ship complete, runnable code inside a single ```aio or ```html fence (or apply incremental patches via `apply_patch` when editing an existing cached file).\n")
-                append("- NEVER hallucinate external frameworks. ONLY use injected `aio.*`, `window.AIOBridge`, Three.js vendor assets, and vanilla browser APIs.\n")
-                append("- Preserve existing palette, brand title/icon identity, surface hierarchy, and working features (Feature Contract Lock &amp; Identity Lock) during iterations or repairs unless explicitly asked to change them.\n")
-                append(patchConstraintLine).append("\n")
-                append("- Auto-Approve Status: ").append(autoApproveStatus).append("\n")
-                append("- ").append(autoApproveRule).append("\n")
-                append("- AUTONOMOUS READ RULE: `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation — NEVER ask the user 'which range' or 'should I pull it?'. Use the AIO_INDEX v2 tools to inspect only relevant symbols/regions and patch cleanly.\n")
-                append("</constraints>\n\n")
-
-                if (stagedWorkflowInstruction.isNotBlank()) append(stagedWorkflowInstruction).append("\n\n")
-                if (toolManifest.isNotBlank()) append(toolManifest).append("\n\n")
-                if (creationCatalogSuffix.isNotBlank()) append(creationCatalogSuffix).append("\n\n")
-
                 append("<task>\n")
-                append("1. SCOPE: Clarify only critical unknowns (max 6 questions) OR proceed straight into architecture if requirements are clear.\n")
-                append("2. VISUALIZATION: Plan the visual hierarchy, responsive layout, and Native Kotlin / `window.AIOBridge` integrations.\n")
-                append("3. ROADMAP: Emit a crisp 3-step roadmap JSON object once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\"]}`.\n")
+                append("1. PLAN: Start immediately with one brief plain-English planning sentence summarizing what you are building or updating.\n")
+                append("2. DESIGN: Plan the visual hierarchy, responsive layout, and Native Kotlin / `window.AIOBridge` integrations.\n")
+                append("3. MILESTONES: Emit a crisp 4-7 step roadmap JSON object once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"]}`.\n")
                 append(executionStepLine).append("\n")
                 append("</task>")
             }
@@ -230,7 +234,7 @@ object PromptInjectionBuilder {
         val parsed = runCatching { JSONObject(rawJson).optJSONArray("roadmap") }.getOrNull()
             ?: return emptyList()
         return buildList {
-            for (i in 0 until parsed.length()) {
+            for (i in 0 until minOf(parsed.length(), 7)) {
                 val item = parsed.optString(i).trim()
                 if (item.isNotBlank()) add(item)
             }

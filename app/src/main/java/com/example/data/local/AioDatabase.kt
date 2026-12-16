@@ -37,7 +37,11 @@ import kotlinx.coroutines.withContext
         PendingVoiceActionEntity::class,
         SyncCursorEntity::class,
         ProviderCooldownEntity::class,
-        DraftBuildEntity::class
+        DraftBuildEntity::class,
+        ChatAttachmentEntity::class,
+        DeletedCreationTombstoneEntity::class,
+        ModelCallDiagnosticEntity::class,
+        ExternalSyncStateEntity::class
     ],
     version = AioDatabase.CURRENT_VERSION,
     exportSchema = true
@@ -65,9 +69,13 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun syncCursorDao(): SyncCursorDao
     abstract fun providerCooldownDao(): ProviderCooldownDao
     abstract fun draftBuildDao(): DraftBuildDao
+    abstract fun chatAttachmentDao(): ChatAttachmentDao
+    abstract fun deletedCreationTombstoneDao(): DeletedCreationTombstoneDao
+    abstract fun modelCallDiagnosticDao(): ModelCallDiagnosticDao
+    abstract fun externalSyncStateDao(): ExternalSyncStateDao
 
     companion object {
-        const val CURRENT_VERSION = 8
+        const val CURRENT_VERSION = 9
         const val DB_NAME = "aio_mobile_studio.db"
         private const val MAX_BACKUPS = 3
 
@@ -377,6 +385,164 @@ abstract class AioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9: Migration = object : Migration(8, 9) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN boundProjectId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE conversations ADD COLUMN autoFallbackEnabled INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE messages ADD COLUMN actualModelUsed TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE messages ADD COLUMN switchNotice TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE dev_files ADD COLUMN projectId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE dev_files ADD COLUMN versionNumber INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE dev_files ADD COLUMN fileTreeJson TEXT NOT NULL DEFAULT '[]'")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `provider_cooldowns_v9` (
+                        `cooldownKey` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `modelId` TEXT NOT NULL,
+                        `accountKeyHash` TEXT NOT NULL,
+                        `reason` TEXT NOT NULL,
+                        `statusCode` INTEGER NOT NULL,
+                        `sourceHeader` TEXT NOT NULL,
+                        `retryAfterMillis` INTEGER NOT NULL,
+                        `resetAtMillis` INTEGER NOT NULL,
+                        `fallbackProviderId` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`cooldownKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `provider_cooldowns_v9` (
+                        `cooldownKey`, `providerId`, `modelId`, `accountKeyHash`, `reason`,
+                        `statusCode`, `sourceHeader`, `retryAfterMillis`, `resetAtMillis`,
+                        `fallbackProviderId`, `updatedAtMillis`
+                    )
+                    SELECT
+                        `providerId` || '____',
+                        `providerId`,
+                        '',
+                        '',
+                        `reason`,
+                        429,
+                        '',
+                        `retryAfterMillis`,
+                        `resetAtMillis`,
+                        `fallbackProviderId`,
+                        `updatedAtMillis`
+                    FROM `provider_cooldowns`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE IF EXISTS `provider_cooldowns`")
+                db.execSQL("ALTER TABLE `provider_cooldowns_v9` RENAME TO `provider_cooldowns`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_provider_cooldowns_providerId_modelId` ON `provider_cooldowns` (`providerId`, `modelId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_provider_cooldowns_resetAtMillis` ON `provider_cooldowns` (`resetAtMillis`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_attachments` (
+                        `id` TEXT NOT NULL,
+                        `messageId` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `localFilePath` TEXT NOT NULL,
+                        `thumbnailPath` TEXT NOT NULL,
+                        `byteSize` INTEGER NOT NULL,
+                        `widthPx` INTEGER NOT NULL,
+                        `heightPx` INTEGER NOT NULL,
+                        `sha256` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chat_attachments_conversationId_messageId` ON `chat_attachments` (`conversationId`, `messageId`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `deleted_creation_tombstones` (
+                        `creationId` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `entryPath` TEXT NOT NULL,
+                        `sourceHash` TEXT NOT NULL,
+                        `backupJson` TEXT NOT NULL,
+                        `deletedAtMillis` INTEGER NOT NULL,
+                        `expiresAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`creationId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_deleted_creation_tombstones_expiresAtMillis` ON `deleted_creation_tombstones` (`expiresAtMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_deleted_creation_tombstones_conversationId` ON `deleted_creation_tombstones` (`conversationId`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `model_call_diagnostics` (
+                        `id` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `requestedProviderId` TEXT NOT NULL,
+                        `requestedModelId` TEXT NOT NULL,
+                        `actualProviderId` TEXT NOT NULL,
+                        `actualModelId` TEXT NOT NULL,
+                        `routePath` TEXT NOT NULL,
+                        `thinkingLevel` TEXT NOT NULL,
+                        `statusCode` INTEGER NOT NULL,
+                        `latencyMs` INTEGER NOT NULL,
+                        `promptTokens` INTEGER NOT NULL,
+                        `cachedTokens` INTEGER NOT NULL,
+                        `outputTokens` INTEGER NOT NULL,
+                        `success` INTEGER NOT NULL,
+                        `errorSummary` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_model_call_diagnostics_createdAtMillis` ON `model_call_diagnostics` (`createdAtMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_model_call_diagnostics_conversationId_createdAtMillis` ON `model_call_diagnostics` (`conversationId`, `createdAtMillis`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `external_sync_state` (
+                        `syncKey` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `targetType` TEXT NOT NULL,
+                        `relativePath` TEXT NOT NULL,
+                        `localHash` TEXT NOT NULL,
+                        `remoteHash` TEXT NOT NULL,
+                        `lastSyncedAtMillis` INTEGER NOT NULL,
+                        `conflictState` TEXT NOT NULL,
+                        PRIMARY KEY(`syncKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_external_sync_state_projectId_targetType` ON `external_sync_state` (`projectId`, `targetType`)"
+                )
+            }
+        }
+
         /**
          * Every schema change from here on must add a [Migration] to this list and a matching
          * schema JSON (exported to app/schemas). Destructive fallback is deliberately NOT enabled
@@ -389,7 +555,8 @@ abstract class AioDatabase : RoomDatabase() {
             MIGRATION_4_5,
             MIGRATION_5_6,
             MIGRATION_6_7,
-            MIGRATION_7_8
+            MIGRATION_7_8,
+            MIGRATION_8_9
         )
 
         @Volatile
@@ -451,6 +618,7 @@ abstract class AioDatabase : RoomDatabase() {
 suspend fun AioDatabase.deleteWorkspaceCascade(workspaceId: String): List<String> =
     withTransaction {
         val mediaPaths = creativeAssetDao().filePathsForWorkspace(workspaceId)
+        chatAttachmentDao().deleteByWorkspace(workspaceId)
         localSourceArtifactDao().deleteByWorkspace(workspaceId)
         messageDao().deleteByWorkspace(workspaceId)
         conversationDao().deleteByWorkspace(workspaceId)
@@ -490,8 +658,38 @@ suspend fun AioDatabase.wipeUnstarredCreationsAndAssets(): UnstarredWipeSnapshot
     val unstarredFiles = devFileDao().listAllUnstarredCreations()
     val unstarredAssets = creativeAssetDao().listAllUnstarred()
     val unrefDrafts = draftBuildDao().listUnreferenced()
+    val now = System.currentTimeMillis()
 
-    unstarredFiles.forEach { creationCheckpointDao().deleteByCreationId(it.id) }
+    unstarredFiles.forEach { file ->
+        val backupJson = org.json.JSONObject().apply {
+            put("creationId", file.id)
+            put("projectId", file.projectId)
+            put("title", file.path.substringAfterLast('/'))
+            put("path", file.path)
+            put("language", file.language)
+            put("content", file.content)
+            put("workspaceId", file.workspaceId)
+        }.toString()
+        deletedCreationTombstoneDao().upsert(
+            DeletedCreationTombstoneEntity(
+                creationId = file.id,
+                projectId = file.projectId,
+                conversationId = "",
+                title = file.path.substringAfterLast('/'),
+                entryPath = file.path,
+                sourceHash = file.identityHash,
+                backupJson = backupJson,
+                deletedAtMillis = now,
+                expiresAtMillis = now + 30L * 24L * 3600_000L
+            )
+        )
+        creationCheckpointDao().deleteByCreationId(file.id)
+        if (file.projectId.isNotBlank()) {
+            fileCacheDao().deleteByProject(file.projectId)
+            patchJournalDao().deleteByProject(file.projectId)
+            projectMemoryDao().deleteByProject(file.projectId)
+        }
+    }
     devFileDao().deleteAllUnstarredCreations()
     creativeAssetDao().deleteAllUnstarred()
     draftBuildDao().deleteUnreferenced()
@@ -515,12 +713,87 @@ suspend fun AioDatabase.wipeUnstarredCreationsAndAssets(): UnstarredWipeSnapshot
 }
 
 suspend fun AioDatabase.restoreWipedUnstarred(snapshot: UnstarredWipeSnapshot) = withTransaction {
-    snapshot.deletedDevFiles.forEach { devFileDao().upsert(it) }
+    snapshot.deletedDevFiles.forEach {
+        devFileDao().upsert(it)
+        deletedCreationTombstoneDao().deleteByCreationId(it.id)
+    }
     snapshot.deletedCreativeAssets.forEach { creativeAssetDao().upsert(it) }
     snapshot.deletedDraftBuilds.forEach { draftBuildDao().upsert(it) }
 }
 
+suspend fun AioDatabase.tombstoneAndDeleteCreation(
+    creationId: String,
+    projectId: String = "",
+    conversationId: String = ""
+): DeletedCreationTombstoneEntity? = withTransaction {
+    val devFile = devFileDao().getById(creationId)
+        ?: if (projectId.isNotBlank()) devFileDao().listAll().firstOrNull { it.projectId == projectId } else null
+    val targetId = devFile?.id ?: creationId
+    val projId = devFile?.projectId?.ifBlank { projectId } ?: projectId
+    val title = devFile?.path?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Deleted Project"
+    val content = devFile?.content.orEmpty()
+    val hash = devFile?.identityHash.orEmpty()
+    val now = System.currentTimeMillis()
+
+    val backupJson = org.json.JSONObject().apply {
+        put("creationId", targetId)
+        put("projectId", projId)
+        put("title", title)
+        put("path", devFile?.path.orEmpty())
+        put("language", devFile?.language.orEmpty())
+        put("content", content)
+        put("workspaceId", devFile?.workspaceId.orEmpty())
+    }.toString()
+
+    val tombstone = DeletedCreationTombstoneEntity(
+        creationId = targetId,
+        projectId = projId,
+        conversationId = conversationId,
+        title = title,
+        entryPath = devFile?.path.orEmpty(),
+        sourceHash = hash,
+        backupJson = backupJson,
+        deletedAtMillis = now,
+        expiresAtMillis = now + 30L * 24L * 3600_000L
+    )
+    deletedCreationTombstoneDao().upsert(tombstone)
+
+    devFileDao().deleteById(targetId)
+    creationCheckpointDao().deleteByCreationId(targetId)
+    draftBuildDao().deleteById("draft_$targetId")
+    if (projId.isNotBlank()) {
+        fileCacheDao().deleteByProject(projId)
+        patchJournalDao().deleteByProject(projId)
+        projectMemoryDao().deleteByProject(projId)
+    }
+
+    tombstone
+}
+
+suspend fun AioDatabase.restoreTombstonedCreation(creationId: String): Boolean = withTransaction {
+    val tombstone = deletedCreationTombstoneDao().getActiveByCreationId(creationId)
+        ?: deletedCreationTombstoneDao().getActiveByKey(creationId)
+        ?: return@withTransaction false
+    val json = runCatching { org.json.JSONObject(tombstone.backupJson) }.getOrNull()
+        ?: return@withTransaction false
+
+    val entity = DevFileEntity(
+        id = json.optString("creationId", tombstone.creationId),
+        workspaceId = json.optString("workspaceId", "ws_ark_studio"),
+        path = json.optString("path", tombstone.entryPath.ifBlank { "index.html" }),
+        language = json.optString("language", "html"),
+        content = json.optString("content", ""),
+        updatedAtMillis = System.currentTimeMillis(),
+        identityHash = tombstone.sourceHash,
+        projectId = json.optString("projectId", tombstone.projectId)
+    )
+    devFileDao().upsert(entity)
+    deletedCreationTombstoneDao().deleteByCreationId(tombstone.creationId)
+    true
+}
+
 suspend fun AioDatabase.deleteConversationCascade(conversationId: String) = withTransaction {
+    chatAttachmentDao().deleteByConversation(conversationId)
     localSourceArtifactDao().deleteByConversation(conversationId)
     messageDao().deleteByConversation(conversationId)
     conversationDao().deleteById(conversationId)

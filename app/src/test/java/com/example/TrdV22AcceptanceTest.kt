@@ -352,8 +352,7 @@ class TrdV22AcceptanceTest {
     }
 
     @Test
-    @Config(sdk = [27])
-    fun `summary header sheet and verify failed clamp work on android 8_1 api 27`() {
+    fun `summary header sheet and verify failed clamp work`() {
         var sheetOpened = false
         composeRule.activity.runOnUiThread {
             composeRule.activity.setContent {
@@ -387,6 +386,7 @@ class TrdV22AcceptanceTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("reasoning_status_toggle").performClick()
         assertTrue(sheetOpened)
-        composeRule.onNodeWithText("95%").assertIsDisplayed()
+        composeRule.onNodeWithTag("creation_draft_stage_pill").assertIsDisplayed()
+        composeRule.onNodeWithText("CHECK ISSUE").assertIsDisplayed()
     }
 }

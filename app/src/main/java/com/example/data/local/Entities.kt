@@ -25,7 +25,11 @@ data class ConversationEntity(
     val modelId: String,
     val summary: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val boundProjectId: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    val autoFallbackEnabled: Boolean = false
 )
 
 @Entity(tableName = "messages")
@@ -46,7 +50,11 @@ data class MessageEntity(
     @androidx.room.ColumnInfo(defaultValue = "")
     val pastedArtifactId: String = "",
     @androidx.room.ColumnInfo(defaultValue = "0")
-    val pastedLineCount: Int = 0
+    val pastedLineCount: Int = 0,
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val actualModelUsed: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val switchNotice: String = ""
 )
 
 @Entity(tableName = "knowledge_nodes")
@@ -122,7 +130,13 @@ data class DevFileEntity(
     @androidx.room.ColumnInfo(defaultValue = "''")
     val thumbnailPath: String = "",
     @androidx.room.ColumnInfo(defaultValue = "''")
-    val identityHash: String = ""
+    val identityHash: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "''")
+    val projectId: String = "",
+    @androidx.room.ColumnInfo(defaultValue = "1")
+    val versionNumber: Int = 1,
+    @androidx.room.ColumnInfo(defaultValue = "'[]'")
+    val fileTreeJson: String = "[]"
 )
 
 @Entity(
@@ -359,10 +373,31 @@ data class SyncCursorEntity(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "provider_cooldowns")
+fun buildCooldownKey(
+    providerId: String,
+    modelId: String = "",
+    accountKeyHash: String = ""
+): String {
+    fun seg(raw: String): String =
+        raw.trim().replace(Regex("[^a-zA-Z0-9_.\\-]"), "_").take(96)
+    return "${seg(providerId)}__${seg(modelId)}__${seg(accountKeyHash)}"
+}
+
+@Entity(
+    tableName = "provider_cooldowns",
+    indices = [
+        androidx.room.Index(value = ["providerId", "modelId"]),
+        androidx.room.Index(value = ["resetAtMillis"])
+    ]
+)
 data class ProviderCooldownEntity(
-    @PrimaryKey val providerId: String,
+    @PrimaryKey val cooldownKey: String,
+    val providerId: String,
+    val modelId: String = "",
+    val accountKeyHash: String = "",
     val reason: String,
+    val statusCode: Int = 429,
+    val sourceHeader: String = "",
     val retryAfterMillis: Long,
     val resetAtMillis: Long,
     val fallbackProviderId: String = "",
@@ -387,4 +422,83 @@ data class DraftBuildEntity(
     val linkedCreationId: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "chat_attachments",
+    indices = [androidx.room.Index(value = ["conversationId", "messageId"])]
+)
+data class ChatAttachmentEntity(
+    @PrimaryKey val id: String,
+    val messageId: String,
+    val conversationId: String,
+    val mimeType: String,
+    val displayName: String,
+    val localFilePath: String,
+    val thumbnailPath: String = "",
+    val byteSize: Long = 0L,
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val sha256: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "deleted_creation_tombstones",
+    indices = [
+        androidx.room.Index(value = ["expiresAtMillis"]),
+        androidx.room.Index(value = ["conversationId"])
+    ]
+)
+data class DeletedCreationTombstoneEntity(
+    @PrimaryKey val creationId: String,
+    val projectId: String = "",
+    val conversationId: String = "",
+    val title: String = "",
+    val entryPath: String = "",
+    val sourceHash: String = "",
+    val backupJson: String = "{}",
+    val deletedAtMillis: Long = System.currentTimeMillis(),
+    val expiresAtMillis: Long = System.currentTimeMillis() + 30L * 24L * 3600_000L
+)
+
+@Entity(
+    tableName = "model_call_diagnostics",
+    indices = [
+        androidx.room.Index(value = ["createdAtMillis"]),
+        androidx.room.Index(value = ["conversationId", "createdAtMillis"])
+    ]
+)
+data class ModelCallDiagnosticEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val conversationId: String,
+    val requestedProviderId: String,
+    val requestedModelId: String,
+    val actualProviderId: String,
+    val actualModelId: String,
+    val routePath: String,
+    val thinkingLevel: String = "",
+    val statusCode: Int = 200,
+    val latencyMs: Long = 0L,
+    val promptTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val success: Boolean = true,
+    val errorSummary: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "external_sync_state",
+    indices = [androidx.room.Index(value = ["projectId", "targetType"])]
+)
+data class ExternalSyncStateEntity(
+    @PrimaryKey val syncKey: String,
+    val projectId: String,
+    val targetType: String, // DEVICE_SAF | CODESPACE
+    val relativePath: String,
+    val localHash: String,
+    val remoteHash: String,
+    val lastSyncedAtMillis: Long = System.currentTimeMillis(),
+    val conflictState: String = "CLEAN" // CLEAN | CONFLICT | PENDING_PUSH | PENDING_PULL
 )

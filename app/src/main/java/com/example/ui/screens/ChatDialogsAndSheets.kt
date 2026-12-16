@@ -478,6 +478,8 @@ fun ContextInspectorSheet(
     includeKnowledge: Boolean,
     knowledgeCount: Int,
     estimatedTokens: Int,
+    autoFallbackEnabled: Boolean = false,
+    onAutoFallbackChange: (Boolean) -> Unit = {},
     onCustomInstructionsChange: (String) -> Unit,
     onIncludeKnowledgeChange: (Boolean) -> Unit,
     onDismiss: () -> Unit
@@ -532,6 +534,25 @@ fun ContextInspectorSheet(
                     checked = includeKnowledge,
                     onCheckedChange = onIncludeKnowledgeChange,
                     modifier = Modifier.testTag("toggle_inject_knowledge")
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(androidx.compose.ui.res.stringResource(com.example.R.string.auto_fallback_title), style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = androidx.compose.ui.res.stringResource(com.example.R.string.auto_fallback_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = autoFallbackEnabled,
+                    onCheckedChange = onAutoFallbackChange,
+                    modifier = Modifier.testTag("toggle_auto_fallback")
                 )
             }
             OutlinedTextField(

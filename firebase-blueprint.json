@@ -42,6 +42,8 @@
         "providerId": { "type": "string" },
         "modelId": { "type": "string" },
         "summary": { "type": "string" },
+        "boundProjectId": { "type": "string" },
+        "autoFallbackEnabled": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -60,6 +62,8 @@
         "providerId": { "type": "string" },
         "modelId": { "type": "string" },
         "citationsJson": { "type": "string" },
+        "actualModelUsed": { "type": "string" },
+        "switchNotice": { "type": "string" },
         "tokenCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -268,12 +272,17 @@
     },
     "ProviderCooldownDoc": {
       "title": "ProviderCooldownDoc",
-      "description": "Provider quota cooldown timer and active fallback provider state.",
+      "description": "Per-(provider, model, accountKeyHash) rate-limit cooldown timer and state.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
+        "cooldownKey": { "type": "string" },
         "providerId": { "type": "string" },
+        "modelId": { "type": "string" },
+        "accountKeyHash": { "type": "string" },
         "reason": { "type": "string" },
+        "statusCode": { "type": "integer" },
+        "sourceHeader": { "type": "string" },
         "retryAfterMillis": { "type": "integer" },
         "resetAtMillis": { "type": "integer" },
         "fallbackProviderId": { "type": "string" },
@@ -311,9 +320,9 @@
       "schema": { "$ref": "#/entities/ModelCollection" },
       "description": "Private synced AI model collections owned by the signed-in user."
     },
-    "/users/{userId}/provider_cooldowns/{providerId}": {
+    "/users/{userId}/provider_cooldowns/{cooldownKey}": {
       "schema": { "$ref": "#/entities/ProviderCooldownDoc" },
-      "description": "Persisted provider rate-limit cooldowns owned by the user."
+      "description": "Persisted per-(provider, model, account) rate-limit cooldowns owned by the user."
     },
     "/users/{userId}/projects/{projectId}": {
       "schema": { "$ref": "#/entities/CloudProject" },

@@ -11,6 +11,7 @@ import com.example.data.local.EventCacheEntity
 import com.example.data.local.OutboxCommandEntity
 import com.example.data.local.ProviderCooldownEntity
 import com.example.data.local.SyncCursorEntity
+import com.example.data.local.buildCooldownKey
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -77,7 +78,7 @@ class CloudRuntimeSyncRepository(
         localDb.eventCacheDao().observeRecent(sanitizeId(projectId), limit)
 
     fun observeActiveCooldowns(): Flow<List<ProviderCooldownEntity>> =
-        localDb.providerCooldownDao().observeAll()
+        localDb.providerCooldownDao().observeActive()
 
     /**
      * Queues a command in Room `outbox_commands` first (safe offline / process-death durable)
@@ -383,6 +384,8 @@ class CloudRuntimeSyncRepository(
         cleanProjectId: String,
         db: FirebaseFirestore
     ) {
+        val now = System.currentTimeMillis()
+        runCatching { localDb.providerCooldownDao().clearExpired(now) }
         runCatching {
             val cooldowns = db.collection("users").document(uid)
                 .collection("provider_cooldowns")
@@ -390,15 +393,23 @@ class CloudRuntimeSyncRepository(
                 .await()
                 .toObjects(FsProviderCooldownDoc::class.java)
             cooldowns.forEach { cd ->
-                if (cd.providerId.isNotBlank()) {
+                if (cd.providerId.isNotBlank() && cd.resetAtMillis > now) {
+                    val resolvedKey = cd.cooldownKey.ifBlank {
+                        buildCooldownKey(cd.providerId, cd.modelId, cd.accountKeyHash)
+                    }
                     localDb.providerCooldownDao().upsert(
                         ProviderCooldownEntity(
+                            cooldownKey = resolvedKey,
                             providerId = cd.providerId,
+                            modelId = cd.modelId,
+                            accountKeyHash = cd.accountKeyHash,
                             reason = cd.reason,
+                            statusCode = cd.statusCode.toInt().takeIf { it in 100..599 } ?: 429,
+                            sourceHeader = cd.sourceHeader,
                             retryAfterMillis = cd.retryAfterMillis,
                             resetAtMillis = cd.resetAtMillis,
                             fallbackProviderId = cd.fallbackProviderId.orEmpty(),
-                            updatedAtMillis = System.currentTimeMillis()
+                            updatedAtMillis = now
                         )
                     )
                 }
@@ -633,17 +644,32 @@ class CloudRuntimeSyncRepository(
 
     suspend fun saveProviderCooldown(
         providerId: String,
+        modelId: String = "",
+        accountKeyHash: String = "",
         reason: String,
         retryAfterMillis: Long,
+        statusCode: Int = 429,
+        sourceHeader: String = "",
         fallbackProviderId: String = ""
     ) {
         val now = System.currentTimeMillis()
+        localDb.providerCooldownDao().clearExpired(now)
         val resetAt = now + retryAfterMillis.coerceIn(1_000L, 86_400_000L)
-        val cleanId = sanitizeId(providerId)
+        val cleanProvider = sanitizeId(providerId)
+        val cleanModel = modelId.trim().take(160)
+        val cleanAcct = accountKeyHash.trim().take(64)
+        val key = buildCooldownKey(cleanProvider, cleanModel, cleanAcct)
+        val cleanReason = reason.take(200).ifBlank { "Rate limit" }
+        val cleanHeader = sourceHeader.take(120)
         localDb.providerCooldownDao().upsert(
             ProviderCooldownEntity(
-                providerId = cleanId,
-                reason = reason.take(200).ifBlank { "Rate limit" },
+                cooldownKey = key,
+                providerId = cleanProvider,
+                modelId = cleanModel,
+                accountKeyHash = cleanAcct,
+                reason = cleanReason,
+                statusCode = statusCode.coerceIn(400, 599),
+                sourceHeader = cleanHeader,
                 retryAfterMillis = retryAfterMillis.coerceAtLeast(0L),
                 resetAtMillis = resetAt,
                 fallbackProviderId = fallbackProviderId.take(64),
@@ -654,12 +680,17 @@ class CloudRuntimeSyncRepository(
         val uid = resolveAuth()?.currentUser?.uid ?: return
         runCatching {
             db.collection("users").document(uid)
-                .collection("provider_cooldowns").document(cleanId)
+                .collection("provider_cooldowns").document(key)
                 .set(
                     buildMap {
                         put("userId", uid)
-                        put("providerId", cleanId)
-                        put("reason", reason.take(200).ifBlank { "Rate limit" })
+                        put("cooldownKey", key)
+                        put("providerId", cleanProvider)
+                        put("modelId", cleanModel)
+                        put("accountKeyHash", cleanAcct)
+                        put("reason", cleanReason)
+                        put("statusCode", statusCode.coerceIn(400, 599))
+                        put("sourceHeader", cleanHeader)
                         put("retryAfterMillis", retryAfterMillis.coerceIn(0L, 86_400_000L))
                         put("resetAtMillis", resetAt)
                         if (fallbackProviderId.isNotBlank()) put("fallbackProviderId", fallbackProviderId.take(64))
@@ -667,6 +698,28 @@ class CloudRuntimeSyncRepository(
                     }
                 ).await()
         }
+    }
+
+    suspend fun clearProviderCooldown(
+        providerId: String,
+        modelId: String = "",
+        accountKeyHash: String = ""
+    ) {
+        val cleanProvider = sanitizeId(providerId)
+        val key = buildCooldownKey(cleanProvider, modelId.trim(), accountKeyHash.trim())
+        localDb.providerCooldownDao().clearByKey(key)
+        val db = resolveDb() ?: return
+        val uid = resolveAuth()?.currentUser?.uid ?: return
+        runCatching {
+            db.collection("users").document(uid)
+                .collection("provider_cooldowns").document(key)
+                .delete()
+                .await()
+        }
+    }
+
+    suspend fun pruneExpiredCooldowns() {
+        localDb.providerCooldownDao().clearExpired(System.currentTimeMillis())
     }
 
     private fun sanitizeId(raw: String): String =

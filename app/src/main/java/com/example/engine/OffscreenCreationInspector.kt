@@ -48,7 +48,10 @@ data class CreationInspectionReport(
     val emojiUiCount: Int = 0,
     val playtestSummary: String = "",
     val hasTopHudOverlap: Boolean = false,
-    val overlapDescription: String = ""
+    val overlapDescription: String = "",
+    val brokenImagesCount: Int = 0,
+    val smallTargetsCount: Int = 0,
+    val mojibakeCount: Int = 0
 ) {
     val hasIssues: Boolean
         get() = runtimeErrors.isNotEmpty() ||
@@ -57,6 +60,8 @@ data class CreationInspectionReport(
             (hasHorizontalOverflow && overflowDeltaPx >= 18) ||
             (interactionTested && !interactionResponsive) ||
             emojiUiCount > 0 ||
+            mojibakeCount > 0 ||
+            brokenImagesCount > 0 ||
             hasTopHudOverlap
 
     fun diagnosticSummary(): String = buildString {
@@ -84,6 +89,15 @@ data class CreationInspectionReport(
         if (emojiUiCount > 0) {
             append("- Real-time UI audit found $emojiUiCount Unicode emoji(s) used in buttons/HUD text. Replace emoji UI icons with crisp inline `<svg viewBox=\"0 0 24 24\">` vector icons.\n")
         }
+        if (mojibakeCount > 0) {
+            append("- Corrupted Unicode replacement characters (\uFFFD / mojibake) detected in source markup. Ensure clean UTF-8 encoding.\n")
+        }
+        if (brokenImagesCount > 0) {
+            append("- $brokenImagesCount broken image(s) detected (naturalWidth === 0). Use inline SVG or valid bundled/data image URIs.\n")
+        }
+        if (smallTargetsCount > 0) {
+            append("- $smallTargetsCount interactive control(s) smaller than the 48dp (44px) touch target standard. Ensure buttons have min-width: 48px and min-height: 48px.\n")
+        }
     }.trim()
 }
 
@@ -103,15 +117,29 @@ object OffscreenCreationInspector {
     private const val NARROW_CHECK_WIDTH_PX = 360
     private const val NARROW_CHECK_HEIGHT_PX = 640
 
-    private fun recordInspectError(errors: CopyOnWriteArrayList<String>, msg: String?) {
+    private fun recordInspectError(
+        errors: CopyOnWriteArrayList<String>,
+        msg: String?,
+        rawHtml: String? = null,
+        instrumentedHtml: String? = null
+    ) {
         val clean = msg?.trim().orEmpty().take(240)
         val lower = clean.lowercase()
         val benign = lower.contains("resizeobserver loop") ||
             lower.contains("favicon") ||
             lower.contains("audiocontext was not allowed to start") ||
             lower.contains("play() request was interrupted")
-        if (!benign && clean.isNotEmpty() && errors.size < 12 && clean !in errors) {
-            errors.add(clean)
+        if (!benign && clean.isNotEmpty()) {
+            val mappedMsg = if (rawHtml != null && instrumentedHtml != null) {
+                Regex("""\(L(\d+)\)""").replace(clean) { m ->
+                    val lineNo = m.groupValues[1].toIntOrNull() ?: return@replace m.value
+                    val userLine = ArkEngineBuilder.mapRuntimeLineToUserLine(rawHtml, instrumentedHtml, lineNo)
+                    "(L$userLine)"
+                }
+            } else clean
+            if (errors.size < 12 && mappedMsg !in errors) {
+                errors.add(mappedMsg)
+            }
         }
     }
 
@@ -162,7 +190,8 @@ object OffscreenCreationInspector {
                         settings.useWideViewPort = true
                         settings.textZoom = 100
                         settings.mediaPlaybackRequiresUserGesture = true
-                        settings.blockNetworkImage = true
+                        settings.loadsImagesAutomatically = true
+                        settings.blockNetworkImage = false
                         settings.cacheMode = WebSettings.LOAD_NO_CACHE
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
@@ -177,7 +206,7 @@ object OffscreenCreationInspector {
                                 WebViewBridgeSecurity.ALLOWED_ORIGIN_RULES
                             ) { _, message, sourceOrigin, _, _ ->
                                 if (!WebViewBridgeSecurity.isAllowedBridgeOrigin(sourceOrigin)) return@addWebMessageListener
-                                recordInspectError(errors, message.data)
+                                recordInspectError(errors, message.data, compiledHtml, instrumentedHtml)
                             }
                         }
 
@@ -191,7 +220,9 @@ object OffscreenCreationInspector {
                                         lower.contains("audiocontext was not allowed to start") ||
                                         lower.contains("play() request was interrupted")
                                     if (!benign) {
-                                        val msg = "$raw (L${cm.lineNumber()})".take(240)
+                                        val rawLine = cm.lineNumber()
+                                        val userLine = ArkEngineBuilder.mapRuntimeLineToUserLine(compiledHtml, instrumentedHtml, rawLine)
+                                        val msg = "$raw (L$userLine)".take(240)
                                         if (errors.size < 12 && msg !in errors) errors.add(msg)
                                     }
                                 }
@@ -339,7 +370,10 @@ object OffscreenCreationInspector {
                         emojiUiCount = emojiUiCount,
                         playtestSummary = probeResult.summary,
                         hasTopHudOverlap = wideMetrics.hasTopHudOverlap,
-                        overlapDescription = wideMetrics.overlapDescription
+                        overlapDescription = wideMetrics.overlapDescription,
+                        brokenImagesCount = wideMetrics.brokenImagesCount,
+                        smallTargetsCount = wideMetrics.smallTargetsCount,
+                        mojibakeCount = if (compiledHtml.contains('\uFFFD') || compiledHtml.contains("&#65533;")) 1 else 0
                     )
                 } catch (_: Throwable) {
                     null
@@ -360,7 +394,9 @@ object OffscreenCreationInspector {
         val minCanvasHeightPx: Int = 0,
         val domTextLength: Int = 0,
         val hasTopHudOverlap: Boolean = false,
-        val overlapDescription: String = ""
+        val overlapDescription: String = "",
+        val brokenImagesCount: Int = 0,
+        val smallTargetsCount: Int = 0
     )
 
     private data class InteractionProbeResult(
@@ -596,9 +632,28 @@ object OffscreenCreationInspector {
                   }
                   if (overlap) break;
                 }
-                return JSON.stringify({ overflow: overflow, collapsed: collapsed, minH: minH, txt: txt, overlap: overlap, overlapDesc: overlapDesc });
+                var imgs = document.querySelectorAll('img');
+                var brokenImages = 0;
+                for (var ii = 0; ii < imgs.length; ii++) {
+                  var im = imgs[ii];
+                  if (im.complete && im.naturalWidth === 0 && (im.src || im.getAttribute('src'))) {
+                    brokenImages++;
+                  }
+                }
+                var smallTargets = 0;
+                for (var si = 0; si < btns.length && si < 16; si++) {
+                  var sb = btns[si];
+                  var sbs = window.getComputedStyle(sb);
+                  if (sbs.display !== 'none' && sbs.visibility !== 'hidden' && sbs.opacity !== '0') {
+                    var sbr = sb.getBoundingClientRect();
+                    if (sbr.width > 0 && sbr.height > 0 && (sbr.width < 44 || sbr.height < 44)) {
+                      smallTargets++;
+                    }
+                  }
+                }
+                return JSON.stringify({ overflow: overflow, collapsed: collapsed, minH: minH, txt: txt, overlap: overlap, overlapDesc: overlapDesc, brokenImages: brokenImages, smallTargets: smallTargets });
               } catch(e) {
-                return JSON.stringify({ overflow: 0, collapsed: false, minH: 0, txt: 0, overlap: false, overlapDesc: '' });
+                return JSON.stringify({ overflow: 0, collapsed: false, minH: 0, txt: 0, overlap: false, overlapDesc: '', brokenImages: 0, smallTargets: 0 });
               }
             })();
         """.trimIndent()
@@ -619,14 +674,16 @@ object OffscreenCreationInspector {
                 minCanvasHeightPx = obj.optInt("minH", 0),
                 domTextLength = obj.optInt("txt", 0),
                 hasTopHudOverlap = obj.optBoolean("overlap", false),
-                overlapDescription = obj.optString("overlapDesc", "")
+                overlapDescription = obj.optString("overlapDesc", ""),
+                brokenImagesCount = obj.optInt("brokenImages", 0),
+                smallTargetsCount = obj.optInt("smallTargets", 0)
             )
         }.getOrElse { DomMetrics() }
     }
 
     private fun injectHeadProbe(html: String, viewportW: Int, viewportH: Int): String {
         val probe = """
-            <script>
+            <script data-aio-runtime="probe">
             (function(){
               var r = document.documentElement;
               if (r) {

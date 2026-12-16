@@ -1,9 +1,10 @@
 package com.example.ui.components
 
+import android.animation.ValueAnimator
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Schedule
@@ -56,25 +58,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -82,9 +87,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
+import kotlinx.coroutines.delay
 
 enum class ActivityKind {
     THINKING,
@@ -112,7 +119,8 @@ enum class TimelineNodeStyle {
 data class TimelineStepNode(
     val label: String,
     val style: TimelineNodeStyle = TimelineNodeStyle.DOT,
-    val isActive: Boolean = false
+    val isActive: Boolean = false,
+    val detail: String = ""
 )
 
 /**
@@ -508,12 +516,24 @@ fun ReasoningStatusHeader(
     isStreaming: Boolean = false,
     activeToolStatus: String? = null,
     messageKey: Any = "stream",
+    elapsedSeconds: Int? = null,
+    waitingModelLabel: String? = null,
     onOpenSummarySheet: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalAioVisualTokens.current
     val haptic = LocalHapticFeedback.current
     var isExpanded by remember(messageKey) { mutableStateOf(false) }
+    var liveElapsedSec by remember(messageKey, isStreaming) { mutableIntStateOf(0) }
+
+    LaunchedEffect(isStreaming, messageKey) {
+        if (!isStreaming) return@LaunchedEffect
+        liveElapsedSec = 0
+        while (true) {
+            delay(1000L)
+            liveElapsedSec++
+        }
+    }
 
     val summary = remember(reasoningTrace, streamingContent, isStreaming) {
         ReasoningStatusParser.summarize(
@@ -544,14 +564,37 @@ fun ReasoningStatusHeader(
         ActivityKind.DONE -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    val displayStatus = remember(summary, activeToolStatus, isStreaming) {
-        val cleanTool = activeToolStatus?.trim()?.trimEnd('…')?.trim()
-        if (isStreaming && !cleanTool.isNullOrBlank() &&
-            (summary.kind == ActivityKind.THINKING || summary.kind == ActivityKind.RESPONDING)
-        ) {
-            cleanTool
+    val displayStatus = remember(
+        summary,
+        activeToolStatus,
+        isStreaming,
+        liveElapsedSec,
+        elapsedSeconds,
+        waitingModelLabel,
+        reasoningTrace,
+        streamingContent
+    ) {
+        if (isStreaming) {
+            val cleanTool = activeToolStatus?.trim()?.trimEnd('…')?.trim()
+            val base = when {
+                !cleanTool.isNullOrBlank() &&
+                    (summary.kind == ActivityKind.THINKING || summary.kind == ActivityKind.RESPONDING) -> cleanTool
+                reasoningTrace.isBlank() && streamingContent.isBlank() && !waitingModelLabel.isNullOrBlank() ->
+                    "Waiting for $waitingModelLabel"
+                else -> summary.statusLabel
+            }
+            if (liveElapsedSec > 0) "$base · ${liveElapsedSec}s" else base
         } else {
-            summary.statusLabel
+            val completedSec = elapsedSeconds?.takeIf { it > 0 }
+            when {
+                completedSec != null && summary.steps.size >= 2 ->
+                    "Worked for ${completedSec}s · ${summary.steps.size} steps"
+                completedSec != null && summary.statusLabel.equals("Thought process", ignoreCase = true) ->
+                    "Worked for ${completedSec}s"
+                completedSec != null ->
+                    "Worked for ${completedSec}s · ${summary.statusLabel}"
+                else -> summary.statusLabel
+            }
         }
     }
 
@@ -728,11 +771,15 @@ fun SummaryTimelineSheet(
     onDismiss: () -> Unit
 ) {
     val tokens = LocalAioVisualTokens.current
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showRawNotes by remember { mutableStateOf(false) }
 
     val sheetBg = if (tokens.isDark) Color(0xFF0E1320) else MaterialTheme.colorScheme.surface
     val activeAccent = if (tokens.isDark) tokens.glowPrimary else Color(0xFFD97757)
+    val sanitizedTrace = remember(rawTrace) { sanitizeTraceForDisplay(rawTrace) }
+    val copyLogToast = stringResource(R.string.summary_copied_toast)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -748,7 +795,7 @@ fun SummaryTimelineSheet(
                 .padding(bottom = 18.dp)
                 .testTag("summary_timeline_sheet")
         ) {
-            // Centered header bar with left × close button
+            // Header bar with left × close button, centered title, and Copy Log action
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -763,7 +810,7 @@ fun SummaryTimelineSheet(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "Close summary",
+                        contentDescription = stringResource(R.string.cd_close_summary),
                         tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
@@ -778,6 +825,41 @@ fun SummaryTimelineSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.align(Alignment.Center)
                 )
+
+                TextButton(
+                    onClick = {
+                        val copyText = buildString {
+                            if (nodes.isNotEmpty()) {
+                                nodes.forEachIndexed { idx, n ->
+                                    append("${idx + 1}. ${n.label}")
+                                    if (n.detail.isNotBlank()) append(" — ${n.detail}")
+                                    append('\n')
+                                }
+                            }
+                            if (sanitizedTrace.isNotBlank()) {
+                                if (isNotEmpty()) append('\n')
+                                append(sanitizedTrace)
+                            }
+                        }.trim()
+                        clipboard.setText(AnnotatedString(copyText.ifBlank { title }))
+                        Toast.makeText(context, copyLogToast, Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .heightIn(min = 48.dp)
+                        .testTag("summary_copy_log_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.summary_copy_log),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
             }
 
             Column(
@@ -797,7 +879,7 @@ fun SummaryTimelineSheet(
                     )
                 }
 
-                if (rawTrace.isNotBlank()) {
+                if (sanitizedTrace.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -848,7 +930,7 @@ fun SummaryTimelineSheet(
                                 .testTag("reasoning_trace_panel")
                         ) {
                             Text(
-                                text = formatReasoningBody(rawTrace, MaterialTheme.colorScheme.onSurface),
+                                text = formatReasoningBody(sanitizedTrace, MaterialTheme.colorScheme.onSurface),
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 11.5.sp,
                                 lineHeight = 17.sp,
@@ -943,49 +1025,103 @@ private fun TimelineNodeRow(
             )
         }
 
-        // Step label
+        // Step label + optional badge/detail
         val highlight = node.style != TimelineNodeStyle.DOT || node.isActive
-        Text(
-            text = node.label,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontFamily = SpaceGroteskFamily,
-                fontSize = 15.5.sp,
-                lineHeight = 22.sp,
-                fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal
-            ),
-            color = when {
-                node.isActive -> MaterialTheme.colorScheme.onSurface
-                highlight -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.94f)
-                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
-            },
+        val styleBadge = when (node.style) {
+            TimelineNodeStyle.FILE_CREATE -> "File"
+            TimelineNodeStyle.TERMINAL -> "Shell"
+            TimelineNodeStyle.SEARCH -> "Search"
+            TimelineNodeStyle.TOOL -> "Tool"
+            TimelineNodeStyle.DOT -> null
+        }
+        Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(top = 2.dp, bottom = 14.dp)
-        )
+                .padding(top = 2.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = node.label,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontFamily = SpaceGroteskFamily,
+                        fontSize = 15.5.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = if (highlight) FontWeight.Medium else FontWeight.Normal
+                    ),
+                    color = when {
+                        node.isActive -> MaterialTheme.colorScheme.onSurface
+                        highlight -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.94f)
+                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+                    },
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (styleBadge != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = styleBadge,
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            if (node.detail.isNotBlank()) {
+                Text(
+                    text = node.detail,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
 @Composable
 private fun PulsingTimelineDot(accent: Color) {
-    val infinite = rememberInfiniteTransition(label = "timeline_pulse")
-    val alpha by infinite.animateFloat(
-        initialValue = 0.50f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 780, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "timeline_pulse_alpha"
-    )
-    val scaleRadius by infinite.animateFloat(
-        initialValue = 0.72f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 780, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "timeline_pulse_radius"
-    )
+    val animatorsEnabled = remember {
+        runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
+    }
+    val alpha: Float
+    val scaleRadius: Float
+    if (animatorsEnabled) {
+        val infinite = rememberInfiniteTransition(label = "timeline_pulse")
+        val a by infinite.animateFloat(
+            initialValue = 0.50f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 780, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "timeline_pulse_alpha"
+        )
+        val r by infinite.animateFloat(
+            initialValue = 0.72f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 780, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "timeline_pulse_radius"
+        )
+        alpha = a
+        scaleRadius = r
+    } else {
+        alpha = 1f
+        scaleRadius = 0.92f
+    }
     Canvas(modifier = Modifier.size(16.dp)) {
         drawCircle(
             color = accent.copy(alpha = 0.22f * alpha),
@@ -1005,51 +1141,33 @@ private fun ActivityStatusIcon(
     accent: Color
 ) {
     if (isStreaming) {
-        val infinite = rememberInfiniteTransition(label = "activity_ring")
-        val sweepAngle by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1250, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "activity_spin"
-        )
-        val pulse by infinite.animateFloat(
-            initialValue = 0.45f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "activity_pulse"
-        )
-        Box(
-            modifier = Modifier.size(16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Canvas(modifier = Modifier.size(16.dp)) {
-                val stroke = 1.7.dp.toPx()
-                val pad = stroke / 2f
-                drawCircle(
-                    color = accent.copy(alpha = 0.22f),
-                    radius = (size.minDimension - stroke) / 2f,
-                    style = Stroke(width = stroke)
-                )
-                drawArc(
-                    color = accent.copy(alpha = 0.92f),
-                    startAngle = sweepAngle,
-                    sweepAngle = 115f,
-                    useCenter = false,
-                    topLeft = Offset(pad, pad),
-                    size = Size(size.width - stroke, size.height - stroke),
-                    style = Stroke(width = stroke, cap = StrokeCap.Round)
-                )
-                drawCircle(
-                    color = accent.copy(alpha = pulse),
-                    radius = 2.1.dp.toPx()
-                )
-            }
+        val animatorsEnabled = remember {
+            runCatching { ValueAnimator.areAnimatorsEnabled() }.getOrDefault(true)
+        }
+        val pulse: Float = if (animatorsEnabled) {
+            val infinite = rememberInfiniteTransition(label = "activity_dot")
+            val p by infinite.animateFloat(
+                initialValue = 0.42f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "activity_pulse"
+            )
+            p
+        } else {
+            0.9f
+        }
+        Canvas(modifier = Modifier.size(14.dp)) {
+            drawCircle(
+                color = accent.copy(alpha = 0.20f * pulse),
+                radius = 6.2.dp.toPx()
+            )
+            drawCircle(
+                color = accent.copy(alpha = pulse),
+                radius = 3.2.dp.toPx()
+            )
         }
     } else {
         val icon = when (kind) {
@@ -1066,20 +1184,30 @@ private fun ActivityStatusIcon(
     }
 }
 
+private val TRACE_INTERNAL_TAG_REGEX = Regex(
+    """(?i)\[(?:status|step|activity)\s*:[^\]]+\]|<tool_call>[\s\S]*?(?:</tool_call>|$)|\[\[STAGE_DRAFT:[\s\S]*?(?:\[\[/STAGE_DRAFT]]|$)"""
+)
+
+private fun sanitizeTraceForDisplay(trace: String): String =
+    TRACE_INTERNAL_TAG_REGEX.replace(trace, "")
+        .replace(Regex("""\n{3,}"""), "\n\n")
+        .trim()
+
 private fun formatReasoningBody(trace: String, headingColor: Color) = buildAnnotatedString {
+    val clean = sanitizeTraceForDisplay(trace)
     var idx = 0
-    while (idx < trace.length) {
-        if (trace.startsWith("**", idx)) {
-            val end = trace.indexOf("**", idx + 2)
+    while (idx < clean.length) {
+        if (clean.startsWith("**", idx)) {
+            val end = clean.indexOf("**", idx + 2)
             if (end > idx + 2) {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = headingColor)) {
-                    append(trace.substring(idx + 2, end))
+                    append(clean.substring(idx + 2, end))
                 }
                 idx = end + 2
                 continue
             }
         }
-        append(trace[idx])
+        append(clean[idx])
         idx++
     }
 }

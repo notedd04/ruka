@@ -795,6 +795,53 @@ class AioToolExecutor(
                 }
             }
 
+            "shell" -> {
+                val cmd = args.optString("cmd").ifBlank { args.optString("command") }.trim()
+                val res = container.aioLocalShellEngine.execute(projectId, cmd)
+                ToolExecResult(
+                    success = res.exitCode == 0,
+                    summary = res.summary,
+                    outputForModel = "[SHELL exit=${res.exitCode}]:\n${res.output}"
+                )
+            }
+
+            "write_file" -> {
+                val filePath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val content = args.optString("content")
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val rewriteReason = args.optString("rewrite_reason")
+                    .ifBlank { args.optString("rewriteReason") }
+                    .ifBlank { args.optString("reason") }
+                    .trim()
+                    .ifBlank { null }
+                val outcome = container.aioPatchEngine.writeFile(
+                    projectId = projectId,
+                    filePath = filePath,
+                    newContent = content,
+                    expectedHash = expectedHash,
+                    rewriteReason = rewriteReason
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "rollback_file" -> {
+                val snapId = args.optString("snapshot_id").ifBlank { args.optString("snapshotId") }.trim().ifBlank { "latest" }
+                val outcome = container.aioPatchEngine.rollbackFile(projectId, snapId)
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success) outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
             "device_diagnostics" -> {
                 val snap = DeviceActionHelper.collectDeviceDiagnostics(container.appContext)
                 ToolExecResult(

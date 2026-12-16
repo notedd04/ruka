@@ -59,6 +59,8 @@ service cloud.firestore {
         && validStr(data.providerId, 1, 64)
         && validStr(data.modelId, 1, 160)
         && (!('summary' in data) || validStr(data.summary, 0, 4000))
+        && (!('boundProjectId' in data) || validStr(data.boundProjectId, 0, 128))
+        && (!('autoFallbackEnabled' in data) || data.autoFallbackEnabled is bool)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -72,6 +74,8 @@ service cloud.firestore {
         && validStr(data.providerId, 1, 64)
         && validStr(data.modelId, 1, 160)
         && (!('citationsJson' in data) || validStr(data.citationsJson, 0, 16000))
+        && (!('actualModelUsed' in data) || validStr(data.actualModelUsed, 0, 160))
+        && (!('switchNotice' in data) || validStr(data.switchNotice, 0, 400))
         && data.tokenCount is int && data.tokenCount >= 0 && data.tokenCount <= 10000000
         && data.createdAt is timestamp;
     }
@@ -112,10 +116,15 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidProviderCooldown(data, userId, providerId) {
+    function isValidProviderCooldown(data, userId, cooldownKey) {
       return data.userId is string && data.userId == userId
-        && data.providerId is string && data.providerId == providerId && isValidId(providerId)
+        && (!('cooldownKey' in data) || (data.cooldownKey is string && data.cooldownKey == cooldownKey))
+        && validStr(data.providerId, 1, 64)
+        && (!('modelId' in data) || validStr(data.modelId, 0, 160))
+        && (!('accountKeyHash' in data) || validStr(data.accountKeyHash, 0, 64))
         && validStr(data.reason, 1, 200)
+        && (!('statusCode' in data) || (data.statusCode is int && data.statusCode >= 0 && data.statusCode <= 599))
+        && (!('sourceHeader' in data) || validStr(data.sourceHeader, 0, 120))
         && data.retryAfterMillis is int && data.retryAfterMillis >= 0 && data.retryAfterMillis <= 86400000
         && data.resetAtMillis is int && data.resetAtMillis >= 0
         && (!('fallbackProviderId' in data) || validStr(data.fallbackProviderId, 0, 64))
@@ -272,7 +281,7 @@ service cloud.firestore {
         allow create: if isOwner(userId)
           && isValidId(conversationId)
           && incoming().keys().hasAll(['userId', 'workspaceId', 'title', 'pinned', 'providerId', 'modelId', 'createdAt', 'updatedAt'])
-          && incoming().keys().hasOnly(['userId', 'workspaceId', 'title', 'pinned', 'providerId', 'modelId', 'summary', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['userId', 'workspaceId', 'title', 'pinned', 'providerId', 'modelId', 'summary', 'boundProjectId', 'autoFallbackEnabled', 'createdAt', 'updatedAt'])
           && isValidConversation(incoming(), userId)
           && incoming().createdAt <= request.time
           && incoming().updatedAt <= request.time;
@@ -282,7 +291,7 @@ service cloud.firestore {
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt <= request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceId', 'title', 'pinned', 'providerId', 'modelId', 'summary', 'updatedAt']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceId', 'title', 'pinned', 'providerId', 'modelId', 'summary', 'boundProjectId', 'autoFallbackEnabled', 'updatedAt']);
 
         match /messages/{messageId} {
           allow list: if isOwner(userId);
@@ -291,7 +300,7 @@ service cloud.firestore {
             && isValidId(conversationId)
             && isValidId(messageId)
             && incoming().keys().hasAll(['userId', 'conversationId', 'role', 'content', 'providerId', 'modelId', 'tokenCount', 'createdAt'])
-            && incoming().keys().hasOnly(['userId', 'conversationId', 'role', 'content', 'reasoningTrace', 'providerId', 'modelId', 'citationsJson', 'tokenCount', 'createdAt'])
+            && incoming().keys().hasOnly(['userId', 'conversationId', 'role', 'content', 'reasoningTrace', 'providerId', 'modelId', 'citationsJson', 'actualModelUsed', 'switchNotice', 'tokenCount', 'createdAt'])
             && isValidMessage(incoming(), userId, conversationId)
             && incoming().createdAt <= request.time;
           allow update: if false;
@@ -355,14 +364,14 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'modelIds', 'updatedAt']);
       }
 
-      match /provider_cooldowns/{providerId} {
+      match /provider_cooldowns/{cooldownKey} {
         allow list: if isOwner(userId);
-        allow get, delete: if isOwner(userId) && isValidId(providerId);
+        allow get, delete: if isOwner(userId) && isValidId(cooldownKey);
         allow create, update: if isOwner(userId)
-          && isValidId(providerId)
+          && isValidId(cooldownKey)
           && incoming().keys().hasAll(['userId', 'providerId', 'reason', 'retryAfterMillis', 'resetAtMillis', 'updatedAt'])
-          && incoming().keys().hasOnly(['userId', 'providerId', 'reason', 'retryAfterMillis', 'resetAtMillis', 'fallbackProviderId', 'updatedAt'])
-          && isValidProviderCooldown(incoming(), userId, providerId)
+          && incoming().keys().hasOnly(['userId', 'cooldownKey', 'providerId', 'modelId', 'accountKeyHash', 'reason', 'statusCode', 'sourceHeader', 'retryAfterMillis', 'resetAtMillis', 'fallbackProviderId', 'updatedAt'])
+          && isValidProviderCooldown(incoming(), userId, cooldownKey)
           && incoming().updatedAt <= request.time;
       }
 

@@ -97,7 +97,8 @@
         <activity
             android:name=".GameWindowActivity"
             android:exported="false"
-            android:documentLaunchMode="intoExisting"
+            android:launchMode="singleTask"
+            android:documentLaunchMode="never"
             android:autoRemoveFromRecents="false"
             android:hardwareAccelerated="true"
             android:resizeableActivity="true"

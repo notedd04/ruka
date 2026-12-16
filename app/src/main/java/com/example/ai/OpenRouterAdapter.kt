@@ -190,6 +190,7 @@ class OpenRouterAdapter(
         var ultraCompact = false
         var continuationPasses = 0
 
+        val startMs = System.currentTimeMillis()
         while (true) {
             val attempt = executeOpenRouterStream(
                 apiKey = apiKey,
@@ -210,9 +211,7 @@ class OpenRouterAdapter(
                     val hitLengthCutoff = attempt.finishReason == "length" && attempt.toolCalls.isEmpty()
                     if (hitLengthCutoff && continuationPasses < 2) {
                         continuationPasses++
-                        val partialSoFar = combinedText.toString().ifBlank {
-                            "[Internal reasoning excerpt]: ${combinedReason.takeLast(1200)}"
-                        }
+                        val partialSoFar = combinedText.toString().ifBlank { "Continue directly with the final answer." }
                         val continuationTurns = currentRequest.messages + listOf(
                             ChatTurn("assistant", partialSoFar),
                             ChatTurn("user", "Continue seamlessly and deliver your complete final answer now without repeating prior reasoning.")
@@ -221,18 +220,27 @@ class OpenRouterAdapter(
                         continue
                     }
 
-                    val finalText = combinedText.toString().ifBlank {
-                        if (attempt.toolCalls.isNotEmpty()) "" else combinedReason.toString().trim()
-                    }
+                    // NEVER promote internal reasoningTrace into visible fullText
+                    val finalText = combinedText.toString()
                     if (finalText.isBlank() && attempt.toolCalls.isEmpty()) {
-                        emit(NormalizedStreamEvent.Error("OpenRouter returned an empty response. Please retry or pick another model."))
+                        emit(
+                            NormalizedStreamEvent.Error(
+                                message = "${request.model.displayName} returned an empty visible response. Please retry.",
+                                routePath = "openrouter_sse"
+                            )
+                        )
                     } else {
                         emit(
                             NormalizedStreamEvent.Completed(
                                 fullText = finalText,
                                 reasoningTrace = combinedReason.toString(),
                                 estimatedTokens = (finalText.length / 4).coerceAtLeast(1),
-                                toolCalls = attempt.toolCalls
+                                toolCalls = attempt.toolCalls,
+                                actualModelId = request.model.id,
+                                providerId = ProviderId.OPENROUTER.id,
+                                routePath = "openrouter_sse",
+                                statusCode = 200,
+                                latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                             )
                         )
                     }
@@ -243,7 +251,13 @@ class OpenRouterAdapter(
                         ultraCompact = true
                         continue
                     }
-                    emit(NormalizedStreamEvent.Error(attempt.message))
+                    emit(
+                        NormalizedStreamEvent.Error(
+                            message = attempt.message,
+                            statusCode = 413,
+                            routePath = "openrouter_sse"
+                        )
+                    )
                     break
                 }
                 is AttemptOutcome.Failure -> {
@@ -251,7 +265,11 @@ class OpenRouterAdapter(
                         NormalizedStreamEvent.Error(
                             message = attempt.message,
                             isRateLimit = attempt.isRateLimit,
-                            isUnavailable = attempt.isUnavailable
+                            isUnavailable = attempt.isUnavailable,
+                            statusCode = attempt.statusCode,
+                            retryAfterMs = attempt.retryAfterMs,
+                            sourceHeader = attempt.sourceHeader,
+                            routePath = "openrouter_sse"
                         )
                     )
                     break
@@ -272,7 +290,10 @@ class OpenRouterAdapter(
         data class Failure(
             val message: String,
             val isRateLimit: Boolean = false,
-            val isUnavailable: Boolean = false
+            val isUnavailable: Boolean = false,
+            val statusCode: Int = 0,
+            val retryAfterMs: Long? = null,
+            val sourceHeader: String = ""
         ) : AttemptOutcome
     }
 
@@ -415,18 +436,23 @@ class OpenRouterAdapter(
                                 "OpenRouter context limit hit; compacting thread history…"
                             )
                         }
-                        val retryAfterHeader = resp.header("Retry-After")
-                        val retryMs = com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(retryAfterHeader, errText)
+                        val retryAfterHeader = resp.header("Retry-After").orEmpty()
+                        val retryMs = com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(
+                            retryAfterHeader.ifBlank { null },
+                            errText
+                        )
                         val waitSec = (retryMs / 1000L).coerceAtLeast(1L)
                         val msg = when (resp.code) {
-                            429 -> "OpenRouter rate limit reached for ${request.model.displayName} (retry in ${waitSec}s). Choose another :free model or wait for cooldown."
-                            404, 503 -> "${request.model.displayName} is currently unavailable (HTTP ${resp.code}). Please pick an alternative model."
-                            else -> "OpenRouter HTTP ${resp.code}: ${errText.take(240)}"
+                            429 -> "OpenRouter rate limit reached for ${request.model.displayName} (retry in ${waitSec}s)."
+                            else -> ProviderTelemetryUtils.sanitizeHttpErrorBody(resp.code, errText, "OpenRouter", request.model.displayName)
                         }
                         return AttemptOutcome.Failure(
                             message = msg,
                             isRateLimit = resp.code == 429,
-                            isUnavailable = resp.code == 404 || resp.code == 503
+                            isUnavailable = resp.code == 404 || resp.code == 503,
+                            statusCode = resp.code,
+                            retryAfterMs = if (resp.code == 429) retryMs else null,
+                            sourceHeader = if (retryAfterHeader.isNotBlank()) "Retry-After: $retryAfterHeader" else ""
                         )
                     }
 

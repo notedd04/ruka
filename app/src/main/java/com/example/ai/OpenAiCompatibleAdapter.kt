@@ -243,11 +243,19 @@ class OpenAiCompatibleAdapter(
                                 return@use
                             }
                         }
+                        val retryHdr = resp.header("Retry-After").orEmpty()
+                        val retryMs = if (resp.code == 429) {
+                            com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(retryHdr.ifBlank { null }, err)
+                        } else null
                         emit(
                             NormalizedStreamEvent.Error(
-                                message = "${providerId.displayName} HTTP ${resp.code}: ${err.take(240)}",
+                                message = ProviderTelemetryUtils.sanitizeHttpErrorBody(resp.code, err, providerId.displayName, request.model.displayName),
                                 isRateLimit = resp.code == 429,
-                                isUnavailable = resp.code == 404 || resp.code == 503
+                                isUnavailable = resp.code == 404 || resp.code == 503,
+                                statusCode = resp.code,
+                                retryAfterMs = retryMs,
+                                sourceHeader = if (retryHdr.isNotBlank()) "Retry-After: $retryHdr" else "",
+                                routePath = "${providerId.id}_sse"
                             )
                         )
                         return@flow
@@ -306,18 +314,26 @@ class OpenAiCompatibleAdapter(
                     argumentsJson = toolCallArgs[idx]?.toString().orEmpty().ifBlank { "{}" }
                 )
             }
-            val finalText = textAcc.toString().ifBlank {
-                if (parsedCalls.isNotEmpty()) "" else reasonAcc.toString().trim()
-            }
+            // NEVER promote internal reasoning into visible finalText
+            val finalText = textAcc.toString()
             if (finalText.isBlank() && parsedCalls.isEmpty()) {
-                emit(NormalizedStreamEvent.Error("${providerId.displayName} returned an empty response. Please retry."))
+                emit(
+                    NormalizedStreamEvent.Error(
+                        message = "${providerId.displayName} returned an empty visible response. Please retry.",
+                        routePath = "${providerId.id}_sse"
+                    )
+                )
             } else {
                 emit(
                     NormalizedStreamEvent.Completed(
                         fullText = finalText,
                         reasoningTrace = reasonAcc.toString(),
                         estimatedTokens = (finalText.length / 4).coerceAtLeast(1),
-                        toolCalls = parsedCalls
+                        toolCalls = parsedCalls,
+                        actualModelId = request.model.id,
+                        providerId = providerId.id,
+                        routePath = "${providerId.id}_sse",
+                        statusCode = 200
                     )
                 )
             }
@@ -574,7 +590,20 @@ class AnthropicAdapter(
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     val err = resp.body?.string().orEmpty()
-                    emit(NormalizedStreamEvent.Error("Anthropic HTTP ${resp.code}: ${err.take(240)}"))
+                    val retryHdr = resp.header("Retry-After").orEmpty()
+                    emit(
+                        NormalizedStreamEvent.Error(
+                            message = ProviderTelemetryUtils.sanitizeHttpErrorBody(resp.code, err, "Anthropic", request.model.displayName),
+                            isRateLimit = resp.code == 429,
+                            isUnavailable = resp.code == 404 || resp.code == 503,
+                            statusCode = resp.code,
+                            retryAfterMs = if (resp.code == 429) {
+                                com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(retryHdr.ifBlank { null }, err)
+                            } else null,
+                            sourceHeader = if (retryHdr.isNotBlank()) "Retry-After: $retryHdr" else "",
+                            routePath = "anthropic_sse"
+                        )
+                    )
                     return@flow
                 }
                 val stream = resp.body?.byteStream() ?: run {

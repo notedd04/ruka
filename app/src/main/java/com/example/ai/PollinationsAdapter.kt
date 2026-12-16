@@ -467,10 +467,14 @@ class PollinationsAdapter(
             )
         )
 
+        val startMs = System.currentTimeMillis()
         var lastError = "Pollinations did not return a response."
         var sawRateLimit = false
         var sawContextLimit = false
         var maxWaitMs = 0L
+        var lastStatusCode = 0
+        var lastSourceHeader = ""
+        var lastRouteLabel = ""
         var terminalEmitted = false
         var includeTools = fitted.second != null
 
@@ -520,17 +524,21 @@ class PollinationsAdapter(
 
                 try {
                     client.newCall(httpReq).execute().use { resp ->
+                        lastRouteLabel = route.label
                         if (!resp.isSuccessful) {
                             val err = resp.body?.string().orEmpty().trim()
                             val errLower = err.lowercase()
+                            lastStatusCode = resp.code
+                            val retryHdr = resp.header("Retry-After").orEmpty()
                             when {
                                 resp.code == 429 -> {
                                     sawRateLimit = true
                                     val waitMs = PollinationsRequestCoordinator.recordRateLimit(
                                         endpointKey = route.endpointKey,
-                                        retryAfterHeader = resp.header("Retry-After")
+                                        retryAfterHeader = retryHdr.ifBlank { null }
                                     )
                                     maxWaitMs = maxOf(maxWaitMs, waitMs)
+                                    if (retryHdr.isNotBlank()) lastSourceHeader = "Retry-After: $retryHdr"
                                     val waitSec = (waitMs / 1000L).coerceAtLeast(1L)
                                     lastError = "Pollinations rate limit (HTTP 429) on ${route.label} — retry in ${waitSec}s."
                                 }
@@ -542,14 +550,14 @@ class PollinationsAdapter(
                                 }
                                 resp.code in listOf(400, 413, 422) && ProgressiveContextReader.looksLikeContextOverflow(errLower) -> {
                                     sawContextLimit = true
-                                    lastError = "Context length exceeded: ${err.take(180)}"
+                                    lastError = ProviderTelemetryUtils.sanitizeHttpErrorBody(resp.code, err, "Pollinations", request.model.id)
                                 }
                                 resp.code >= 500 -> {
                                     transientFailure = true
-                                    lastError = "Pollinations service error (HTTP ${resp.code}): ${err.take(160).ifBlank { resp.message }}"
+                                    lastError = ProviderTelemetryUtils.sanitizeHttpErrorBody(resp.code, err, "Pollinations", request.model.id)
                                 }
                                 else -> {
-                                    lastError = "Pollinations HTTP ${resp.code}: ${err.take(160).ifBlank { resp.message }}"
+                                    lastError = ProviderTelemetryUtils.sanitizeHttpErrorBody(resp.code, err, "Pollinations", request.model.id)
                                 }
                             }
                             return@use
@@ -700,7 +708,12 @@ class PollinationsAdapter(
                             fullText = full,
                             reasoningTrace = reasoningAcc.toString().trim(),
                             toolCalls = resolvedToolCalls,
-                            estimatedTokens = (full.length / 4).coerceAtLeast(1)
+                            estimatedTokens = (full.length / 4).coerceAtLeast(1),
+                            actualModelId = request.model.id,
+                            providerId = ProviderId.POLLINATIONS.id,
+                            routePath = lastRouteLabel.ifBlank { route.label },
+                            statusCode = 200,
+                            latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                         )
                     )
                     terminalEmitted = true
@@ -709,7 +722,14 @@ class PollinationsAdapter(
 
                 // Immediately hand off to ProgressiveContextReader on context overflow
                 if (sawContextLimit) {
-                    emit(NormalizedStreamEvent.Error(lastError, isRateLimit = false))
+                    emit(
+                        NormalizedStreamEvent.Error(
+                            message = lastError,
+                            isRateLimit = false,
+                            statusCode = lastStatusCode,
+                            routePath = lastRouteLabel.ifBlank { route.label }
+                        )
+                    )
                     terminalEmitted = true
                     break
                 }
@@ -723,11 +743,21 @@ class PollinationsAdapter(
         if (!terminalEmitted) {
             val hint = if (sawRateLimit) {
                 val waitHint = if (maxWaitMs > 1_000L) " Wait ~${(maxWaitMs / 1000L).coerceAtLeast(1)}s" else " Wait a moment"
-                "$waitHint, add an optional Pollinations token in Settings, or switch to Gemini / OpenRouter :free."
+                "$waitHint, add an optional Pollinations token in Settings, or switch models."
             } else {
-                " Add an optional Pollinations token in Settings or switch models."
+                ""
             }
-            emit(NormalizedStreamEvent.Error("$lastError$hint", isRateLimit = sawRateLimit))
+            emit(
+                NormalizedStreamEvent.Error(
+                    message = "$lastError$hint",
+                    isRateLimit = sawRateLimit,
+                    isUnavailable = lastStatusCode == 404 || lastStatusCode == 503,
+                    statusCode = lastStatusCode,
+                    retryAfterMs = maxWaitMs.takeIf { it > 0L },
+                    sourceHeader = lastSourceHeader,
+                    routePath = lastRouteLabel
+                )
+            )
         }
     }.flowOn(Dispatchers.IO)
 
@@ -853,20 +883,71 @@ class PollinationsAdapter(
             while (totalSize() > maxTotalChars && cloned.length() > 0) {
                 var longestIdx = -1
                 var longestLen = 0
+                var longestIsArray = false
                 for (i in 0 until cloned.length()) {
                     val msgObj = cloned.optJSONObject(i) ?: continue
-                    val strVal = msgObj.opt("content") as? String ?: continue
-                    if (strVal.length > longestLen) {
-                        longestLen = strVal.length
-                        longestIdx = i
+                    val rawVal = msgObj.opt("content")
+                    when (rawVal) {
+                        is String -> if (rawVal.length > longestLen) {
+                            longestLen = rawVal.length
+                            longestIdx = i
+                            longestIsArray = false
+                        }
+                        is JSONArray -> {
+                            val arrLen = rawVal.toString().length
+                            if (arrLen > longestLen) {
+                                longestLen = arrLen
+                                longestIdx = i
+                                longestIsArray = true
+                            }
+                        }
                     }
                 }
                 if (longestIdx < 0 || longestLen <= 600) break
                 val targetObj = cloned.getJSONObject(longestIdx)
-                val targetStr = targetObj.getString("content")
-                val overage = (totalSize() - maxTotalChars).coerceAtLeast(250)
-                val keepLen = (targetStr.length - overage - 48).coerceAtLeast(450)
-                targetObj.put("content", targetStr.take(keepLen) + "\n...[trimmed for gateway limit]")
+                if (longestIsArray) {
+                    val partsArr = targetObj.getJSONArray("content")
+                    var shrankPart = false
+                    // First trim large text parts inside multimodal messages
+                    var largestTextPartIdx = -1
+                    var largestTextPartLen = 0
+                    var firstImagePartIdx = -1
+                    for (p in 0 until partsArr.length()) {
+                        val part = partsArr.optJSONObject(p) ?: continue
+                        when (part.optString("type")) {
+                            "text" -> {
+                                val tLen = part.optString("text").length
+                                if (tLen > largestTextPartLen) {
+                                    largestTextPartLen = tLen
+                                    largestTextPartIdx = p
+                                }
+                            }
+                            "image_url" -> if (firstImagePartIdx < 0) firstImagePartIdx = p
+                        }
+                    }
+                    if (largestTextPartIdx >= 0 && largestTextPartLen > 450) {
+                        val tp = partsArr.getJSONObject(largestTextPartIdx)
+                        val oldTxt = tp.optString("text")
+                        val overage = (totalSize() - maxTotalChars).coerceAtLeast(250)
+                        val keepLen = (oldTxt.length - overage - 48).coerceAtLeast(350)
+                        tp.put("text", oldTxt.take(keepLen) + "\n...[trimmed for gateway limit]")
+                        shrankPart = true
+                    } else if (firstImagePartIdx >= 0) {
+                        // Drop bulky base64 image data URL when payload still exceeds HTTP 413 gateway limit
+                        partsArr.remove(firstImagePartIdx)
+                        partsArr.put(JSONObject().apply {
+                            put("type", "text")
+                            put("text", "[Image attachment omitted because payload exceeded Pollinations 14.5KB limit]")
+                        })
+                        shrankPart = true
+                    }
+                    if (!shrankPart) break
+                } else {
+                    val targetStr = targetObj.getString("content")
+                    val overage = (totalSize() - maxTotalChars).coerceAtLeast(250)
+                    val keepLen = (targetStr.length - overage - 48).coerceAtLeast(450)
+                    targetObj.put("content", targetStr.take(keepLen) + "\n...[trimmed for gateway limit]")
+                }
             }
 
             return cloned to currentTools

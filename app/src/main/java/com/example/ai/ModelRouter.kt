@@ -157,25 +157,23 @@ class ModelRouter {
                     id == "gemini-4-argon" -> 96
                     id == "gemini-4-hydrogen" -> 92
                     id == "gemini-3.8-flash" -> 86
-                    id == "gemini-2.5-pro" -> 80
-                    id == "gemini-2.5-flash" -> 76
-                    m.providerId == ProviderId.OPENROUTER && ("deepseek-r1" in hay || "qwen" in hay) && m.isFree -> 72
-                    id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 68
-                    m.providerId == ProviderId.OPENROUTER && m.isFree -> 64
-                    m.providerId == ProviderId.POLLINATIONS && ("deepseek-reasoning" in id || "openai" in id || "qwen-coder" in id) -> 60
+                    m.providerId == ProviderId.OPENROUTER && ("deepseek-r1" in hay || "qwen" in hay) && m.isFree -> 76
+                    id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 72
+                    m.providerId == ProviderId.OPENROUTER && m.isFree -> 68
+                    m.providerId == ProviderId.POLLINATIONS && ("deepseek-reasoning" in id || "openai" in id || "qwen-coder" in id) -> 62
                     m.providerId == ProviderId.POLLINATIONS && "deepseek" in id -> 56
                     m.providerId == ProviderId.POLLINATIONS -> 50
-                    id == "gemini-3.5-flash-lite" || id == "gemini-4-neon" -> 42
+                    id == "gemini-4-neon" || id == "gemini-3.5-flash-lite" -> 46
                     else -> 36
                 }
                 com.example.data.local.AioTier.MEDIUM -> when {
                     id == "gemini-3.8-flash" -> 100
-                    id == "gemini-4-hydrogen" -> 94
-                    id == "gemini-2.5-flash" -> 88
+                    id == "gemini-4-hydrogen" -> 96
+                    id == "gemini-4-neon" -> 90
                     m.providerId == ProviderId.POLLINATIONS && ("openai" in id || "mistral" in id) -> 82
                     id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 76
                     m.providerId == ProviderId.OPENROUTER && m.isFree -> 70
-                    id == "gemini-4-neon" || id == "gemini-3.5-flash-lite" -> 64
+                    id == "gemini-3.5-flash-lite" -> 66
                     m.providerId == ProviderId.POLLINATIONS -> 58
                     id == "gemini-4-argon" || id == "gemini-4-carbon" -> 45
                     else -> 36
@@ -183,12 +181,11 @@ class ModelRouter {
                 com.example.data.local.AioTier.LOW -> when {
                     id == "gemini-3.5-flash-lite" -> 100
                     id == "gemini-4-neon" -> 96
-                    id == "gemini-2.5-flash-lite" -> 90
                     m.providerId in setOf(ProviderId.GROQ, ProviderId.CEREBRAS, ProviderId.CLOUDFLARE) &&
-                        m.providerId in connectedProviderIds -> 84
+                        m.providerId in connectedProviderIds -> 86
                     m.providerId == ProviderId.POLLINATIONS && ("mistral" in id || "openai" in id) -> 78
-                    id == "gemini-3.8-flash" -> 72
-                    id == "gemini-4-hydrogen" -> 66
+                    id == "gemini-3.8-flash" -> 74
+                    id == "gemini-4-hydrogen" -> 70
                     id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 60
                     m.providerId == ProviderId.POLLINATIONS -> 54
                     else -> 32
@@ -274,4 +271,22 @@ class ModelRouter {
             )
         )
     )
+}
+
+/**
+ * Serializes active requests per provider so queued turns do not race against
+ * rate-limit quotas or mutate provider cooldown state concurrently.
+ */
+object ProviderRequestQueue {
+    private val locks = java.util.concurrent.ConcurrentHashMap<ProviderId, kotlinx.coroutines.sync.Mutex>()
+
+    suspend fun <T> withProviderLock(providerId: ProviderId, block: suspend () -> T): T {
+        val mutex = locks.computeIfAbsent(providerId) { kotlinx.coroutines.sync.Mutex() }
+        mutex.lock()
+        return try {
+            block()
+        } finally {
+            mutex.unlock()
+        }
+    }
 }

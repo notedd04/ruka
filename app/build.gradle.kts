@@ -77,7 +77,19 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        val prewarmedM2 = file("/home/appuser/.m2/repository")
+        if (prewarmedM2.exists()) {
+          it.systemProperty("maven.repo.local", prewarmedM2.absolutePath)
+          it.systemProperty("robolectric.dependency.repo.url", prewarmedM2.toURI().toString())
+          it.systemProperty("robolectric.dependency.repo.id", "local")
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

@@ -507,8 +507,7 @@ fun CreationsScreen(
                 putExtra("EXTRA_ARTIFACT_CATEGORY", item.artifactCategory.name)
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
-                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
                 )
             }
             context.startActivity(intent)

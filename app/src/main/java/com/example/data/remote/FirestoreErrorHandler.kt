@@ -1,7 +1,8 @@
 package com.example.data.remote
 
 import android.util.Log
-import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
@@ -27,7 +28,7 @@ fun handleFirestoreError(
         ?: exception
 
     val currentUser = try {
-        FirebaseAuth.getInstance().currentUser
+        Firebase.auth.currentUser
     } catch (_: Exception) {
         null
     }

@@ -210,7 +210,7 @@ class ProjectMemoryAndPatchEngineTest {
         assertEquals("dry_run", dryHunk.status)
         assertEquals(okRes.newHash, fileCache.getCached(projectId, path)?.contentHash)
 
-        // 5. Post-patch syntax verification catches unclosed brace
+        // 5. Post-patch syntax verification catches unclosed brace & rolls back atomically (disk stays intact)
         val brokenRes = patchEngine.applyPatch(
             projectId = projectId,
             filePath = path,
@@ -219,10 +219,12 @@ class ProjectMemoryAndPatchEngineTest {
             expectedHash = okRes.newHash,
             reason = "Introduce syntax error"
         )
-        assertTrue(brokenRes.success)
+        assertFalse(brokenRes.success)
+        assertEquals("rolled_back", brokenRes.status)
         assertFalse(brokenRes.syntaxOk)
         assertTrue(brokenRes.syntaxErrors.isNotEmpty())
         assertTrue(brokenRes.toModelText().contains("POST-PATCH SYNTAX ERRORS"))
+        assertEquals(okRes.newHash, fileCache.getCached(projectId, path)?.contentHash)
     }
 
     @Test

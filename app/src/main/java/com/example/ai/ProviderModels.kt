@@ -82,7 +82,8 @@ data class ChatTurn(
 data class StructuredToolCall(
     val id: String = "",
     val name: String,
-    val argumentsJson: String
+    val argumentsJson: String,
+    val thoughtSignature: String? = null
 )
 
 data class NormalizedChatRequest(
@@ -93,6 +94,9 @@ data class NormalizedChatRequest(
     val enableSearchGrounding: Boolean = false,
     val enableHighThinking: Boolean = false,
     val allowPaidFallback: Boolean = false,
+    val allowAutoFallback: Boolean = false,
+    val taskIntent: String = "chat",
+    val thinkingLevelOverride: String? = null,
     val temperature: Float? = null,
     val toolsSchemaJson: String? = null
 )
@@ -109,13 +113,27 @@ sealed interface NormalizedStreamEvent {
         val citations: List<GroundingCitation> = emptyList(),
         val searchEntryHtml: String? = null,
         val estimatedTokens: Int = 0,
-        val toolCalls: List<StructuredToolCall> = emptyList()
+        val toolCalls: List<StructuredToolCall> = emptyList(),
+        val actualModelId: String = "",
+        val providerId: String = "",
+        val routePath: String = "",
+        val thinkingLevelUsed: String = "",
+        val statusCode: Int = 200,
+        val promptTokens: Int = 0,
+        val cachedTokens: Int = 0,
+        val outputTokens: Int = 0,
+        val latencyMs: Long = 0L
     ) : NormalizedStreamEvent
 
     data class Error(
         val message: String,
         val isRateLimit: Boolean = false,
-        val isUnavailable: Boolean = false
+        val isUnavailable: Boolean = false,
+        val statusCode: Int = 0,
+        val retryAfterMs: Long? = null,
+        val sourceHeader: String = "",
+        val routePath: String = "",
+        val thinkingLevelUsed: String = ""
     ) : NormalizedStreamEvent
 }
 
@@ -133,3 +151,56 @@ data class ProviderHealth(
     val availableModelCount: Int,
     val statusMessage: String
 )
+
+object ProviderTelemetryUtils {
+    fun hashAccountKey(rawSecret: String): String {
+        val clean = rawSecret.trim().ifBlank { "default" }
+        return runCatching {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(clean.toByteArray(Charsets.UTF_8))
+            digest.take(6).joinToString("") { "%02x".format(it) }
+        }.getOrDefault("default")
+    }
+
+    fun sanitizeHttpErrorBody(
+        code: Int,
+        rawBody: String,
+        providerName: String,
+        modelName: String = ""
+    ): String {
+        val trimmed = rawBody.trim()
+        val extracted = runCatching {
+            when {
+                trimmed.startsWith("{") -> {
+                    val obj = org.json.JSONObject(trimmed)
+                    obj.optJSONObject("error")?.optString("message").orEmpty()
+                        .ifBlank { obj.optString("message", "") }
+                        .ifBlank { obj.optString("detail", "") }
+                }
+                trimmed.startsWith("[") -> {
+                    val obj = org.json.JSONArray(trimmed).optJSONObject(0)
+                    obj?.optJSONObject("error")?.optString("message").orEmpty()
+                        .ifBlank { obj?.optString("message", "").orEmpty() }
+                }
+                else -> ""
+            }
+        }.getOrDefault("").ifBlank {
+            if (trimmed.startsWith("<") || trimmed.contains("<html", ignoreCase = true) || trimmed.contains("<!doctype", ignoreCase = true)) {
+                ""
+            } else {
+                trimmed.replace(Regex("\\s+"), " ")
+            }
+        }.take(180).trim()
+
+        val subject = modelName.ifBlank { providerName }
+        return when (code) {
+            401, 403 -> "$providerName authentication rejected (HTTP $code). Check your API key or permissions."
+            402 -> "$providerName billing/credits required (HTTP 402)."
+            404 -> "$subject is unavailable or not found on $providerName (HTTP 404)."
+            413 -> "Request payload too large for $subject (HTTP 413). Compacting history or attachments is needed."
+            429 -> if (extracted.isNotBlank()) "$subject rate-limited (HTTP 429): $extracted" else "$subject rate-limited (HTTP 429)."
+            in 500..599 -> "$providerName service temporarily unavailable (HTTP $code)."
+            else -> if (extracted.isNotBlank()) "$providerName HTTP $code: $extracted" else "$providerName request failed (HTTP $code)."
+        }
+    }
+}

@@ -21,6 +21,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.ui.theme.WallpaperThemeExtractor
+import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
@@ -42,11 +43,14 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "Auth"
 
@@ -295,10 +299,26 @@ fun signOutGoogle(
     }
 }
 
+private data class CachedWorkspaceAuth(
+    val accessToken: String,
+    val grantedScopes: Set<String>,
+    val cachedAtMillis: Long
+)
+
+private const val WORKSPACE_TOKEN_CACHE_TTL_MS = 20L * 60_000L
+private val workspaceAuthMutex = Mutex()
+private val workspaceTokenCache = ConcurrentHashMap<String, CachedWorkspaceAuth>()
+
+private fun workspaceCacheKey(scopes: List<String>, accountEmail: String?): String {
+    val cleanScopes = scopes.map { it.trim() }.filter { it.isNotEmpty() }.sorted().joinToString("|")
+    val cleanAccount = accountEmail?.trim()?.lowercase().orEmpty()
+    return "$cleanAccount::$cleanScopes"
+}
+
 /**
  * Requests OAuth access tokens for Google Drive, Calendar, and Gmail using Google Identity AuthorizationClient.
- * Returns [WorkspaceAuthOutcome.Authorized] silently if already consented, or [WorkspaceAuthOutcome.NeedsConsent]
- * with an [IntentSender] that the UI can launch via ActivityResultContracts.StartIntentSenderForResult.
+ * Serializes concurrent refresh/authorization requests with [workspaceAuthMutex] and supports clean token
+ * invalidation via [invalidateAndReauthorizeWorkspaceScopes] when Google APIs return HTTP 401.
  */
 suspend fun authorizeWorkspaceScopes(
     context: Context,
@@ -311,7 +331,54 @@ suspend fun authorizeWorkspaceScopes(
     if (scopes.isEmpty()) {
         return@withContext WorkspaceAuthOutcome.Unavailable("No Google Workspace scopes requested.")
     }
-    try {
+    val key = workspaceCacheKey(scopes, accountEmail)
+    workspaceAuthMutex.withLock {
+        val cached = workspaceTokenCache[key]
+        val now = System.currentTimeMillis()
+        if (cached != null && now - cached.cachedAtMillis < WORKSPACE_TOKEN_CACHE_TTL_MS) {
+            return@withLock WorkspaceAuthOutcome.Authorized(
+                accessToken = cached.accessToken,
+                grantedScopes = cached.grantedScopes
+            )
+        }
+        authorizeWorkspaceScopesLocked(context, scopes, accountEmail, key)
+    }
+}
+
+/**
+ * Clears a stale OAuth access token via [GoogleAuthUtil.clearToken] and silently requests a fresh
+ * token under the single-flight [workspaceAuthMutex]. Used on HTTP 401 responses before failing.
+ */
+suspend fun invalidateAndReauthorizeWorkspaceScopes(
+    context: Context,
+    staleAccessToken: String,
+    scopes: List<String>,
+    accountEmail: String? = null
+): WorkspaceAuthOutcome = withContext(Dispatchers.IO) {
+    if (!isNetworkOnline(context)) {
+        return@withContext WorkspaceAuthOutcome.Unavailable("Offline — connect to internet to refresh Google Workspace token.")
+    }
+    if (scopes.isEmpty()) {
+        return@withContext WorkspaceAuthOutcome.Unavailable("No Google Workspace scopes requested.")
+    }
+    val key = workspaceCacheKey(scopes, accountEmail)
+    workspaceAuthMutex.withLock {
+        workspaceTokenCache.remove(key)
+        if (staleAccessToken.isNotBlank()) {
+            runCatching { GoogleAuthUtil.clearToken(context.applicationContext, staleAccessToken) }
+                .onFailure { Log.w(TAG, "clearToken best-effort warning: ${it.message}") }
+        }
+        authorizeWorkspaceScopesLocked(context, scopes, accountEmail, key)
+    }
+}
+
+private suspend fun authorizeWorkspaceScopesLocked(
+    context: Context,
+    scopes: List<String>,
+    accountEmail: String?,
+    cacheKey: String
+): WorkspaceAuthOutcome {
+    return try {
         val builder = AuthorizationRequest.builder()
             .setRequestedScopes(scopes.map { Scope(it) })
         val cleanEmail = accountEmail?.trim().orEmpty()
@@ -324,17 +391,25 @@ suspend fun authorizeWorkspaceScopes(
         if (result.hasResolution()) {
             val sender = result.pendingIntent?.intentSender
             if (sender != null) {
-                return@withContext WorkspaceAuthOutcome.NeedsConsent(sender)
+                return WorkspaceAuthOutcome.NeedsConsent(sender)
             }
         }
         val token = result.accessToken
         if (!token.isNullOrBlank()) {
-            return@withContext WorkspaceAuthOutcome.Authorized(
+            val granted = result.grantedScopes.toSet()
+            workspaceTokenCache[cacheKey] = CachedWorkspaceAuth(
                 accessToken = token,
-                grantedScopes = result.grantedScopes.toSet()
+                grantedScopes = granted,
+                cachedAtMillis = System.currentTimeMillis()
+            )
+            return WorkspaceAuthOutcome.Authorized(
+                accessToken = token,
+                grantedScopes = granted
             )
         }
         WorkspaceAuthOutcome.Unavailable("Google Workspace access token was empty. Try granting permissions in Settings.")
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         val rawMsg = e.localizedMessage.orEmpty()
         Log.w(TAG, "Workspace scope authorization failed: $rawMsg")

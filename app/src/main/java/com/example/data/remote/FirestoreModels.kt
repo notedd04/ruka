@@ -52,6 +52,8 @@ data class FsConversation(
     val providerId: String = "",
     val modelId: String = "",
     val summary: String? = null,
+    val boundProjectId: String? = null,
+    val autoFallbackEnabled: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -63,6 +65,8 @@ data class FsConversation(
         put("providerId", providerId.take(64).ifBlank { "gemini" })
         put("modelId", modelId.take(160).ifBlank { "gemini-4-hydrogen" })
         if (!summary.isNullOrBlank()) put("summary", summary.take(4000))
+        if (!boundProjectId.isNullOrBlank()) put("boundProjectId", boundProjectId.take(128))
+        put("autoFallbackEnabled", autoFallbackEnabled)
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
     }
@@ -74,6 +78,8 @@ data class FsConversation(
         put("providerId", providerId.take(64).ifBlank { "gemini" })
         put("modelId", modelId.take(160).ifBlank { "gemini-4-hydrogen" })
         put("summary", (summary ?: "").take(4000))
+        put("boundProjectId", (boundProjectId ?: "").take(128))
+        put("autoFallbackEnabled", autoFallbackEnabled)
         put("updatedAt", FieldValue.serverTimestamp())
     }
 }
@@ -89,6 +95,8 @@ data class FsMessage(
     val reasoningTrace: String? = null,
     val providerId: String = "",
     val modelId: String = "",
+    val actualModelUsed: String? = null,
+    val switchNotice: String? = null,
     val citationsJson: String? = null,
     val tokenCount: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
@@ -101,6 +109,8 @@ data class FsMessage(
         if (!reasoningTrace.isNullOrBlank()) put("reasoningTrace", reasoningTrace.take(32000))
         put("providerId", providerId.take(64).ifBlank { "gemini" })
         put("modelId", modelId.take(160).ifBlank { "gemini-4-hydrogen" })
+        if (!actualModelUsed.isNullOrBlank()) put("actualModelUsed", actualModelUsed.take(160))
+        if (!switchNotice.isNullOrBlank()) put("switchNotice", switchNotice.take(300))
         if (!citationsJson.isNullOrBlank()) put("citationsJson", citationsJson.take(16000))
         put("tokenCount", tokenCount.coerceIn(0L, 10_000_000L))
         put("createdAt", FieldValue.serverTimestamp())
@@ -401,8 +411,13 @@ data class FsIdentityAssetDoc(
 data class FsProviderCooldownDoc(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val cooldownKey: String = "",
     val providerId: String = "",
+    val modelId: String = "",
+    val accountKeyHash: String = "",
     val reason: String = "",
+    val statusCode: Long = 429L,
+    val sourceHeader: String = "",
     val retryAfterMillis: Long = 0L,
     val resetAtMillis: Long = 0L,
     val fallbackProviderId: String? = null,

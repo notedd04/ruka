@@ -29,6 +29,14 @@ object AioLint {
 
     private val STRAY_TS_ANNOTATION = Regex("""\b(?:interface\s+[A-Z]\w*\s*\{|type\s+[A-Z]\w*\s*=|as\s+(?:THREE\.\w+|HTMLElement|HTMLCanvasElement|WebGLRenderingContext|any|unknown)|:\s*(?:THREE\.\w+|HTMLCanvasElement|CanvasRenderingContext2D|number|string|boolean)\s*(?=[=,;)\{]))""")
 
+    private fun adjustLineNumberInMessage(msg: String, lineOffset: Int): String {
+        if (lineOffset <= 0) return msg
+        return Regex("""line\s+(\d+)""").replace(msg) { m ->
+            val rawLn = m.groupValues[1].toIntOrNull() ?: return@replace m.value
+            "line ${rawLn + lineOffset}"
+        }
+    }
+
     fun checkHtml(html: String): List<AioLintFinding> {
         val out = mutableListOf<AioLintFinding>()
         val scripts = mutableListOf<String>()
@@ -37,10 +45,14 @@ object AioLint {
             if (attrs.contains("src=", ignoreCase = true) || Regex("""\bsrc\s*=""" , RegexOption.IGNORE_CASE).containsMatchIn(attrs)) return@forEach
             if (NON_JS_SCRIPT_TYPE.containsMatchIn(attrs)) return@forEach
             val body = match.groupValues[2]
+            val scriptStartLine = html.substring(0, match.range.first).count { it == '\n' } + 1
             if (body.isNotBlank()) {
-                balance(body)?.let { out += AioLintFinding(LintSeverity.ERROR, "Code problem: $it") }
+                balance(body)?.let {
+                    val adjusted = adjustLineNumberInMessage(it, scriptStartLine - 1)
+                    out += AioLintFinding(LintSeverity.ERROR, "Code problem: $adjusted")
+                }
                 if (!attrs.contains("ts", ignoreCase = true) && STRAY_TS_ANNOTATION.containsMatchIn(body)) {
-                    out += AioLintFinding(LintSeverity.ERROR, "Code problem: Stray TypeScript annotation inside <script> tag; strip TS types to valid JavaScript.")
+                    out += AioLintFinding(LintSeverity.ERROR, "Code problem: Stray TypeScript annotation inside <script> tag on line $scriptStartLine; strip TS types to valid JavaScript.")
                 }
                 scripts += body
             }
@@ -48,10 +60,14 @@ object AioLint {
         val withoutClosed = html.replace(SCRIPT_BLOCK, "")
         val unclosed = UNCLOSED_SCRIPT.find(withoutClosed)
         if (unclosed != null) {
-            out += AioLintFinding(LintSeverity.ERROR, "A <script> block is never closed (the code looks cut off).")
+            val unclosedLine = withoutClosed.substring(0, unclosed.range.first).count { it == '\n' } + 1
+            out += AioLintFinding(LintSeverity.ERROR, "A <script> block starting on line $unclosedLine is never closed (the code looks cut off).")
             val trailingBody = unclosed.groupValues[1]
             if (trailingBody.isNotBlank()) {
-                balance(trailingBody)?.let { out += AioLintFinding(LintSeverity.ERROR, "Code problem: $it") }
+                balance(trailingBody)?.let {
+                    val adjusted = adjustLineNumberInMessage(it, unclosedLine - 1)
+                    out += AioLintFinding(LintSeverity.ERROR, "Code problem: $adjusted")
+                }
                 scripts += trailingBody
             }
         }
@@ -75,6 +91,8 @@ object AioLint {
         ID_CREATED.findAll(logic).forEach { known += it.groupValues[1] }
         ID_HYPERSCRIPT.findAll(logic).forEach { known += it.groupValues[1] }
         ID_CREATED.findAll(ui).forEach { known += it.groupValues[1] }
+        Regex("""setAttribute\(\s*["']id["']\s*,\s*["']([\w-]+)["']\)""").findAll(logic).forEach { known += it.groupValues[1] }
+        Regex("""\.id\s*=\s*["']([\w-]+)["']""").findAll(logic).forEach { known += it.groupValues[1] }
         val looked = (LOOKUP_BY_ID.findAll(logic) + LOOKUP_HASH.findAll(logic)).map { it.groupValues[1] }.toSet()
         looked.filter { it !in known }.forEach {
             out += AioLintFinding(LintSeverity.ERROR, "The code looks up #$it but nothing has that id.")
@@ -97,9 +115,11 @@ object AioLint {
 
     private fun defines(logic: String, name: String): Boolean {
         val n = Regex.escape(name)
-        return Regex("""\bfunction\s+$n\b""").containsMatchIn(logic) ||
+        return Regex("""\b(?:async\s+)?function\s+$n\b""").containsMatchIn(logic) ||
             Regex("""\b(?:const|let|var)\s+$n\b""").containsMatchIn(logic) ||
-            Regex("""\bwindow\.$n\s*=""").containsMatchIn(logic)
+            Regex("""\bclass\s+$n\b""").containsMatchIn(logic) ||
+            Regex("""\b(?:window\.)?$n\s*=""").containsMatchIn(logic) ||
+            Regex("""\bwindow\[["']$n["']\]\s*=""").containsMatchIn(logic)
     }
 
     private val KEYWORDS_BEFORE_REGEX = setOf("return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "instanceof", "yield", "await")

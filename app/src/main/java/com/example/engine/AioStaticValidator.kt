@@ -100,6 +100,16 @@ object AioStaticValidator {
             unwrapped.contains("<!doctype", ignoreCase = true) ||
             unwrapped.contains("<script", ignoreCase = true)
 
+        if (normalized.contains('\uFFFD') || normalized.contains("&#65533;")) {
+            val lineNo = normalized.lines().indexOfFirst { it.contains('\uFFFD') || it.contains("&#65533;") }.takeIf { it >= 0 }?.plus(1) ?: 1
+            issues += StaticValidationIssue(
+                code = "MOJIBAKE_DETECTED",
+                message = "Corrupted replacement character (\uFFFD / mojibake) found in source.",
+                severity = StaticIssueSeverity.ERROR,
+                lineNumber = lineNo
+            )
+        }
+
         if (isAio) {
             val compiled = runCatching { AioFormat.compile(unwrapped) }.getOrNull()
             if (compiled == null) {
@@ -133,8 +143,9 @@ object AioStaticValidator {
                 )
             }
             checkBalancedTagPair(markup, "style", STYLE_OPEN_REGEX, STYLE_CLOSE_REGEX)?.let { issues += it }
-            checkBalancedTagPair(markup, "svg", SVG_OPEN_REGEX, SVG_CLOSE_REGEX)?.let { issues += it }
-            if (HTML_OPEN_REGEX.containsMatchIn(markup) && !HTML_CLOSE_REGEX.containsMatchIn(markup)) {
+            val cleanedMarkup = stripNonMarkupRegions(markup)
+            checkBalancedTagPair(cleanedMarkup, "svg", SVG_OPEN_REGEX, SVG_CLOSE_REGEX)?.let { issues += it }
+            if (HTML_OPEN_REGEX.containsMatchIn(cleanedMarkup) && !HTML_CLOSE_REGEX.containsMatchIn(cleanedMarkup)) {
                 issues += StaticValidationIssue(
                     code = "UNCLOSED_HTML",
                     message = "Document has opening <html> tag without closing </html> (source may be truncated).",
@@ -276,7 +287,10 @@ object AioStaticValidator {
         openRegex: Regex,
         closeRegex: Regex
     ): StaticValidationIssue? {
-        val opens = openRegex.findAll(content).count()
+        val selfClosingRegex = Regex("""<$tagName\b[^>]*/\s*>""", RegexOption.IGNORE_CASE)
+        val selfClosing = selfClosingRegex.findAll(content).count()
+        val rawOpens = openRegex.findAll(content).count()
+        val opens = (rawOpens - selfClosing).coerceAtLeast(0)
         val closes = closeRegex.findAll(content).count()
         return if (opens > closes) {
             StaticValidationIssue(
@@ -286,6 +300,16 @@ object AioStaticValidator {
                 lineNumber = content.lines().size
             )
         } else null
+    }
+
+    private fun stripNonMarkupRegions(html: String): String {
+        val withoutComments = html.replace(Regex("""<!--[\s\S]*?-->"""), " ")
+        return withoutComments
+            .replace(Regex("""<script\b[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""<style\b[^>]*>[\s\S]*?</style>""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""<pre\b[^>]*>[\s\S]*?</pre>""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""<code\b[^>]*>[\s\S]*?</code>""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""<textarea\b[^>]*>[\s\S]*?</textarea>""", RegexOption.IGNORE_CASE), " ")
     }
 
     private fun checkMalformedTagQuotes(html: String): StaticValidationIssue? {

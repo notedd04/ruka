@@ -1,0 +1,6 @@
+# AIO Mobile Studio — Signed APK Release Manifest
+- File Name: app-debug.apk
+- Location: Root workspace (/app/applet/app-debug.apk)
+- Package ID: com.aistudio.aiomobile.vxqrtn
+- Size: ~36.3 MB (Zero bloat, fully compiled & signed with debug keystore)
+- SHA256: f15c28e224b9a85517343c1b594e7a41d244b9ef36094deebf4d33045f9d2136

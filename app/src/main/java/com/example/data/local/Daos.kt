@@ -29,6 +29,9 @@ interface ConversationDao {
     @Query("SELECT * FROM conversations WHERE workspaceId = :workspaceId ORDER BY pinned DESC, updatedAtMillis DESC")
     fun observeByWorkspace(workspaceId: String): Flow<List<ConversationEntity>>
 
+    @Query("SELECT * FROM conversations WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): ConversationEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: ConversationEntity)
 
@@ -491,11 +494,20 @@ interface ProviderCooldownDao {
     @Query("SELECT * FROM provider_cooldowns ORDER BY resetAtMillis ASC")
     fun observeAll(): Flow<List<ProviderCooldownEntity>>
 
-    @Query("SELECT * FROM provider_cooldowns WHERE providerId = :providerId LIMIT 1")
-    suspend fun get(providerId: String): ProviderCooldownEntity?
+    @Query("SELECT * FROM provider_cooldowns WHERE cooldownKey = :cooldownKey LIMIT 1")
+    suspend fun getByKey(cooldownKey: String): ProviderCooldownEntity?
 
-    @Query("DELETE FROM provider_cooldowns WHERE providerId = :providerId")
-    suspend fun clear(providerId: String)
+    @Query("SELECT * FROM provider_cooldowns WHERE providerId = :providerId AND modelId = :modelId AND accountKeyHash = :accountKeyHash LIMIT 1")
+    suspend fun get(providerId: String, modelId: String = "", accountKeyHash: String = ""): ProviderCooldownEntity?
+
+    @Query("SELECT * FROM provider_cooldowns WHERE providerId = :providerId AND modelId = :modelId AND resetAtMillis > :nowMillis ORDER BY resetAtMillis DESC LIMIT 1")
+    suspend fun getActiveForModel(providerId: String, modelId: String, nowMillis: Long = System.currentTimeMillis()): ProviderCooldownEntity?
+
+    @Query("DELETE FROM provider_cooldowns WHERE cooldownKey = :cooldownKey")
+    suspend fun clearByKey(cooldownKey: String)
+
+    @Query("DELETE FROM provider_cooldowns WHERE providerId = :providerId AND (:modelId = '' OR modelId = :modelId)")
+    suspend fun clear(providerId: String, modelId: String = "")
 
     @Query("DELETE FROM provider_cooldowns WHERE resetAtMillis <= :nowMillis")
     suspend fun clearExpired(nowMillis: Long)
@@ -523,4 +535,94 @@ interface DraftBuildDao {
 
     @Query("DELETE FROM draft_builds WHERE workspaceId = :workspaceId")
     suspend fun deleteByWorkspace(workspaceId: String)
+}
+
+@Dao
+interface ChatAttachmentDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: ChatAttachmentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<ChatAttachmentEntity>)
+
+    @Query("SELECT * FROM chat_attachments WHERE conversationId = :conversationId ORDER BY createdAtMillis ASC")
+    fun observeByConversation(conversationId: String): Flow<List<ChatAttachmentEntity>>
+
+    @Query("SELECT * FROM chat_attachments WHERE messageId = :messageId ORDER BY createdAtMillis ASC")
+    suspend fun listByMessage(messageId: String): List<ChatAttachmentEntity>
+
+    @Query("SELECT * FROM chat_attachments WHERE conversationId = :conversationId ORDER BY createdAtMillis ASC")
+    suspend fun listByConversation(conversationId: String): List<ChatAttachmentEntity>
+
+    @Query("DELETE FROM chat_attachments WHERE conversationId = :conversationId")
+    suspend fun deleteByConversation(conversationId: String)
+
+    @Query("DELETE FROM chat_attachments WHERE conversationId IN (SELECT id FROM conversations WHERE workspaceId = :workspaceId)")
+    suspend fun deleteByWorkspace(workspaceId: String)
+}
+
+@Dao
+interface DeletedCreationTombstoneDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: DeletedCreationTombstoneEntity)
+
+    @Query("SELECT * FROM deleted_creation_tombstones WHERE expiresAtMillis > :nowMillis ORDER BY deletedAtMillis DESC")
+    fun observeActive(nowMillis: Long = System.currentTimeMillis()): Flow<List<DeletedCreationTombstoneEntity>>
+
+    @Query("SELECT * FROM deleted_creation_tombstones WHERE (creationId = :key OR projectId = :key) AND expiresAtMillis > :nowMillis LIMIT 1")
+    suspend fun getActiveByKey(key: String, nowMillis: Long = System.currentTimeMillis()): DeletedCreationTombstoneEntity?
+
+    @Query("SELECT * FROM deleted_creation_tombstones WHERE (creationId = :key OR projectId = :key) AND expiresAtMillis > :nowMillis LIMIT 1")
+    fun observeActiveByKey(key: String, nowMillis: Long = System.currentTimeMillis()): Flow<DeletedCreationTombstoneEntity?>
+
+    @Query("SELECT * FROM deleted_creation_tombstones WHERE creationId = :creationId AND expiresAtMillis > :nowMillis LIMIT 1")
+    suspend fun getActiveByCreationId(creationId: String, nowMillis: Long = System.currentTimeMillis()): DeletedCreationTombstoneEntity?
+
+    @Query("SELECT * FROM deleted_creation_tombstones WHERE conversationId = :conversationId AND expiresAtMillis > :nowMillis ORDER BY deletedAtMillis DESC")
+    suspend fun listActiveByConversation(conversationId: String, nowMillis: Long = System.currentTimeMillis()): List<DeletedCreationTombstoneEntity>
+
+    @Query("SELECT creationId FROM deleted_creation_tombstones WHERE expiresAtMillis > :nowMillis")
+    suspend fun listActiveIds(nowMillis: Long = System.currentTimeMillis()): List<String>
+
+    @Query("SELECT sourceHash FROM deleted_creation_tombstones WHERE expiresAtMillis > :nowMillis AND sourceHash != ''")
+    suspend fun listActiveSourceHashes(nowMillis: Long = System.currentTimeMillis()): List<String>
+
+    @Query("DELETE FROM deleted_creation_tombstones WHERE creationId = :creationId")
+    suspend fun deleteByCreationId(creationId: String)
+
+    @Query("DELETE FROM deleted_creation_tombstones WHERE expiresAtMillis <= :nowMillis")
+    suspend fun pruneExpired(nowMillis: Long)
+}
+
+@Dao
+interface ModelCallDiagnosticDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: ModelCallDiagnosticEntity)
+
+    @Query("SELECT * FROM model_call_diagnostics ORDER BY createdAtMillis DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 50): Flow<List<ModelCallDiagnosticEntity>>
+
+    @Query("SELECT * FROM model_call_diagnostics ORDER BY createdAtMillis DESC LIMIT :limit")
+    suspend fun listRecent(limit: Int = 50): List<ModelCallDiagnosticEntity>
+
+    @Query("DELETE FROM model_call_diagnostics WHERE id NOT IN (SELECT id FROM model_call_diagnostics ORDER BY createdAtMillis DESC LIMIT :keepCount)")
+    suspend fun pruneOlderThan(keepCount: Int = 200)
+
+    @Query("DELETE FROM model_call_diagnostics")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ExternalSyncStateDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: ExternalSyncStateEntity)
+
+    @Query("SELECT * FROM external_sync_state WHERE projectId = :projectId AND targetType = :targetType ORDER BY relativePath ASC")
+    fun observeForProject(projectId: String, targetType: String): Flow<List<ExternalSyncStateEntity>>
+
+    @Query("SELECT * FROM external_sync_state WHERE projectId = :projectId AND targetType = :targetType ORDER BY relativePath ASC")
+    suspend fun listForProject(projectId: String, targetType: String): List<ExternalSyncStateEntity>
+
+    @Query("DELETE FROM external_sync_state WHERE projectId = :projectId AND targetType = :targetType")
+    suspend fun clearForProject(projectId: String, targetType: String)
 }

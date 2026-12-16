@@ -7,8 +7,8 @@ const { test, before, after, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
-const PROJECT_ID = process.env.GCP_PROJECT || "gen-lang-client-0603294234";
-const DATABASE_ID = "ai-studio-android-ruka-2b3274e2-f8c4-44cf-8742-39cbd4b8c4a6";
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const DATABASE_ID = "ai-studio-android-ruka-5ef2f7ac-325d-497d-bc80-31b7947313d8";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
 
@@ -280,15 +280,32 @@ test("Cloud-first project runtime: monotonic events, idempotent commands, build 
     })
   );
 
-  // Provider cooldown persistence
+  // Composite per-model + per-account provider cooldown persistence
   await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("provider_cooldowns").doc("gemini").set({
+    aliceDb.collection("users").doc(ALICE_UID).collection("provider_cooldowns").doc("gemini__gemini-4-hydrogen__acct1").set({
       userId: ALICE_UID,
+      cooldownKey: "gemini__gemini-4-hydrogen__acct1",
+      providerId: "gemini",
+      modelId: "gemini-4-hydrogen",
+      accountKeyHash: "acct1",
+      reason: "429_RATE_LIMIT",
+      statusCode: 429,
+      sourceHeader: "Retry-After: 45",
+      retryAfterMillis: 45000,
+      resetAtMillis: Date.now() + 45000,
+      fallbackProviderId: "",
+      updatedAt: created,
+    })
+  );
+  // Reject mismatched cooldownKey
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("provider_cooldowns").doc("gemini__gemini-4-hydrogen__acct1").set({
+      userId: ALICE_UID,
+      cooldownKey: "wrong_key",
       providerId: "gemini",
       reason: "429_RATE_LIMIT",
       retryAfterMillis: 45000,
       resetAtMillis: Date.now() + 45000,
-      fallbackProviderId: "openrouter",
       updatedAt: created,
     })
   );

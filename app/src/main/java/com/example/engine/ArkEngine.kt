@@ -41,7 +41,7 @@ object ArkEngineBuilder {
     const val ARK_ORIGIN_BASE_URL = "https://aio.ark.local/"
 
     private const val ARK_CORE_SHIM = """
-        <script>
+        <script data-aio-runtime="core">
         (function() {
           try {
             var testKey = '__aio_ark_ls__';
@@ -423,6 +423,11 @@ object ArkEngineBuilder {
             user-select: none;
             overscroll-behavior: none;
           }
+          input, textarea, select, [contenteditable] {
+            -webkit-user-select: text !important;
+            user-select: text !important;
+            touch-action: manipulation !important;
+          }
           canvas { display: block; max-width: 100%; touch-action: none; }
         </style>
     """
@@ -606,7 +611,7 @@ object ArkEngineBuilder {
     }
 
     private const val THREE_IMPORT_MAP = """
-        <script type="importmap">
+        <script type="importmap" data-aio-runtime="three-importmap">
         {
           "imports": {
             "three": "https://aio.ark.local/vendor/three/three.module.min.js",
@@ -827,15 +832,90 @@ object ArkEngineBuilder {
                 font-weight: 600;
                 cursor: pointer;
               }
+              input, textarea, select, [contenteditable] {
+                -webkit-user-select: text !important;
+                user-select: text !important;
+                touch-action: manipulation !important;
+              }
             </style>
             $shim
             </head>
-            <body>
+            <body data-aio-runtime="shell">
+            <!-- aio-user-start -->
             $bodyPayload
+            <!-- aio-user-end -->
             </body>
             </html>
         """.trimIndent()
         return normalizeScriptsAndImports(rawDoc)
+    }
+
+    /**
+     * Translates a runtime line number reported by WebView ConsoleMessage or window.onerror back to the
+     * exact 1-based line number in the original user source code before runtime instrumentation.
+     */
+    fun mapRuntimeLineToUserLine(
+        rawHtml: String,
+        runtimeHtml: String,
+        runtimeLine: Int
+    ): Int {
+        if (rawHtml.isBlank() || runtimeLine <= 0) return maxOf(1, runtimeLine)
+        val rLines = runtimeHtml.lines()
+        val uLines = rawHtml.lines()
+        if (rLines.isEmpty() || uLines.isEmpty()) return runtimeLine.coerceIn(1, maxOf(1, uLines.size))
+
+        // Case 1: Wrapped in shell with markers
+        val userStartIdx = rLines.indexOfFirst { it.contains("<!-- aio-user-start -->") }
+        val userEndIdx = rLines.indexOfFirst { it.contains("<!-- aio-user-end -->") }
+        if (userStartIdx >= 0 && userEndIdx > userStartIdx) {
+            val userStartLine = userStartIdx + 2 // 1-based line right after the marker
+            val userEndLine = userEndIdx // 1-based line of the end marker
+            return if (runtimeLine in userStartLine until userEndLine) {
+                (runtimeLine - userStartLine + 1).coerceIn(1, uLines.size)
+            } else if (runtimeLine < userStartLine) {
+                1
+            } else {
+                uLines.size
+            }
+        }
+
+        // Case 2: Full HTML document with injected runtime shims
+        val isInjected = BooleanArray(rLines.size)
+        var insideInjected = false
+        for (i in rLines.indices) {
+            val line = rLines[i]
+            if (line.contains("data-aio-runtime=\"") || line.contains("data-aio-runtime='")) {
+                insideInjected = true
+            }
+            if (insideInjected) {
+                isInjected[i] = true
+                if (line.contains("</script>") || line.contains("</style>")) {
+                    insideInjected = false
+                }
+            }
+        }
+
+        val clampedRuntime = runtimeLine.coerceIn(1, rLines.size)
+        var nonInjectedCount = 0
+        for (i in 0 until clampedRuntime) {
+            if (!isInjected[i]) nonInjectedCount++
+        }
+        val candidate = nonInjectedCount.coerceIn(1, uLines.size)
+
+        // Match refinement: look for identical line text in a narrow radius
+        val runtimeText = rLines[clampedRuntime - 1].trim()
+        if (runtimeText.length >= 4) {
+            val center = candidate - 1
+            val radius = 4
+            val start = (center - radius).coerceAtLeast(0)
+            val end = (center + radius).coerceAtMost(uLines.lastIndex)
+            for (j in start..end) {
+                if (uLines[j].trim() == runtimeText) {
+                    return j + 1
+                }
+            }
+        }
+        return candidate
     }
 
     fun generateDefaultProject(category: ArkCategory, title: String): ArkProject {

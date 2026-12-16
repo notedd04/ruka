@@ -162,6 +162,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.R
@@ -171,6 +177,7 @@ import com.example.ai.AgenticRoadmapState
 import com.example.ai.CatalogModel
 import com.example.ai.ChatAttachment
 import com.example.ai.ProviderId
+import com.example.data.local.ChatAttachmentEntity
 import com.example.data.local.ConversationEntity
 import com.example.data.local.LocalSourceArtifactEntity
 import com.example.data.local.MessageEntity
@@ -179,6 +186,7 @@ import com.example.data.local.SyncCursorEntity
 import com.example.engine.AioStagedCreationEngine
 import com.example.engine.AioToolInvocation
 import com.example.engine.ArkProject
+import com.example.engine.ChatAttachmentStore
 import com.example.engine.CrashRecoveryCoordinator
 import com.example.engine.DeviceActionHelper
 import com.example.engine.OffloadedTaskState
@@ -442,7 +450,12 @@ fun ChatScreen(
     onSeekAudio: (Int) -> Unit = {},
     onLoadPastedArtifact: suspend (String) -> LocalSourceArtifactEntity? = { null },
     activeCooldowns: List<ProviderCooldownEntity> = emptyList(),
+    autoFallbackEnabled: Boolean = false,
+    onToggleAutoFallback: (Boolean) -> Unit = {},
+    onRetryCooldown: (ProviderCooldownEntity) -> Unit = {},
     syncCursor: SyncCursorEntity? = null,
+    messageAttachments: Map<String, List<ChatAttachmentEntity>> = emptyMap(),
+    onProceedPlan: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -468,6 +481,7 @@ fun ChatScreen(
     var renamingConv by remember { mutableStateOf<ConversationEntity?>(null) }
     var renameDraft by remember { mutableStateOf("") }
     var previewingAttachment by remember { mutableStateOf<ChatAttachment?>(null) }
+    var lightboxGallery by remember { mutableStateOf<Pair<List<ChatAttachmentEntity>, Int>?>(null) }
     var previewingPastedArtifact by remember { mutableStateOf<LocalSourceArtifactEntity?>(null) }
     var showAllAttachmentsSheet by remember { mutableStateOf(false) }
     var summarySheetConfig by remember { mutableStateOf<SummarySheetConfig?>(null) }
@@ -1008,17 +1022,164 @@ fun ChatScreen(
                                             }
                                         )
                                 ) {
+                                    val persistedAtts = messageAttachments[msg.id].orEmpty()
+                                    val imageAtts = remember(persistedAtts) {
+                                        persistedAtts.filter { att ->
+                                            ChatAttachmentStore.isImageMime(att.mimeType) ||
+                                                (att.thumbnailPath.isNotBlank() && !att.mimeType.equals("application/pdf", ignoreCase = true))
+                                        }
+                                    }
+                                    val fileAtts = remember(persistedAtts, imageAtts) {
+                                        persistedAtts.filterNot { it in imageAtts }
+                                    }
                                     Column(
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        if (msg.attachmentsSummary.isNotBlank()) {
+                                        if (imageAtts.isNotEmpty()) {
+                                            val displayedImages = imageAtts.take(4)
+                                            val extraImages = (imageAtts.size - 4).coerceAtLeast(0)
+                                            if (displayedImages.size == 1) {
+                                                val single = displayedImages.first()
+                                                val modelPath = single.thumbnailPath.ifBlank { single.localFilePath }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 120.dp, max = 210.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                                        .clickable { lightboxGallery = imageAtts to 0 }
+                                                        .testTag("msg_attachment_image_0")
+                                                ) {
+                                                    AsyncImage(
+                                                        model = File(modelPath),
+                                                        contentDescription = single.displayName,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
+                                            } else {
+                                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    displayedImages.chunked(2).forEachIndexed { rIdx, pair ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            pair.forEachIndexed { cIdx, imgAtt ->
+                                                                val gIdx = rIdx * 2 + cIdx
+                                                                val imgPath = imgAtt.thumbnailPath.ifBlank { imgAtt.localFilePath }
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .weight(1f)
+                                                                        .height(104.dp)
+                                                                        .clip(RoundedCornerShape(8.dp))
+                                                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                                                        .clickable { lightboxGallery = imageAtts to gIdx }
+                                                                        .testTag("msg_attachment_image_$gIdx")
+                                                                ) {
+                                                                    AsyncImage(
+                                                                        model = File(imgPath),
+                                                                        contentDescription = imgAtt.displayName,
+                                                                        contentScale = ContentScale.Crop,
+                                                                        modifier = Modifier.fillMaxSize()
+                                                                    )
+                                                                    if (gIdx == 3 && extraImages > 0) {
+                                                                        Box(
+                                                                            modifier = Modifier
+                                                                                .fillMaxSize()
+                                                                                .background(Color(0x99080C16)),
+                                                                            contentAlignment = Alignment.Center
+                                                                        ) {
+                                                                            Text(
+                                                                                text = "+$extraImages",
+                                                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                                                    fontWeight = FontWeight.Bold
+                                                                                ),
+                                                                                color = Color.White
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            if (pair.size == 1) {
+                                                                Spacer(modifier = Modifier.weight(1f))
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (fileAtts.isNotEmpty()) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                fileAtts.forEachIndexed { fIdx, fAtt ->
+                                                    val sizeStr = ChatAttachmentStore.formatByteSize(fAtt.byteSize)
+                                                    Surface(
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable {
+                                                                val snippet = runCatching {
+                                                                    val file = File(fAtt.localFilePath)
+                                                                    if (file.exists() && file.length() <= 512_000L && !fAtt.mimeType.startsWith("video/") && !fAtt.mimeType.startsWith("audio/")) {
+                                                                        file.readText(Charsets.UTF_8).take(12_000)
+                                                                    } else {
+                                                                        "${fAtt.displayName} (${fAtt.mimeType}${if (sizeStr.isNotBlank()) " · $sizeStr" else ""})"
+                                                                    }
+                                                                }.getOrDefault(fAtt.displayName)
+                                                                previewingAttachment = ChatAttachment(
+                                                                    name = fAtt.displayName,
+                                                                    mimeType = fAtt.mimeType,
+                                                                    textSnippet = snippet
+                                                                )
+                                                            }
+                                                            .testTag("msg_attachment_file_$fIdx")
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (fAtt.mimeType.startsWith("video/")) {
+                                                                    Icons.Outlined.VideoFile
+                                                                } else {
+                                                                    Icons.Outlined.AttachFile
+                                                                },
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                            Text(
+                                                                text = fAtt.displayName,
+                                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            if (sizeStr.isNotBlank()) {
+                                                                Text(
+                                                                    text = sizeStr,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else if (persistedAtts.isEmpty() && msg.attachmentsSummary.isNotBlank() && !msg.isPastedText) {
                                             Text(
-                                                text = "Attached: ${msg.attachmentsSummary}",
+                                                text = msg.attachmentsSummary,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+
                                         if (msg.isPastedText && msg.pastedArtifactId.isNotBlank()) {
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1080,7 +1241,9 @@ fun ChatScreen(
                                                     }
                                                 }
                                             }
-                                        } else {
+                                        }
+
+                                        if (msg.content.isNotBlank()) {
                                             Text(
                                                 text = msg.content,
                                                 style = MaterialTheme.typography.bodyMedium.copy(
@@ -1175,12 +1338,39 @@ fun ChatScreen(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (msg.switchNotice.isNotBlank()) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.58f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.testTag("message_switch_notice")
+                                        ) {
+                                            Text(
+                                                text = msg.switchNotice,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+
+                                    val msgIdx = remember(messages, msg.id) {
+                                        messages.indexOfFirst { it.id == msg.id }
+                                    }
+                                    val turnElapsedSec = remember(messages, msgIdx, msg.createdAtMillis) {
+                                        if (msgIdx > 0) {
+                                            val prevUser = messages.subList(0, msgIdx).lastOrNull { it.role == "user" }
+                                            prevUser?.let { ((msg.createdAtMillis - it.createdAtMillis) / 1000L).toInt().takeIf { sec -> sec > 0 } }
+                                        } else null
+                                    }
 
                                     if (msg.reasoningTrace.isNotBlank()) {
                                         ReasoningStatusHeader(
                                             reasoningTrace = msg.reasoningTrace,
                                             isStreaming = false,
                                             messageKey = msg.id,
+                                            elapsedSeconds = turnElapsedSec,
                                             onOpenSummarySheet = {
                                                 summarySheetConfig = SummarySheetConfig(
                                                     isStreaming = false,
@@ -1204,6 +1394,26 @@ fun ChatScreen(
                                         onTogglePlayAudio = onTogglePlayAudio,
                                         onSeekAudio = onSeekAudio
                                     )
+                                    val proposedRoadmap = remember(msg.content) {
+                                        if (com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(msg.content).isEmpty()) {
+                                            com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(msg.content)
+                                        } else emptyList()
+                                    }
+                                    if (!isGenerating && msg.id == messages.lastOrNull()?.id && proposedRoadmap.isNotEmpty()) {
+                                        DotMatrixDraftCard(
+                                            progressPercent = 40,
+                                            draftTitle = "Proposed build plan",
+                                            kindLabel = "PLAN",
+                                            roadmapState = AgenticRoadmapState(
+                                                phase = com.example.ai.AgenticPhase.PLAN,
+                                                focusingOnStep = "Ready when you are",
+                                                steps = proposedRoadmap,
+                                                activeStepIndex = 0,
+                                                awaitingProceed = true
+                                            ),
+                                            onProceedPlan = onProceedPlan
+                                        )
+                                    }
                                     CitationsChipRow(citations = citations)
                                     messageTools.forEach { invocation ->
                                         AioToolConfirmationCard(
@@ -1333,8 +1543,13 @@ fun ChatScreen(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    val waitingLabel = if (developerMode) {
+                                        currentModel?.displayName ?: selectedModelId
+                                    } else {
+                                        aioTier.label
+                                    }
                                     Text(
-                                        text = if (developerMode) (currentModel?.displayName ?: selectedModelId) else aioTier.label,
+                                        text = waitingLabel,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1345,6 +1560,7 @@ fun ChatScreen(
                                         isStreaming = true,
                                         activeToolStatus = activeToolStatus,
                                         messageKey = "active_stream_${messages.size}",
+                                        waitingModelLabel = waitingLabel,
                                         onOpenSummarySheet = {
                                             summarySheetConfig = SummarySheetConfig(
                                                 isStreaming = true,
@@ -1354,51 +1570,9 @@ fun ChatScreen(
                                         }
                                     )
 
-                                    if (!activeToolStatus.isNullOrBlank()) {
-                                        val isImageGenTool = remember(activeToolStatus) {
-                                            val lower = activeToolStatus.lowercase()
-                                            "image" in lower || "art" in lower || "illustration" in lower || "draw" in lower || "paint" in lower
-                                        }
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("chat_active_tool_status")
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 2.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(12.dp),
-                                                    strokeWidth = 1.6.dp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                                                )
-                                                Text(
-                                                    text = activeToolStatus,
-                                                    style = MaterialTheme.typography.bodySmall.copy(
-                                                        fontWeight = FontWeight.Medium
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                            if (isImageGenTool) {
-                                                DotMatrixDraftCard(
-                                                    progressPercent = 54,
-                                                    draftTitle = "Creating Artwork",
-                                                    kindLabel = "IMAGE",
-                                                    categoryHint = ArtifactCategory.ART_IMAGE,
-                                                    lifecycleHint = ThumbnailLifecycleState.PROVISIONAL,
-                                                    syncCursor = syncCursor
-                                                )
-                                            }
-                                        }
+                                    val isImageGenTool = remember(activeToolStatus) {
+                                        val lower = activeToolStatus.orEmpty().lowercase()
+                                        lower.isNotBlank() && ("image" in lower || "art" in lower || "illustration" in lower || "draw" in lower || "paint" in lower)
                                     }
 
                                     val latestPromptForDraft = remember(messages) {
@@ -1420,13 +1594,25 @@ fun ChatScreen(
                                             streamingReasoning.contains("offload_codespace", ignoreCase = true) ||
                                             streamingContent.contains("<tool_call", ignoreCase = true)
                                     }
-                                    if (roadmapState != null) {
+                                    val showUnifiedDraftCard = roadmapState != null || isImageGenTool ||
+                                        (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank())
+                                    if (isImageGenTool && roadmapState == null) {
+                                        DotMatrixDraftCard(
+                                            progressPercent = 54,
+                                            draftTitle = "Creating Artwork",
+                                            kindLabel = "IMAGE",
+                                            categoryHint = ArtifactCategory.ART_IMAGE,
+                                            lifecycleHint = ThumbnailLifecycleState.PROVISIONAL,
+                                            syncCursor = syncCursor
+                                        )
+                                    } else if (roadmapState != null) {
                                         DotMatrixDraftCard(
                                             progressPercent = roadmapState.progressPercent,
                                             draftTitle = roadmapState.focusingOnStep,
                                             kindLabel = roadmapState.phase.label.uppercase(),
                                             roadmapState = roadmapState,
-                                            syncCursor = syncCursor
+                                            syncCursor = syncCursor,
+                                            onProceedPlan = onProceedPlan
                                         )
                                     } else if (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank()) {
                                         val stagedSnapshot = remember(streamingReasoning, streamingContent, earlyIntendedCategory, latestPromptForDraft) {
@@ -1469,7 +1655,7 @@ fun ChatScreen(
                                             markdown = streamingContent,
                                             isStreaming = true,
                                             isVerifying = isAutoVerifying,
-                                            suppressStreamingDraftCard = roadmapState != null,
+                                            suppressStreamingDraftCard = showUnifiedDraftCard,
                                             starredCreationIds = starredCreationIds,
                                             onToggleStarCreation = onToggleStarCreation,
                                             onOpenArkInStudio = onOpenArkInStudio,
@@ -1541,10 +1727,22 @@ fun ChatScreen(
                 }
             }
 
-            // Non-blocking provider cooldown countdown chip
+            // Non-blocking cooldown countdown chip scoped strictly to active provider/model
             var cooldownNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-            val activeCooldown = remember(activeCooldowns, cooldownNowMs) {
-                activeCooldowns.firstOrNull { it.resetAtMillis > cooldownNowMs }
+            val activeModelKeyProvider = selectedProviderId.id
+            val activeModelKeyId = if (developerMode) selectedModelId else ""
+            val activeCooldown = remember(
+                activeCooldowns,
+                cooldownNowMs,
+                activeModelKeyProvider,
+                activeModelKeyId,
+                developerMode
+            ) {
+                activeCooldowns.firstOrNull { cd ->
+                    cd.resetAtMillis > cooldownNowMs &&
+                        cd.providerId == activeModelKeyProvider &&
+                        (!developerMode || cd.modelId.isBlank() || cd.modelId == activeModelKeyId)
+                }
             }
             LaunchedEffect(activeCooldowns) {
                 cooldownNowMs = System.currentTimeMillis()
@@ -1558,6 +1756,8 @@ fun ChatScreen(
                     resetAtMillis = activeCooldown.resetAtMillis,
                     nowMillis = cooldownNowMs
                 )
+                val cooldownModelLabel = currentModel?.displayName
+                    ?: activeCooldown.modelId.ifBlank { activeCooldown.providerId }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1570,7 +1770,7 @@ fun ChatScreen(
                         .testTag("chat_cooldown_chip")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -1581,13 +1781,25 @@ fun ChatScreen(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = stringResource(R.string.cooldown_chip_format, remainingStr),
+                            text = stringResource(R.string.cooldown_chip_format, cooldownModelLabel, remainingStr),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        TextButton(
+                            onClick = { onRetryCooldown(activeCooldown) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 48.dp)
+                                .testTag("chat_cooldown_retry_btn")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cooldown_retry_now),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
                 }
             }
@@ -1639,19 +1851,13 @@ fun ChatScreen(
                                 .size(58.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .clickable {
-                                    if (bmp != null) {
-                                        onRemoveAttachment(idx)
-                                    } else {
-                                        previewingAttachment = att
-                                    }
-                                }
+                                .clickable { previewingAttachment = att }
                                 .testTag("chat_attachment_thumb_$idx")
                         ) {
                             if (bmp != null) {
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = att.name,
+                                    contentDescription = stringResource(R.string.cd_preview_attachment),
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1683,14 +1889,15 @@ fun ChatScreen(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(3.dp)
-                                    .size(20.dp)
+                                    .padding(2.dp)
+                                    .size(22.dp)
                                     .clickable { onRemoveAttachment(idx) }
+                                    .testTag("chat_attachment_remove_$idx")
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Remove ${att.name}",
+                                        contentDescription = stringResource(R.string.cd_remove_attachment),
                                         tint = Color.White,
                                         modifier = Modifier.size(12.dp)
                                     )
@@ -2239,6 +2446,8 @@ fun ChatScreen(
             includeKnowledge = includeWorkspaceKnowledge,
             knowledgeCount = knowledgeCount,
             estimatedTokens = estTokens,
+            autoFallbackEnabled = autoFallbackEnabled,
+            onAutoFallbackChange = onToggleAutoFallback,
             onCustomInstructionsChange = onSetCustomInstructions,
             onIncludeKnowledgeChange = onSetIncludeKnowledge,
             onDismiss = { showContextInspector = false }
@@ -2344,6 +2553,7 @@ fun ChatScreen(
     }
 
     previewingAttachment?.let { att ->
+        val bmp = att.bitmap
         val snippet = att.textSnippet.orEmpty()
         val linesCount = if (snippet.isBlank()) 0 else snippet.lines().size
         AlertDialog(
@@ -2357,48 +2567,88 @@ fun ChatScreen(
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "$linesCount lines · ${snippet.length} chars · Long inputs auto-read section-by-section on small-context models",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 280.dp)
-                    ) {
-                        Text(
-                            text = snippet.take(12_000),
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurface,
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = att.name,
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .verticalScroll(rememberScrollState())
-                                .padding(10.dp)
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                        Text(
+                            text = "${bmp.width} × ${bmp.height} · ${att.mimeType}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (snippet.isNotBlank()) {
+                        Text(
+                            text = "$linesCount lines · ${snippet.length} chars · Long inputs auto-read section-by-section",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                        ) {
+                            Text(
+                                text = snippet.take(12_000),
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(10.dp)
+                            )
+                        }
+                    } else if (bmp == null) {
+                        Text(
+                            text = "${att.name} (${att.mimeType})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(snippet))
-                        android.widget.Toast.makeText(context, "Copied attachment to clipboard", android.widget.Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.testTag("copy_attachment_btn")
-                ) {
-                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Copy")
+                if (snippet.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(snippet))
+                            android.widget.Toast.makeText(context, "Copied attachment to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.testTag("copy_attachment_btn")
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy")
+                    }
+                } else {
+                    TextButton(onClick = { previewingAttachment = null }) { Text("Done") }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { previewingAttachment = null }) { Text("Close") }
+                if (snippet.isNotBlank()) {
+                    TextButton(onClick = { previewingAttachment = null }) { Text("Close") }
+                }
             }
         )
+    }
+
+    lightboxGallery?.let { (gallery, startIdx) ->
+        if (gallery.isNotEmpty()) {
+            AttachmentLightboxDialog(
+                attachments = gallery,
+                initialIndex = startIdx.coerceIn(0, gallery.lastIndex),
+                onDismiss = { lightboxGallery = null }
+            )
+        }
     }
 
     previewingPastedArtifact?.let { artifact ->
@@ -2542,6 +2792,7 @@ private fun GlowingNebulaOrb(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatWelcomeStage(
     workspaceName: String,
@@ -2647,56 +2898,230 @@ private fun ChatWelcomeStage(
             }
         }
 
-        Column(
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 360.dp)
+                .widthIn(max = 400.dp)
                 .padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            starters.chunked(2).forEachIndexed { rowIdx, pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+            starters.forEachIndexed { idx, starter ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelectStarter(starter.prompt) }
+                        .testTag("chat_starter_card_$idx")
                 ) {
-                    pair.forEachIndexed { colIdx, starter ->
-                        val idx = rowIdx * 2 + colIdx
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = starter.icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = starter.title,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
                             ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSelectStarter(starter.prompt) }
-                                .testTag("chat_starter_card_$idx")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(9.dp)
-                            ) {
-                                Icon(
-                                    imageVector = starter.icon,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Text(
-                                    text = starter.title,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            val surprisePrompts = remember {
+                listOf(
+                    "Build a cosmic orbital synthesizer with live WebAudio harmonics, glowing ring sequencers, and touch-reactive gravity wells",
+                    "Build an interactive retro pixel dungeon crawler game with procedural rooms, HUD inventory, and arcade sound effects",
+                    "Build a sleek habit and deep-work studio timer with ambient rain synth, session streaks, and minimalist editorial typography",
+                    "Build an interactive 3D solar system explorer using Three.js with real orbital speeds and click-to-inspect planet cards"
+                )
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onSelectStarter(surprisePrompts.random()) }
+                    .testTag("chat_surprise_me_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoFixHigh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.welcome_surprise_me),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentLightboxDialog(
+    attachments: List<ChatAttachmentEntity>,
+    initialIndex: Int,
+    onDismiss: () -> Unit
+) {
+    var activeIndex by remember(attachments, initialIndex) {
+        mutableIntStateOf(initialIndex.coerceIn(0, attachments.lastIndex))
+    }
+    val current = attachments[activeIndex]
+    var scale by remember(activeIndex) { mutableStateOf(1f) }
+    var offset by remember(activeIndex) { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+        scale = nextScale
+        offset = if (nextScale > 1.02f) offset + panChange else Offset.Zero
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xF0050811))
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .navigationBarsPadding()
+                .testTag("attachment_lightbox_dialog")
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(activeIndex) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.2f) {
+                                    scale = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    scale = 2.4f
+                                }
                             }
+                        )
+                    }
+                    .transformable(state = transformState),
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = File(current.localFilePath.ifBlank { current.thumbnailPath }),
+                    contentDescription = current.displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp, vertical = 56.dp)
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y
+                        )
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (attachments.size > 1) {
+                        "${current.displayName} (${activeIndex + 1}/${attachments.size})"
+                    } else {
+                        current.displayName
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("attachment_lightbox_close")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close preview",
+                        tint = Color.White
+                    )
+                }
+            }
+
+            if (attachments.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = Color(0x991E293B),
+                        shape = CircleShape
+                    ) {
+                        IconButton(
+                            onClick = { if (activeIndex > 0) activeIndex-- },
+                            enabled = activeIndex > 0,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = "Previous image",
+                                tint = if (activeIndex > 0) Color.White else Color.White.copy(alpha = 0.35f)
+                            )
+                        }
+                    }
+                    Surface(
+                        color = Color(0x991E293B),
+                        shape = CircleShape
+                    ) {
+                        IconButton(
+                            onClick = { if (activeIndex < attachments.lastIndex) activeIndex++ },
+                            enabled = activeIndex < attachments.lastIndex,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                contentDescription = "Next image",
+                                tint = if (activeIndex < attachments.lastIndex) Color.White else Color.White.copy(alpha = 0.35f)
+                            )
                         }
                     }
                 }
