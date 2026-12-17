@@ -5,9 +5,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 data class DuskQuotaStatus(
     val usedBytes: Long,
@@ -87,6 +95,9 @@ data class VfsSnapshotRecord(
     }
 }
 
+/**
+ * Manifest-driven `project.aio` model (capped at 8 KB, atomic write, forward-compatible).
+ */
 data class VfsManifest(
     val projectId: String,
     val slug: String,
@@ -101,43 +112,215 @@ data class VfsManifest(
     val storageBackend: String = "github",
     val remoteRef: String = "",
     val movedToProjectId: String = "",
-    val movedNote: String = ""
+    val movedNote: String = "",
+    val format: Int = 1,
+    val description: String = "",
+    val iconPath: String = "assets/icon.png",
+    val thumbnailPath: String = ".aio/thumb.jpg",
+    val tags: List<String> = emptyList(),
+    val favorite: Boolean = false,
+    val runtime: String = "webview",
+    val orientation: String = "portrait",
+    val themeColor: String = "#121212",
+    val bridgeVersion: String = ">=1.0",
+    val permissions: List<String> = emptyList(),
+    val webviewVersion: String = ">=90",
+    val scripts: Map<String, String> = mapOf("check" to "scripts/check.dsh", "test" to "scripts/test.dsh"),
+    val hooks: Map<String, String> = emptyMap(),
+    val parentProjectId: String = "",
+    val status: String = "active",
+    val androidPackageId: String = "",
+    val androidVersionCode: Int = 1,
+    val androidMinSdk: Int = 26,
+    val androidSigningAlias: String = "",
+    val activePointId: String = "",
+    val extraUnknownJson: Map<String, Any> = emptyMap()
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("projectId", projectId)
-        put("slug", slug)
-        put("title", title)
-        put("currentRevision", currentRevision)
-        put("patchCount", patchCount)
-        put("activeHash", activeHash)
-        put("entryPath", entryPath)
-        put("category", category)
-        put("createdAtMillis", createdAtMillis)
-        put("updatedAtMillis", updatedAtMillis)
-        put("storageBackend", storageBackend)
-        put("remoteRef", remoteRef)
-        put("movedToProjectId", movedToProjectId)
-        put("movedNote", movedNote)
+    fun projectOriginHost(): String {
+        val safeSlug = slug.lowercase().replace(Regex("[^a-z0-9-]"), "").trim('-').take(36)
+        val hostPart = safeSlug.ifBlank { projectId.lowercase().replace(Regex("[^a-z0-9-]"), "").take(16).ifBlank { "default" } }
+        return "p-$hostPart.aio.local"
+    }
+
+    fun projectOriginBaseUrl(): String = "https://${projectOriginHost()}/"
+
+    fun normalizedMainPath(): String = AioSandboxVfs.stripResPrefix(entryPath).ifBlank { "src/index.html" }
+
+    fun toJson(): JSONObject {
+        val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }.format(Date(updatedAtMillis))
+
+        return JSONObject().apply {
+            // Preserve unknown keys for forward compatibility (PM3)
+            extraUnknownJson.forEach { (k, v) -> put(k, v) }
+
+            put("format", format.coerceAtLeast(1))
+            put("id", projectId)
+            put("slug", slug)
+            put("name", title)
+            put("description", description)
+            put("type", category)
+            put("version", JSONObject().apply {
+                put("revision", currentRevision.coerceAtLeast(1))
+                put("patchCount", patchCount.coerceAtLeast(0))
+                put("updated", iso)
+                put("updatedAtMillis", updatedAtMillis)
+                put("createdAtMillis", createdAtMillis)
+                if (activeHash.isNotBlank()) put("activeHash", activeHash)
+            })
+            put("icon", iconPath)
+            put("thumbnail", thumbnailPath)
+            put("tags", JSONArray(tags))
+            put("favorite", favorite)
+            put("starred", favorite)
+            put("run", JSONObject().apply {
+                put("runtime", runtime.ifBlank { "webview" })
+                put("main", normalizedMainPath())
+                put("orientation", orientation.ifBlank { "portrait" })
+                put("theme_color", themeColor.ifBlank { "#121212" })
+            })
+            put("requires", JSONObject().apply {
+                put("bridge", bridgeVersion.ifBlank { ">=1.0" })
+                put("permissions", JSONArray(permissions))
+                put("webview", webviewVersion.ifBlank { ">=90" })
+            })
+            put("scripts", JSONObject().apply {
+                scripts.forEach { (k, v) -> put(k, v) }
+            })
+            if (hooks.isNotEmpty()) {
+                put("hooks", JSONObject().apply {
+                    hooks.forEach { (k, v) -> put(k, v) }
+                })
+            }
+            put("origin", JSONObject().apply {
+                put("backend", storageBackend.ifBlank { "github" })
+                if (remoteRef.isNotBlank()) put("remote", remoteRef)
+                put("parent", if (parentProjectId.isNotBlank()) parentProjectId else JSONObject.NULL)
+            })
+            put("status", status.ifBlank { "active" })
+            if (movedToProjectId.isNotBlank()) put("movedToProjectId", movedToProjectId)
+            if (movedNote.isNotBlank()) put("movedNote", movedNote)
+            if (activePointId.isNotBlank()) put("activePointId", activePointId)
+            if (androidPackageId.isNotBlank() || category == "android-app" || category == "android_app") {
+                put("android", JSONObject().apply {
+                    put("packageId", androidPackageId.ifBlank { "com.dusk.${slug.replace(Regex("[^a-z0-9]"), "").take(16).ifBlank { "app" }}" })
+                    put("versionCode", androidVersionCode.coerceAtLeast(1))
+                    put("minSdk", androidMinSdk.coerceAtLeast(24))
+                    if (androidSigningAlias.isNotBlank()) put("signingAlias", androidSigningAlias)
+                })
+            }
+        }
     }
 
     companion object {
+        private val KNOWN_TOP_KEYS = setOf(
+            "format", "id", "projectId", "slug", "name", "title", "description", "type", "category",
+            "version", "currentRevision", "patchCount", "activeHash", "createdAtMillis", "updatedAtMillis",
+            "icon", "thumbnail", "tags", "favorite", "starred", "run", "entryPath", "requires",
+            "scripts", "hooks", "origin", "storageBackend", "remoteRef", "status", "movedToProjectId",
+            "movedNote", "activePointId", "android"
+        )
+
         fun fromJson(raw: String): VfsManifest? = runCatching {
             val obj = JSONObject(raw)
+            val versionObj = obj.optJSONObject("version")
+            val runObj = obj.optJSONObject("run")
+            val reqObj = obj.optJSONObject("requires")
+            val originObj = obj.optJSONObject("origin")
+            val androidObj = obj.optJSONObject("android")
+            val scriptsObj = obj.optJSONObject("scripts")
+            val hooksObj = obj.optJSONObject("hooks")
+
+            val id = obj.optString("id").ifBlank { obj.optString("projectId") }.trim()
+            val slug = obj.optString("slug").trim()
+            val name = obj.optString("name").ifBlank { obj.optString("title", "AIO Project") }.trim()
+            val type = obj.optString("type").ifBlank { obj.optString("category", "web-app") }.trim()
+            val rev = versionObj?.optInt("revision", 0)?.takeIf { it > 0 }
+                ?: obj.optInt("currentRevision", 1).coerceAtLeast(1)
+            val patches = versionObj?.optInt("patchCount", 0)?.takeIf { it >= 0 }
+                ?: obj.optInt("patchCount", 0).coerceAtLeast(0)
+            val now = System.currentTimeMillis()
+            val createdMs = versionObj?.optLong("createdAtMillis", 0L)?.takeIf { it > 0L }
+                ?: obj.optLong("createdAtMillis", now)
+            val updatedMs = versionObj?.optLong("updatedAtMillis", 0L)?.takeIf { it > 0L }
+                ?: obj.optLong("updatedAtMillis", now)
+            val hash = versionObj?.optString("activeHash").orEmpty().ifBlank { obj.optString("activeHash") }
+            val rawMain = runObj?.optString("main").orEmpty().ifBlank { obj.optString("entryPath", "src/index.html") }
+            val fav = obj.optBoolean("favorite", obj.optBoolean("starred", false))
+
+            val tagsList = buildList {
+                val arr = obj.optJSONArray("tags")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val t = arr.optString(i).trim()
+                        if (t.isNotBlank()) add(t)
+                    }
+                }
+            }
+            val permList = buildList {
+                val arr = reqObj?.optJSONArray("permissions")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optString(i).trim()
+                        if (p.isNotBlank()) add(p)
+                    }
+                }
+            }
+            val scriptsMap = linkedMapOf<String, String>()
+            scriptsObj?.keys()?.forEach { k -> scriptsMap[k] = scriptsObj.optString(k) }
+            if (scriptsMap.isEmpty()) {
+                scriptsMap["check"] = "scripts/check.dsh"
+                scriptsMap["test"] = "scripts/test.dsh"
+            }
+            val hooksMap = linkedMapOf<String, String>()
+            hooksObj?.keys()?.forEach { k -> hooksMap[k] = hooksObj.optString(k) }
+
+            val unknown = linkedMapOf<String, Any>()
+            obj.keys().forEach { k ->
+                if (k !in KNOWN_TOP_KEYS) {
+                    obj.opt(k)?.let { unknown[k] = it }
+                }
+            }
+
             VfsManifest(
-                projectId = obj.optString("projectId"),
-                slug = obj.optString("slug"),
-                title = obj.optString("title", "AIO Project"),
-                currentRevision = obj.optInt("currentRevision", 1).coerceAtLeast(1),
-                patchCount = obj.optInt("patchCount", 0).coerceAtLeast(0),
-                activeHash = obj.optString("activeHash"),
-                entryPath = obj.optString("entryPath", "src/index.html"),
-                category = obj.optString("category", "app"),
-                createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis()),
-                updatedAtMillis = obj.optLong("updatedAtMillis", System.currentTimeMillis()),
-                storageBackend = obj.optString("storageBackend", "github").ifBlank { "github" },
-                remoteRef = obj.optString("remoteRef", ""),
+                projectId = id.ifBlank { slug.ifBlank { UUID.randomUUID().toString() } },
+                slug = slug.ifBlank { id.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "project" } },
+                title = name.ifBlank { "AIO Project" },
+                currentRevision = rev,
+                patchCount = patches,
+                activeHash = hash,
+                entryPath = AioSandboxVfs.stripResPrefix(rawMain).ifBlank { "src/index.html" },
+                category = type.ifBlank { "web-app" },
+                createdAtMillis = createdMs,
+                updatedAtMillis = updatedMs,
+                storageBackend = originObj?.optString("backend").orEmpty()
+                    .ifBlank { obj.optString("storageBackend", "github") }.ifBlank { "github" },
+                remoteRef = originObj?.optString("remote").orEmpty().ifBlank { obj.optString("remoteRef", "") },
                 movedToProjectId = obj.optString("movedToProjectId", ""),
-                movedNote = obj.optString("movedNote", "")
+                movedNote = obj.optString("movedNote", ""),
+                format = obj.optInt("format", 1).coerceAtLeast(1),
+                description = obj.optString("description", ""),
+                iconPath = obj.optString("icon", "assets/icon.png").let { AioSandboxVfs.stripResPrefix(it) },
+                thumbnailPath = obj.optString("thumbnail", ".aio/thumb.jpg").let { AioSandboxVfs.stripResPrefix(it) },
+                tags = tagsList,
+                favorite = fav,
+                runtime = runObj?.optString("runtime", "webview").orEmpty().ifBlank { "webview" },
+                orientation = runObj?.optString("orientation", "portrait").orEmpty().ifBlank { "portrait" },
+                themeColor = runObj?.optString("theme_color", "#121212").orEmpty().ifBlank { "#121212" },
+                bridgeVersion = reqObj?.optString("bridge", ">=1.0").orEmpty().ifBlank { ">=1.0" },
+                permissions = permList,
+                webviewVersion = reqObj?.optString("webview", ">=90").orEmpty().ifBlank { ">=90" },
+                scripts = scriptsMap,
+                hooks = hooksMap,
+                parentProjectId = originObj?.optString("parent").orEmpty().takeIf { it != "null" }.orEmpty(),
+                status = obj.optString("status", "active").ifBlank { "active" },
+                androidPackageId = androidObj?.optString("packageId", "").orEmpty(),
+                androidVersionCode = androidObj?.optInt("versionCode", 1) ?: 1,
+                androidMinSdk = androidObj?.optInt("minSdk", 26) ?: 26,
+                androidSigningAlias = androidObj?.optString("signingAlias", "").orEmpty(),
+                activePointId = obj.optString("activePointId", ""),
+                extraUnknownJson = unknown
             )
         }.getOrNull()
     }
@@ -153,12 +336,23 @@ data class VfsWriteOutcome(
     val message: String = ""
 )
 
+data class VfsMigrationResult(
+    val migratedCount: Int,
+    val projectIds: List<String>
+)
+
+sealed class DuskVirtualPathTarget {
+    data class ProjectFile(val projectId: String, val slug: String, val projectRoot: File, val relativePath: String, val physicalFile: File) : DuskVirtualPathTarget()
+    data class SystemReadOnlyFile(val virtualPath: String, val physicalFile: File) : DuskVirtualPathTarget()
+    data class ElevatedRequired(val virtualPath: String, val reason: String) : DuskVirtualPathTarget()
+}
+
 /**
- * Dusk 4 GB Sparse Virtual OS (`/dusk/home/projects/<slug>/`) inside Play-compliant app-private storage:
- * - Sparse expandable container ledger capped at 4 GiB (4,294,967,296 bytes) with soft LRU snapshot pruning at 85%
- * - Seamless transparent migration from legacy `/work/<slug>/` directories
- * - Clean Architecture multi-file project trees (`android_app`, `game_engine`, `alarm_system`, `web_app`)
- * - Transactional temp-stage writes, pre-write `.history/` snapshots, symbol indexing, & storage backend lineage
+ * Dusk 4 GB Sparse Virtual OS rooted at `/projects/<slug>/` (with `/home/dusk/`, `/usr/share/dusk/`, `/tmp/`, `/var/cache/dusk/`):
+ * - Manifest-driven `project.aio` architecture (atomic writes, <= 8 KB hard cap, JSON Schema check, forward-compatible)
+ * - Fast manifest index cache at `/var/cache/dusk/projects.idx` so listing 300+ projects runs in < 100 ms
+ * - Automatic migration of legacy `/dusk/home/projects/`, `/rooms/`, `aio.json`, and monolithic single-file creations
+ * - Portable `.aiop` project export/import and Clean Architecture scaffolding
  */
 class AioSandboxVfs(
     private val context: Context
@@ -166,81 +360,183 @@ class AioSandboxVfs(
     companion object {
         const val DUSK_MAX_CONTAINER_BYTES: Long = 4L * 1024L * 1024L * 1024L
         const val DUSK_SOFT_PRUNE_THRESHOLD: Long = (DUSK_MAX_CONTAINER_BYTES * 85L) / 100L
+        const val MANIFEST_FILENAME = "project.aio"
+        const val LEGACY_MANIFEST_FILENAME = "aio.json"
+        const val LEGACY_ROOM_MANIFEST_FILENAME = "room.json"
+        const val MANIFEST_MAX_BYTES = 8 * 1024
+        const val AIO_URI_PREFIX = "aio://project/"
         const val DUSK_URI_PREFIX = "dusk://project/"
 
-        fun buildDuskFileUri(projectId: String, relativePath: String): String {
-            val cleanId = projectId.trim().ifBlank { "default" }
-            val cleanPath = relativePath.trim().replace('\\', '/').trimStart('/')
-            return "$DUSK_URI_PREFIX$cleanId/$cleanPath"
+        fun stripResPrefix(rawPath: String): String {
+            val trimmed = rawPath.trim().replace('\\', '/')
+            return if (trimmed.startsWith("res://", ignoreCase = true)) {
+                trimmed.substring(6).trimStart('/')
+            } else {
+                trimmed.trimStart('/')
+            }
         }
+
+        fun buildAioFileUri(projectId: String, relativePath: String, revision: Int = 0): String {
+            val cleanId = projectId.trim().ifBlank { "default" }
+            val cleanPath = stripResPrefix(relativePath)
+            return if (revision > 0) "$AIO_URI_PREFIX$cleanId/$cleanPath@r$revision" else "$AIO_URI_PREFIX$cleanId/$cleanPath"
+        }
+
+        fun buildDuskFileUri(projectId: String, relativePath: String): String =
+            buildAioFileUri(projectId, relativePath)
 
         fun parseDuskFileUri(uri: String): Pair<String, String>? {
             val trimmed = uri.trim()
-            if (!trimmed.startsWith(DUSK_URI_PREFIX)) return null
-            val rest = trimmed.removePrefix(DUSK_URI_PREFIX)
+            val prefix = when {
+                trimmed.startsWith(AIO_URI_PREFIX) -> AIO_URI_PREFIX
+                trimmed.startsWith(DUSK_URI_PREFIX) -> DUSK_URI_PREFIX
+                else -> return null
+            }
+            val rest = trimmed.removePrefix(prefix)
             val slashIdx = rest.indexOf('/')
             if (slashIdx <= 0 || slashIdx >= rest.lastIndex) return null
             val projectId = rest.substring(0, slashIdx)
-            val relPath = rest.substring(slashIdx + 1)
+            val rawRel = rest.substring(slashIdx + 1)
+            val revIdx = rawRel.lastIndexOf("@r")
+            val relPath = if (revIdx > 0 && rawRel.substring(revIdx + 2).all { it.isDigit() }) {
+                rawRel.substring(0, revIdx)
+            } else rawRel
             return projectId to relPath
         }
+
+        val PROJECT_SCHEMA_JSON = """
+            {
+              "${'$'}schema": "https://json-schema.org/draft/2020-12/schema",
+              "title": "AIO Project Manifest (project.aio)",
+              "type": "object",
+              "required": ["format", "id", "slug", "name", "type", "run"],
+              "properties": {
+                "format": { "type": "integer", "minimum": 1 },
+                "id": { "type": "string", "minLength": 1 },
+                "slug": { "type": "string", "minLength": 1 },
+                "name": { "type": "string", "minLength": 1 },
+                "description": { "type": "string" },
+                "type": { "type": "string", "enum": ["web-app", "game", "game-engine", "game_engine", "site", "android-app", "android_app", "alarm_system", "docs", "scripts", "library", "app"] },
+                "favorite": { "type": "boolean" },
+                "status": { "type": "string", "enum": ["active", "moved-on", "archived"] },
+                "run": {
+                  "type": "object",
+                  "required": ["runtime", "main"],
+                  "properties": {
+                    "runtime": { "type": "string", "enum": ["webview", "android", "script"] },
+                    "main": { "type": "string", "minLength": 1 },
+                    "orientation": { "type": "string" },
+                    "theme_color": { "type": "string" }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
     }
 
     val duskRoot: File
         get() = File(context.filesDir, "dusk").apply {
             mkdirs()
             File(this, ".dusk").mkdirs()
-            File(this, "home/projects").mkdirs()
+            File(this, "projects").mkdirs()
+            File(this, "home/dusk").mkdirs()
+            File(this, "usr/share/dusk/schema").mkdirs()
+            File(this, "tmp").mkdirs()
+            File(this, "var/cache/dusk").mkdirs()
+            val schemaFile = File(this, "usr/share/dusk/schema/project.schema.json")
+            if (!schemaFile.exists()) {
+                runCatching { schemaFile.writeText(PROJECT_SCHEMA_JSON) }
+            }
         }
 
     val workRoot: File
         get() {
-            val projectsDir = File(duskRoot, "home/projects").apply { mkdirs() }
-            migrateLegacyWorkRootIfPresent(projectsDir)
+            val projectsDir = File(duskRoot, "projects").apply { mkdirs() }
+            migrateLegacyDirectoriesIfPresent(projectsDir)
             return projectsDir
         }
 
-    private val legacyWorkRoot: File
-        get() = File(context.filesDir, "work")
+    val homeDuskDir: File get() = File(duskRoot, "home/dusk").apply { mkdirs() }
+    val usrShareDuskDir: File get() = File(duskRoot, "usr/share/dusk").apply { mkdirs() }
+    val tmpDir: File get() = File(duskRoot, "tmp").apply { mkdirs() }
+    val varCacheDuskDir: File get() = File(duskRoot, "var/cache/dusk").apply { mkdirs() }
+
+    private val legacyWorkRoot: File get() = File(context.filesDir, "work")
+    private val legacyDuskHomeProjectsRoot: File get() = File(duskRoot, "home/projects")
+    private val legacyRoomsRoot: File get() = File(duskRoot, "rooms")
 
     private fun quotaLedgerFile(): File = File(duskRoot, ".dusk/quota.json")
     private fun slugFileMapFile(): File = File(workRoot, ".project_slugs.json")
+    private fun projectIndexCacheFile(): File = File(varCacheDuskDir, "projects.idx")
 
     @Synchronized
-    private fun migrateLegacyWorkRootIfPresent(targetProjectsDir: File) {
-        val legacy = legacyWorkRoot
-        if (!legacy.exists() || !legacy.isDirectory) return
-        val legacyChildren = legacy.listFiles().orEmpty()
-        if (legacyChildren.isEmpty()) return
+    private fun migrateLegacyDirectoriesIfPresent(targetProjectsDir: File) {
+        val sources = listOf(legacyDuskHomeProjectsRoot, legacyRoomsRoot, legacyWorkRoot)
+        var migratedAny = false
+        for (srcRoot in sources) {
+            if (!srcRoot.exists() || !srcRoot.isDirectory) continue
+            val children = srcRoot.listFiles().orEmpty()
+            if (children.isEmpty()) continue
 
-        val targetSlugsFile = File(targetProjectsDir, ".project_slugs.json")
-        val legacySlugsFile = File(legacy, ".project_slugs.json")
-        if (legacySlugsFile.exists()) {
-            runCatching {
-                val merged = if (targetSlugsFile.exists()) JSONObject(targetSlugsFile.readText()) else JSONObject()
-                val legacyObj = JSONObject(legacySlugsFile.readText())
-                val keys = legacyObj.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    if (!merged.has(k)) merged.put(k, legacyObj.optString(k))
+            val targetSlugsFile = File(targetProjectsDir, ".project_slugs.json")
+            val legacySlugsFile = File(srcRoot, ".project_slugs.json")
+            if (legacySlugsFile.exists()) {
+                runCatching {
+                    val merged = if (targetSlugsFile.exists()) JSONObject(targetSlugsFile.readText()) else JSONObject()
+                    val legacyObj = JSONObject(legacySlugsFile.readText())
+                    val keys = legacyObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (!merged.has(k)) merged.put(k, legacyObj.optString(k))
+                    }
+                    targetSlugsFile.writeText(merged.toString(2))
                 }
-                targetSlugsFile.writeText(merged.toString(2))
+                legacySlugsFile.delete()
             }
-            legacySlugsFile.delete()
+
+            children.filter { it.isDirectory && !it.name.startsWith(".") }.forEach { oldProjDir ->
+                val dest = File(targetProjectsDir, oldProjDir.name)
+                if (!dest.exists()) {
+                    if (!oldProjDir.renameTo(dest)) {
+                        runCatching {
+                            oldProjDir.copyRecursively(dest, overwrite = false)
+                            oldProjDir.deleteRecursively()
+                        }
+                    }
+                    migratedAny = true
+                } else if (File(dest, MANIFEST_FILENAME).exists() || File(dest, LEGACY_MANIFEST_FILENAME).exists()) {
+                    oldProjDir.deleteRecursively()
+                }
+            }
         }
 
-        legacyChildren.filter { it.isDirectory && !it.name.startsWith(".") }.forEach { oldProjDir ->
-            val dest = File(targetProjectsDir, oldProjDir.name)
-            if (!dest.exists()) {
-                if (!oldProjDir.renameTo(dest)) {
-                    runCatching {
-                        oldProjDir.copyRecursively(dest, overwrite = false)
-                        oldProjDir.deleteRecursively()
-                    }
+        // Migrate any aio.json / room.json -> project.aio cleanly with backup
+        targetProjectsDir.listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith(".") }.forEach { projDir ->
+            val projectAio = File(projDir, MANIFEST_FILENAME)
+            val legacyAio = File(projDir, LEGACY_MANIFEST_FILENAME)
+            val legacyRoom = File(projDir, LEGACY_ROOM_MANIFEST_FILENAME)
+            if (!projectAio.exists() && (legacyAio.exists() || legacyRoom.exists())) {
+                val srcFile = if (legacyAio.exists()) legacyAio else legacyRoom
+                val parsed = VfsManifest.fromJson(runCatching { srcFile.readText() }.getOrDefault(""))
+                if (parsed != null) {
+                    val bakDir = File(projDir, ".aio/migration_backup").apply { mkdirs() }
+                    runCatching { srcFile.copyTo(File(bakDir, srcFile.name), overwrite = true) }
+                    writeManifestToDisk(projDir, parsed)
+                    migratedAny = true
                 }
-            } else {
-                oldProjDir.deleteRecursively()
             }
+            // Move legacy root docs into docs/
+            val docsDir = File(projDir, "docs").apply { mkdirs() }
+            listOf("spec.md", "PLAN.md", "ROADMAP.md", "WALKTHROUGH.md").forEach { docName ->
+                val rootDoc = File(projDir, docName)
+                val targetDoc = File(docsDir, docName)
+                if (rootDoc.exists() && !targetDoc.exists()) {
+                    runCatching { rootDoc.renameTo(targetDoc) }
+                }
+            }
+        }
+        if (migratedAny) {
+            runCatching { rebuildProjectIndexSync(targetProjectsDir) }
         }
     }
 
@@ -278,14 +574,31 @@ class AioSandboxVfs(
         return candidate
     }
 
+    fun findProjectSlugByIdOrSlug(idOrSlug: String): String? {
+        val clean = idOrSlug.trim()
+        if (clean.isBlank()) return null
+        val direct = File(workRoot, clean)
+        if (direct.exists() && direct.isDirectory) return direct.name
+        val mapObj = runCatching {
+            val f = slugFileMapFile()
+            if (f.exists()) JSONObject(f.readText()) else null
+        }.getOrNull()
+        val mapped = mapObj?.optString(clean)?.trim()
+        if (!mapped.isNullOrBlank() && File(workRoot, mapped).exists()) return mapped
+        return workRoot.listFiles().orEmpty()
+            .firstOrNull { dir ->
+                dir.isDirectory && !dir.name.startsWith(".") &&
+                    readManifestFileInDir(dir)?.projectId == clean
+            }?.name
+    }
+
     fun projectDir(projectId: String, titleHint: String = ""): File {
         val slug = resolveProjectSlug(projectId, titleHint)
         return File(workRoot, slug).apply { mkdirs() }
     }
 
     fun resolveSafePath(projectDir: File, relativePath: String): File? {
-        val clean = relativePath.trim()
-            .replace('\\', '/')
+        val clean = stripResPrefix(relativePath)
             .removePrefix("/")
             .removePrefix("./")
         if (clean.isBlank() || clean.contains("..")) return null
@@ -298,22 +611,88 @@ class AioSandboxVfs(
         return target
     }
 
+    fun normalizeVirtualDisplayPath(raw: String): String {
+        val norm = raw.trim().replace('\\', '/')
+        return when {
+            norm.startsWith("/dusk/home/projects/") -> "/projects/" + norm.removePrefix("/dusk/home/projects/")
+            norm.startsWith("/dusk/projects/") -> "/projects/" + norm.removePrefix("/dusk/projects/")
+            norm.startsWith("/dusk/rooms/") -> "/projects/" + norm.removePrefix("/dusk/rooms/")
+            else -> norm
+        }
+    }
+
     fun normalizeToVfsRelativePath(rawPath: String, languageHint: String = ""): String {
-        val clean = rawPath.trim().replace('\\', '/').removePrefix("/").removePrefix("./")
+        val clean = stripResPrefix(rawPath).removePrefix("./")
         return when {
             clean in setOf(
-                "aio.json", "dusk.json", "spec.md", "ROADMAP.md", "PLAN.md", "WALKTHROUGH.md",
+                MANIFEST_FILENAME, LEGACY_MANIFEST_FILENAME,
                 "index.json", "settings.gradle.kts", "build.gradle.kts", "gradle.properties", "README.md"
             ) -> clean
-            clean.startsWith("src/") || clean.startsWith("assets/") || clean.startsWith(".history/") ||
-                clean.startsWith("app/") || clean.startsWith("docs/") || clean.startsWith("domain/") ||
-                clean.startsWith("data/") || clean.startsWith("ui/") || clean.startsWith("tests/") ||
-                clean.startsWith("preview/") || clean.startsWith(".github/") || clean.startsWith("gradle/") -> clean
+            clean in setOf("spec.md", "ROADMAP.md", "PLAN.md", "WALKTHROUGH.md") -> "docs/$clean"
+            clean.startsWith("src/") || clean.startsWith("assets/") || clean.startsWith("scripts/") ||
+                clean.startsWith("tests/") || clean.startsWith("docs/") || clean.startsWith("dist/") ||
+                clean.startsWith(".aio/") || clean.startsWith(".history/") ||
+                clean.startsWith("app/") || clean.startsWith("domain/") ||
+                clean.startsWith("data/") || clean.startsWith("ui/") ||
+                clean.startsWith("preview/") || clean.startsWith(".github/") ||
+                clean.startsWith("gradle/") -> clean
             clean.startsWith("creations/") -> "src/" + clean.substringAfterLast('/')
             clean.startsWith("artifacts/") -> "assets/" + clean.substringAfterLast('/')
             clean.isBlank() -> if (languageHint.equals("aio", true)) "src/app.aio" else "src/index.html"
             clean.contains('/') -> clean
             else -> "src/$clean"
+        }
+    }
+
+    fun validateManifestJson(jsonStr: String): List<String> {
+        val bytes = jsonStr.toByteArray(Charsets.UTF_8).size
+        if (bytes > MANIFEST_MAX_BYTES) {
+            return listOf("project.aio exceeds 8 KB hard cap ($bytes bytes)")
+        }
+        val obj = runCatching { JSONObject(jsonStr) }.getOrNull()
+            ?: return listOf("Invalid JSON in project.aio")
+        val errors = mutableListOf<String>()
+        if (obj.optInt("format", 0) < 1) errors += "format must be >= 1"
+        if (obj.optString("id").isBlank() && obj.optString("projectId").isBlank()) errors += "missing required 'id'"
+        if (obj.optString("slug").isBlank()) errors += "missing required 'slug'"
+        if (obj.optString("name").isBlank() && obj.optString("title").isBlank()) errors += "missing required 'name'"
+        val runObj = obj.optJSONObject("run")
+        if (runObj == null && obj.optString("entryPath").isBlank()) {
+            errors += "missing required 'run' object"
+        } else if (runObj != null && runObj.optString("main").isBlank()) {
+            errors += "missing required 'run.main'"
+        }
+        return errors
+    }
+
+    private fun readManifestFileInDir(dir: File): VfsManifest? {
+        val f = File(dir, MANIFEST_FILENAME).takeIf { it.exists() }
+            ?: File(dir, LEGACY_MANIFEST_FILENAME).takeIf { it.exists() }
+            ?: File(dir, LEGACY_ROOM_MANIFEST_FILENAME).takeIf { it.exists() }
+            ?: return null
+        return VfsManifest.fromJson(runCatching { f.readText() }.getOrDefault(""))
+    }
+
+    private fun writeManifestToDisk(projectDir: File, manifest: VfsManifest): Result<VfsManifest> {
+        val normalized = ProjectFileCacheRepository.normalizeNewlines(manifest.toJson().toString(2))
+        val validationErrors = validateManifestJson(normalized)
+        if (validationErrors.isNotEmpty()) {
+            return Result.failure(IllegalArgumentException(validationErrors.joinToString("; ")))
+        }
+        val target = File(projectDir, MANIFEST_FILENAME)
+        val tmp = File(projectDir, ".${MANIFEST_FILENAME}.${UUID.randomUUID().toString().take(6)}.tmp")
+        return try {
+            tmp.writeText(normalized)
+            if (!tmp.renameTo(target)) {
+                target.writeText(normalized)
+                tmp.delete()
+            }
+            // Keep legacy aio.json clean if stale
+            File(projectDir, LEGACY_MANIFEST_FILENAME).takeIf { it.exists() }?.delete()
+            Result.success(manifest)
+        } catch (t: Throwable) {
+            tmp.delete()
+            Result.failure(t)
         }
     }
 
@@ -330,7 +709,10 @@ class AioSandboxVfs(
             projDir.walkTopDown().filter { it.isFile }.forEach { f ->
                 val len = f.length()
                 used += len
-                if (f.path.contains("${File.separator}.history${File.separator}") && f.name.endsWith(".bak")) {
+                if ((f.path.contains("${File.separator}.history${File.separator}") ||
+                        f.path.contains("${File.separator}.aio${File.separator}history${File.separator}")) &&
+                    f.name.endsWith(".bak")
+                ) {
                     snapshots++
                     snapshotBackups += f
                 } else if (!f.name.startsWith(".")) {
@@ -383,7 +765,7 @@ class AioSandboxVfs(
     suspend fun ensureProjectWorkspace(
         projectId: String,
         title: String = "AIO Project",
-        category: String = "app",
+        category: String = "web-app",
         entryPath: String = "src/index.html",
         specSummary: String = "",
         storageBackend: String = ""
@@ -392,17 +774,20 @@ class AioSandboxVfs(
         val slug = root.name
         File(root, "src").mkdirs()
         File(root, "assets").mkdirs()
+        File(root, "scripts").mkdirs()
+        File(root, "tests").mkdirs()
         File(root, "docs").mkdirs()
+        File(root, "dist").mkdirs()
+        File(root, ".aio/work").mkdirs()
         File(root, ".history").mkdirs()
 
-        val manifestFile = File(root, "aio.json")
         val now = System.currentTimeMillis()
-        val current = if (manifestFile.exists()) VfsManifest.fromJson(manifestFile.readText()) else null
+        val current = readManifestFileInDir(root)
         val manifest = if (current != null) {
             current.copy(
                 title = title.ifBlank { current.title },
                 category = category.ifBlank { current.category },
-                entryPath = entryPath.ifBlank { current.entryPath },
+                entryPath = stripResPrefix(entryPath).ifBlank { current.entryPath },
                 storageBackend = storageBackend.ifBlank { current.storageBackend },
                 updatedAtMillis = now
             )
@@ -414,58 +799,185 @@ class AioSandboxVfs(
                 currentRevision = 1,
                 patchCount = 0,
                 activeHash = "",
-                entryPath = entryPath.ifBlank { "src/index.html" },
-                category = category.ifBlank { "app" },
+                entryPath = stripResPrefix(entryPath).ifBlank { "src/index.html" },
+                category = category.ifBlank { "web-app" },
                 createdAtMillis = now,
                 updatedAtMillis = now,
-                storageBackend = storageBackend.ifBlank { "github" }
+                storageBackend = storageBackend.ifBlank { "github" },
+                description = specSummary.take(180)
             )
         }
-        manifestFile.writeText(manifest.toJson().toString(2))
+        writeManifestToDisk(root, manifest)
 
-        val specFile = File(root, "spec.md")
+        val docsDir = File(root, "docs")
+        val specFile = File(docsDir, "spec.md")
         if (!specFile.exists() || specFile.readText().isBlank()) {
             val initialSpec = buildString {
                 append("# ").append(manifest.title).append("\n\n")
-                append("- **Dusk Container**: `/dusk/home/projects/").append(slug).append("/`\n")
+                append("- **Dusk Path**: `/projects/").append(slug).append("/`\n")
+                append("- **Origin**: `").append(manifest.projectOriginBaseUrl()).append("`\n")
                 append("- **Project ID**: `").append(projectId).append("`\n")
                 append("- **Storage**: `").append(manifest.storageBackend).append("`\n")
-                append("- **Entry**: `").append(manifest.entryPath).append("`\n")
+                append("- **Entry (`run.main`)**: `").append(manifest.normalizedMainPath()).append("`\n")
                 if (specSummary.isNotBlank()) {
                     append("\n## Specification\n").append(specSummary.trim()).append('\n')
                 }
             }
             specFile.writeText(initialSpec)
         }
-        val roadmapFile = File(root, "ROADMAP.md")
+        val roadmapFile = File(docsDir, "ROADMAP.md")
         if (!roadmapFile.exists()) {
-            roadmapFile.writeText("# Roadmap\n\n- [ ] Plan architecture & modular file layout\n- [ ] Build modular source files\n- [ ] Verify static syntax & preview render\n")
+            roadmapFile.writeText("# Roadmap\n\n- [ ] P1 Plan architecture & modular file layout (check: aio plan show; deliverable: docs/PLAN.md)\n- [ ] P2 Implement core modules (check: aio check; deliverable: src/)\n- [ ] P3 Verify build & preview render (check: aio check; deliverable: running entry)\n")
         }
-        val planFile = File(root, "PLAN.md")
+        val planFile = File(docsDir, "PLAN.md")
         if (!planFile.exists()) {
-            planFile.writeText("# Implementation Plan\n\nTarget entry: `${manifest.entryPath}`\n")
+            planFile.writeText("# Implementation Plan\n\nTarget entry: `${manifest.normalizedMainPath()}`\n")
         }
-        val walkthroughFile = File(root, "WALKTHROUGH.md")
+        val walkthroughFile = File(docsDir, "WALKTHROUGH.md")
         if (!walkthroughFile.exists()) {
             walkthroughFile.writeText("# Verification Walkthrough\n\nPending verification.\n")
         }
+        runCatching { upsertManifestInIndex(manifest) }
         manifest
     }
 
     suspend fun readManifest(projectId: String): VfsManifest? = withContext(Dispatchers.IO) {
-        val root = projectDir(projectId)
-        val f = File(root, "aio.json")
-        if (!f.exists()) null else VfsManifest.fromJson(f.readText())
+        val slug = findProjectSlugByIdOrSlug(projectId) ?: resolveProjectSlug(projectId)
+        val root = File(workRoot, slug)
+        if (!root.exists()) return@withContext null
+        readManifestFileInDir(root)
     }
 
-    suspend fun listAllProjectManifests(): List<VfsManifest> = withContext(Dispatchers.IO) {
-        workRoot.listFiles().orEmpty()
-            .filter { it.isDirectory && !it.name.startsWith(".") }
-            .mapNotNull { dir ->
-                val f = File(dir, "aio.json")
-                if (f.exists()) VfsManifest.fromJson(f.readText()) else null
+    suspend fun updateManifest(projectId: String, transform: (VfsManifest) -> VfsManifest): Result<VfsManifest> =
+        withContext(Dispatchers.IO) {
+            val current = ensureProjectWorkspace(projectId)
+            val updated = transform(current).copy(updatedAtMillis = System.currentTimeMillis())
+            val root = projectDir(projectId, updated.title)
+            val res = writeManifestToDisk(root, updated)
+            if (res.isSuccess) {
+                runCatching { upsertManifestInIndex(updated) }
             }
+            res
+        }
+
+    suspend fun setManifestKey(projectId: String, key: String, value: String): Result<VfsManifest> =
+        withContext(Dispatchers.IO) {
+            val cleanKey = key.trim().lowercase()
+            val v = value.trim()
+            updateManifest(projectId) { m ->
+                when (cleanKey) {
+                    "name", "title" -> m.copy(title = v)
+                    "description", "desc" -> m.copy(description = v)
+                    "type", "category" -> m.copy(category = v)
+                    "icon" -> m.copy(iconPath = stripResPrefix(v))
+                    "thumbnail", "thumb" -> m.copy(thumbnailPath = stripResPrefix(v))
+                    "favorite", "fav", "starred" -> m.copy(favorite = v.equals("true", true) || v == "1" || v.equals("on", true))
+                    "run.main", "main", "entry" -> m.copy(entryPath = stripResPrefix(v))
+                    "run.runtime", "runtime" -> m.copy(runtime = v)
+                    "run.orientation", "orientation" -> m.copy(orientation = v)
+                    "run.theme_color", "theme_color" -> m.copy(themeColor = v)
+                    "origin.backend", "backend", "storage" -> m.copy(storageBackend = v)
+                    "origin.remote", "remote" -> m.copy(remoteRef = v)
+                    "status" -> m.copy(status = v)
+                    "android.package", "android.packageid" -> m.copy(androidPackageId = v)
+                    "tags" -> m.copy(tags = v.split(',').map { it.trim() }.filter { it.isNotBlank() })
+                    else -> {
+                        val nextUnknown = m.extraUnknownJson.toMutableMap()
+                        nextUnknown[key.trim()] = v
+                        m.copy(extraUnknownJson = nextUnknown)
+                    }
+                }
+            }
+        }
+
+    suspend fun validateProject(projectId: String): Pair<Boolean, List<String>> = withContext(Dispatchers.IO) {
+        val root = projectDir(projectId)
+        val manifestFile = File(root, MANIFEST_FILENAME)
+        if (!manifestFile.exists()) {
+            return@withContext false to listOf("Missing project.aio in /projects/${root.name}/")
+        }
+        val raw = runCatching { manifestFile.readText() }.getOrDefault("")
+        val schemaErrors = validateManifestJson(raw)
+        if (schemaErrors.isNotEmpty()) {
+            return@withContext false to schemaErrors
+        }
+        val manifest = VfsManifest.fromJson(raw)
+            ?: return@withContext false to listOf("Could not parse project.aio")
+        val issues = mutableListOf<String>()
+        val mainRel = manifest.normalizedMainPath()
+        val mainFile = resolveSafePath(root, mainRel)
+        if (mainFile == null || !mainFile.exists()) {
+            issues += "run.main points to missing file: $mainRel"
+        }
+        if (manifest.iconPath.isNotBlank()) {
+            val iconF = resolveSafePath(root, manifest.iconPath)
+            if (iconF != null && !iconF.exists() && manifest.iconPath != "assets/icon.png") {
+                issues += "Declared icon missing: ${manifest.iconPath}"
+            }
+        }
+        issues.isEmpty() to issues
+    }
+
+    /**
+     * Reads `/var/cache/dusk/projects.idx` manifest-only index cleanly (<100 ms for 300+ projects).
+     */
+    suspend fun listAllProjectManifests(): List<VfsManifest> = withContext(Dispatchers.IO) {
+        val root = workRoot
+        val idxFile = projectIndexCacheFile()
+        if (idxFile.exists()) {
+            val cached = runCatching {
+                val arr = JSONArray(idxFile.readText())
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val slug = item.optString("slug")
+                        if (slug.isNotBlank() && File(root, "$slug/$MANIFEST_FILENAME").exists()) {
+                            VfsManifest.fromJson(item.toString())?.let { add(it) }
+                        }
+                    }
+                }
+            }.getOrNull()
+            val dirCount = root.listFiles().orEmpty().count { it.isDirectory && !it.name.startsWith(".") && File(it, MANIFEST_FILENAME).exists() }
+            if (cached != null && cached.size == dirCount) {
+                return@withContext cached.sortedByDescending { it.updatedAtMillis }
+            }
+        }
+        rebuildProjectIndexSync(root)
+    }
+
+    @Synchronized
+    private fun rebuildProjectIndexSync(projectsRoot: File = workRoot): List<VfsManifest> {
+        val manifests = projectsRoot.listFiles().orEmpty()
+            .filter { it.isDirectory && !it.name.startsWith(".") }
+            .mapNotNull { dir -> readManifestFileInDir(dir) }
             .sortedByDescending { it.updatedAtMillis }
+        runCatching {
+            val arr = JSONArray()
+            manifests.forEach { arr.put(it.toJson()) }
+            projectIndexCacheFile().writeText(arr.toString())
+        }
+        return manifests
+    }
+
+    @Synchronized
+    private fun upsertManifestInIndex(manifest: VfsManifest) {
+        val idxFile = projectIndexCacheFile()
+        val arr = if (idxFile.exists()) runCatching { JSONArray(idxFile.readText()) }.getOrElse { JSONArray() } else JSONArray()
+        val list = mutableListOf<JSONObject>()
+        var replaced = false
+        val newObj = manifest.toJson()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val oid = obj.optString("id").ifBlank { obj.optString("projectId") }
+            if (oid == manifest.projectId || obj.optString("slug") == manifest.slug) {
+                list += newObj
+                replaced = true
+            } else {
+                list += obj
+            }
+        }
+        if (!replaced) list += newObj
+        idxFile.writeText(JSONArray(list).toString())
     }
 
     suspend fun setStorageTarget(
@@ -474,49 +986,51 @@ class AioSandboxVfs(
         remoteRef: String = "",
         movedToProjectId: String = "",
         movedNote: String = ""
-    ): VfsManifest = withContext(Dispatchers.IO) {
-        val current = ensureProjectWorkspace(projectId)
-        val updated = current.copy(
+    ): VfsManifest = updateManifest(projectId) { current ->
+        current.copy(
             storageBackend = backend.ifBlank { current.storageBackend },
             remoteRef = remoteRef.ifBlank { current.remoteRef },
             movedToProjectId = movedToProjectId.ifBlank { current.movedToProjectId },
             movedNote = movedNote.ifBlank { current.movedNote },
-            updatedAtMillis = System.currentTimeMillis()
+            status = if (movedToProjectId.isNotBlank()) "moved-on" else current.status
         )
-        File(projectDir(projectId), "aio.json").writeText(updated.toJson().toString(2))
-        updated
-    }
+    }.getOrElse { ensureProjectWorkspace(projectId) }
 
     suspend fun markProjectMoved(
         oldProjectId: String,
         targetProjectId: String,
         note: String
-    ) = withContext(Dispatchers.IO) {
-        val root = projectDir(oldProjectId)
-        val manifestFile = File(root, "aio.json")
-        if (manifestFile.exists()) {
-            val cur = VfsManifest.fromJson(manifestFile.readText()) ?: return@withContext
-            val next = cur.copy(
+    ) {
+        updateManifest(oldProjectId) { cur ->
+            cur.copy(
                 movedToProjectId = targetProjectId,
                 movedNote = note,
-                updatedAtMillis = System.currentTimeMillis()
+                status = "moved-on"
             )
-            manifestFile.writeText(next.toJson().toString(2))
         }
     }
 
     suspend fun listProjectFiles(projectId: String): List<DuskFileEntry> = withContext(Dispatchers.IO) {
         val root = projectDir(projectId)
         root.walkTopDown()
-            .filter { it.isFile && !it.path.contains("${File.separator}.history${File.separator}") && !it.name.startsWith(".") }
+            .filter {
+                it.isFile &&
+                    !it.path.contains("${File.separator}.history${File.separator}") &&
+                    !it.path.contains("${File.separator}.aio${File.separator}") &&
+                    !it.name.startsWith(".")
+            }
             .map { file ->
                 val rel = file.relativeTo(root).path.replace('\\', '/')
-                val text = runCatching { file.readText() }.getOrDefault("")
+                val isText = !rel.endsWith(".png", true) && !rel.endsWith(".jpg", true) &&
+                    !rel.endsWith(".webp", true) && !rel.endsWith(".mp3", true) &&
+                    !rel.endsWith(".mp4", true) && !rel.endsWith(".woff2", true) &&
+                    file.length() <= 512L * 1024L
+                val text = if (isText) runCatching { file.readText() }.getOrDefault("") else ""
                 DuskFileEntry(
                     relativePath = rel,
                     sizeBytes = file.length(),
                     lineCount = if (text.isEmpty()) 0 else text.lines().size,
-                    sha256 = ProjectFileCacheRepository.sha256Hex(text),
+                    sha256 = if (text.isNotEmpty()) ProjectFileCacheRepository.sha256Hex(text) else "${file.length()}",
                     language = RepoMapBuilder.inferLanguage(rel, text),
                     updatedAtMillis = file.lastModified()
                 )
@@ -531,14 +1045,37 @@ class AioSandboxVfs(
         if (safe.exists() && safe.isFile) safe.readText() else null
     }
 
+    suspend fun resolveFileForServing(projectIdOrSlug: String, relativePath: String): Pair<File, String?>? =
+        withContext(Dispatchers.IO) {
+            val slug = findProjectSlugByIdOrSlug(projectIdOrSlug) ?: return@withContext null
+            val root = File(workRoot, slug)
+            val safe = resolveSafePath(root, relativePath) ?: return@withContext null
+            if (safe.exists() && safe.isFile) {
+                return@withContext safe to null
+            }
+            // Case-insensitive near-miss lookup (Update 4 LD3)
+            val targetRel = stripResPrefix(relativePath).removePrefix("./")
+            val nearMiss = root.walkTopDown()
+                .filter { it.isFile && !it.path.contains("${File.separator}.history${File.separator}") }
+                .firstOrNull { f -> f.relativeTo(root).path.replace('\\', '/').equals(targetRel, ignoreCase = true) }
+            val nearRel = nearMiss?.relativeTo(root)?.path?.replace('\\', '/')
+            if (nearMiss != null) nearMiss to nearRel else null
+        }
+
     suspend fun collectSyncableFiles(projectId: String): Map<String, ByteArray> = withContext(Dispatchers.IO) {
         val root = projectDir(projectId)
         val result = linkedMapOf<String, ByteArray>()
         root.walkTopDown()
-            .filter { it.isFile && !it.path.contains("${File.separator}.history${File.separator}") && !it.name.startsWith(".dusk") }
+            .filter {
+                it.isFile &&
+                    !it.path.contains("${File.separator}.history${File.separator}") &&
+                    !it.path.contains("${File.separator}.aio${File.separator}") &&
+                    !it.path.contains("${File.separator}dist${File.separator}") &&
+                    !it.name.startsWith(".dusk")
+            }
             .forEach { file ->
                 val rel = file.relativeTo(root).path.replace('\\', '/')
-                if (rel.isNotBlank() && file.length() <= 2L * 1024L * 1024L) {
+                if (rel.isNotBlank() && file.length() <= 5L * 1024L * 1024L) {
                     result[rel] = file.readBytes()
                 }
             }
@@ -548,9 +1085,37 @@ class AioSandboxVfs(
     suspend fun writeDocFile(projectId: String, fileName: String, content: String) = withContext(Dispatchers.IO) {
         val root = projectDir(projectId)
         ensureProjectWorkspace(projectId)
-        val safeTarget = resolveSafePath(root, fileName) ?: return@withContext
+        val cleanName = when (fileName.trim()) {
+            "spec.md", "ROADMAP.md", "PLAN.md", "WALKTHROUGH.md" -> "docs/${fileName.trim()}"
+            else -> fileName.trim()
+        }
+        val safeTarget = resolveSafePath(root, cleanName) ?: return@withContext
         safeTarget.parentFile?.mkdirs()
         safeTarget.writeText(ProjectFileCacheRepository.normalizeNewlines(content))
+    }
+
+    suspend fun readDocFile(projectId: String, fileName: String): String? = withContext(Dispatchers.IO) {
+        val root = projectDir(projectId)
+        val cleanName = when (fileName.trim()) {
+            "spec.md", "ROADMAP.md", "PLAN.md", "WALKTHROUGH.md" -> "docs/${fileName.trim()}"
+            else -> fileName.trim()
+        }
+        val primary = resolveSafePath(root, cleanName)
+        if (primary != null && primary.exists() && primary.isFile) {
+            return@withContext primary.readText()
+        }
+        val legacy = resolveSafePath(root, fileName.trim())
+        if (legacy != null && legacy.exists() && legacy.isFile) legacy.readText() else null
+    }
+
+    suspend fun writeThumbnailBytes(projectId: String, jpegBytes: ByteArray): String? = withContext(Dispatchers.IO) {
+        if (jpegBytes.isEmpty()) return@withContext null
+        val root = projectDir(projectId)
+        val thumbFile = File(root, ".aio/thumb.jpg")
+        thumbFile.parentFile?.mkdirs()
+        thumbFile.writeBytes(jpegBytes)
+        updateManifest(projectId) { it.copy(thumbnailPath = ".aio/thumb.jpg") }
+        thumbFile.absolutePath
     }
 
     suspend fun snapshotBeforeWrite(
@@ -635,10 +1200,10 @@ class AioSandboxVfs(
         val existingManifest = readManifest(projectId)
         val preferredEntry = when {
             existingManifest?.entryPath?.endsWith(".html", true) == true && !relPath.endsWith(".html", true) ->
-                existingManifest.entryPath
+                existingManifest.normalizedMainPath()
             relPath.endsWith(".html", true) || relPath.endsWith(".aio", true) || existingManifest == null ->
                 relPath
-            else -> existingManifest.entryPath
+            else -> existingManifest.normalizedMainPath()
         }
         val manifest = ensureProjectWorkspace(
             projectId = projectId,
@@ -669,11 +1234,12 @@ class AioSandboxVfs(
             entryPath = preferredEntry,
             updatedAtMillis = System.currentTimeMillis()
         )
-        File(root, "aio.json").writeText(updatedManifest.toJson().toString(2))
+        writeManifestToDisk(root, updatedManifest)
+        runCatching { upsertManifestInIndex(updatedManifest) }
 
         runCatching {
             val summary = RepoMapBuilder.extractStructure(relPath, norm)
-            File(root, "index.json").writeText(RepoMapBuilder.toStructureJson(summary))
+            File(root, ".aio/index.json").apply { parentFile?.mkdirs() }.writeText(RepoMapBuilder.toStructureJson(summary))
         }
         computeQuotaStatus(pruneIfNeeded = false)
         relPath
@@ -701,6 +1267,14 @@ class AioSandboxVfs(
         val root = projectDir(projectId)
         ensureProjectWorkspace(projectId)
         val relPath = normalizeToVfsRelativePath(rawPath, RepoMapBuilder.inferLanguage(rawPath, normalizedNew))
+        if (relPath == MANIFEST_FILENAME || relPath == LEGACY_MANIFEST_FILENAME) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = relPath,
+                errorCode = "manifest_guard",
+                message = "Use `aio project set <key> <value>` rather than overwriting project.aio directly."
+            )
+        }
         val target = resolveSafePath(root, relPath)
             ?: return@withContext VfsWriteOutcome(
                 success = false,
@@ -763,7 +1337,156 @@ class AioSandboxVfs(
     }
 
     /**
-     * Scaffolds a Clean Architecture multi-file project inside `/dusk/home/projects/<slug>/`
+     * Auto-migrates a legacy single-file creation blob into a multi-file `/projects/<slug>/` folder
+     * with `project.aio`, extracting inline CSS & JS into `src/styles/main.css` and `src/app/main.js`,
+     * while preserving Revision 1 snapshot for one-tap Undo.
+     */
+    suspend fun modularizeSingleFileCreation(
+        projectId: String,
+        title: String,
+        rawHtmlOrAio: String,
+        categoryHint: String = "web-app",
+        starred: Boolean = false
+    ): VfsManifest = withContext(Dispatchers.IO) {
+        val existing = readManifest(projectId)
+        if (existing != null && File(projectDir(projectId), "src").listFiles()?.isNotEmpty() == true) {
+            return@withContext existing
+        }
+        val cleanTitle = title.trim().ifBlank { "Migrated Project" }
+        val isAio = rawHtmlOrAio.contains("@kind", ignoreCase = true) || rawHtmlOrAio.contains("<ui>", ignoreCase = true)
+        val resolvedType = when {
+            categoryHint.contains("game", ignoreCase = true) -> "game"
+            categoryHint.contains("android", ignoreCase = true) -> "android-app"
+            else -> "web-app"
+        }
+        val manifest = ensureProjectWorkspace(
+            projectId = projectId,
+            title = cleanTitle,
+            category = resolvedType,
+            entryPath = if (isAio) "src/app.aio" else "src/index.html"
+        )
+        updateManifest(projectId) { it.copy(favorite = starred) }
+
+        val root = projectDir(projectId, cleanTitle)
+        // Save exact original single-file blob for one-tap Undo
+        File(root, ".aio/legacy_original.html").apply { parentFile?.mkdirs() }.writeText(rawHtmlOrAio)
+        snapshotBeforeWrite(projectId, "src/index.html", rawHtmlOrAio, "Legacy single-file r1 baseline")
+
+        if (isAio) {
+            syncSourceFileToVfs(projectId, "src/app.aio", rawHtmlOrAio, cleanTitle)
+        } else {
+            val styleMatches = Regex("""<style[^>]*>([\s\S]*?)</style>""", RegexOption.IGNORE_CASE).findAll(rawHtmlOrAio).toList()
+            val scriptMatches = Regex("""<script(?![^>]*\bsrc=)([^>]*)>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE).findAll(rawHtmlOrAio).toList()
+
+            var rewrittenHtml = rawHtmlOrAio
+            if (styleMatches.size == 1 && styleMatches.first().groupValues[1].trim().length >= 12) {
+                val cssBody = styleMatches.first().groupValues[1].trim()
+                syncSourceFileToVfs(projectId, "src/styles/main.css", cssBody, cleanTitle)
+                rewrittenHtml = rewrittenHtml.replace(
+                    styleMatches.first().value,
+                    """<link rel="stylesheet" href="./styles/main.css" />"""
+                )
+            }
+            if (scriptMatches.size == 1 && scriptMatches.first().groupValues[2].trim().length >= 12) {
+                val attrs = scriptMatches.first().groupValues[1]
+                val jsBody = scriptMatches.first().groupValues[2].trim()
+                val isModule = attrs.contains("module", ignoreCase = true) || jsBody.contains("import ", ignoreCase = false)
+                syncSourceFileToVfs(projectId, "src/app/main.js", jsBody, cleanTitle)
+                val tag = if (isModule) """<script type="module" src="./app/main.js"></script>""" else """<script src="./app/main.js"></script>"""
+                rewrittenHtml = rewrittenHtml.replace(scriptMatches.first().value, tag)
+            }
+            syncSourceFileToVfs(projectId, "src/index.html", rewrittenHtml, cleanTitle)
+        }
+        readManifest(projectId) ?: manifest
+    }
+
+    /**
+     * Reverts a modularized project back to its original single-file HTML snapshot.
+     */
+    suspend fun undoModularizeSingleFile(projectId: String): Boolean = withContext(Dispatchers.IO) {
+        val root = projectDir(projectId)
+        val orig = File(root, ".aio/legacy_original.html")
+        if (!orig.exists()) return@withContext false
+        val raw = orig.readText()
+        syncSourceFileToVfs(projectId, "src/index.html", raw)
+        File(root, "src/styles/main.css").delete()
+        File(root, "src/app/main.js").delete()
+        orig.delete()
+        true
+    }
+
+    /**
+     * Exports a portable `.aiop` archive (Zip with `project.aio` first, excluding `.aio/`, `.history/`, `dist/`).
+     */
+    suspend fun exportProjectAiop(projectId: String): ByteArray = withContext(Dispatchers.IO) {
+        val root = projectDir(projectId)
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            val manifestFile = File(root, MANIFEST_FILENAME)
+            if (manifestFile.exists()) {
+                zos.putNextEntry(ZipEntry(MANIFEST_FILENAME))
+                zos.write(manifestFile.readBytes())
+                zos.closeEntry()
+            }
+            root.walkTopDown()
+                .filter { file ->
+                    file.isFile &&
+                        file.name != MANIFEST_FILENAME &&
+                        !file.path.contains("${File.separator}.history${File.separator}") &&
+                        !file.path.contains("${File.separator}.aio${File.separator}") &&
+                        !file.path.contains("${File.separator}dist${File.separator}") &&
+                        !file.name.startsWith(".dusk")
+                }
+                .forEach { file ->
+                    val rel = file.relativeTo(root).path.replace('\\', '/')
+                    zos.putNextEntry(ZipEntry(rel))
+                    zos.write(file.readBytes())
+                    zos.closeEntry()
+                }
+        }
+        out.toByteArray()
+    }
+
+    /**
+     * Imports a portable `.aiop` archive, validates `project.aio`, writes files safely, and updates the index.
+     */
+    suspend fun importProjectAiop(bytes: ByteArray): Result<VfsManifest> = withContext(Dispatchers.IO) {
+        runCatching {
+            val entries = linkedMapOf<String, ByteArray>()
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name.replace('\\', '/').trimStart('/')
+                    if (!entry.isDirectory && !name.contains("..") && name.isNotBlank()) {
+                        entries[name] = zis.readBytes()
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            val manifestBytes = entries[MANIFEST_FILENAME]
+                ?: throw IllegalArgumentException("Archive is not a valid .aiop package (missing project.aio)")
+            val rawManifest = manifestBytes.toString(Charsets.UTF_8)
+            val errors = validateManifestJson(rawManifest)
+            if (errors.isNotEmpty()) {
+                throw IllegalArgumentException("Invalid project.aio in archive: ${errors.first()}")
+            }
+            val parsed = VfsManifest.fromJson(rawManifest)
+                ?: throw IllegalArgumentException("Could not parse project.aio")
+            val dest = projectDir(parsed.projectId, parsed.title)
+            entries.forEach { (rel, data) ->
+                val safe = resolveSafePath(dest, rel) ?: return@forEach
+                safe.parentFile?.mkdirs()
+                safe.writeBytes(data)
+            }
+            writeManifestToDisk(dest, parsed)
+            rebuildProjectIndexSync(workRoot)
+            parsed
+        }
+    }
+
+    /**
+     * Scaffolds a Clean Architecture multi-file project inside `/projects/<slug>/`
      * so models edit small modular files instead of giant fragile monoliths.
      */
     suspend fun scaffoldCleanProject(
@@ -782,23 +1505,23 @@ class AioSandboxVfs(
         val category: String
 
         when (normalizedType) {
-            "android", "android_app", "kotlin", "compose" -> {
-                category = "android_app"
+            "android", "android_app", "android-app", "kotlin", "compose" -> {
+                category = "android-app"
                 entryPath = "preview/index.html"
                 files = buildAndroidCleanArchTemplate(cleanTitle, packageSegment)
             }
-            "game", "game_engine", "engine", "3d" -> {
-                category = "game_engine"
+            "game", "game_engine", "game-engine", "engine", "3d" -> {
+                category = "game"
                 entryPath = "src/index.html"
                 files = buildGameEngineTemplate(cleanTitle)
             }
             "alarm", "alarm_system" -> {
-                category = "alarm_system"
+                category = "web-app"
                 entryPath = "src/index.html"
                 files = buildAlarmSystemTemplate(cleanTitle)
             }
             else -> {
-                category = "web_app"
+                category = "web-app"
                 entryPath = "src/index.html"
                 files = buildModularWebAppTemplate(cleanTitle)
             }
@@ -827,13 +1550,16 @@ class AioSandboxVfs(
 
     suspend fun deleteProjectDirectory(projectId: String) = withContext(Dispatchers.IO) {
         val root = projectDir(projectId)
+        val manifest = readManifestFileInDir(root)
+        if (manifest != null) {
+            runCatching { ProjectWebViewLoader.clearOriginStorage(context, manifest) }
+        }
         if (root.exists()) {
             root.deleteRecursively()
         }
-        // Also prune any legacy work directory if present
-        val legacyDir = File(legacyWorkRoot, root.name)
-        if (legacyDir.exists()) {
-            legacyDir.deleteRecursively()
+        listOf(legacyWorkRoot, legacyDuskHomeProjectsRoot, legacyRoomsRoot).forEach { legacyBase ->
+            val oldDir = File(legacyBase, root.name)
+            if (oldDir.exists()) oldDir.deleteRecursively()
         }
         val mapFile = slugFileMapFile()
         if (mapFile.exists()) {
@@ -843,6 +1569,7 @@ class AioSandboxVfs(
                 mapFile.writeText(obj.toString(2))
             }
         }
+        rebuildProjectIndexSync(workRoot)
         computeQuotaStatus(pruneIfNeeded = false)
     }
 

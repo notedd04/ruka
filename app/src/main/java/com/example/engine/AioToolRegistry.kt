@@ -61,6 +61,13 @@ object AioToolRegistry {
         "dusk_scaffold",
         "rollback_file",
         "shell",
+        "plan_create",
+        "plan.create",
+        "plan_update",
+        "plan.update",
+        "plan_show",
+        "plan.show",
+        "aio_attach",
         "apply_patch",
         "apply_patch_hunks",
         "save_memory",
@@ -212,8 +219,12 @@ object AioToolRegistry {
         append("\n\nREAD & SYNTHESIS TOOLS (auto-executed silently — call them directly; NEVER ask the user permission or ask which line range to inspect):")
         append("\n  - web_search: {\"query\":\"...\"}")
         append("\n  - read_url: {\"url\":\"https://...\"}")
-        append("\n  - shell: {\"cmd\":\"dusk status\" or \"gci -r src\" or \"dusk check\"} — Dusk 4 GB Virtual OS shell rooted at /dusk/home/projects/<slug>/ (supports stateful cd/Set-Location, PowerShell cmdlets gci/gc/sls/sl/gl/ni/ri/cpi/mi/cls/Measure-Object, POSIX ls/tree/cat/head/tail/sed -n/wc/find/rg/df/du/cp/mv/rm, and dusk status|df|du|tree|init|check|map|plan|spec|roadmap|history|rollback).")
-        append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|game|alarm|web\",\"storage\":\"github|google_drive|dusk_local\"} — Scaffolds a Clean Architecture multi-file project tree in Dusk VFS so modules stay small and clean.")
+        append("\n  - shell: {\"cmd\":\"dusk status\" or \"gci -r src\" or \"aio check\"} — Dusk 4 GB Virtual OS shell rooted at /projects/<slug>/ (supports cd across /projects/**, PowerShell cmdlets gci/gc/sls/sl/gl/ni/ri/cpi/mi/cls, POSIX ls/tree/cat/head/tail/sed -n/wc/find/rg/df/du/cp/mv/rm, and aio project|plan|attach|check + dusk doctor|status|df|du|tree|rollback).")
+        append("\n  - plan_create: {\"plan_title\":\"...\",\"plan_markdown\":\"detailed approach & files\",\"points\":[{\"id\":\"P1\",\"title\":\"...\",\"check\":\"aio check\",\"deliverable\":\"src/...\"}]} — Creates docs/ROADMAP.md & docs/PLAN.md (Plan mode requires >=4 unticked [ ] points & real PLAN.md).")
+        append("\n  - plan_update: {\"id\":\"P1\",\"action\":\"status|reword|add|remove|reorder\",\"status\":\"done|blocked|skipped|in_progress\",\"title\":\"optional\",\"reason\":\"required for skip/remove/reorder\",\"evidence\":\"passing check output\"} — Mutates roadmap with engine validation.")
+        append("\n  - plan_show: {} — Reads current phase, docs/ROADMAP.md, active point brief (.aio/work/Pn.md), and findings.")
+        append("\n  - aio_attach: {\"path\":\"src/index.html\",\"note\":\"optional summary\"} — Emits a rich clickable aio://project/<id>/<path>@r<n> card in chat.")
+        append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|game|alarm|web\",\"storage\":\"github|google_drive|dusk_local\"} — Scaffolds a Clean Architecture multi-file project tree in /projects/<slug>/ so modules stay small and clean.")
         append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
         append("\n  - write_file: {\"path\":\"src/index.html\",\"content\":\"...\",\"expected_hash\":\"optional\",\"rewrite_reason\":\"required when replacing >45% of existing file\"} — Transactional atomic file writer with automatic .history/ snapshot & pre-commit syntax gate.")
         append("\n  - write_files_batch: {\"files\":[{\"path\":\"...\",\"content\":\"...\",\"rewrite_reason\":\"optional\"}]} — Writes multiple small modular Clean Architecture files in one batch.")
@@ -313,9 +324,63 @@ object AioToolRegistry {
         )
         addTool(
             "shell",
-            "Execute a stateful Dusk Virtual OS command inside /dusk/home/projects/<slug>/ (supports cd/Set-Location, PowerShell gci/gc/sls/sl/gl/ni/ri/cpi/mi/cls, POSIX ls/tree/cat/head/tail/sed -n/wc/find/rg/df/du/cp/mv/rm, and dusk status|df|du|tree|init|check|map|spec|roadmap|plan|history|rollback).",
+            "Execute a stateful Dusk Virtual OS command inside /projects/<slug>/ (supports cd across /projects/**, PowerShell gci/gc/sls/sl/gl/ni/ri/cpi/mi/cls, POSIX ls/tree/cat/head/tail/sed -n/wc/find/rg/df/du/cp/mv/rm, and aio project|plan|attach|check + dusk doctor|status|df|du|tree|rollback).",
             JSONObject().put("cmd", strProp("Shell or PowerShell command string")),
             listOf("cmd")
+        )
+        addTool(
+            "plan_create",
+            "Write docs/ROADMAP.md and docs/PLAN.md. All points MUST start unticked ([ ]); Plan mode requires at least 4 points and substantive plan_markdown.",
+            JSONObject()
+                .put("plan_title", strProp("Short plan title"))
+                .put("plan_markdown", strProp("Detailed architecture blueprint (>80 chars)"))
+                .put(
+                    "points",
+                    JSONObject()
+                        .put("type", "array")
+                        .put("description", "Ordered list of unticked milestones")
+                        .put(
+                            "items",
+                            JSONObject()
+                                .put("type", "object")
+                                .put(
+                                    "properties",
+                                    JSONObject()
+                                        .put("id", strProp("Stable ID like P1, P2..."))
+                                        .put("title", strProp("Milestone title"))
+                                        .put("check", strProp("Verification command (e.g. aio check)"))
+                                        .put("deliverable", strProp("Primary file or deliverable path"))
+                                )
+                        )
+                ),
+            listOf("points", "plan_markdown")
+        )
+        addTool(
+            "plan_update",
+            "Update docs/ROADMAP.md (reword, add, remove, reorder, block, skip, or submit 'done' with real verification evidence). Engine handles routine status changes.",
+            JSONObject()
+                .put("id", strProp("Point ID like P1, P2"))
+                .put("action", strProp("One of: status, reword, add, remove, reorder"))
+                .put("status", strProp("One of: in_progress, done, blocked, skipped"))
+                .put("title", strProp("Updated or new title"))
+                .put("check", strProp("Optional check hint"))
+                .put("deliverable", strProp("Optional deliverable path"))
+                .put("reason", strProp("Required for skip, block, remove, or reorder of started points"))
+                .put("evidence", strProp("Verification output or proof required for status=done")),
+            listOf("id")
+        )
+        addTool(
+            "plan_show",
+            "Read current phase, docs/ROADMAP.md checklist, active point brief (.aio/work/Pn.md), and findings.",
+            JSONObject()
+        )
+        addTool(
+            "aio_attach",
+            "Attach a project file in chat as a clickable aio://project/<id>/<path>@r<n> card.",
+            JSONObject()
+                .put("path", strProp("Relative file path inside /projects/<slug>/ (or project root)"))
+                .put("note", strProp("Optional one-line note")),
+            listOf("path")
         )
         addTool(
             "dusk_scaffold",
@@ -1069,12 +1134,18 @@ object AioToolRegistry {
 
     fun parseInvocation(rawJson: String): AioToolInvocation? {
         val obj = runCatching { JSONObject(rawJson.trim()) }.getOrNull() ?: return null
-        val type = obj.optString("type")
+        val rawType = obj.optString("type")
             .ifBlank { obj.optString("tool") }
             .ifBlank { obj.optString("action") }
             .ifBlank { obj.optString("name") }
             .lowercase()
             .trim()
+        val type = when (rawType) {
+            "plan.create" -> "plan_create"
+            "plan.update" -> "plan_update"
+            "plan.show" -> "plan_show"
+            else -> rawType
+        }
         if (type.isBlank()) return null
 
         if (type in setOf("device_action", "phone_action", "android_action")) {
@@ -1160,6 +1231,22 @@ object AioToolRegistry {
                     val c = obj.optString("cmd").ifBlank { obj.optString("command") }.trim().ifBlank { "dusk status" }
                     Triple("Dusk Shell", c.take(64), false)
                 }
+                "plan_create" -> Triple(
+                    "Create Plan & Roadmap",
+                    obj.optString("plan_title").ifBlank { "${obj.optJSONArray("points")?.length() ?: 0} roadmap points" }.take(64),
+                    false
+                )
+                "plan_update" -> {
+                    val pid = obj.optString("id", "P1")
+                    val act = obj.optString("status").ifBlank { obj.optString("action", "update") }
+                    Triple("Update Plan ($pid)", "$pid -> $act".take(64), false)
+                }
+                "plan_show" -> Triple("Inspect Plan & Brief", "docs/ROADMAP.md & .aio/work/", false)
+                "aio_attach" -> Triple(
+                    "Attach Project File",
+                    obj.optString("path").ifBlank { "src/index.html" }.take(64),
+                    false
+                )
                 "dusk_scaffold" -> {
                     val t = obj.optString("template", "android").trim().ifBlank { "android" }
                     val ttl = obj.optString("title", "Workspace").trim().ifBlank { "Workspace" }
@@ -1635,6 +1722,10 @@ object AioToolRegistry {
             ) {
                 return when {
                     rawText.contains("dusk_scaffold", ignoreCase = true) -> "Scaffolding Clean Architecture modules..."
+                    rawText.contains("plan_create", ignoreCase = true) || rawText.contains("plan.create", ignoreCase = true) -> "Writing implementation plan & roadmap..."
+                    rawText.contains("plan_update", ignoreCase = true) || rawText.contains("plan.update", ignoreCase = true) -> "Validating roadmap step..."
+                    rawText.contains("plan_show", ignoreCase = true) || rawText.contains("plan.show", ignoreCase = true) -> "Reading roadmap & point brief..."
+                    rawText.contains("aio_attach", ignoreCase = true) -> "Attaching project file..."
                     rawText.contains("write_files_batch", ignoreCase = true) -> "Writing modular workspace files..."
                     rawText.contains("dusk_sync", ignoreCase = true) -> "Syncing Dusk workspace to cloud..."
                     rawText.contains("dusk_build_apk", ignoreCase = true) -> "Compiling Android APK via GitHub Actions..."

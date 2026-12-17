@@ -54,6 +54,8 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Terminal
 import com.example.ai.MilestoneStatus
 import com.example.ai.RoadmapMilestone
+import com.example.engine.PlanActivityEntry
+import com.example.engine.PlanPoint
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -522,6 +524,7 @@ fun ReasoningStatusHeader(
     messageKey: Any = "stream",
     elapsedSeconds: Int? = null,
     waitingModelLabel: String? = null,
+    focusingStepHint: String? = null,
     onOpenSummarySheet: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -571,6 +574,7 @@ fun ReasoningStatusHeader(
     val displayStatus = remember(
         summary,
         activeToolStatus,
+        focusingStepHint,
         isStreaming,
         liveElapsedSec,
         elapsedSeconds,
@@ -579,8 +583,10 @@ fun ReasoningStatusHeader(
         streamingContent
     ) {
         if (isStreaming) {
+            val cleanFocus = focusingStepHint?.trim()?.takeIf { it.isNotBlank() }
             val cleanTool = activeToolStatus?.trim()?.trimEnd('…')?.trim()
             val base = when {
+                cleanFocus != null -> cleanFocus
                 !cleanTool.isNullOrBlank() &&
                     (summary.kind == ActivityKind.THINKING || summary.kind == ActivityKind.RESPONDING) -> cleanTool
                 reasoningTrace.isBlank() && streamingContent.isBlank() && !waitingModelLabel.isNullOrBlank() ->
@@ -773,6 +779,8 @@ fun SummaryTimelineSheet(
     isActive: Boolean = false,
     title: String = "Summary",
     roadmapMilestones: List<RoadmapMilestone> = emptyList(),
+    planPoints: List<PlanPoint> = emptyList(),
+    activityByPoint: Map<String, List<PlanActivityEntry>> = emptyMap(),
     onDismiss: () -> Unit
 ) {
     val tokens = LocalAioVisualTokens.current
@@ -930,11 +938,62 @@ fun SummaryTimelineSheet(
                                 )
                             }
                         }
-                        if (nodes.isNotEmpty()) {
+                        if (nodes.isNotEmpty() || activityByPoint.isNotEmpty()) {
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                 modifier = Modifier.padding(top = 6.dp)
                             )
+                        }
+                    }
+                }
+
+                if (activityByPoint.isNotEmpty()) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .testTag("summary_point_activity_groups")
+                    ) {
+                        val orderedKeys = if (planPoints.isNotEmpty()) {
+                            planPoints.map { it.id }.filter { activityByPoint[it]?.isNotEmpty() == true } +
+                                activityByPoint.keys.filter { key -> planPoints.none { it.id == key } }
+                        } else {
+                            activityByPoint.keys.toList()
+                        }
+                        orderedKeys.forEach { pointId ->
+                            val entries = activityByPoint[pointId].orEmpty()
+                            if (entries.isEmpty()) return@forEach
+                            val pt = planPoints.firstOrNull { it.id == pointId }
+                            Text(
+                                text = if (pt != null) "${pt.id} ${pt.title} · ${pt.status.label}" else pointId,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            entries.takeLast(12).forEach { act ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(start = 10.dp)
+                                ) {
+                                    Text(
+                                        text = if (act.ok) "✓" else "!",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 11.sp,
+                                        color = if (act.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                    )
+                                    Text(
+                                        text = "${act.title}${if (act.detail.isNotBlank()) " — ${act.detail}" else ""}",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

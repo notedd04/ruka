@@ -4,41 +4,59 @@ import com.example.data.local.AioDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
+import java.util.UUID
 
 data class ShellExecOutput(
     val exitCode: Int,
     val output: String,
     val summary: String,
-    val currentCwd: String = "/dusk/home/projects"
+    val currentCwd: String = "/projects"
 )
 
 /**
  * Dusk Virtual OS Shell Engine (`shell(cmd)` + interactive Dusk Terminal).
- * Scoped strictly to `/dusk/home/projects/<slug>/` inside app-private storage (zero native binary execution).
- * Supports:
- * - Stateful `cd` / `Set-Location` / `sl` / `pwd` / `Get-Location`
- * - Dusk OS verbs (`dusk status|df|du|tree|init|check|map|plan|spec|roadmap|history|rollback`) and `aio` aliases
- * - PowerShell cmdlets & aliases (`Get-ChildItem`/`gci`/`dir`, `Get-Content`/`gc`, `Select-String`/`sls`,
- *   `New-Item`/`ni`, `Remove-Item`/`ri`, `Copy-Item`/`cpi`, `Move-Item`/`mi`, `Measure-Object`, `Clear-Host`/`cls`)
- * - Standard POSIX (`ls`, `tree`, `cat`, `head`, `tail`, `sed -n`, `wc`, `stat`, `find`, `grep`, `rg`,
- *   `mkdir`, `touch`, `cp`, `mv`, `rm`, `df`, `du`, `echo`, `git status|diff|log`, pipes `|`, chains `&&` / `;`)
+ * Rooted at clean `/projects/<slug>/` virtual OS paths with `/home/dusk/`, `/usr/share/dusk/`, `/tmp/`,
+ * environment variable expansion (`$PROJECT`, `$PROJECT_DIR`, `$PWD`, `aio env`),
+ * cross-project path routing, system elevation gating for `/etc`/`/usr`/`/boot`,
+ * and full `aio project|attach|plan|check` + `dusk doctor` commands.
  */
 class AioLocalShellEngine(
     private val vfs: AioSandboxVfs,
     private val db: AioDatabase,
     private val fileCache: ProjectFileCacheRepository,
-    private val patchEngine: AioPatchEngine
+    private val patchEngine: AioPatchEngine,
+    private val planManager: PlanRoadmapManager? = null
 ) {
     companion object {
         private const val MAX_OUTPUT_CHARS = 5_800
         private const val MAX_SLICE_LINES = 250
         private const val CWD_STATE_FILE = ".dusk_cwd"
+        private val PROTECTED_SYSTEM_PREFIXES = listOf("/etc", "/boot", "/sys", "/bin", "/sbin", "/usr")
+    }
+
+    private sealed class VirtualLocation {
+        data class ProjectDir(val projectId: String, val slug: String, val projectRoot: File, val relPath: String) : VirtualLocation()
+        data class SystemDir(val virtualRoot: String, val physicalRoot: File, val relPath: String, val readOnly: Boolean) : VirtualLocation()
+    }
+
+    private sealed class ResolvedTarget {
+        data class Valid(
+            val virtualPath: String,
+            val physicalFile: File,
+            val targetProjectId: String?,
+            val targetProjectRoot: File?,
+            val relInProject: String?,
+            val readOnly: Boolean
+        ) : ResolvedTarget()
+
+        data class ElevationRequired(val virtualPath: String, val reason: String) : ResolvedTarget()
+        data class Invalid(val message: String) : ResolvedTarget()
     }
 
     suspend fun getProjectCwdDisplay(projectId: String): String = withContext(Dispatchers.IO) {
         val dir = vfs.projectDir(projectId)
-        val rel = readCwdRelative(dir)
-        if (rel.isBlank()) "/dusk/home/projects/${dir.name}" else "/dusk/home/projects/${dir.name}/$rel"
+        formatCwd(projectId, dir)
     }
 
     suspend fun execute(
@@ -51,7 +69,7 @@ class AioLocalShellEngine(
         hydrateCachedFilesIfMissing(projectId, projectDir)
 
         if (cmdTrimmed.isBlank()) {
-            return@withContext ShellExecOutput(1, "dusk: empty command", "Empty shell command", formatCwd(projectDir))
+            return@withContext ShellExecOutput(1, "dusk: empty command", "Empty shell command", formatCwd(projectId, projectDir))
         }
 
         val chain = splitCommandChain(cmdTrimmed)
@@ -70,41 +88,240 @@ class AioLocalShellEngine(
             exitCode = lastExit,
             output = combined,
             summary = if (lastExit == 0) "dusk ok: ${cmdTrimmed.take(48)}" else "dusk exit=$lastExit: ${cmdTrimmed.take(48)}",
-            currentCwd = formatCwd(projectDir)
+            currentCwd = formatCwd(projectId, projectDir)
         )
     }
 
-    private fun readCwdRelative(projectDir: File): String {
-        val f = File(projectDir, CWD_STATE_FILE)
-        if (!f.exists()) return ""
-        val raw = runCatching { f.readText().trim() }.getOrDefault("")
-        if (raw.isBlank() || raw == ".") return ""
-        val resolved = vfs.resolveSafePath(projectDir, raw)
+    private fun readCwdState(defaultProjectId: String, defaultProjectDir: File): VirtualLocation {
+        val f = File(defaultProjectDir, CWD_STATE_FILE)
+        val raw = if (f.exists()) runCatching { f.readText().trim() }.getOrDefault("") else ""
+        if (raw.isBlank() || raw == ".") {
+            return VirtualLocation.ProjectDir(defaultProjectId, defaultProjectDir.name, defaultProjectDir, "")
+        }
+        if (raw.startsWith("@abs:")) {
+            val vPath = vfs.normalizeVirtualDisplayPath(raw.removePrefix("@abs:").trim())
+            val resolved = resolveVirtualLocation(defaultProjectId, defaultProjectDir, vPath)
+            if (resolved != null) return resolved
+        }
+        val resolved = vfs.resolveSafePath(defaultProjectDir, raw)
         return if (resolved != null && resolved.exists() && resolved.isDirectory) {
-            resolved.relativeTo(projectDir).path.replace('\\', '/')
+            VirtualLocation.ProjectDir(
+                projectId = defaultProjectId,
+                slug = defaultProjectDir.name,
+                projectRoot = defaultProjectDir,
+                relPath = resolved.relativeTo(defaultProjectDir).path.replace('\\', '/')
+            )
         } else {
-            ""
+            VirtualLocation.ProjectDir(defaultProjectId, defaultProjectDir.name, defaultProjectDir, "")
         }
     }
 
-    private fun writeCwdRelative(projectDir: File, relPath: String) {
-        val clean = relPath.trim().replace('\\', '/').trim('/')
-        val f = File(projectDir, CWD_STATE_FILE)
-        if (clean.isBlank() || clean == ".") {
+    private fun writeCwdState(defaultProjectDir: File, virtualPath: String) {
+        val norm = vfs.normalizeVirtualDisplayPath(virtualPath).trim()
+        val f = File(defaultProjectDir, CWD_STATE_FILE)
+        val defaultRootPath = "/projects/${defaultProjectDir.name}"
+        if (norm.isBlank() || norm == defaultRootPath || norm == "$defaultRootPath/") {
             f.delete()
+            return
+        }
+        if (norm.startsWith("$defaultRootPath/")) {
+            f.writeText(norm.removePrefix("$defaultRootPath/").trim('/'))
         } else {
-            f.writeText(clean)
+            f.writeText("@abs:$norm")
         }
     }
 
-    private fun activeDir(projectDir: File): File {
-        val rel = readCwdRelative(projectDir)
-        return if (rel.isBlank()) projectDir else File(projectDir, rel).takeIf { it.exists() && it.isDirectory } ?: projectDir
+    private fun formatCwd(defaultProjectId: String, defaultProjectDir: File): String {
+        return when (val loc = readCwdState(defaultProjectId, defaultProjectDir)) {
+            is VirtualLocation.ProjectDir ->
+                if (loc.relPath.isBlank()) "/projects/${loc.slug}" else "/projects/${loc.slug}/${loc.relPath}"
+            is VirtualLocation.SystemDir ->
+                if (loc.relPath.isBlank()) loc.virtualRoot else "${loc.virtualRoot}/${loc.relPath}"
+        }
     }
 
-    private fun formatCwd(projectDir: File): String {
-        val rel = readCwdRelative(projectDir)
-        return if (rel.isBlank()) "/dusk/home/projects/${projectDir.name}" else "/dusk/home/projects/${projectDir.name}/$rel"
+    private fun activePhysicalDir(defaultProjectId: String, defaultProjectDir: File): File {
+        return when (val loc = readCwdState(defaultProjectId, defaultProjectDir)) {
+            is VirtualLocation.ProjectDir ->
+                if (loc.relPath.isBlank()) loc.projectRoot else File(loc.projectRoot, loc.relPath).takeIf { it.exists() && it.isDirectory } ?: loc.projectRoot
+            is VirtualLocation.SystemDir ->
+                if (loc.relPath.isBlank()) loc.physicalRoot else File(loc.physicalRoot, loc.relPath).takeIf { it.exists() && it.isDirectory } ?: loc.physicalRoot
+        }
+    }
+
+    private fun resolveVirtualLocation(
+        defaultProjectId: String,
+        defaultProjectDir: File,
+        virtualAbsPath: String
+    ): VirtualLocation? {
+        val norm = normalizeAbsPosixPath(vfs.normalizeVirtualDisplayPath(virtualAbsPath))
+        return when {
+            norm == "/projects" -> null
+            norm.startsWith("/projects/") -> {
+                val rest = norm.removePrefix("/projects/")
+                val slugPart = rest.substringBefore('/').trim()
+                val relPart = rest.substringAfter('/', "").trim('/')
+                val resolvedSlug = vfs.findProjectSlugByIdOrSlug(slugPart) ?: return null
+                val dir = File(vfs.workRoot, resolvedSlug)
+                if (!dir.exists() || !dir.isDirectory) return null
+                val targetManifestFile = File(dir, AioSandboxVfs.MANIFEST_FILENAME)
+                val targetPid = if (targetManifestFile.exists()) {
+                    VfsManifest.fromJson(runCatching { targetManifestFile.readText() }.getOrDefault(""))?.projectId ?: resolvedSlug
+                } else if (resolvedSlug == defaultProjectDir.name) defaultProjectId else resolvedSlug
+                val phys = if (relPart.isBlank()) dir else File(dir, relPart)
+                if (!phys.exists() || !phys.isDirectory) return null
+                VirtualLocation.ProjectDir(targetPid, dir.name, dir, relPart)
+            }
+            norm == "/home/dusk" || norm.startsWith("/home/dusk/") -> {
+                val rel = norm.removePrefix("/home/dusk").trim('/')
+                val phys = if (rel.isBlank()) vfs.homeDuskDir else File(vfs.homeDuskDir, rel)
+                if (!phys.exists() || !phys.isDirectory) return null
+                VirtualLocation.SystemDir("/home/dusk", vfs.homeDuskDir, rel, readOnly = false)
+            }
+            norm == "/usr/share/dusk" || norm.startsWith("/usr/share/dusk/") -> {
+                val rel = norm.removePrefix("/usr/share/dusk").trim('/')
+                val phys = if (rel.isBlank()) vfs.usrShareDuskDir else File(vfs.usrShareDuskDir, rel)
+                if (!phys.exists() || !phys.isDirectory) return null
+                VirtualLocation.SystemDir("/usr/share/dusk", vfs.usrShareDuskDir, rel, readOnly = true)
+            }
+            norm == "/tmp" || norm.startsWith("/tmp/") -> {
+                val rel = norm.removePrefix("/tmp").trim('/')
+                val phys = if (rel.isBlank()) vfs.tmpDir else File(vfs.tmpDir, rel)
+                if (!phys.exists() || !phys.isDirectory) return null
+                VirtualLocation.SystemDir("/tmp", vfs.tmpDir, rel, readOnly = false)
+            }
+            else -> null
+        }
+    }
+
+    private fun resolveTarget(
+        defaultProjectId: String,
+        defaultProjectDir: File,
+        rawPath: String,
+        forMutation: Boolean = false
+    ): ResolvedTarget {
+        val expanded = expandEnvVars(rawPath.trim().replace('\\', '/'), defaultProjectId, defaultProjectDir)
+        val mapped = vfs.normalizeVirtualDisplayPath(expanded)
+        val curCwd = formatCwd(defaultProjectId, defaultProjectDir)
+
+        val candidateVirtual = when {
+            mapped.isBlank() || mapped == "." -> curCwd
+            mapped == "~" -> "/projects/${defaultProjectDir.name}"
+            mapped.startsWith("~/") -> "/projects/${defaultProjectDir.name}/" + mapped.removePrefix("~/")
+            mapped.startsWith("/") -> normalizeAbsPosixPath(mapped)
+            else -> normalizeAbsPosixPath("$curCwd/$mapped")
+        }
+
+        if (forMutation && isProtectedSystemPath(candidateVirtual)) {
+            return ResolvedTarget.ElevationRequired(
+                virtualPath = candidateVirtual,
+                reason = "Protected Dusk OS path '$candidateVirtual' requires explicit user confirmation."
+            )
+        }
+
+        return when {
+            candidateVirtual == "/projects" -> ResolvedTarget.Valid(
+                virtualPath = "/projects",
+                physicalFile = vfs.workRoot,
+                targetProjectId = null,
+                targetProjectRoot = null,
+                relInProject = null,
+                readOnly = false
+            )
+            candidateVirtual.startsWith("/projects/") -> {
+                val rest = candidateVirtual.removePrefix("/projects/")
+                val slugPart = rest.substringBefore('/').trim()
+                val relPart = rest.substringAfter('/', "").trim('/')
+                val resolvedSlug = vfs.findProjectSlugByIdOrSlug(slugPart)
+                    ?: return ResolvedTarget.Invalid("Unknown project '/projects/$slugPart'")
+                val projRoot = File(vfs.workRoot, resolvedSlug)
+                if (!projRoot.exists()) return ResolvedTarget.Invalid("Project directory '/projects/$resolvedSlug' does not exist")
+                val targetPid = if (resolvedSlug == defaultProjectDir.name) defaultProjectId else {
+                    val mFile = File(projRoot, AioSandboxVfs.MANIFEST_FILENAME)
+                    if (mFile.exists()) {
+                        VfsManifest.fromJson(runCatching { mFile.readText() }.getOrDefault(""))?.projectId ?: resolvedSlug
+                    } else resolvedSlug
+                }
+                val phys = if (relPart.isBlank()) projRoot else {
+                    vfs.resolveSafePath(projRoot, relPart)
+                        ?: return ResolvedTarget.Invalid("Path escapes sandbox: '$rawPath'")
+                }
+                ResolvedTarget.Valid(
+                    virtualPath = if (relPart.isBlank()) "/projects/$resolvedSlug" else "/projects/$resolvedSlug/$relPart",
+                    physicalFile = phys,
+                    targetProjectId = targetPid,
+                    targetProjectRoot = projRoot,
+                    relInProject = relPart,
+                    readOnly = false
+                )
+            }
+            candidateVirtual == "/home/dusk" || candidateVirtual.startsWith("/home/dusk/") -> {
+                val rel = candidateVirtual.removePrefix("/home/dusk").trim('/')
+                val phys = if (rel.isBlank()) vfs.homeDuskDir else File(vfs.homeDuskDir, rel)
+                if (!isUnderRoot(vfs.homeDuskDir, phys)) return ResolvedTarget.Invalid("Path escapes /home/dusk")
+                ResolvedTarget.Valid(candidateVirtual, phys, null, null, null, readOnly = false)
+            }
+            candidateVirtual == "/usr/share/dusk" || candidateVirtual.startsWith("/usr/share/dusk/") -> {
+                val rel = candidateVirtual.removePrefix("/usr/share/dusk").trim('/')
+                val phys = if (rel.isBlank()) vfs.usrShareDuskDir else File(vfs.usrShareDuskDir, rel)
+                if (!isUnderRoot(vfs.usrShareDuskDir, phys)) return ResolvedTarget.Invalid("Path escapes /usr/share/dusk")
+                ResolvedTarget.Valid(candidateVirtual, phys, null, null, null, readOnly = true)
+            }
+            candidateVirtual == "/tmp" || candidateVirtual.startsWith("/tmp/") -> {
+                val rel = candidateVirtual.removePrefix("/tmp").trim('/')
+                val phys = if (rel.isBlank()) vfs.tmpDir else File(vfs.tmpDir, rel)
+                if (!isUnderRoot(vfs.tmpDir, phys)) return ResolvedTarget.Invalid("Path escapes /tmp")
+                ResolvedTarget.Valid(candidateVirtual, phys, null, null, null, readOnly = false)
+            }
+            isProtectedSystemPath(candidateVirtual) -> {
+                ResolvedTarget.ElevationRequired(
+                    virtualPath = candidateVirtual,
+                    reason = "System path '$candidateVirtual' requires user confirmation."
+                )
+            }
+            else -> ResolvedTarget.Invalid("Path '$candidateVirtual' is outside Dusk Virtual OS roots (/projects, /home/dusk, /usr/share/dusk, /tmp)")
+        }
+    }
+
+    private fun isProtectedSystemPath(virtualPath: String): Boolean {
+        val norm = virtualPath.trim().lowercase()
+        return PROTECTED_SYSTEM_PREFIXES.any { prefix ->
+            norm == prefix || norm.startsWith("$prefix/")
+        }
+    }
+
+    private fun isUnderRoot(root: File, candidate: File): Boolean {
+        val r = root.canonicalPath
+        val c = candidate.canonicalPath
+        return c == r || c.startsWith(r + File.separator)
+    }
+
+    private fun normalizeAbsPosixPath(path: String): String {
+        val stack = mutableListOf<String>()
+        path.split('/').forEach { seg ->
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+                else -> stack += seg
+            }
+        }
+        return "/" + stack.joinToString("/")
+    }
+
+    private fun expandEnvVars(input: String, projectId: String, projectDir: File): String {
+        if (!input.contains('$')) return input
+        val cwd = formatCwd(projectId, projectDir)
+        return input
+            .replace("\${PROJECT_DIR}", "/projects/${projectDir.name}")
+            .replace("\$PROJECT_DIR", "/projects/${projectDir.name}")
+            .replace("\${PROJECT_ID}", projectId)
+            .replace("\$PROJECT_ID", projectId)
+            .replace("\${PROJECT}", projectDir.name)
+            .replace("\$PROJECT", projectDir.name)
+            .replace("\${PWD}", cwd)
+            .replace("\$PWD", cwd)
+            .replace("\${HOME}", "/home/dusk")
+            .replace("\$HOME", "/home/dusk")
     }
 
     private suspend fun hydrateCachedFilesIfMissing(projectId: String, projectDir: File) {
@@ -124,37 +341,48 @@ class AioLocalShellEngine(
         projectDir: File,
         rawCmd: String
     ): ShellExecOutput {
-        // Support simple `echo "..." > path` redirection safely inside sandbox
+        val cwd = formatCwd(projectId, projectDir)
+        // Support `echo "..." > path` redirection safely with elevation + cross-project checks
         val redirIdx = rawCmd.indexOf(" > ")
         if (redirIdx > 0 && !rawCmd.contains('|')) {
             val left = rawCmd.substring(0, redirIdx).trim()
             val rightPath = rawCmd.substring(redirIdx + 3).trim().trim('"', '\'')
             val tokens = tokenizeArgs(left)
             if (tokens.firstOrNull()?.lowercase() in setOf("echo", "write-output")) {
-                val payload = tokens.drop(1).joinToString(" ")
-                val relTarget = resolveRelativeToActive(projectDir, rightPath)
-                    ?: return ShellExecOutput(1, "dusk: invalid path '$rightPath'", "invalid path", formatCwd(projectDir))
-                val out = patchEngine.writeFile(
-                    projectId = projectId,
-                    filePath = relTarget,
-                    newContent = payload,
-                    rewriteReason = "dusk shell redirect"
-                )
-                return ShellExecOutput(
-                    exitCode = if (out.success) 0 else 1,
-                    output = out.message,
-                    summary = "wrote $relTarget",
-                    currentCwd = formatCwd(projectDir)
-                )
+                val payload = tokens.drop(1).joinToString(" ") { expandEnvVars(it, projectId, projectDir) }
+                return when (val dst = resolveTarget(projectId, projectDir, rightPath, forMutation = true)) {
+                    is ResolvedTarget.ElevationRequired -> ShellExecOutput(
+                        exitCode = 126,
+                        output = "[ELEVATION_REQUIRED:${dst.virtualPath}:${dst.reason}]",
+                        summary = "Elevation required: ${dst.virtualPath}",
+                        currentCwd = cwd
+                    )
+                    is ResolvedTarget.Invalid -> ShellExecOutput(1, "dusk: ${dst.message}", "invalid path", cwd)
+                    is ResolvedTarget.Valid -> {
+                        if (dst.targetProjectId != null && !dst.relInProject.isNullOrBlank()) {
+                            val out = patchEngine.writeFile(
+                                projectId = dst.targetProjectId,
+                                filePath = dst.relInProject,
+                                newContent = payload,
+                                rewriteReason = "dusk shell redirect"
+                            )
+                            ShellExecOutput(if (out.success) 0 else 1, out.message, "wrote ${dst.virtualPath}", cwd)
+                        } else {
+                            dst.physicalFile.parentFile?.mkdirs()
+                            dst.physicalFile.writeText(payload)
+                            ShellExecOutput(0, "wrote ${dst.virtualPath}", "wrote ${dst.virtualPath}", cwd)
+                        }
+                    }
+                }
             }
         }
 
         val segments = rawCmd.split('|').map { it.trim() }.filter { it.isNotBlank() }
-        if (segments.isEmpty()) return ShellExecOutput(1, "dusk: empty segment", "Empty command", formatCwd(projectDir))
+        if (segments.isEmpty()) return ShellExecOutput(1, "dusk: empty segment", "Empty command", cwd)
         var current = executeBaseCommand(projectId, projectDir, segments.first())
         for (pipeSeg in segments.drop(1)) {
             if (current.exitCode != 0) break
-            current = applyPipeFilter(current.output, pipeSeg, formatCwd(projectDir))
+            current = applyPipeFilter(current.output, pipeSeg, formatCwd(projectId, projectDir))
         }
         return current
     }
@@ -211,6 +439,7 @@ class AioLocalShellEngine(
         "clear-host", "cls", "clear" -> "clear"
         "measure-object", "measure" -> "wc"
         "write-output" -> "echo"
+        "get-childitem-env", "printenv" -> "env"
         "help", "get-help" -> "help"
         else -> raw.lowercase()
     }
@@ -221,93 +450,110 @@ class AioLocalShellEngine(
         rawCmd: String
     ): ShellExecOutput {
         val tokens = tokenizeArgs(rawCmd)
-        if (tokens.isEmpty()) return ShellExecOutput(1, "empty command", "empty", formatCwd(projectDir))
+        val cwd = formatCwd(projectId, projectDir)
+        if (tokens.isEmpty()) return ShellExecOutput(1, "empty command", "empty", cwd)
         val cmd = normalizePowerShellAlias(tokens[0])
-        val args = tokens.drop(1)
+        val args = tokens.drop(1).map { expandEnvVars(it, projectId, projectDir) }
 
         return when (cmd) {
-            "clear" -> ShellExecOutput(0, "__DUSK_CLEAR__", "clear", formatCwd(projectDir))
+            "clear" -> ShellExecOutput(0, "__DUSK_CLEAR__", "clear", cwd)
 
             "help" -> ShellExecOutput(
                 0,
                 """
-                Dusk Virtual OS v5 (POSIX + PowerShell + Dusk CLI)
-                Navigation : pwd/gl, cd/sl <dir>, ls/dir/gci [-la], tree [depth], find [-name glob]
-                Files      : cat/gc <file>, head/tail [-n], sed -n 'a,bp', touch/ni <file>, mkdir <dir>, cp, mv, rm/ri, wc, stat, grep/rg/sls
-                Storage    : df [-h], du [-sh] (4.00 GB Sparse Dusk Container)
-                Dusk OS    : dusk status | df | tree | init <android|game|alarm|web> [title] | check [file] | map | plan | spec | roadmap | history | rollback [id]
+                Dusk Virtual OS v5 (/projects/<slug>/ · POSIX + PowerShell + AIO CLI)
+                Navigation : pwd/gl, cd/sl <dir|/projects/<slug>|/home/dusk|/usr/share/dusk|/tmp>, ls/dir/gci [-la], tree [depth], find [-name glob], env
+                Files      : cat/gc <file>, head/tail [-n], sed -n 'a,bp', touch/ni, mkdir, cp, mv, rm/ri, wc, stat, grep/rg/sls
+                Storage    : df [-h], du [-sh] (4.00 GB Sparse DUSK_SYS)
+                AIO CLI    : aio env | aio project <new|info|set|validate|icon|favorite|tag|list|run|open|export|import> | aio attach <path> | aio plan <create|update|show> | aio check
+                Dusk OS    : dusk doctor | dusk status | dusk init <tpl> [title] | dusk check | dusk map | dusk history | dusk rollback
                 Git        : git status | diff | log
                 """.trimIndent(),
                 "dusk help",
-                formatCwd(projectDir)
+                cwd
             )
 
-            "pwd" -> ShellExecOutput(0, formatCwd(projectDir), "pwd", formatCwd(projectDir))
+            "pwd" -> ShellExecOutput(0, cwd, "pwd", cwd)
+
+            "env" -> ShellExecOutput(0, formatEnvBlock(projectId, projectDir), "env", cwd)
 
             "cd" -> {
                 val targetArg = args.firstOrNull { !it.startsWith("-") }.orEmpty()
-                if (targetArg.isBlank() || targetArg == "~" || targetArg == "/") {
-                    writeCwdRelative(projectDir, "")
-                    return ShellExecOutput(0, formatCwd(projectDir), "cd ~", formatCwd(projectDir))
+                if (targetArg.isBlank() || targetArg == "~") {
+                    writeCwdState(projectDir, "/projects/${projectDir.name}")
+                    val nextCwd = formatCwd(projectId, projectDir)
+                    return ShellExecOutput(0, nextCwd, "cd ~", nextCwd)
                 }
-                val resolved = resolveTargetFromActive(projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "cd: path escapes sandbox '$targetArg'", "invalid path", formatCwd(projectDir))
-                if (!resolved.exists() || !resolved.isDirectory) {
-                    return ShellExecOutput(1, "cd: '$targetArg': Not a directory", "not a directory", formatCwd(projectDir))
+                if (targetArg == "/") {
+                    writeCwdState(projectDir, "/projects/${projectDir.name}")
+                    val nextCwd = formatCwd(projectId, projectDir)
+                    return ShellExecOutput(0, nextCwd, "cd /", nextCwd)
                 }
-                val rel = if (resolved == projectDir) "" else resolved.relativeTo(projectDir).path.replace('\\', '/')
-                writeCwdRelative(projectDir, rel)
-                ShellExecOutput(0, formatCwd(projectDir), "cd $targetArg", formatCwd(projectDir))
+                when (val resolved = resolveTarget(projectId, projectDir, targetArg, forMutation = false)) {
+                    is ResolvedTarget.ElevationRequired -> ShellExecOutput(1, "cd: protected path '${resolved.virtualPath}'", "protected", cwd)
+                    is ResolvedTarget.Invalid -> ShellExecOutput(1, "cd: ${resolved.message}", "invalid path", cwd)
+                    is ResolvedTarget.Valid -> {
+                        if (!resolved.physicalFile.exists() || !resolved.physicalFile.isDirectory) {
+                            ShellExecOutput(1, "cd: '$targetArg': Not a directory", "not a directory", cwd)
+                        } else if (resolved.virtualPath == "/projects") {
+                            ShellExecOutput(0, "/projects (pass a slug like `cd /projects/${projectDir.name}`)", "cd /projects", cwd)
+                        } else {
+                            writeCwdState(projectDir, resolved.virtualPath)
+                            val nextCwd = formatCwd(projectId, projectDir)
+                            ShellExecOutput(0, nextCwd, "cd ${resolved.virtualPath}", nextCwd)
+                        }
+                    }
+                }
             }
 
-            "echo" -> {
-                val out = args.joinToString(" ")
-                ShellExecOutput(0, out, "echo", formatCwd(projectDir))
-            }
+            "echo" -> ShellExecOutput(0, args.joinToString(" "), "echo", cwd)
 
             "ls" -> {
                 val showHidden = args.any { it.startsWith("-") && ('a' in it || 'l' in it || "force" in it.lowercase()) }
                 val targetArg = args.firstOrNull { !it.startsWith("-") } ?: "."
-                val target = resolveTargetFromActive(projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "ls: invalid or escaped path '$targetArg'", "invalid path", formatCwd(projectDir))
-                if (!target.exists()) {
-                    return ShellExecOutput(1, "ls: cannot access '$targetArg': No such file or directory", "not found", formatCwd(projectDir))
-                }
-                if (target.isFile) {
-                    return ShellExecOutput(0, "${target.name} (${DuskQuotaStatus.formatBytes(target.length())})", "ls file", formatCwd(projectDir))
-                }
-                val children = target.listFiles()?.toList().orEmpty()
-                    .filter { showHidden || !it.name.startsWith(".") }
-                    .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name })
-                val listing = if (children.isEmpty()) {
-                    "(empty directory)"
-                } else {
-                    children.joinToString("\n") { f ->
-                        if (f.isDirectory) "${f.name}/" else "${f.name} (${DuskQuotaStatus.formatBytes(f.length())})"
+                when (val resolved = resolveTarget(projectId, projectDir, targetArg, forMutation = false)) {
+                    is ResolvedTarget.Invalid -> ShellExecOutput(1, "ls: ${resolved.message}", "invalid path", cwd)
+                    is ResolvedTarget.ElevationRequired -> ShellExecOutput(1, "ls: ${resolved.reason}", "protected", cwd)
+                    is ResolvedTarget.Valid -> {
+                        val target = resolved.physicalFile
+                        if (!target.exists()) {
+                            return ShellExecOutput(1, "ls: cannot access '$targetArg': No such file or directory", "not found", cwd)
+                        }
+                        if (target.isFile) {
+                            return ShellExecOutput(0, "${target.name} (${DuskQuotaStatus.formatBytes(target.length())})", "ls file", cwd)
+                        }
+                        val children = target.listFiles()?.toList().orEmpty()
+                            .filter { showHidden || !it.name.startsWith(".") }
+                            .sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name })
+                        val listing = if (children.isEmpty()) "(empty directory)" else {
+                            children.joinToString("\n") { f ->
+                                if (f.isDirectory) "${f.name}/" else "${f.name} (${DuskQuotaStatus.formatBytes(f.length())})"
+                            }
+                        }
+                        ShellExecOutput(0, listing, "ls ${children.size} items", cwd)
                     }
                 }
-                ShellExecOutput(0, listing, "ls ${children.size} items", formatCwd(projectDir))
             }
 
             "tree" -> {
                 val maxDepth = args.firstOrNull { it.toIntOrNull() != null }?.toIntOrNull()?.coerceIn(1, 6) ?: 4
-                val rootStart = activeDir(projectDir)
+                val rootStart = activePhysicalDir(projectId, projectDir)
                 val out = buildString {
-                    append(formatCwd(projectDir)).append("/\n")
+                    append(cwd).append("/\n")
                     appendTree(rootStart, "", depth = 0, maxDepth = maxDepth, out = this)
                 }.trimEnd()
-                ShellExecOutput(0, out, "tree", formatCwd(projectDir))
+                ShellExecOutput(0, out, "tree", cwd)
             }
 
             "df" -> {
                 val q = vfs.computeQuotaStatus(pruneIfNeeded = false)
-                val pct = String.format(java.util.Locale.US, "%.2f%%", q.usedPercent)
+                val pct = String.format(Locale.US, "%.2f%%", q.usedPercent)
                 val out = buildString {
                     append("Filesystem      Size      Used      Avail     Use%  Mounted on\n")
                     append(
                         String.format(
-                            java.util.Locale.US,
-                            "%-14s  %-8s  %-8s  %-8s  %-5s /dusk\n",
+                            Locale.US,
+                            "%-14s  %-8s  %-8s  %-8s  %-5s /projects\n",
                             "DUSK_SYS",
                             q.formattedMax(),
                             q.formattedUsed(),
@@ -317,24 +563,27 @@ class AioLocalShellEngine(
                     )
                     append("Projects: ${q.projectCount} | Source Files: ${q.fileCount} | Snapshots: ${q.snapshotCount}")
                 }
-                ShellExecOutput(0, out, "df /dusk", formatCwd(projectDir))
+                ShellExecOutput(0, out, "df /projects", cwd)
             }
 
             "du" -> {
                 val targetArg = args.firstOrNull { !it.startsWith("-") } ?: "."
-                val target = resolveTargetFromActive(projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "du: invalid path '$targetArg'", "invalid path", formatCwd(projectDir))
-                if (!target.exists()) return ShellExecOutput(1, "du: '$targetArg': No such path", "not found", formatCwd(projectDir))
-                val total = target.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-                val summary = "${DuskQuotaStatus.formatBytes(total)}\t${target.relativeTo(projectDir).path.ifBlank { "." }}"
-                ShellExecOutput(0, summary, "du $targetArg", formatCwd(projectDir))
+                when (val resolved = resolveTarget(projectId, projectDir, targetArg, forMutation = false)) {
+                    is ResolvedTarget.Valid -> {
+                        if (!resolved.physicalFile.exists()) return ShellExecOutput(1, "du: '$targetArg': No such path", "not found", cwd)
+                        val total = resolved.physicalFile.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                        ShellExecOutput(0, "${DuskQuotaStatus.formatBytes(total)}\t${resolved.virtualPath}", "du $targetArg", cwd)
+                    }
+                    is ResolvedTarget.ElevationRequired -> ShellExecOutput(1, "du: ${resolved.reason}", "protected", cwd)
+                    is ResolvedTarget.Invalid -> ShellExecOutput(1, "du: ${resolved.message}", "invalid path", cwd)
+                }
             }
 
             "cat" -> {
                 val targetArg = args.firstOrNull { !it.startsWith("-") }
-                    ?: return ShellExecOutput(1, "cat: missing file operand", "missing path", formatCwd(projectDir))
-                val target = resolveSandboxFile(projectId, projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "cat: '$targetArg': No such file in Dusk sandbox", "not found", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "cat: missing file operand", "missing path", cwd)
+                val target = resolveReadableFile(projectId, projectDir, targetArg)
+                    ?: return ShellExecOutput(1, "cat: '$targetArg': No such file in Dusk sandbox", "not found", cwd)
                 val lines = target.readText().replace("\r\n", "\n").lines()
                 val shown = lines.take(MAX_SLICE_LINES)
                 val body = buildString {
@@ -345,15 +594,15 @@ class AioLocalShellEngine(
                         append("[Truncated at L$MAX_SLICE_LINES of ${lines.size}. Use `sed -n '${MAX_SLICE_LINES + 1},${minOf(lines.size, MAX_SLICE_LINES + 200)}p' $targetArg`]")
                     }
                 }
-                ShellExecOutput(0, body.trimEnd(), "cat $targetArg", formatCwd(projectDir))
+                ShellExecOutput(0, body.trimEnd(), "cat $targetArg", cwd)
             }
 
             "head", "tail" -> {
                 val n = parseLineCountFlag(args, 40).coerceIn(1, MAX_SLICE_LINES)
                 val targetArg = args.lastOrNull { !it.startsWith("-") && it.toIntOrNull() == null }
-                    ?: return ShellExecOutput(1, "$cmd: missing file operand", "missing path", formatCwd(projectDir))
-                val target = resolveSandboxFile(projectId, projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "$cmd: '$targetArg': No such file", "not found", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "$cmd: missing file operand", "missing path", cwd)
+                val target = resolveReadableFile(projectId, projectDir, targetArg)
+                    ?: return ShellExecOutput(1, "$cmd: '$targetArg': No such file", "not found", cwd)
                 val lines = target.readText().replace("\r\n", "\n").lines()
                 val startIdx = if (cmd == "head") 0 else (lines.size - n).coerceAtLeast(0)
                 val endIdx = if (cmd == "head") minOf(n, lines.size) else lines.size
@@ -362,20 +611,20 @@ class AioLocalShellEngine(
                         append(i + 1).append(" | ").append(lines[i]).append('\n')
                     }
                 }
-                ShellExecOutput(0, out.trimEnd(), "$cmd $targetArg", formatCwd(projectDir))
+                ShellExecOutput(0, out.trimEnd(), "$cmd $targetArg", cwd)
             }
 
             "sed" -> {
                 val expr = args.firstOrNull { it.endsWith("p") && it.contains(",") }
-                    ?: return ShellExecOutput(1, "sed: only bounded line slices like `sed -n '1,120p' file` are supported", "invalid sed", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "sed: only bounded line slices like `sed -n '1,120p' file` are supported", "invalid sed", cwd)
                 val targetArg = args.lastOrNull { !it.startsWith("-") && !it.endsWith("p") }
-                    ?: return ShellExecOutput(1, "sed: missing file path", "missing path", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "sed: missing file path", "missing path", cwd)
                 val parts = expr.removeSuffix("p").split(',')
                 val startLine = parts.getOrNull(0)?.trim()?.toIntOrNull()?.coerceAtLeast(1)
-                    ?: return ShellExecOutput(1, "sed: invalid start line", "invalid sed", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "sed: invalid start line", "invalid sed", cwd)
                 val endLine = parts.getOrNull(1)?.trim()?.toIntOrNull()?.coerceAtLeast(startLine) ?: startLine
-                val target = resolveSandboxFile(projectId, projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "sed: '$targetArg': No such file", "not found", formatCwd(projectDir))
+                val target = resolveReadableFile(projectId, projectDir, targetArg)
+                    ?: return ShellExecOutput(1, "sed: '$targetArg': No such file", "not found", cwd)
                 val lines = target.readText().replace("\r\n", "\n").lines()
                 val clampedEnd = minOf(endLine, startLine + MAX_SLICE_LINES - 1, lines.size)
                 val out = buildString {
@@ -384,29 +633,33 @@ class AioLocalShellEngine(
                     }
                     append("[L$startLine-$clampedEnd of ${lines.size}]")
                 }
-                ShellExecOutput(0, out.trimEnd(), "sed L$startLine-$clampedEnd", formatCwd(projectDir))
+                ShellExecOutput(0, out.trimEnd(), "sed L$startLine-$clampedEnd", cwd)
             }
 
             "wc" -> {
                 val targetArg = args.lastOrNull { !it.startsWith("-") }
-                    ?: return ShellExecOutput(1, "wc: missing file operand", "missing path", formatCwd(projectDir))
-                val target = resolveSandboxFile(projectId, projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "wc: '$targetArg': No such file", "not found", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "wc: missing file operand", "missing path", cwd)
+                val target = resolveReadableFile(projectId, projectDir, targetArg)
+                    ?: return ShellExecOutput(1, "wc: '$targetArg': No such file", "not found", cwd)
                 val text = target.readText()
                 val lines = text.replace("\r\n", "\n").lines().size
                 val bytes = text.toByteArray(Charsets.UTF_8).size
-                ShellExecOutput(0, "$lines lines, $bytes bytes ($targetArg)", "wc $targetArg", formatCwd(projectDir))
+                ShellExecOutput(0, "$lines lines, $bytes bytes ($targetArg)", "wc $targetArg", cwd)
             }
 
             "stat" -> {
                 val targetArg = args.firstOrNull()
-                    ?: return ShellExecOutput(1, "stat: missing file operand", "missing path", formatCwd(projectDir))
-                val target = resolveTargetFromActive(projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "stat: invalid path", "invalid path", formatCwd(projectDir))
-                if (!target.exists()) return ShellExecOutput(1, "stat: '$targetArg': No such file", "not found", formatCwd(projectDir))
-                val rel = target.relativeTo(projectDir).path.ifBlank { "." }
-                val hash = if (target.isFile) ProjectFileCacheRepository.sha256Hex(target.readText()).take(12) else "-"
-                ShellExecOutput(0, "path=$rel type=${if (target.isDirectory) "dir" else "file"} bytes=${target.length()} sha256=$hash", "stat $rel", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "stat: missing file operand", "missing path", cwd)
+                when (val resolved = resolveTarget(projectId, projectDir, targetArg, forMutation = false)) {
+                    is ResolvedTarget.Valid -> {
+                        val t = resolved.physicalFile
+                        if (!t.exists()) return ShellExecOutput(1, "stat: '$targetArg': No such file", "not found", cwd)
+                        val hash = if (t.isFile) ProjectFileCacheRepository.sha256Hex(t.readText()).take(12) else "-"
+                        ShellExecOutput(0, "path=${resolved.virtualPath} type=${if (t.isDirectory) "dir" else "file"} bytes=${t.length()} sha256=$hash", "stat $targetArg", cwd)
+                    }
+                    is ResolvedTarget.ElevationRequired -> ShellExecOutput(1, "stat: ${resolved.reason}", "protected", cwd)
+                    is ResolvedTarget.Invalid -> ShellExecOutput(1, "stat: ${resolved.message}", "invalid path", cwd)
+                }
             }
 
             "find" -> {
@@ -414,35 +667,43 @@ class AioLocalShellEngine(
                 val regex = nameGlob?.let {
                     Regex("^" + Regex.escape(it).replace("\\*", ".*").replace("\\?", ".") + "$", RegexOption.IGNORE_CASE)
                 }
-                val startRoot = activeDir(projectDir)
+                val startRoot = activePhysicalDir(projectId, projectDir)
+                val baseRoot = when (val loc = readCwdState(projectId, projectDir)) {
+                    is VirtualLocation.ProjectDir -> loc.projectRoot
+                    is VirtualLocation.SystemDir -> loc.physicalRoot
+                }
                 val found = startRoot.walkTopDown()
                     .filter { it != startRoot && !it.path.contains("${File.separator}.history") && !it.name.startsWith(".dusk") }
                     .filter { regex == null || regex.matches(it.name) }
-                    .map { it.relativeTo(projectDir).path.replace('\\', '/') }
+                    .map { it.relativeTo(baseRoot).path.replace('\\', '/') }
                     .sorted()
                     .take(100)
                     .toList()
-                ShellExecOutput(0, found.joinToString("\n").ifBlank { "(no matches)" }, "find ${found.size}", formatCwd(projectDir))
+                ShellExecOutput(0, found.joinToString("\n").ifBlank { "(no matches)" }, "find ${found.size}", cwd)
             }
 
             "grep", "rg" -> {
                 val ignoreCase = "-i" in args || !args.contains("-caseSensitive")
                 val positional = args.filter { !it.startsWith("-") }
                 val pattern = positional.firstOrNull()
-                    ?: return ShellExecOutput(1, "$cmd: missing search pattern", "missing pattern", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "$cmd: missing search pattern", "missing pattern", cwd)
                 val scopeArg = positional.getOrNull(1)
+                val baseRoot = when (val loc = readCwdState(projectId, projectDir)) {
+                    is VirtualLocation.ProjectDir -> loc.projectRoot
+                    is VirtualLocation.SystemDir -> loc.physicalRoot
+                }
                 val files = if (scopeArg != null) {
-                    val f = resolveSandboxFile(projectId, projectDir, scopeArg)
-                        ?: return ShellExecOutput(1, "$cmd: '$scopeArg': No such file", "not found", formatCwd(projectDir))
+                    val f = resolveReadableFile(projectId, projectDir, scopeArg)
+                        ?: return ShellExecOutput(1, "$cmd: '$scopeArg': No such file", "not found", cwd)
                     listOf(f)
                 } else {
-                    activeDir(projectDir).walkTopDown()
+                    activePhysicalDir(projectId, projectDir).walkTopDown()
                         .filter { it.isFile && !it.path.contains("${File.separator}.history") && it.length() < 600_000L }
                         .toList()
                 }
                 val hits = mutableListOf<String>()
                 for (f in files) {
-                    val rel = f.relativeTo(projectDir).path.replace('\\', '/')
+                    val rel = runCatching { f.relativeTo(baseRoot).path.replace('\\', '/') }.getOrDefault(f.name)
                     val lines = runCatching { f.readText().replace("\r\n", "\n").lines() }.getOrDefault(emptyList())
                     lines.forEachIndexed { idx, line ->
                         if (line.contains(pattern, ignoreCase = ignoreCase) && hits.size < 80) {
@@ -451,85 +712,136 @@ class AioLocalShellEngine(
                     }
                 }
                 val body = if (hits.isEmpty()) "(no matches for '$pattern')" else hits.joinToString("\n")
-                ShellExecOutput(0, body, "$cmd ${hits.size} hit(s)", formatCwd(projectDir))
+                ShellExecOutput(0, body, "$cmd ${hits.size} hit(s)", cwd)
             }
 
             "mkdir" -> {
                 val targetArg = args.lastOrNull { !it.startsWith("-") }
-                    ?: return ShellExecOutput(1, "mkdir: missing directory name", "missing path", formatCwd(projectDir))
-                val target = resolveTargetFromActive(projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "mkdir: invalid path '$targetArg'", "invalid path", formatCwd(projectDir))
-                target.mkdirs()
-                ShellExecOutput(0, "created ${target.relativeTo(projectDir).path.replace('\\', '/')}/", "mkdir $targetArg", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "mkdir: missing directory name", "missing path", cwd)
+                when (val resolved = resolveTarget(projectId, projectDir, targetArg, forMutation = true)) {
+                    is ResolvedTarget.ElevationRequired -> ShellExecOutput(
+                        126,
+                        "[ELEVATION_REQUIRED:${resolved.virtualPath}:${resolved.reason}]",
+                        "Elevation required: ${resolved.virtualPath}",
+                        cwd
+                    )
+                    is ResolvedTarget.Invalid -> ShellExecOutput(1, "mkdir: ${resolved.message}", "invalid path", cwd)
+                    is ResolvedTarget.Valid -> {
+                        if (resolved.readOnly) return ShellExecOutput(126, "[ELEVATION_REQUIRED:${resolved.virtualPath}:Read-only system share]", "read-only", cwd)
+                        resolved.physicalFile.mkdirs()
+                        ShellExecOutput(0, "created ${resolved.virtualPath}/", "mkdir $targetArg", cwd)
+                    }
+                }
             }
 
             "touch" -> {
                 val targetArg = args.lastOrNull { !it.startsWith("-") }
-                    ?: return ShellExecOutput(1, "touch: missing file operand", "missing path", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "touch: missing file operand", "missing path", cwd)
                 val isDir = args.any { it.equals("Directory", true) || it == "-d" }
-                val target = resolveTargetFromActive(projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "touch: invalid path '$targetArg'", "invalid path", formatCwd(projectDir))
-                if (isDir) {
-                    target.mkdirs()
-                } else {
-                    target.parentFile?.mkdirs()
-                    if (!target.exists()) target.writeText("") else target.setLastModified(System.currentTimeMillis())
+                when (val resolved = resolveTarget(projectId, projectDir, targetArg, forMutation = true)) {
+                    is ResolvedTarget.ElevationRequired -> ShellExecOutput(
+                        126,
+                        "[ELEVATION_REQUIRED:${resolved.virtualPath}:${resolved.reason}]",
+                        "Elevation required: ${resolved.virtualPath}",
+                        cwd
+                    )
+                    is ResolvedTarget.Invalid -> ShellExecOutput(1, "touch: ${resolved.message}", "invalid path", cwd)
+                    is ResolvedTarget.Valid -> {
+                        if (resolved.readOnly) return ShellExecOutput(126, "[ELEVATION_REQUIRED:${resolved.virtualPath}:Read-only system share]", "read-only", cwd)
+                        if (isDir) {
+                            resolved.physicalFile.mkdirs()
+                        } else {
+                            resolved.physicalFile.parentFile?.mkdirs()
+                            if (!resolved.physicalFile.exists()) resolved.physicalFile.writeText("") else resolved.physicalFile.setLastModified(System.currentTimeMillis())
+                        }
+                        ShellExecOutput(0, "touched ${resolved.virtualPath}", "touch $targetArg", cwd)
+                    }
                 }
-                val rel = target.relativeTo(projectDir).path.replace('\\', '/')
-                ShellExecOutput(0, "touched $rel", "touch $rel", formatCwd(projectDir))
             }
 
             "cp" -> {
                 val positional = args.filter { !it.startsWith("-") }
-                if (positional.size < 2) return ShellExecOutput(1, "cp: usage cp <src> <dst>", "invalid cp", formatCwd(projectDir))
-                val src = resolveSandboxFile(projectId, projectDir, positional[0])
-                    ?: return ShellExecOutput(1, "cp: '${positional[0]}': not found", "not found", formatCwd(projectDir))
-                val dst = resolveTargetFromActive(projectDir, positional[1])
-                    ?: return ShellExecOutput(1, "cp: invalid destination '${positional[1]}'", "invalid path", formatCwd(projectDir))
-                val finalDst = if (dst.isDirectory) File(dst, src.name) else dst
-                finalDst.parentFile?.mkdirs()
-                src.copyTo(finalDst, overwrite = true)
-                ShellExecOutput(0, "copied ${src.relativeTo(projectDir).path} -> ${finalDst.relativeTo(projectDir).path}", "cp", formatCwd(projectDir))
+                if (positional.size < 2) return ShellExecOutput(1, "cp: usage cp <src> <dst>", "invalid cp", cwd)
+                val src = resolveReadableFile(projectId, projectDir, positional[0])
+                    ?: return ShellExecOutput(1, "cp: '${positional[0]}': not found", "not found", cwd)
+                when (val dst = resolveTarget(projectId, projectDir, positional[1], forMutation = true)) {
+                    is ResolvedTarget.ElevationRequired -> ShellExecOutput(
+                        126,
+                        "[ELEVATION_REQUIRED:${dst.virtualPath}:${dst.reason}]",
+                        "Elevation required: ${dst.virtualPath}",
+                        cwd
+                    )
+                    is ResolvedTarget.Invalid -> ShellExecOutput(1, "cp: ${dst.message}", "invalid path", cwd)
+                    is ResolvedTarget.Valid -> {
+                        if (dst.readOnly) return ShellExecOutput(126, "[ELEVATION_REQUIRED:${dst.virtualPath}:Read-only system share]", "read-only", cwd)
+                        val finalDst = if (dst.physicalFile.isDirectory) File(dst.physicalFile, src.name) else dst.physicalFile
+                        finalDst.parentFile?.mkdirs()
+                        src.copyTo(finalDst, overwrite = true)
+                        ShellExecOutput(0, "copied -> ${dst.virtualPath}", "cp", cwd)
+                    }
+                }
             }
 
             "mv" -> {
                 val positional = args.filter { !it.startsWith("-") }
-                if (positional.size < 2) return ShellExecOutput(1, "mv: usage mv <src> <dst>", "invalid mv", formatCwd(projectDir))
-                val src = resolveTargetFromActive(projectDir, positional[0])
-                    ?: return ShellExecOutput(1, "mv: invalid source '${positional[0]}'", "invalid path", formatCwd(projectDir))
-                if (!src.exists() || src.name == "aio.json") return ShellExecOutput(1, "mv: cannot move '${positional[0]}'", "not found", formatCwd(projectDir))
-                val dst = resolveTargetFromActive(projectDir, positional[1])
-                    ?: return ShellExecOutput(1, "mv: invalid destination '${positional[1]}'", "invalid path", formatCwd(projectDir))
-                val finalDst = if (dst.isDirectory) File(dst, src.name) else dst
-                finalDst.parentFile?.mkdirs()
-                if (!src.renameTo(finalDst)) {
-                    src.copyRecursively(finalDst, overwrite = true)
-                    src.deleteRecursively()
+                if (positional.size < 2) return ShellExecOutput(1, "mv: usage mv <src> <dst>", "invalid mv", cwd)
+                val src = resolveTarget(projectId, projectDir, positional[0], forMutation = true)
+                val dst = resolveTarget(projectId, projectDir, positional[1], forMutation = true)
+                if (src is ResolvedTarget.ElevationRequired) {
+                    return ShellExecOutput(126, "[ELEVATION_REQUIRED:${src.virtualPath}:${src.reason}]", "elevation required", cwd)
                 }
-                ShellExecOutput(0, "moved -> ${finalDst.relativeTo(projectDir).path}", "mv", formatCwd(projectDir))
+                if (dst is ResolvedTarget.ElevationRequired) {
+                    return ShellExecOutput(126, "[ELEVATION_REQUIRED:${dst.virtualPath}:${dst.reason}]", "elevation required", cwd)
+                }
+                if (src !is ResolvedTarget.Valid || !src.physicalFile.exists() ||
+                    src.physicalFile.name in setOf(AioSandboxVfs.MANIFEST_FILENAME, AioSandboxVfs.LEGACY_MANIFEST_FILENAME)
+                ) {
+                    return ShellExecOutput(1, "mv: cannot move '${positional[0]}'", "not found", cwd)
+                }
+                if (dst !is ResolvedTarget.Valid || dst.readOnly) {
+                    return ShellExecOutput(1, "mv: invalid destination '${positional[1]}'", "invalid path", cwd)
+                }
+                val finalDst = if (dst.physicalFile.isDirectory) File(dst.physicalFile, src.physicalFile.name) else dst.physicalFile
+                finalDst.parentFile?.mkdirs()
+                if (!src.physicalFile.renameTo(finalDst)) {
+                    src.physicalFile.copyRecursively(finalDst, overwrite = true)
+                    src.physicalFile.deleteRecursively()
+                }
+                ShellExecOutput(0, "moved -> ${dst.virtualPath}", "mv", cwd)
             }
 
             "rm" -> {
                 val targetArg = args.lastOrNull { !it.startsWith("-") }
-                    ?: return ShellExecOutput(1, "rm: missing path", "missing path", formatCwd(projectDir))
+                    ?: return ShellExecOutput(1, "rm: missing path", "missing path", cwd)
                 val recursive = args.any { it.startsWith("-") && ('r' in it || 'R' in it || "recurse" in it.lowercase()) }
-                val target = resolveTargetFromActive(projectDir, targetArg)
-                    ?: return ShellExecOutput(1, "rm: invalid path '$targetArg'", "invalid path", formatCwd(projectDir))
-                if (!target.exists()) return ShellExecOutput(1, "rm: '$targetArg': No such file", "not found", formatCwd(projectDir))
-                if (target == projectDir || target.name == "aio.json") {
-                    return ShellExecOutput(1, "rm: protected manifest or workspace root cannot be removed via rm", "protected", formatCwd(projectDir))
-                }
-                val rel = target.relativeTo(projectDir).path.replace('\\', '/')
-                val deleted = if (target.isDirectory) {
-                    if (!recursive && target.listFiles()?.isNotEmpty() == true) {
-                        return ShellExecOutput(1, "rm: '$rel' is a non-empty directory (pass -rf)", "is directory", formatCwd(projectDir))
+                when (val resolved = resolveTarget(projectId, projectDir, targetArg, forMutation = true)) {
+                    is ResolvedTarget.ElevationRequired -> ShellExecOutput(
+                        126,
+                        "[ELEVATION_REQUIRED:${resolved.virtualPath}:${resolved.reason}]",
+                        "Elevation required: ${resolved.virtualPath}",
+                        cwd
+                    )
+                    is ResolvedTarget.Invalid -> ShellExecOutput(1, "rm: ${resolved.message}", "invalid path", cwd)
+                    is ResolvedTarget.Valid -> {
+                        val target = resolved.physicalFile
+                        if (!target.exists()) return ShellExecOutput(1, "rm: '$targetArg': No such file", "not found", cwd)
+                        if (resolved.readOnly || target == resolved.targetProjectRoot ||
+                            target.name in setOf(AioSandboxVfs.MANIFEST_FILENAME, AioSandboxVfs.LEGACY_MANIFEST_FILENAME)
+                        ) {
+                            return ShellExecOutput(1, "rm: protected manifest or workspace root cannot be removed via rm", "protected", cwd)
+                        }
+                        val deleted = if (target.isDirectory) {
+                            if (!recursive && target.listFiles()?.isNotEmpty() == true) {
+                                return ShellExecOutput(1, "rm: '${resolved.virtualPath}' is non-empty (pass -rf)", "is directory", cwd)
+                            }
+                            target.deleteRecursively()
+                        } else {
+                            target.delete()
+                        }
+                        if (deleted) vfs.computeQuotaStatus(pruneIfNeeded = false)
+                        ShellExecOutput(if (deleted) 0 else 1, if (deleted) "removed ${resolved.virtualPath}" else "rm: failed", "rm $targetArg", cwd)
                     }
-                    target.deleteRecursively()
-                } else {
-                    target.delete()
                 }
-                if (deleted) vfs.computeQuotaStatus(pruneIfNeeded = false)
-                ShellExecOutput(if (deleted) 0 else 1, if (deleted) "removed $rel" else "rm: failed for $rel", "rm $rel", formatCwd(projectDir))
             }
 
             "git" -> executeGitSubcommand(projectId, projectDir, args)
@@ -538,10 +850,23 @@ class AioLocalShellEngine(
 
             else -> ShellExecOutput(
                 1,
-                "dusk: command '$cmd' not recognized. Run `help` or `dusk status` for supported POSIX, PowerShell, and Dusk OS commands.",
+                "dusk: command '$cmd' not recognized. Run `help`, `aio project info`, or `dusk doctor`.",
                 "unsupported command",
-                formatCwd(projectDir)
+                cwd
             )
+        }
+    }
+
+    private fun formatEnvBlock(projectId: String, projectDir: File): String {
+        val cwd = formatCwd(projectId, projectDir)
+        return buildString {
+            appendLine("PROJECT=${projectDir.name}")
+            appendLine("PROJECT_ID=$projectId")
+            appendLine("PROJECT_DIR=/projects/${projectDir.name}")
+            appendLine("PWD=$cwd")
+            appendLine("HOME=/home/dusk")
+            appendLine("SCHEMA_PATH=/usr/share/dusk/schema/project.schema.json")
+            append("DUSK_CONTAINER=DUSK_SYS (4.00 GB sparse)")
         }
     }
 
@@ -551,7 +876,7 @@ class AioLocalShellEngine(
         args: List<String>
     ): ShellExecOutput {
         val sub = args.firstOrNull()?.lowercase() ?: "status"
-        val cwd = formatCwd(projectDir)
+        val cwd = formatCwd(projectId, projectDir)
         return when (sub) {
             "status" -> {
                 val manifest = vfs.readManifest(projectId)
@@ -559,7 +884,7 @@ class AioLocalShellEngine(
                 val fileCount = projectDir.walkTopDown().count { it.isFile && !it.path.contains(".history") && !it.name.startsWith(".dusk") }
                 ShellExecOutput(
                     0,
-                    "project=${manifest?.slug ?: projectDir.name} backend=${manifest?.storageBackend ?: "github"} remote=${manifest?.remoteRef?.ifBlank { "unlinked" } ?: "unlinked"} rev=v${manifest?.currentRevision ?: 1} patches=${manifest?.patchCount ?: 0} files=$fileCount snapshots=$historyCount entry=${manifest?.entryPath ?: "src/index.html"}",
+                    "project=${manifest?.slug ?: projectDir.name} backend=${manifest?.storageBackend ?: "github"} remote=${manifest?.remoteRef?.ifBlank { "unlinked" } ?: "unlinked"} rev=r${manifest?.currentRevision ?: 1} patches=${manifest?.patchCount ?: 0} files=$fileCount snapshots=$historyCount entry=${manifest?.normalizedMainPath() ?: "src/index.html"}",
                     "git status",
                     cwd
                 )
@@ -593,22 +918,34 @@ class AioLocalShellEngine(
         args: List<String>
     ): ShellExecOutput {
         val sub = args.firstOrNull()?.lowercase() ?: "status"
-        val cwd = formatCwd(projectDir)
+        val cwd = formatCwd(projectId, projectDir)
+        val activeLoc = readCwdState(projectId, projectDir)
+        val effectiveProjectId = (activeLoc as? VirtualLocation.ProjectDir)?.projectId ?: projectId
+        val effectiveDir = (activeLoc as? VirtualLocation.ProjectDir)?.projectRoot ?: projectDir
+
         return when (sub) {
-            "ls", "tree" -> executeBaseCommand(projectId, projectDir, sub)
-            "df", "du" -> executeBaseCommand(projectId, projectDir, sub)
+            "ls", "tree", "df", "du", "env" -> executeBaseCommand(effectiveProjectId, effectiveDir, sub)
+
+            "project" -> executeAioProjectSubcommand(effectiveProjectId, effectiveDir, args.drop(1), cwd)
+
+            "attach" -> executeAioAttachSubcommand(effectiveProjectId, effectiveDir, args.drop(1), cwd)
+
+            "plan" -> executeAioPlanSubcommand(effectiveProjectId, effectiveDir, args.drop(1), cwd)
+
+            "doctor" -> executeDuskDoctor(effectiveProjectId, effectiveDir, cwd)
 
             "status", "info" -> {
-                val manifest = vfs.readManifest(projectId)
+                val manifest = vfs.readManifest(effectiveProjectId)
                 val quota = vfs.computeQuotaStatus(pruneIfNeeded = false)
-                val files = vfs.listProjectFiles(projectId)
+                val files = vfs.listProjectFiles(effectiveProjectId)
                 val out = buildString {
                     append("Dusk Virtual OS · Container DUSK_SYS (4.00 GB Sparse)\n")
-                    append("Used: ${quota.formattedUsed()} / ${quota.formattedMax()} (${String.format(java.util.Locale.US, "%.2f%%", quota.usedPercent)}) | Projects: ${quota.projectCount}\n")
-                    append("Project: ${manifest?.title ?: projectDir.name} (id=${manifest?.projectId ?: projectId}, rev=v${manifest?.currentRevision ?: 1})\n")
+                    append("Root: /projects/${manifest?.slug ?: effectiveDir.name}/ | Origin: ${manifest?.projectOriginBaseUrl() ?: ""}\n")
+                    append("Used: ${quota.formattedUsed()} / ${quota.formattedMax()} (${String.format(Locale.US, "%.2f%%", quota.usedPercent)}) | Projects: ${quota.projectCount}\n")
+                    append("Project: ${manifest?.title ?: effectiveDir.name} (id=${manifest?.projectId ?: effectiveProjectId}, rev=r${manifest?.currentRevision ?: 1}, status=${manifest?.status ?: "active"})\n")
                     append("Storage Backend: ${manifest?.storageBackend ?: "github"}")
                     if (!manifest?.remoteRef.isNullOrBlank()) append(" (${manifest?.remoteRef})")
-                    append("\nEntry: ${manifest?.entryPath ?: "src/index.html"} | Files: ${files.size}")
+                    append("\nEntry: ${manifest?.normalizedMainPath() ?: "src/index.html"} | Files: ${files.size}")
                     if (!manifest?.movedToProjectId.isNullOrBlank()) {
                         append("\nLineage: Moved -> ${manifest?.movedToProjectId} (${manifest?.movedNote})")
                     }
@@ -619,17 +956,17 @@ class AioLocalShellEngine(
             "init", "scaffold" -> {
                 val tpl = args.getOrNull(1)?.lowercase() ?: "web"
                 val title = args.drop(2).joinToString(" ").ifBlank {
-                    vfs.readManifest(projectId)?.title ?: "Dusk Project"
+                    vfs.readManifest(effectiveProjectId)?.title ?: "Dusk Project"
                 }
-                val created = vfs.scaffoldCleanProject(projectId, title, tpl)
+                val created = vfs.scaffoldCleanProject(effectiveProjectId, title, tpl)
                 created.forEach { rel ->
-                    vfs.readFileContent(projectId, rel)?.let { content ->
-                        fileCache.cacheFile(projectId, rel, content, markRead = true)
+                    vfs.readFileContent(effectiveProjectId, rel)?.let { content ->
+                        fileCache.cacheFile(effectiveProjectId, rel, content, markRead = true)
                     }
                 }
                 ShellExecOutput(
                     0,
-                    "Scaffolded Clean Architecture '$tpl' workspace (${created.size} modular files):\n" +
+                    "Scaffolded Clean Architecture '$tpl' workspace at /projects/${effectiveDir.name}/ (${created.size} modular files):\n" +
                         created.joinToString("\n") { "  - $it" },
                     "dusk init $tpl",
                     cwd
@@ -637,24 +974,23 @@ class AioLocalShellEngine(
             }
 
             "map" -> {
-                val files = fileCache.listProjectFiles(projectId)
+                val files = fileCache.listProjectFiles(effectiveProjectId)
                 val rendered = RepoMapBuilder.renderRepoMap(files, tokenBudget = 1200)
                 ShellExecOutput(0, rendered, "dusk map", cwd)
             }
 
-            "plan", "spec", "roadmap", "walkthrough" -> {
+            "spec", "roadmap", "walkthrough" -> {
                 val fileName = when (sub) {
-                    "plan" -> "PLAN.md"
-                    "spec" -> "spec.md"
-                    "roadmap" -> "ROADMAP.md"
-                    else -> "WALKTHROUGH.md"
+                    "spec" -> "docs/spec.md"
+                    "roadmap" -> "docs/ROADMAP.md"
+                    else -> "docs/WALKTHROUGH.md"
                 }
-                val f = File(projectDir, fileName)
+                val f = File(effectiveDir, fileName)
                 ShellExecOutput(0, if (f.exists()) f.readText() else "($fileName not written yet)", "dusk $sub", cwd)
             }
 
             "history" -> {
-                val items = vfs.listHistory(projectId, 15)
+                val items = vfs.listHistory(effectiveProjectId, 15)
                 val body = if (items.isEmpty()) "(no snapshots in .history/)" else {
                     items.joinToString("\n") { s ->
                         "${s.id} | ${s.relativePath} | hash=${s.contentHash.take(8)} | ${s.reason}"
@@ -665,22 +1001,22 @@ class AioLocalShellEngine(
 
             "rollback" -> {
                 val snapId = args.getOrNull(1).orEmpty().ifBlank { "latest" }
-                val restored = vfs.readSnapshotContent(projectId, snapId)
+                val restored = vfs.readSnapshotContent(effectiveProjectId, snapId)
                     ?: return ShellExecOutput(1, "dusk rollback: snapshot '$snapId' not found", "rollback failed", cwd)
                 val (rec, oldText) = restored
-                vfs.syncSourceFileToVfs(projectId, rec.relativePath, oldText, advancePatchCounter = true, advanceRevision = true)
-                val cachedTarget = fileCache.listProjectFiles(projectId).firstOrNull {
+                vfs.syncSourceFileToVfs(effectiveProjectId, rec.relativePath, oldText, advancePatchCounter = true, advanceRevision = true)
+                val cachedTarget = fileCache.listProjectFiles(effectiveProjectId).firstOrNull {
                     vfs.normalizeToVfsRelativePath(it.path) == rec.relativePath
                 }?.path ?: rec.relativePath
-                fileCache.cacheFile(projectId, cachedTarget, oldText, markRead = true)
+                fileCache.cacheFile(effectiveProjectId, cachedTarget, oldText, markRead = true)
                 ShellExecOutput(0, "Restored ${rec.relativePath} from snapshot ${rec.id} (${rec.contentHash.take(8)})", "dusk rollback", cwd)
             }
 
             "check" -> {
                 val targetArg = args.getOrNull(1)
-                val manifest = vfs.readManifest(projectId)
+                val manifest = vfs.readManifest(effectiveProjectId)
                 if (targetArg != null) {
-                    val file = resolveSandboxFile(projectId, projectDir, targetArg)
+                    val file = resolveReadableFile(effectiveProjectId, effectiveDir, targetArg)
                         ?: return ShellExecOutput(1, "dusk check: '$targetArg' not found", "not found", cwd)
                     val report = AioStaticValidator.validate(targetArg, file.readText())
                     val statusText = if (report.passed) {
@@ -691,17 +1027,24 @@ class AioLocalShellEngine(
                     }
                     ShellExecOutput(if (report.passed) 0 else 1, statusText, "dusk check", cwd)
                 } else {
-                    val files = vfs.listProjectFiles(projectId).filter {
+                    val (manifestOk, manifestIssues) = vfs.validateProject(effectiveProjectId)
+                    val files = vfs.listProjectFiles(effectiveProjectId).filter {
                         it.language in setOf("html", "js", "css", "aio", "kt", "kts", "xml", "json")
                     }
                     if (files.isEmpty()) {
-                        return ShellExecOutput(0, "dusk check: no source files yet", "dusk check", cwd)
+                        return ShellExecOutput(
+                            if (manifestOk) 0 else 1,
+                            if (manifestOk) "aio check PASS (manifest ok; no source files yet)" else "aio check FAIL: ${manifestIssues.joinToString("; ")}",
+                            "aio check",
+                            cwd
+                        )
                     }
                     val allIssues = mutableListOf<String>()
                     var warnings = 0
-                    var passedAll = true
+                    var passedAll = manifestOk
+                    if (!manifestOk) manifestIssues.forEach { allIssues += "- [MANIFEST] $it" }
                     files.forEach { entry ->
-                        val text = vfs.readFileContent(projectId, entry.relativePath).orEmpty()
+                        val text = vfs.readFileContent(effectiveProjectId, entry.relativePath).orEmpty()
                         val report = if (entry.language in setOf("kt", "kts", "java")) {
                             val errs = patchEngine.validateSyntax(entry.relativePath, text)
                             if (errs.isNotEmpty()) {
@@ -723,46 +1066,318 @@ class AioLocalShellEngine(
                         }
                     }
                     val summaryMsg = if (passedAll) {
-                        "dusk check PASS (${files.size} file(s) verified, warnings=$warnings, entry=${manifest?.entryPath ?: "src/index.html"})"
+                        "aio check PASS (${files.size} file(s) verified, warnings=$warnings, entry=${manifest?.normalizedMainPath() ?: "src/index.html"})"
                     } else {
-                        "dusk check FAIL (${allIssues.size} error(s) across ${files.size} files):\n" + allIssues.joinToString("\n")
+                        "aio check FAIL (${allIssues.size} error(s) across ${files.size} files):\n" + allIssues.joinToString("\n")
                     }
-                    ShellExecOutput(if (passedAll) 0 else 1, summaryMsg, "dusk check", cwd)
+                    ShellExecOutput(if (passedAll) 0 else 1, summaryMsg, "aio check", cwd)
                 }
             }
 
             else -> ShellExecOutput(
                 1,
-                "dusk: unknown subcommand '$sub'. Try status, df, tree, init, map, spec, roadmap, plan, walkthrough, history, rollback, check.",
+                "dusk: unknown subcommand '$sub'. Try project, attach, plan, check, doctor, status, env, df, tree, init, map, history, rollback.",
                 "dusk error",
                 cwd
             )
         }
     }
 
-    private fun resolveTargetFromActive(projectDir: File, rawPath: String): File? {
-        val clean = rawPath.trim().replace('\\', '/')
-        if (clean.isBlank() || clean == ".") return activeDir(projectDir)
-        if (clean == "/") return projectDir
-        val base = if (clean.startsWith("/")) projectDir else activeDir(projectDir)
-        val trimmed = clean.removePrefix("/").removePrefix("./")
-        val target = File(base, trimmed)
-        val rootCanon = projectDir.canonicalPath
-        val targetCanon = target.canonicalPath
-        if (targetCanon != rootCanon && !targetCanon.startsWith(rootCanon + File.separator)) {
-            return null
+    private suspend fun executeAioProjectSubcommand(
+        projectId: String,
+        projectDir: File,
+        args: List<String>,
+        cwd: String
+    ): ShellExecOutput {
+        val sub = args.firstOrNull()?.lowercase() ?: "info"
+        val rest = args.drop(1)
+        return when (sub) {
+            "new" -> {
+                var template = "web-app"
+                val titleParts = mutableListOf<String>()
+                var i = 0
+                while (i < rest.size) {
+                    when (rest[i]) {
+                        "--type", "--template", "-t" -> {
+                            template = rest.getOrNull(i + 1).orEmpty().ifBlank { "web-app" }
+                            i += 2
+                        }
+                        else -> {
+                            titleParts += rest[i]
+                            i++
+                        }
+                    }
+                }
+                val title = titleParts.joinToString(" ").ifBlank { "New AIO Project" }
+                val newId = "proj_${UUID.randomUUID().toString().take(8)}"
+                val created = vfs.scaffoldCleanProject(newId, title, template)
+                val m = vfs.readManifest(newId)
+                val slug = m?.slug ?: vfs.resolveProjectSlug(newId, title)
+                ShellExecOutput(
+                    0,
+                    "Created project '${m?.title ?: title}' at /projects/$slug/ (id=$newId, ${created.size} files)\n" +
+                        "[[AIO_ATTACH:${AioSandboxVfs.buildAioFileUri(newId, AioSandboxVfs.MANIFEST_FILENAME, 1)}|New project]]",
+                    "aio project new $slug",
+                    cwd
+                )
+            }
+
+            "info" -> {
+                val targetKey = rest.firstOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: projectId
+                val m = vfs.readManifest(targetKey)
+                    ?: return ShellExecOutput(1, "aio project info: project '$targetKey' not found", "not found", cwd)
+                val out = buildString {
+                    appendLine("id       : ${m.projectId}")
+                    appendLine("slug     : ${m.slug}")
+                    appendLine("path     : /projects/${m.slug}/")
+                    appendLine("origin   : ${m.projectOriginBaseUrl()}")
+                    appendLine("name     : ${m.title}")
+                    appendLine("type     : ${m.category} (runtime=${m.runtime})")
+                    appendLine("version  : r${m.currentRevision} (${m.patchCount} patches)")
+                    appendLine("run.main : ${m.normalizedMainPath()}")
+                    appendLine("icon     : ${m.iconPath}")
+                    appendLine("favorite : ${m.favorite}")
+                    appendLine("tags     : ${if (m.tags.isEmpty()) "(none)" else m.tags.joinToString(", ")}")
+                    appendLine("backend  : ${m.storageBackend} ${if (m.remoteRef.isNotBlank()) "(${m.remoteRef})" else ""}")
+                    append("status   : ${m.status}")
+                }
+                ShellExecOutput(0, out.trimEnd(), "aio project info ${m.slug}", cwd)
+            }
+
+            "set" -> {
+                val key = rest.getOrNull(0)?.trim().orEmpty()
+                val value = rest.drop(1).joinToString(" ").trim()
+                if (key.isBlank() || value.isBlank()) {
+                    return ShellExecOutput(1, "usage: aio project set <key> <value>", "invalid args", cwd)
+                }
+                val res = vfs.setManifestKey(projectId, key, value)
+                if (res.isSuccess) {
+                    val m = res.getOrThrow()
+                    ShellExecOutput(0, "Updated project.aio ($key=$value) · r${m.currentRevision}", "aio project set", cwd)
+                } else {
+                    ShellExecOutput(1, "aio project set failed: ${res.exceptionOrNull()?.message}", "manifest error", cwd)
+                }
+            }
+
+            "validate" -> {
+                val (ok, issues) = vfs.validateProject(projectId)
+                if (ok) {
+                    ShellExecOutput(0, "project.aio VALID (/projects/${projectDir.name}/project.aio)", "project valid", cwd)
+                } else {
+                    ShellExecOutput(1, "project.aio INVALID:\n" + issues.joinToString("\n") { "- $it" }, "project invalid", cwd)
+                }
+            }
+
+            "icon" -> {
+                val iconRel = rest.firstOrNull()?.trim().orEmpty()
+                if (iconRel.isBlank()) return ShellExecOutput(1, "usage: aio project icon <relative-path>", "missing path", cwd)
+                val res = vfs.setManifestKey(projectId, "icon", iconRel)
+                if (res.isSuccess) ShellExecOutput(0, "Set project icon -> ${res.getOrThrow().iconPath}", "aio project icon", cwd)
+                else ShellExecOutput(1, res.exceptionOrNull()?.message ?: "failed", "icon error", cwd)
+            }
+
+            "favorite", "fav", "star" -> {
+                val cur = vfs.readManifest(projectId)?.favorite ?: false
+                val targetVal = when (rest.firstOrNull()?.lowercase()) {
+                    "on", "true", "1", "yes" -> true
+                    "off", "false", "0", "no" -> false
+                    else -> !cur
+                }
+                val res = vfs.setManifestKey(projectId, "favorite", targetVal.toString())
+                if (res.isSuccess) ShellExecOutput(0, "favorite=${res.getOrThrow().favorite}", "aio project favorite", cwd)
+                else ShellExecOutput(1, "failed to toggle favorite", "favorite error", cwd)
+            }
+
+            "tag" -> {
+                val op = rest.getOrNull(0)?.lowercase() ?: "list"
+                val tag = rest.getOrNull(1)?.trim().orEmpty()
+                val cur = vfs.readManifest(projectId)?.tags.orEmpty()
+                when (op) {
+                    "add" -> {
+                        if (tag.isBlank()) return ShellExecOutput(1, "usage: aio project tag add <tag>", "missing tag", cwd)
+                        val next = (cur + tag).distinct()
+                        vfs.updateManifest(projectId) { it.copy(tags = next) }
+                        ShellExecOutput(0, "tags: ${next.joinToString(", ")}", "tag add", cwd)
+                    }
+                    "rm", "remove" -> {
+                        val next = cur.filterNot { it.equals(tag, ignoreCase = true) }
+                        vfs.updateManifest(projectId) { it.copy(tags = next) }
+                        ShellExecOutput(0, "tags: ${next.joinToString(", ").ifBlank { "(none)" }}", "tag rm", cwd)
+                    }
+                    else -> ShellExecOutput(0, "tags: ${cur.joinToString(", ").ifBlank { "(none)" }}", "tag list", cwd)
+                }
+            }
+
+            "list", "ls" -> {
+                val onlyFav = "--favorites" in rest || "--fav" in rest
+                val typeFilter = rest.windowed(2, 1).firstOrNull { it[0] == "--type" }?.getOrNull(1)?.lowercase()
+                val items = vfs.listAllProjectManifests()
+                    .filter { !onlyFav || it.favorite }
+                    .filter { typeFilter == null || it.category.lowercase() == typeFilter }
+                val out = if (items.isEmpty()) "(no matching projects)" else {
+                    items.joinToString("\n") { m ->
+                        val fav = if (m.favorite) "★ " else ""
+                        "$fav/projects/${m.slug}/ · ${m.title} [${m.category} · r${m.currentRevision} · ${m.status}]"
+                    }
+                }
+                ShellExecOutput(0, out, "aio project list (${items.size})", cwd)
+            }
+
+            "run", "open" -> {
+                val m = vfs.readManifest(projectId)
+                    ?: return ShellExecOutput(1, "aio project $sub: project.aio not found", "missing manifest", cwd)
+                val uri = AioSandboxVfs.buildAioFileUri(m.projectId, m.normalizedMainPath(), m.currentRevision)
+                ShellExecOutput(
+                    0,
+                    "Ready to launch ${m.title} (${m.projectOriginBaseUrl()}${m.normalizedMainPath()})\n" +
+                        "[[AIO_ATTACH:${AioSandboxVfs.buildAioFileUri(m.projectId, AioSandboxVfs.MANIFEST_FILENAME, m.currentRevision)}|Open ${m.title}]]\n" +
+                        "uri=$uri",
+                    "aio project $sub",
+                    cwd
+                )
+            }
+
+            "export" -> {
+                val m = vfs.readManifest(projectId)
+                val slug = m?.slug ?: projectDir.name
+                val bytes = vfs.exportProjectAiop(projectId)
+                val outFile = File(projectDir, "dist/$slug.aiop").apply { parentFile?.mkdirs() }
+                outFile.writeBytes(bytes)
+                val uri = AioSandboxVfs.buildAioFileUri(m?.projectId ?: projectId, "dist/$slug.aiop", m?.currentRevision ?: 1)
+                ShellExecOutput(
+                    0,
+                    "Exported /projects/$slug/dist/$slug.aiop (${DuskQuotaStatus.formatBytes(bytes.size.toLong())})\n" +
+                        "[[AIO_ATTACH:$uri|Exported .aiop package]]",
+                    "aio project export",
+                    cwd
+                )
+            }
+
+            "import" -> {
+                val argPath = rest.firstOrNull()?.trim()
+                    ?: return ShellExecOutput(1, "usage: aio project import <file.aiop>", "missing path", cwd)
+                val f = resolveReadableFile(projectId, projectDir, argPath)
+                    ?: return ShellExecOutput(1, "aio project import: '$argPath' not found", "not found", cwd)
+                val res = vfs.importProjectAiop(f.readBytes())
+                if (res.isSuccess) {
+                    val m = res.getOrThrow()
+                    ShellExecOutput(
+                        0,
+                        "Imported '${m.title}' into /projects/${m.slug}/ (id=${m.projectId})\n" +
+                            "[[AIO_ATTACH:${AioSandboxVfs.buildAioFileUri(m.projectId, AioSandboxVfs.MANIFEST_FILENAME, m.currentRevision)}|Imported project]]",
+                        "aio project import",
+                        cwd
+                    )
+                } else {
+                    ShellExecOutput(1, "aio project import failed: ${res.exceptionOrNull()?.message}", "import error", cwd)
+                }
+            }
+
+            else -> ShellExecOutput(1, "aio project: unknown subcommand '$sub'", "project error", cwd)
         }
-        return target
     }
 
-    private fun resolveRelativeToActive(projectDir: File, rawPath: String): String? {
-        val target = resolveTargetFromActive(projectDir, rawPath) ?: return null
-        return target.relativeTo(projectDir).path.replace('\\', '/').takeIf { it.isNotBlank() && !it.contains("..") }
+    private suspend fun executeAioAttachSubcommand(
+        projectId: String,
+        projectDir: File,
+        args: List<String>,
+        cwd: String
+    ): ShellExecOutput {
+        val rawPath = args.firstOrNull()?.trim().orEmpty()
+        if (rawPath.isBlank()) return ShellExecOutput(1, "usage: aio attach <path> [note]", "missing path", cwd)
+        val note = args.drop(1).joinToString(" ").trim()
+        val f = resolveReadableFile(projectId, projectDir, rawPath)
+            ?: return ShellExecOutput(1, "aio attach: '$rawPath' not found in workspace", "not found", cwd)
+        val rel = runCatching { f.relativeTo(projectDir).path.replace('\\', '/') }
+            .getOrElse { AioSandboxVfs.stripResPrefix(rawPath) }
+        val manifest = vfs.readManifest(projectId)
+        val rev = manifest?.currentRevision ?: 1
+        val uri = AioSandboxVfs.buildAioFileUri(manifest?.projectId ?: projectId, rel, rev)
+        val marker = "[[AIO_ATTACH:$uri${if (note.isNotBlank()) "|$note" else ""}]]"
+        return ShellExecOutput(0, marker, "aio attach $rel@r$rev", cwd)
     }
 
-    private suspend fun resolveSandboxFile(projectId: String, projectDir: File, rawPath: String): File? {
-        val fromActive = resolveTargetFromActive(projectDir, rawPath)
-        if (fromActive != null && fromActive.exists() && fromActive.isFile) return fromActive
+    private suspend fun executeAioPlanSubcommand(
+        projectId: String,
+        projectDir: File,
+        args: List<String>,
+        cwd: String
+    ): ShellExecOutput {
+        val sub = args.firstOrNull()?.lowercase() ?: "show"
+        val mgr = planManager
+        if (mgr == null) {
+            val f = File(projectDir, if (sub == "plan") "docs/PLAN.md" else "docs/ROADMAP.md")
+            return ShellExecOutput(0, if (f.exists()) f.readText() else "(no roadmap yet)", "aio plan $sub", cwd)
+        }
+        return when (sub) {
+            "show", "status" -> {
+                val st = mgr.loadOrRehydrate(projectId)
+                ShellExecOutput(0, mgr.formatRoadmapForDisplay(st), "aio plan show", cwd)
+            }
+            "update" -> {
+                val pointId = args.getOrNull(1)?.trim().orEmpty()
+                val rawStatus = args.getOrNull(2)?.trim()?.lowercase().orEmpty()
+                val status = when (rawStatus) {
+                    "done", "x", "completed" -> PlanPointStatus.DONE
+                    "in_progress", "active", "/" -> PlanPointStatus.IN_PROGRESS
+                    "blocked", "!" -> PlanPointStatus.BLOCKED
+                    "skipped", "-" -> PlanPointStatus.SKIPPED
+                    "pending" -> PlanPointStatus.PENDING
+                    else -> null
+                }
+                if (pointId.isBlank() || status == null) {
+                    return ShellExecOutput(1, "usage: aio plan update <P1> <in_progress|done|blocked|skipped> [evidence]", "invalid args", cwd)
+                }
+                val evidence = args.drop(3).joinToString(" ").trim()
+                val res = mgr.updatePlanPoint(
+                    projectId = projectId,
+                    pointId = pointId,
+                    action = "status",
+                    requestedStatus = status,
+                    evidence = evidence,
+                    verificationCheck = { pt ->
+                        val checkCmd = pt.checkHint.trim().ifBlank { "aio check" }
+                        val checkRes = execute(projectId, checkCmd)
+                        (checkRes.exitCode == 0) to (evidence.ifBlank { checkRes.summary })
+                    }
+                )
+                ShellExecOutput(if (res.ok) 0 else 1, res.message, "aio plan update $pointId", cwd)
+            }
+            else -> {
+                val docFile = File(projectDir, "docs/PLAN.md")
+                ShellExecOutput(0, if (docFile.exists()) docFile.readText() else "(docs/PLAN.md not written yet)", "aio plan", cwd)
+            }
+        }
+    }
+
+    private suspend fun executeDuskDoctor(
+        projectId: String,
+        projectDir: File,
+        cwd: String
+    ): ShellExecOutput {
+        val (validManifest, issues) = vfs.validateProject(projectId)
+        val manifests = vfs.listAllProjectManifests()
+        val quota = vfs.computeQuotaStatus(pruneIfNeeded = false)
+        val schemaExists = File(vfs.usrShareDuskDir, "schema/project.schema.json").exists()
+        val idxExists = File(vfs.varCacheDuskDir, "projects.idx").exists()
+        val out = buildString {
+            appendLine("Dusk Doctor Diagnostics")
+            appendLine("- Active root     : /projects/${projectDir.name}/")
+            appendLine("- Manifest check  : ${if (validManifest) "PASS" else "FAIL (${issues.joinToString("; ")})"}")
+            appendLine("- System schema   : ${if (schemaExists) "OK (/usr/share/dusk/schema/project.schema.json)" else "MISSING"}")
+            appendLine("- Manifest index  : ${if (idxExists) "OK (${manifests.size} projects indexed)" else "REBUILT (${manifests.size})"}")
+            append("- Dusk Quota      : ${quota.formattedUsed()} / ${quota.formattedMax()} (${quota.fileCount} files, ${quota.snapshotCount} snapshots)")
+        }
+        return ShellExecOutput(if (validManifest && schemaExists) 0 else 1, out, "dusk doctor", cwd)
+    }
+
+    private suspend fun resolveReadableFile(projectId: String, projectDir: File, rawPath: String): File? {
+        when (val resolved = resolveTarget(projectId, projectDir, rawPath, forMutation = false)) {
+            is ResolvedTarget.Valid -> {
+                if (resolved.physicalFile.exists() && resolved.physicalFile.isFile) return resolved.physicalFile
+            }
+            else -> Unit
+        }
         val direct = vfs.resolveSafePath(projectDir, rawPath)
         if (direct != null && direct.exists() && direct.isFile) return direct
         val normalized = vfs.normalizeToVfsRelativePath(rawPath)

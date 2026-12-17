@@ -28,17 +28,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -56,6 +66,8 @@ import com.example.ai.AgenticRoadmapState
 import com.example.ai.MilestoneStatus
 import com.example.ai.RoadmapMilestone
 import com.example.data.local.SyncCursorEntity
+import com.example.engine.PlanPoint
+import com.example.engine.PlanPointStatus
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 import kotlin.math.roundToInt
@@ -167,7 +179,12 @@ fun DotMatrixDraftCard(
     lifecycleHint: ThumbnailLifecycleState? = null,
     roadmapState: AgenticRoadmapState? = null,
     syncCursor: SyncCursorEntity? = null,
-    onProceedPlan: (() -> Unit)? = null
+    onProceedPlan: (() -> Unit)? = null,
+    onRetryBlockedPoint: ((String) -> Unit)? = null,
+    onSkipBlockedPoint: ((String) -> Unit)? = null,
+    onEditPlanPoint: ((pointId: String, newTitle: String, newCheckHint: String?) -> Unit)? = null,
+    onRevertPlanChange: (() -> Unit)? = null,
+    onAskAboutBlockedPoint: ((PlanPoint) -> Unit)? = null
 ) {
     val activeCursor = syncCursor?.takeIf {
         it.activeBuildJobId.isNotBlank() && !it.activeBuildPhase.equals("IDLE", ignoreCase = true)
@@ -379,6 +396,88 @@ fun DotMatrixDraftCard(
                     .height(3.dp)
             )
 
+            var editingPoint by remember { mutableStateOf<PlanPoint?>(null) }
+            editingPoint?.let { pt ->
+                var draftTitle by remember(pt) { mutableStateOf(pt.title) }
+                var draftCheck by remember(pt) { mutableStateOf(pt.checkHint) }
+                AlertDialog(
+                    onDismissRequest = { editingPoint = null },
+                    title = { Text("Edit ${pt.id}", fontFamily = SpaceGroteskFamily) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = draftTitle,
+                                onValueChange = { draftTitle = it },
+                                label = { Text("Step title") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("point_edit_title_input")
+                            )
+                            OutlinedTextField(
+                                value = draftCheck,
+                                onValueChange = { draftCheck = it },
+                                label = { Text("Verification check") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("point_edit_check_input")
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val cleanTitle = draftTitle.trim()
+                                if (cleanTitle.isNotBlank()) {
+                                    onEditPlanPoint?.invoke(pt.id, cleanTitle, draftCheck.trim().ifBlank { null })
+                                }
+                                editingPoint = null
+                            },
+                            modifier = Modifier.testTag("point_edit_save_btn")
+                        ) {
+                            Text("Save")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { editingPoint = null }) {
+                            Text("Cancel")
+                        }
+                    }
+                )
+            }
+
+            val changeNotice = roadmapState?.recentChangeNotice
+            if (!changeNotice.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("roadmap_plan_changed_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Plan changed: $changeNotice",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (roadmapState.canRevertPlanChange && onRevertPlanChange != null) {
+                            TextButton(
+                                onClick = onRevertPlanChange,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("roadmap_revert_plan_btn")
+                            ) {
+                                Text("Revert")
+                            }
+                        }
+                    }
+                }
+            }
+
+            val planPointsById = remember(roadmapState?.planPoints) {
+                roadmapState?.planPoints.orEmpty().associateBy { it.id }
+            }
             val realMilestones: List<RoadmapMilestone> = remember(roadmapState, isFinalizing) {
                 val explicit = roadmapState?.milestones.orEmpty()
                 if (explicit.isNotEmpty()) {
@@ -392,7 +491,7 @@ fun DotMatrixDraftCard(
                             idx == activeIdx -> MilestoneStatus.IN_PROGRESS
                             else -> MilestoneStatus.PENDING
                         }
-                        RoadmapMilestone(id = "ms_${idx + 1}", label = label, status = status)
+                        RoadmapMilestone(id = "P${idx + 1}", label = label, status = status)
                     }
                 }
             }
@@ -403,57 +502,165 @@ fun DotMatrixDraftCard(
                         .fillMaxWidth()
                         .testTag("roadmap_milestones_list")
                 ) {
-                    realMilestones.take(7).forEach { milestone ->
-                        val stepDone = milestone.status == MilestoneStatus.COMPLETED
-                        val stepActive = milestone.status == MilestoneStatus.IN_PROGRESS
-                        val stepFailed = milestone.status == MilestoneStatus.FAILED
-                        Row(
+                    realMilestones.take(10).forEach { milestone ->
+                        val backingPoint = planPointsById[milestone.id]
+                        val isVerifyingPoint = backingPoint?.status == PlanPointStatus.VERIFYING ||
+                            (!isFinalizing && roadmapState?.verifyingPointId == milestone.id)
+                        val isSkippedPoint = backingPoint?.status == PlanPointStatus.SKIPPED
+                        val isBlockedPoint = backingPoint?.status == PlanPointStatus.BLOCKED ||
+                            milestone.status == MilestoneStatus.FAILED
+                        val stepDone = !isVerifyingPoint && !isSkippedPoint && milestone.status == MilestoneStatus.COMPLETED
+                        val stepActive = !isVerifyingPoint && !isBlockedPoint && milestone.status == MilestoneStatus.IN_PROGRESS
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            when {
-                                stepDone -> Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(12.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                when {
+                                    isVerifyingPoint -> CircularProgressIndicator(
+                                        strokeWidth = 1.8.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(12.dp).testTag("point_verifying_${milestone.id}")
+                                    )
+                                    isSkippedPoint -> Text(
+                                        text = "–",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    stepDone -> Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "Done",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    isBlockedPoint -> Icon(
+                                        imageVector = Icons.Outlined.ErrorOutline,
+                                        contentDescription = "Blocked",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    stepActive -> Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .alpha(pulseAlpha)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                    else -> Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.outlineVariant)
+                                    )
+                                }
+                                Text(
+                                    text = milestone.label,
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (stepActive || isVerifyingPoint) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = when {
+                                        isBlockedPoint -> MaterialTheme.colorScheme.error
+                                        isVerifyingPoint || stepActive -> MaterialTheme.colorScheme.onSurface
+                                        isSkippedPoint -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                        stepDone -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                stepFailed -> Icon(
-                                    imageVector = Icons.Outlined.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                stepActive -> Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .alpha(pulseAlpha)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                )
-                                else -> Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.outlineVariant)
-                                )
+                                if (isVerifyingPoint) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        shape = RoundedCornerShape(999.dp)
+                                    ) {
+                                        Text(
+                                            text = "Verifying",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 9.sp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (backingPoint != null && onEditPlanPoint != null && !isFinalizing) {
+                                    IconButton(
+                                        onClick = { editingPoint = backingPoint },
+                                        modifier = Modifier.size(48.dp).testTag("point_edit_btn_${backingPoint.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = "Edit ${backingPoint.id}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
                             }
-                            Text(
-                                text = milestone.label,
-                                fontFamily = SpaceGroteskFamily,
-                                fontSize = 12.sp,
-                                fontWeight = if (stepActive) FontWeight.SemiBold else FontWeight.Normal,
-                                color = when {
-                                    stepFailed -> MaterialTheme.colorScheme.error
-                                    stepActive -> MaterialTheme.colorScheme.onSurface
-                                    stepDone -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            if (isBlockedPoint && backingPoint != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.32f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp).testTag("point_blocked_card_${backingPoint.id}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (backingPoint.reason.isNotBlank()) {
+                                            Text(
+                                                text = backingPoint.reason,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (onRetryBlockedPoint != null) {
+                                                OutlinedButton(
+                                                    onClick = { onRetryBlockedPoint(backingPoint.id) },
+                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("point_retry_${backingPoint.id}")
+                                                ) {
+                                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Retry", fontSize = 11.sp)
+                                                }
+                                            }
+                                            if (onSkipBlockedPoint != null) {
+                                                TextButton(
+                                                    onClick = { onSkipBlockedPoint(backingPoint.id) },
+                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("point_skip_${backingPoint.id}")
+                                                ) {
+                                                    Text("Skip", fontSize = 11.sp)
+                                                }
+                                            }
+                                            if (onEditPlanPoint != null) {
+                                                TextButton(
+                                                    onClick = { editingPoint = backingPoint },
+                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("point_blocked_edit_${backingPoint.id}")
+                                                ) {
+                                                    Text("Edit", fontSize = 11.sp)
+                                                }
+                                            }
+                                            if (onAskAboutBlockedPoint != null) {
+                                                TextButton(
+                                                    onClick = { onAskAboutBlockedPoint(backingPoint) },
+                                                    modifier = Modifier.heightIn(min = 48.dp).testTag("point_ask_${backingPoint.id}")
+                                                ) {
+                                                    Text("Ask Me", fontSize = 11.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

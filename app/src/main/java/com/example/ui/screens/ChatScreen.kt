@@ -469,6 +469,10 @@ fun ChatScreen(
     onDismissFirstProjectStoragePrompt: () -> Unit = {},
     onOpenDuskWorkspace: () -> Unit = {},
     onOpenDuskFile: (projectId: String, relativePath: String) -> Unit = { _, _ -> },
+    onEditPlanPoint: (pointId: String, newTitle: String, newCheckHint: String?) -> Unit = { _, _, _ -> },
+    onRetryBlockedPoint: (String) -> Unit = {},
+    onSkipBlockedPoint: (String) -> Unit = {},
+    onRevertPlanChange: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1575,6 +1579,7 @@ fun ChatScreen(
                                         activeToolStatus = activeToolStatus,
                                         messageKey = "active_stream_${messages.size}",
                                         waitingModelLabel = waitingLabel,
+                                        focusingStepHint = roadmapState?.takeIf { it.planPoints.isNotEmpty() }?.focusingOnStep,
                                         onOpenSummarySheet = {
                                             summarySheetConfig = SummarySheetConfig(
                                                 isStreaming = true,
@@ -1626,7 +1631,14 @@ fun ChatScreen(
                                             kindLabel = roadmapState.phase.label.uppercase(),
                                             roadmapState = roadmapState,
                                             syncCursor = syncCursor,
-                                            onProceedPlan = onProceedPlan
+                                            onProceedPlan = onProceedPlan,
+                                            onRetryBlockedPoint = onRetryBlockedPoint,
+                                            onSkipBlockedPoint = onSkipBlockedPoint,
+                                            onEditPlanPoint = onEditPlanPoint,
+                                            onRevertPlanChange = onRevertPlanChange,
+                                            onAskAboutBlockedPoint = { blockedPt ->
+                                                onSendMessage("Help resolve blocked step ${blockedPt.id} (${blockedPt.title}): ${blockedPt.reason}")
+                                            }
                                         )
                                     } else if (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank()) {
                                         val stagedSnapshot = remember(streamingReasoning, streamingContent, earlyIntendedCategory, latestPromptForDraft) {
@@ -3021,6 +3033,8 @@ fun ChatScreen(
             rawTrace = trace,
             isActive = streamActive,
             roadmapMilestones = roadmapState?.milestones.orEmpty(),
+            planPoints = roadmapState?.planPoints.orEmpty(),
+            activityByPoint = roadmapState?.activityByPoint.orEmpty(),
             title = stringResource(R.string.summary_sheet_title),
             onDismiss = { summarySheetConfig = null }
         )

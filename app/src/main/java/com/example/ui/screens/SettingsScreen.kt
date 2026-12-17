@@ -824,12 +824,12 @@ fun SettingsScreen(
             StudioCard {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "Creations Storage & Auto-Cleanup",
+                        text = "Projects Storage & Auto-Cleanup",
                         style = MaterialTheme.typography.titleMedium,
                         fontFamily = SpaceGroteskFamily
                     )
                     Text(
-                        text = "Star creations and generated media to keep them permanently. Unstarred items wipe permanently after expiry to keep storage lean and cannot be recovered.",
+                        text = "Star projects and generated media to keep them permanently. Unstarred items wipe permanently after expiry to keep storage lean and cannot be recovered.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1685,9 +1685,9 @@ fun SettingsScreen(
     if (confirmWipeUnstarred) {
         AlertDialog(
             onDismissRequest = { confirmWipeUnstarred = false },
-            title = { Text("Wipe unstarred creations?") },
+            title = { Text("Wipe unstarred projects?") },
             text = {
-                Text("All unstarred creations, cache bundles, and unstarred media files will be permanently deleted and cannot be recovered. Starred items remain protected.")
+                Text("All unstarred projects, cache bundles, and unstarred media files will be permanently deleted and cannot be recovered. Starred items remain protected.")
             },
             confirmButton = {
                 TextButton(

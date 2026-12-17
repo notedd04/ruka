@@ -134,7 +134,8 @@ class AioToolExecutor(
     suspend fun executeReadTool(
         invocation: AioToolInvocation,
         conversationId: String = "",
-        projectId: String = "ws_aio_dev"
+        projectId: String = "ws_aio_dev",
+        isPlanMode: Boolean = false
     ): ToolExecResult {
         if (invocation.requiresNetwork && !container.networkMonitor.refresh().isOnline) {
             return ToolExecResult(
@@ -812,6 +813,116 @@ class AioToolExecutor(
                     success = res.exitCode == 0,
                     summary = res.summary,
                     outputForModel = "[SHELL cwd=${res.currentCwd} exit=${res.exitCode}]:\n${res.output}"
+                )
+            }
+
+            "plan_create" -> {
+                val title = args.optString("plan_title").ifBlank { args.optString("title") }.trim().ifBlank { "Implementation Plan" }
+                val planMd = args.optString("plan_markdown").ifBlank { args.optString("plan") }.trim()
+                val points = PlanRoadmapManager.parsePointsFromToolJson(args.optJSONArray("points"))
+                val res = container.planRoadmapManager.createPlan(
+                    projectId = projectId,
+                    pointsInput = points,
+                    planTitle = title,
+                    planMarkdown = planMd,
+                    isPlanMode = isPlanMode
+                )
+                ToolExecResult(
+                    success = res.ok,
+                    summary = if (res.ok) "Created plan (${res.state.points.size} points)" else "Plan rejected",
+                    outputForModel = res.message
+                )
+            }
+
+            "plan_update" -> {
+                val pointId = args.optString("id").ifBlank { args.optString("point_id", "P1") }.trim()
+                val action = args.optString("action", "status").trim()
+                val rawStatus = args.optString("status").trim().lowercase()
+                val requestedStatus = when (rawStatus) {
+                    "done", "completed", "x" -> PlanPointStatus.DONE
+                    "in_progress", "active", "/" -> PlanPointStatus.IN_PROGRESS
+                    "blocked", "!" -> PlanPointStatus.BLOCKED
+                    "skipped", "-" -> PlanPointStatus.SKIPPED
+                    "pending", " " -> PlanPointStatus.PENDING
+                    else -> null
+                }
+                val newTitle = args.optString("title").trim().ifBlank { null }
+                val newCheck = args.optString("check").ifBlank { args.optString("check_hint") }.trim().ifBlank { null }
+                val newDeliverable = args.optString("deliverable").trim().ifBlank { null }
+                val reason = args.optString("reason").trim()
+                val evidence = args.optString("evidence").trim()
+                val insertAfterId = args.optString("insert_after").trim().ifBlank { null }
+                val newIndex = if (args.has("index")) args.optInt("index") else null
+
+                val res = container.planRoadmapManager.updatePlanPoint(
+                    projectId = projectId,
+                    pointId = pointId,
+                    action = action,
+                    requestedStatus = requestedStatus,
+                    newTitle = newTitle,
+                    newCheckHint = newCheck,
+                    newDeliverable = newDeliverable,
+                    reason = reason,
+                    evidence = evidence,
+                    insertAfterId = insertAfterId,
+                    newIndex = newIndex,
+                    verificationCheck = { pt ->
+                        val cmdToRun = pt.checkHint.trim().ifBlank { "aio check" }
+                        val shellCheck = container.aioLocalShellEngine.execute(projectId, cmdToRun)
+                        if (shellCheck.exitCode == 0 && (evidence.isNotBlank() || shellCheck.output.isNotBlank())) {
+                            true to (evidence.ifBlank { "${cmdToRun}: ${shellCheck.summary}" })
+                        } else {
+                            false to shellCheck.output.lineSequence().firstOrNull()?.take(180)
+                                .orEmpty().ifBlank { shellCheck.summary.ifBlank { "Check '$cmdToRun' failed" } }
+                        }
+                    }
+                )
+                ToolExecResult(
+                    success = res.ok,
+                    summary = res.message.take(120),
+                    outputForModel = "[PLAN_UPDATE ${if (res.ok) "OK" else "REJECTED"}]: ${res.message}\n\n${container.planRoadmapManager.formatRoadmapForDisplay(res.state)}"
+                )
+            }
+
+            "plan_show" -> {
+                val st = container.planRoadmapManager.loadOrRehydrate(projectId)
+                val recitation = container.planRoadmapManager.buildTailRecitation(projectId, consumeOwnerNotice = false)
+                ToolExecResult(
+                    success = true,
+                    summary = "Plan (${st.phase.label}): ${st.points.size} point(s)",
+                    outputForModel = buildString {
+                        append("[PLAN_SHOW phase=").append(st.phase.name).append(" bookkeeping=").append(st.bookkeepingSharePercent).append("%]:\n")
+                        append(container.planRoadmapManager.formatRoadmapForDisplay(st))
+                        if (recitation.isNotBlank()) append("\n\n").append(recitation)
+                    }
+                )
+            }
+
+            "aio_attach" -> {
+                val rawPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val note = args.optString("note").trim()
+                val rel = AioSandboxVfs.stripResPrefix(rawPath).removePrefix("./")
+                val manifest = container.aioSandboxVfs.readManifest(projectId)
+                val rev = manifest?.currentRevision ?: 1
+                val slugOrId = manifest?.projectId ?: projectId
+                val fileContent = container.aioSandboxVfs.readFileContent(projectId, rel)
+                val uri = AioSandboxVfs.buildAioFileUri(slugOrId, rel, rev)
+                if (fileContent == null && rel.isNotBlank()) {
+                    val root = container.aioSandboxVfs.projectDir(projectId)
+                    val physical = container.aioSandboxVfs.resolveSafePath(root, rel)
+                    if (physical == null || !physical.exists()) {
+                        return ToolExecResult(
+                            success = false,
+                            summary = "Missing file for attach: $rel",
+                            outputForModel = "[AIO_ATTACH ERROR]: File '$rel' does not exist in /projects/${manifest?.slug ?: projectId}/."
+                        )
+                    }
+                }
+                val marker = "[[AIO_ATTACH:$uri${if (note.isNotBlank()) "|$note" else ""}]]"
+                ToolExecResult(
+                    success = true,
+                    summary = "Attached $rel@r$rev",
+                    outputForModel = "[AIO_ATTACH OK uri=\"$uri\"]:\n$marker"
                 )
             }
 

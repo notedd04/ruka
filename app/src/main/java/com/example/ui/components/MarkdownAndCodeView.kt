@@ -139,7 +139,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import com.example.GameWindowActivity
+import com.example.core.AioContainer
+import com.example.engine.AioSandboxVfs
 import com.example.engine.AioToolRegistry
+import com.example.engine.VfsManifest
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Visibility
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -168,6 +175,12 @@ internal sealed interface MarkdownBlock {
         val lineCount: Int = 0,
         val language: String = "",
         val label: String = ""
+    ) : MarkdownBlock
+    data class AioAttachment(
+        val projectId: String,
+        val relativePath: String,
+        val revision: Int = 0,
+        val note: String = ""
     ) : MarkdownBlock
 }
 
@@ -389,6 +402,15 @@ fun MarkdownMessageContent(
                         onOpen = { onOpenDuskFile(block.projectId, block.relativePath) }
                     )
                 }
+                is MarkdownBlock.AioAttachment -> {
+                    AioAttachmentCard(
+                        attachment = block,
+                        audioPlaybackState = audioPlaybackState,
+                        onTogglePlayAudio = onTogglePlayAudio,
+                        onSeekAudio = onSeekAudio,
+                        onOpenFile = { onOpenDuskFile(block.projectId, block.relativePath) }
+                    )
+                }
             }
         }
     }
@@ -468,6 +490,331 @@ private fun DuskFileLinkCard(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AioAttachmentCard(
+    attachment: MarkdownBlock.AioAttachment,
+    audioPlaybackState: AudioPlaybackState,
+    onTogglePlayAudio: (String) -> Unit,
+    onSeekAudio: (Int) -> Unit,
+    onOpenFile: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val container = remember(context) { runCatching { AioContainer.getInstance(context) }.getOrNull() }
+    var manifest by remember(attachment.projectId) { mutableStateOf<VfsManifest?>(null) }
+    var physicalFile by remember(attachment.projectId, attachment.relativePath) { mutableStateOf<File?>(null) }
+    var previewText by remember(attachment.projectId, attachment.relativePath) { mutableStateOf<String?>(null) }
+    var showCodeModal by remember { mutableStateOf(false) }
+
+    LaunchedEffect(attachment.projectId, attachment.relativePath) {
+        val vfs = container?.aioSandboxVfs ?: return@LaunchedEffect
+        withContext(Dispatchers.IO) {
+            manifest = vfs.readManifest(attachment.projectId)
+            val resolved = vfs.resolveFileForServing(attachment.projectId, attachment.relativePath)?.first
+            physicalFile = resolved
+        }
+    }
+
+    val relLower = attachment.relativePath.lowercase()
+    val ext = relLower.substringAfterLast('.', "")
+    when {
+        relLower == AioSandboxVfs.MANIFEST_FILENAME || relLower.endsWith("/${AioSandboxVfs.MANIFEST_FILENAME}") -> {
+            val title = manifest?.title?.ifBlank { null } ?: attachment.note.ifBlank { "AIO Project" }
+            val rev = manifest?.currentRevision ?: attachment.revision.coerceAtLeast(1)
+            val isMoved = manifest?.status == "moved-on" || !manifest?.movedToProjectId.isNullOrBlank()
+            val initials = title.split(" ").filter { it.isNotBlank() }.take(2)
+                .joinToString("") { it.first().uppercaseChar().toString() }.ifBlank { "AI" }
+            val hashHue = kotlin.math.abs(attachment.projectId.hashCode()) % 360
+            val c1 = Color.hsl(hashHue.toFloat(), 0.62f, 0.44f)
+            val c2 = Color.hsl(((hashHue + 42) % 360).toFloat(), 0.66f, 0.34f)
+            val thumbFile = remember(manifest?.projectId, manifest?.thumbnailPath) {
+                val m = manifest ?: return@remember null
+                container?.aioSandboxVfs?.let { v ->
+                    val root = v.projectDir(m.projectId, m.title)
+                    File(root, m.thumbnailPath).takeIf { it.exists() && it.length() > 0L }
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("aio_project_attachment_${attachment.projectId}")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Brush.linearGradient(listOf(c1, c2))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (thumbFile != null) {
+                                AsyncImage(
+                                    model = thumbFile,
+                                    contentDescription = title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(
+                                    text = initials,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontFamily = SpaceGroteskFamily,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Surface(
+                                    color = if (isMoved) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = if (isMoved) "Moved on to r$rev" else "r$rev",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isMoved) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "/projects/${manifest?.slug ?: attachment.projectId}/ · ${manifest?.category ?: "app"}",
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val intent = Intent(context, GameWindowActivity::class.java).apply {
+                                    putExtra("EXTRA_PROJECT_ID", attachment.projectId)
+                                    putExtra("EXTRA_GAME_TITLE", title)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                }
+                                runCatching { context.startActivity(intent) }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("aio_attach_open_${attachment.projectId}")
+                        ) {
+                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Open project", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Open")
+                        }
+                        OutlinedButton(
+                            onClick = onOpenFile,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("aio_attach_files_${attachment.projectId}")
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = "Open files", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Files")
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    val vfs = container?.aioSandboxVfs ?: return@launch
+                                    val bytes = vfs.exportProjectAiop(attachment.projectId)
+                                    val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                                    val outF = File(dir, "${manifest?.slug ?: "project"}.aiop").apply { writeBytes(bytes) }
+                                    runCatching {
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outF)
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/zip"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(share, "Share $title (.aiop)"))
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("aio_attach_share_${attachment.projectId}")
+                        ) {
+                            Icon(Icons.Outlined.Share, contentDescription = "Share project")
+                        }
+                    }
+                }
+            }
+        }
+
+        ext in setOf("png", "jpg", "jpeg", "webp", "gif") && physicalFile != null -> {
+            InlineArtworkCard(
+                alt = attachment.note.ifBlank { attachment.relativePath },
+                source = physicalFile!!.absolutePath
+            )
+        }
+
+        ext in setOf("wav", "mp3", "ogg", "m4a") && physicalFile != null -> {
+            InlineAudioPlayerCard(
+                title = attachment.note.ifBlank { attachment.relativePath.substringAfterLast('/') },
+                source = physicalFile!!.absolutePath,
+                playbackState = audioPlaybackState,
+                onTogglePlay = onTogglePlayAudio,
+                onSeek = onSeekAudio
+            )
+        }
+
+        else -> {
+            val revTag = attachment.revision.takeIf { it > 0 }?.let { "@r$it" }.orEmpty()
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onOpenFile)
+                    .testTag("aio_attach_file_${attachment.relativePath}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (ext in setOf("md", "txt", "json")) Icons.Outlined.Description else Icons.Outlined.Code,
+                        contentDescription = attachment.relativePath,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = attachment.note.ifBlank { attachment.relativePath.substringAfterLast('/') } + revTag,
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "/projects/${manifest?.slug ?: attachment.projectId}/${attachment.relativePath}",
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (physicalFile != null && ext !in setOf("aiop", "zip")) {
+                        IconButton(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    previewText = runCatching {
+                                        physicalFile!!.readText().take(24_000)
+                                    }.getOrNull()
+                                    showCodeModal = previewText != null
+                                }
+                            },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Visibility, contentDescription = "Preview file")
+                        }
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.dusk_open_file_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCodeModal && previewText != null) {
+        Dialog(onDismissRequest = { showCodeModal = false }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = attachment.relativePath,
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { showCodeModal = false },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Close preview")
+                        }
+                    }
+                    CodeBlockCard(
+                        language = ext.ifBlank { "text" },
+                        code = previewText.orEmpty()
                     )
                 }
             }
@@ -1838,7 +2185,9 @@ internal fun parseMarkdownBlocks(
     val imageLineRegex = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
     val audioLineRegex = Regex("""^!?\[([^\]]*)]\((aio-audio://[^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
     val duskFileMarkerRegex = Regex("""^\[\[DUSK_FILE:([^:|]+):([^|]+)\|(\d*)\|([^\]]*)]]\s*$""")
+    val aioAttachMarkerRegex = Regex("""^\[\[AIO_ATTACH:aio://project/([^/|\s]+)/([^|@\]]+)(?:@r(\d+))?(?:\|([^\]]*))?]]\s*$""")
     val duskMarkdownLinkRegex = Regex("""^(?:[-*]\s+)?\[([^\]]+)]\((dusk://project/([^/\s]+)/([^)\s]+))\)\s*$""")
+    val aioMarkdownLinkRegex = Regex("""^(?:[-*]\s+)?\[([^\]]+)]\((aio://project/([^/\s]+)/([^)@\s]+)(?:@r(\d+))?)\)\s*$""")
     var emittedCreationOrDraft = false
     var i = 0
     while (i < lines.size) {
@@ -2037,6 +2386,18 @@ internal fun parseMarkdownBlocks(
                 )
                 i++
             }
+            aioAttachMarkerRegex.matches(trimmed) -> {
+                val m = aioAttachMarkerRegex.find(trimmed)!!
+                result.add(
+                    MarkdownBlock.AioAttachment(
+                        projectId = m.groupValues[1].trim(),
+                        relativePath = m.groupValues[2].trim(),
+                        revision = m.groupValues[3].toIntOrNull() ?: 0,
+                        note = m.groupValues[4].trim()
+                    )
+                )
+                i++
+            }
             duskMarkdownLinkRegex.matches(trimmed) -> {
                 val m = duskMarkdownLinkRegex.find(trimmed)!!
                 val lbl = m.groupValues[1].trim()
@@ -2050,6 +2411,18 @@ internal fun parseMarkdownBlocks(
                         lineCount = 0,
                         language = extLang,
                         label = lbl
+                    )
+                )
+                i++
+            }
+            aioMarkdownLinkRegex.matches(trimmed) -> {
+                val m = aioMarkdownLinkRegex.find(trimmed)!!
+                result.add(
+                    MarkdownBlock.AioAttachment(
+                        projectId = m.groupValues[3].trim(),
+                        relativePath = m.groupValues[4].trim(),
+                        revision = m.groupValues[5].toIntOrNull() ?: 0,
+                        note = m.groupValues[1].trim()
                     )
                 )
                 i++
@@ -2068,7 +2441,8 @@ internal fun parseMarkdownBlocks(
                         next.startsWith("- ") || next.startsWith("* ") || next.startsWith("> ") ||
                         next.startsWith("$$") || next.startsWith("|") ||
                         audioLineRegex.matches(next) || imageLineRegex.matches(next) ||
-                        duskFileMarkerRegex.matches(next) || duskMarkdownLinkRegex.matches(next)
+                        duskFileMarkerRegex.matches(next) || aioAttachMarkerRegex.matches(next) ||
+                        duskMarkdownLinkRegex.matches(next) || aioMarkdownLinkRegex.matches(next)
                     ) break
                     para.append('\n').append(lines[i])
                     i++

@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -210,7 +211,7 @@ class MainWorkspaceViewModel(
     private val _duskTerminalHistory = MutableStateFlow<List<DuskTerminalLine>>(emptyList())
     val duskTerminalHistory: StateFlow<List<DuskTerminalLine>> = _duskTerminalHistory.asStateFlow()
 
-    private val _duskTerminalCwd = MutableStateFlow("/dusk/home/projects")
+    private val _duskTerminalCwd = MutableStateFlow("/projects")
     val duskTerminalCwd: StateFlow<String> = _duskTerminalCwd.asStateFlow()
 
     private val _duskWorkflowRuns = MutableStateFlow<List<com.example.engine.WorkflowRunSummary>>(emptyList())
@@ -1395,6 +1396,17 @@ class MainWorkspaceViewModel(
 
     fun clearDuskTerminal() {
         _duskTerminalHistory.value = emptyList()
+    }
+
+    suspend fun exportDuskProjectAiop(projectId: String): Pair<String, ByteArray>? {
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val manifest = container.aioSandboxVfs.readManifest(projectId)
+                val slug = manifest?.slug ?: projectId.take(18)
+                val bytes = container.aioSandboxVfs.exportProjectAiop(projectId)
+                "$slug.aiop" to bytes
+            }.getOrNull()
+        }
     }
 
     fun scaffoldDuskTemplate(

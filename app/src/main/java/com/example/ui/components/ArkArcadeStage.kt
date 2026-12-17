@@ -101,9 +101,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.engine.AioAuthEventBus
+import com.example.engine.AioSandboxVfs
 import com.example.engine.ArkCategory
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.ArkProject
+import com.example.engine.ProjectWebViewLoader
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
@@ -214,6 +216,11 @@ fun ArkWebStageView(
         return
     }
 
+    val stageContext = androidx.compose.ui.platform.LocalContext.current
+    val stageProjectLoader = remember(stageContext) {
+        ProjectWebViewLoader(stageContext.applicationContext, AioSandboxVfs(stageContext.applicationContext))
+    }
+
     val effectiveKey = "${project.id}:${project.htmlContent.hashCode()}:$reloadNonce:$internalRecoveryNonce"
 
     fun loadHtmlWhenSized(wv: WebView, key: String, html: String) {
@@ -221,13 +228,24 @@ fun ArkWebStageView(
         val performLoad = {
             if (wv.tag == key) {
                 runCatching {
-                    wv.loadDataWithBaseURL(
-                        ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
-                        html,
-                        "text/html",
-                        "UTF-8",
-                        null
-                    )
+                    val vfs = AioSandboxVfs(stageContext.applicationContext)
+                    val matchedSlug = vfs.findProjectSlugByIdOrSlug(project.id)
+                    val manifest = matchedSlug?.let { slug ->
+                        com.example.engine.VfsManifest.fromJson(
+                            runCatching { java.io.File(vfs.workRoot, "$slug/${AioSandboxVfs.MANIFEST_FILENAME}").readText() }.getOrDefault("")
+                        )
+                    }
+                    if (manifest != null) {
+                        wv.loadUrl(manifest.projectOriginBaseUrl() + manifest.normalizedMainPath().trimStart('/'))
+                    } else {
+                        wv.loadDataWithBaseURL(
+                            ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                            html,
+                            "text/html",
+                            "UTF-8",
+                            null
+                        )
+                    }
                 }
             }
         }
@@ -303,7 +321,9 @@ fun ArkWebStageView(
                             request: WebResourceRequest?
                         ): Boolean {
                             val url = request?.url?.toString().orEmpty()
+                            val uri = request?.url
                             return !(url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) ||
+                                ProjectWebViewLoader.resolveHostSlug(uri) != null ||
                                 url.startsWith("data:") ||
                                 url.startsWith("blob:") ||
                                 url == "about:blank")
@@ -314,6 +334,17 @@ fun ArkWebStageView(
                             request: WebResourceRequest?
                         ): android.webkit.WebResourceResponse? {
                             val reqUri = request?.url
+                            if (ProjectWebViewLoader.resolveHostSlug(reqUri) != null) {
+                                val served = stageProjectLoader.interceptRequest(
+                                    request = request,
+                                    onDiagnosticError = { diag ->
+                                        MAIN_HANDLER.post {
+                                            latestOnConsoleLog(StageConsoleEntry("ERROR", diag, 0))
+                                        }
+                                    }
+                                )
+                                if (served != null) return served
+                            }
                             val url = reqUri?.toString().orEmpty().lowercase()
                             val corsHeaders = mapOf(
                                 "Access-Control-Allow-Origin" to "*",
@@ -332,12 +363,7 @@ fun ArkWebStageView(
                             }
                             val bundledPath = reqUri?.let { com.example.GameWindowActivity.resolveBundledVendorAssetPath(it) }
                             if (bundledPath != null) {
-                                val mime = when {
-                                    bundledPath.endsWith(".js") || bundledPath.endsWith(".mjs") ->
-                                        "application/javascript"
-                                    bundledPath.endsWith(".json") -> "application/json"
-                                    else -> "application/octet-stream"
-                                }
+                                val mime = ProjectWebViewLoader.mimeTypeForPath(bundledPath)
                                 val stream = runCatching { ctx.assets.open(bundledPath) }.getOrNull()
                                 if (stream != null) {
                                     return android.webkit.WebResourceResponse(

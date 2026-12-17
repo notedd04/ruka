@@ -93,6 +93,8 @@ import com.example.engine.DuskFileEntry
 import com.example.engine.DuskQuotaStatus
 import com.example.engine.VfsManifest
 import com.example.engine.WorkflowRunSummary
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.viewmodel.DuskTerminalLine
@@ -123,6 +125,7 @@ fun DuskWorkspaceSheet(
     onSyncProject: (projectId: String, backend: ProjectStorageBackend) -> Unit,
     onBuildAndroidApk: (projectId: String) -> Unit,
     onRefreshWorkflowRuns: () -> Unit,
+    onExportAiop: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -146,10 +149,23 @@ fun DuskWorkspaceSheet(
     var isEditingFile by remember { mutableStateOf(false) }
     var isLoadingFile by remember { mutableStateOf(false) }
     var commandInput by remember { mutableStateOf("") }
+    var elevationWarning by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var lastAckElevationId by remember { mutableStateOf<String?>(null) }
 
     val selectedManifest = remember(projects, selectedProjectId) {
         projects.firstOrNull { it.projectId == selectedProjectId }
             ?: projects.firstOrNull()
+    }
+
+    LaunchedEffect(terminalHistory.lastOrNull()?.id) {
+        val last = terminalHistory.lastOrNull() ?: return@LaunchedEffect
+        if (last.id != lastAckElevationId && last.output.contains("[ELEVATION_REQUIRED:")) {
+            val match = Regex("""\[ELEVATION_REQUIRED:([^:]+):([^\]]+)]""").find(last.output)
+            if (match != null) {
+                lastAckElevationId = last.id
+                elevationWarning = match.groupValues[1] to match.groupValues[2]
+            }
+        }
     }
 
     LaunchedEffect(selectedProjectId) {
@@ -301,10 +317,22 @@ fun DuskWorkspaceSheet(
                         else -> defaultStorageBackend
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (onExportAiop != null) {
+                        IconButton(
+                            onClick = { onExportAiop(selectedProjectId) },
+                            modifier = Modifier.size(48.dp).testTag("dusk_export_aiop_btn")
+                        ) {
+                            Icon(
+                                Icons.Outlined.Share,
+                                contentDescription = "Export project as .aiop",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { onSyncProject(selectedProjectId, targetBackend) },
-                        modifier = Modifier.testTag("dusk_sync_cloud_btn")
+                        modifier = Modifier.size(48.dp).testTag("dusk_sync_cloud_btn")
                     ) {
                         Icon(
                             Icons.Outlined.CloudSync,
@@ -314,7 +342,7 @@ fun DuskWorkspaceSheet(
                     }
                     IconButton(
                         onClick = { onBuildAndroidApk(selectedProjectId) },
-                        modifier = Modifier.testTag("dusk_build_apk_btn")
+                        modifier = Modifier.size(48.dp).testTag("dusk_build_apk_btn")
                     ) {
                         Icon(
                             Icons.Outlined.Build,
@@ -646,7 +674,7 @@ fun DuskWorkspaceSheet(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    val quickCmds = listOf("dusk status", "ls", "gci", "df -h", "tree", "dusk check")
+                    val quickCmds = listOf("dusk doctor", "aio project info", "aio check", "aio plan show", "aio env", "ls", "tree", "df -h")
                     items(quickCmds) { cmd ->
                         Surface(
                             onClick = { onExecuteCommand(cmd, selectedProjectId) },
@@ -802,5 +830,20 @@ fun DuskWorkspaceSheet(
                 }
             }
         }
+    }
+
+    elevationWarning?.let { (vPath, reason) ->
+        AlertDialog(
+            onDismissRequest = { elevationWarning = null },
+            title = { Text("System Write Blocked") },
+            text = {
+                Text("Protected Dusk OS path `$vPath` cannot be modified without explicit confirmation.\n\n$reason\n\nSwitch into `/projects/<slug>/` or `/tmp/` for normal project edits.")
+            },
+            confirmButton = {
+                TextButton(onClick = { elevationWarning = null }) {
+                    Text("Understood")
+                }
+            }
+        )
     }
 }

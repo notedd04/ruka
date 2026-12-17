@@ -41,7 +41,8 @@ object HomeShortcutInstaller {
         compiledHtml: String,
         sourceThumbFile: File? = null,
         category: String = "",
-        customIconBitmap: Bitmap? = null
+        customIconBitmap: Bitmap? = null,
+        projectId: String = ""
     ): PinShortcutResult {
         if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
             return PinShortcutResult(
@@ -88,6 +89,7 @@ object HomeShortcutInstaller {
                 putExtra("EXTRA_THUMB_PATH", durableThumb.absolutePath)
                 putExtra("EXTRA_APP_HASH", safeHash)
                 putExtra("EXTRA_ARTIFACT_CATEGORY", artifactCategoryName)
+                if (projectId.isNotBlank()) putExtra("EXTRA_PROJECT_ID", projectId)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
 

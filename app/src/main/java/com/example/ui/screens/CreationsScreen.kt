@@ -6,6 +6,8 @@ import android.net.Uri
 import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -55,7 +57,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -91,6 +93,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -118,6 +121,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -154,6 +158,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -198,7 +203,11 @@ private sealed interface UnifiedCreationItem {
         val conversationId: String = "",
         val storageBackend: String = "",
         val movedToProjectId: String = "",
-        val movedNote: String = ""
+        val movedNote: String = "",
+        val isManifestOnly: Boolean = false,
+        val manifestRevision: Int = 1,
+        val manifestSlug: String = "",
+        val thumbFilePath: String = ""
     ) : UnifiedCreationItem
 
     data class Media(
@@ -319,6 +328,13 @@ fun CreationsScreen(
     onDeleteHistoricalCreation: (title: String, contentHash: String, projectId: String, conversationId: String) -> Unit = { _, _, _, _ -> },
     onOpenInDusk: (projectId: String) -> Unit = {},
     onBuildApkInCi: (projectId: String, title: String) -> Unit = { _, _ -> },
+    modularMigrationNotice: String? = null,
+    canUndoModularMigration: Boolean = false,
+    onUndoModularMigration: () -> Unit = {},
+    onDismissModularMigrationNotice: () -> Unit = {},
+    onToggleFavoriteManifest: (String) -> Unit = {},
+    onExportProjectAiop: (suspend (String) -> Pair<String, ByteArray>?)? = null,
+    onImportProjectAiopBytes: ((ByteArray) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -345,6 +361,25 @@ fun CreationsScreen(
     var showReviewExpiredDialog by remember { mutableStateOf(false) }
 
     var fabMenuExpanded by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val importAiopLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && onImportProjectAiopBytes != null) {
+            scope.launch(Dispatchers.IO) {
+                val bytes = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    onImportProjectAiopBytes(bytes)
+                } else {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Could not read .aiop archive.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -488,9 +523,13 @@ fun CreationsScreen(
                         arkCategory = project.category,
                         partialSource = project.htmlContent
                     ).category
+                    val thumbAbs = manifest?.let {
+                        val pRoot = File(context.filesDir, "dusk/projects/${it.slug}")
+                        File(pRoot, it.thumbnailPath.ifBlank { ".aio/thumb.jpg" }).takeIf(File::exists)?.absolutePath
+                    }.orEmpty()
                     out += UnifiedCreationItem.Interactive(
                         stableKey = "msg_${msg.id}_${idx}_${extracted.contentHash}",
-                        title = project.title.ifBlank { "AIO Creation" },
+                        title = project.title.ifBlank { "AIO Project" },
                         subtitle = "${project.category.label} · Chat build",
                         timestampMillis = msg.createdAtMillis,
                         filterBucket = bucketForCategory(project.category, classifiedCat),
@@ -510,9 +549,62 @@ fun CreationsScreen(
                         conversationId = msg.conversationId,
                         storageBackend = manifest?.storageBackend.orEmpty(),
                         movedToProjectId = manifest?.movedToProjectId.orEmpty(),
-                        movedNote = manifest?.movedNote.orEmpty()
+                        movedNote = manifest?.movedNote.orEmpty(),
+                        manifestRevision = manifest?.currentRevision ?: 1,
+                        manifestSlug = manifest?.slug.orEmpty(),
+                        thumbFilePath = thumbAbs
                     )
                 }
+            }
+
+            // 2b. Manifest-driven projects not backed by legacy single-file entries
+            duskManifestsByProjectId.values.sortedByDescending { it.updatedAtMillis }.forEach { manifest ->
+                if (manifest.projectId in tombProjectIds) return@forEach
+                val projKey = "proj:${manifest.projectId}"
+                if (!seenProjectKeys.add(projKey)) return@forEach
+                val kindLower = manifest.category.lowercase()
+                val bucket = when {
+                    "game" in kindLower || "3d" in kindLower || "sim" in kindLower -> CreationFilter.GAMES
+                    "doc" in kindLower || "site" in kindLower || "web-site" in kindLower -> CreationFilter.SITES_DOCS
+                    else -> CreationFilter.APPS
+                }
+                val isGame = bucket == CreationFilter.GAMES
+                val artCat = if (isGame) ArtifactCategory.GAME else ArtifactCategory.GENERAL_AIO
+                val pRoot = File(context.filesDir, "dusk/projects/${manifest.slug}")
+                val thumbAbs = File(pRoot, manifest.thumbnailPath.ifBlank { ".aio/thumb.jpg" })
+                    .takeIf(File::exists)?.absolutePath.orEmpty()
+                val movedLabel = when {
+                    manifest.status.equals("moved-on", true) || manifest.movedToProjectId.isNotBlank() ->
+                        manifest.movedNote.ifBlank { "Moved on to r${manifest.currentRevision}" }
+                    else -> ""
+                }
+                out += UnifiedCreationItem.Interactive(
+                    stableKey = "manifest_${manifest.projectId}",
+                    title = manifest.title.ifBlank { manifest.slug },
+                    subtitle = "/projects/${manifest.slug} · r${manifest.currentRevision}",
+                    timestampMillis = manifest.updatedAtMillis,
+                    filterBucket = bucket,
+                    starred = manifest.favorite,
+                    categoryLabel = manifest.category.ifBlank { "project" },
+                    artifactCategory = artCat,
+                    isPlayableGame = isGame,
+                    contentHash = manifest.projectId.hashCode().toUInt().toString(16),
+                    htmlContent = "",
+                    rawSource = "",
+                    language = "project",
+                    tier = null,
+                    score = null,
+                    devFile = null,
+                    fromChatHistory = false,
+                    projectId = manifest.projectId,
+                    storageBackend = manifest.storageBackend,
+                    movedToProjectId = manifest.movedToProjectId,
+                    movedNote = movedLabel,
+                    isManifestOnly = true,
+                    manifestRevision = manifest.currentRevision,
+                    manifestSlug = manifest.slug,
+                    thumbFilePath = thumbAbs
+                )
             }
 
             // 3. Generated images, audio, and video assets
@@ -551,11 +643,23 @@ fun CreationsScreen(
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         runCatching {
             val htmlFile = CreationThumbnailStore.htmlFile(context, item.contentHash)
-            val thumbFile = CreationThumbnailStore.thumbFile(context, item.contentHash)
-            FileOutputStream(htmlFile).use { it.write(item.htmlContent.toByteArray(Charsets.UTF_8)) }
+            val thumbFile = item.thumbFilePath.takeIf { it.isNotBlank() }?.let(::File)
+                ?: CreationThumbnailStore.thumbFile(context, item.contentHash)
+            if (item.htmlContent.isNotBlank()) {
+                FileOutputStream(htmlFile).use { it.write(item.htmlContent.toByteArray(Charsets.UTF_8)) }
+            }
             val intent = Intent(context, GameWindowActivity::class.java).apply {
-                data = Uri.parse("aio://app/${item.contentHash}")
-                putExtra("EXTRA_GAME_PATH", htmlFile.absolutePath)
+                data = if (item.projectId.isNotBlank()) {
+                    Uri.parse("aio://project/${item.projectId}")
+                } else {
+                    Uri.parse("aio://app/${item.contentHash}")
+                }
+                if (item.htmlContent.isNotBlank()) {
+                    putExtra("EXTRA_GAME_PATH", htmlFile.absolutePath)
+                }
+                if (item.projectId.isNotBlank()) {
+                    putExtra("EXTRA_PROJECT_ID", item.projectId)
+                }
                 putExtra("EXTRA_GAME_TITLE", item.title)
                 putExtra("EXTRA_THUMB_PATH", thumbFile.absolutePath)
                 putExtra("EXTRA_APP_HASH", item.contentHash)
@@ -576,6 +680,30 @@ fun CreationsScreen(
             putExtra(Intent.EXTRA_TEXT, payload)
         }
         runCatching { context.startActivity(Intent.createChooser(sendIntent, "Share $title")) }
+    }
+
+    fun shareAiop(projectId: String) {
+        val exporter = onExportProjectAiop ?: return
+        scope.launch {
+            val pair = exporter(projectId)
+            if (pair == null) {
+                Toast.makeText(context, "Could not export .aiop archive.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val (fileName, bytes) = pair
+            val outFile = withContext(Dispatchers.IO) {
+                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                File(dir, fileName).apply { writeBytes(bytes) }
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, fileName)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runCatching { context.startActivity(Intent.createChooser(intent, "Share $fileName")) }
+        }
     }
 
     val hairlineThickness = with(LocalDensity.current) { 1f.toDp() }
@@ -626,6 +754,17 @@ fun CreationsScreen(
                         },
                         modifier = Modifier.testTag("creations_fab_menu_media_forge")
                     )
+                    if (onImportProjectAiopBytes != null) {
+                        DropdownMenuItem(
+                            text = { Text("Import .aiop") },
+                            leadingIcon = { Icon(Icons.Outlined.CloudUpload, contentDescription = null) },
+                            onClick = {
+                                fabMenuExpanded = false
+                                importAiopLauncher.launch(arrayOf("*/*"))
+                            },
+                            modifier = Modifier.testTag("projects_fab_menu_import_aiop")
+                        )
+                    }
                 }
             }
         }
@@ -647,15 +786,15 @@ fun CreationsScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Creations",
+                    text = "Projects",
                     fontFamily = SpaceGroteskFamily,
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 val countLabel = if (allItems.isEmpty()) {
-                    "Games, apps, sites & media in one place"
+                    "Projects, games, apps, sites & media in one place"
                 } else {
-                    "${allItems.size} saved ${if (allItems.size == 1) "item" else "items"}"
+                    "${allItems.size} saved ${if (allItems.size == 1) "project" else "projects"}"
                 }
                 Text(
                     text = countLabel,
@@ -701,7 +840,7 @@ fun CreationsScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.CloudUpload,
-                            contentDescription = "Back up creations to Google Drive",
+                            contentDescription = "Back up projects to Google Drive",
                             tint = if (isOnline) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -717,7 +856,7 @@ fun CreationsScreen(
                 ) {
                     Icon(
                         imageVector = if (searchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
-                        contentDescription = if (searchOpen) "Close search" else "Search creations",
+                        contentDescription = if (searchOpen) "Close search" else "Search projects",
                         tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
@@ -728,7 +867,7 @@ fun CreationsScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search games, apps, media, code...") },
+                placeholder = { Text("Search projects, games, apps, media...") },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -809,6 +948,51 @@ fun CreationsScreen(
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (!modularMigrationNotice.isNullOrBlank()) {
+                    item(key = "modular_migration_notice_banner") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                            border = BorderStroke(hairlineThickness, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = modularMigrationNotice,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (canUndoModularMigration) {
+                                    TextButton(
+                                        onClick = onUndoModularMigration,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("creations_undo_modular_migration_btn")
+                                    ) {
+                                        Text(stringResource(R.string.creations_undo_cleanup))
+                                    }
+                                }
+                                IconButton(
+                                    onClick = onDismissModularMigrationNotice,
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Dismiss migration notice",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!lastCleanupNotice.isNullOrBlank()) {
                     item(key = "cleanup_notice_banner") {
                         Surface(
@@ -880,10 +1064,13 @@ fun CreationsScreen(
                                     onLaunch = { launchInteractive(item) },
                                     onToggleStar = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (item.devFile != null) {
-                                            onToggleStarDevFile(item.devFile.id)
-                                        } else {
-                                            onToggleStarInteractive(item.title, item.language, item.rawSource, item.contentHash)
+                                        when {
+                                            item.isManifestOnly && item.projectId.isNotBlank() ->
+                                                onToggleFavoriteManifest(item.projectId)
+                                            item.devFile != null ->
+                                                onToggleStarDevFile(item.devFile.id)
+                                            else ->
+                                                onToggleStarInteractive(item.title, item.language, item.rawSource, item.contentHash)
                                         }
                                     },
                                     onImproveInChat = {
@@ -905,6 +1092,9 @@ fun CreationsScreen(
                                     onShowHistory = { historyItem = item },
                                     onInstallApp = { installWizardItem = item },
                                     onShare = { shareText("${item.title}.html", item.htmlContent) },
+                                    onExportAiop = item.projectId.takeIf { it.isNotBlank() && onExportProjectAiop != null }?.let { pid ->
+                                        { shareAiop(pid) }
+                                    },
                                     onOpenInDusk = item.projectId.takeIf { it.isNotBlank() }?.let { pid -> { onOpenInDusk(pid) } },
                                     onBuildApk = item.projectId.takeIf { it.isNotBlank() }?.let { pid -> { onBuildApkInCi(pid, item.title) } },
                                     onDelete = {
@@ -1651,6 +1841,7 @@ private fun InteractiveCreationCard(
     onShowHistory: () -> Unit,
     onInstallApp: () -> Unit,
     onShare: () -> Unit,
+    onExportAiop: (() -> Unit)? = null,
     onOpenInDusk: (() -> Unit)? = null,
     onBuildApk: (() -> Unit)? = null,
     onDelete: (() -> Unit)?
@@ -1661,11 +1852,14 @@ private fun InteractiveCreationCard(
     val palette = remember(item.contentHash, item.title, tokens.glowPrimary, tokens.glowSecondary) {
         extractPaletteFromHtml(item.htmlContent, item.title.hashCode(), tokens.glowPrimary, tokens.glowSecondary)
     }
-    var thumb by remember(item.contentHash) { mutableStateOf<ImageBitmap?>(null) }
+    var thumb by remember(item.contentHash, item.thumbFilePath) { mutableStateOf<ImageBitmap?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
-    val thumbFile = remember(item.contentHash) { CreationThumbnailStore.thumbFile(context, item.contentHash) }
+    val thumbFile = remember(item.contentHash, item.thumbFilePath) {
+        item.thumbFilePath.takeIf { it.isNotBlank() }?.let(::File)
+            ?: CreationThumbnailStore.thumbFile(context, item.contentHash)
+    }
 
-    LaunchedEffect(item.contentHash, resumeTick, thumbRevision) {
+    LaunchedEffect(item.contentHash, item.thumbFilePath, resumeTick, thumbRevision) {
         val loaded = withContext(Dispatchers.IO) {
             if (thumbFile.exists() && thumbFile.length() > 512L) {
                 runCatching { BitmapFactory.decodeFile(thumbFile.absolutePath)?.asImageBitmap() }.getOrNull()
@@ -1745,9 +1939,10 @@ private fun InteractiveCreationCard(
                 }
             }
 
-            if (item.movedToProjectId.isNotBlank() || item.storageBackend.isNotBlank()) {
+            if (item.movedToProjectId.isNotBlank() || item.movedNote.isNotBlank() || item.storageBackend.isNotBlank()) {
                 val badgeText = when {
-                    item.movedToProjectId.isNotBlank() -> item.movedNote.ifBlank { "Project moved" }
+                    item.movedNote.isNotBlank() -> item.movedNote
+                    item.movedToProjectId.isNotBlank() -> "Moved on to r${item.manifestRevision}"
                     item.storageBackend.equals("google_drive", true) -> "Google Drive"
                     item.storageBackend.equals("dusk_local", true) -> "Dusk 4 GB"
                     else -> "GitHub"
@@ -1844,14 +2039,16 @@ private fun InteractiveCreationCard(
                             onToggleStar()
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Install App · Sign APK") },
-                        leadingIcon = { Icon(Icons.Outlined.InstallMobile, null) },
-                        onClick = {
-                            menuExpanded = false
-                            onInstallApp()
-                        }
-                    )
+                    if (!item.isManifestOnly && item.htmlContent.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("Install App · Sign APK") },
+                            leadingIcon = { Icon(Icons.Outlined.InstallMobile, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onInstallApp()
+                            }
+                        )
+                    }
                     if (onOpenInDusk != null) {
                         DropdownMenuItem(
                             text = { Text("Open in Dusk Explorer") },
@@ -1859,6 +2056,16 @@ private fun InteractiveCreationCard(
                             onClick = {
                                 menuExpanded = false
                                 onOpenInDusk()
+                            }
+                        )
+                    }
+                    if (onExportAiop != null) {
+                        DropdownMenuItem(
+                            text = { Text("Export .aiop") },
+                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onExportAiop()
                             }
                         )
                     }
@@ -1872,38 +2079,42 @@ private fun InteractiveCreationCard(
                             }
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text("Improve in Chat") },
-                        leadingIcon = { Icon(Icons.Outlined.AutoFixHigh, null) },
-                        onClick = {
-                            menuExpanded = false
-                            onImproveInChat()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Edit Code") },
-                        leadingIcon = { Icon(Icons.Outlined.Code, null) },
-                        onClick = {
-                            menuExpanded = false
-                            onEditCode()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (checkpointCount > 0) "Version history ($checkpointCount)" else "Version history") },
-                        leadingIcon = { Icon(Icons.Outlined.History, null) },
-                        onClick = {
-                            menuExpanded = false
-                            onShowHistory()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Share HTML") },
-                        leadingIcon = { Icon(Icons.Outlined.Share, null) },
-                        onClick = {
-                            menuExpanded = false
-                            onShare()
-                        }
-                    )
+                    if (!item.isManifestOnly && item.rawSource.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("Improve in Chat") },
+                            leadingIcon = { Icon(Icons.Outlined.AutoFixHigh, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onImproveInChat()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Edit Code") },
+                            leadingIcon = { Icon(Icons.Outlined.Code, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onEditCode()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (checkpointCount > 0) "Version history ($checkpointCount)" else "Version history") },
+                            leadingIcon = { Icon(Icons.Outlined.History, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onShowHistory()
+                            }
+                        )
+                    }
+                    if (item.htmlContent.isNotBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("Share HTML") },
+                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onShare()
+                            }
+                        )
+                    }
                     if (onDelete != null) {
                         DropdownMenuItem(
                             text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
@@ -2092,7 +2303,7 @@ private fun MediaCreationCard(
                     )
                     DropdownMenuItem(
                         text = { Text(if (isAudio) "Open Player" else "Open Viewer") },
-                        leadingIcon = { Icon(if (isAudio) Icons.Outlined.Audiotrack else Icons.Outlined.OpenInNew, null) },
+                        leadingIcon = { Icon(if (isAudio) Icons.Outlined.Audiotrack else Icons.AutoMirrored.Outlined.OpenInNew, null) },
                         onClick = {
                             menuExpanded = false
                             onOpen()
@@ -2287,7 +2498,7 @@ private fun CreationsEmptyState(
                 modifier = Modifier.size(28.dp)
             )
             Text(
-                text = if (hasSearchOrFilter) "No matching creations" else "No creations saved yet",
+                text = if (hasSearchOrFilter) "No matching projects" else "No projects saved yet",
                 fontFamily = SpaceGroteskFamily,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
@@ -2297,7 +2508,7 @@ private fun CreationsEmptyState(
                 text = if (hasSearchOrFilter) {
                     "Try a different filter or search term."
                 } else {
-                    "Tap + to start a new build or generate media."
+                    "Tap + to start a new project, import .aiop, or generate media."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -113,12 +113,21 @@ class StudiosViewModel(
     private val _duskProjectManifests = MutableStateFlow<Map<String, com.example.engine.VfsManifest>>(emptyMap())
     val duskProjectManifests: StateFlow<Map<String, com.example.engine.VfsManifest>> = _duskProjectManifests.asStateFlow()
 
+    private val _modularMigrationNotice = MutableStateFlow<String?>(null)
+    val modularMigrationNotice: StateFlow<String?> = _modularMigrationNotice.asStateFlow()
+
+    private val _canUndoModularMigration = MutableStateFlow(false)
+    val canUndoModularMigration: StateFlow<Boolean> = _canUndoModularMigration.asStateFlow()
+
+    private var lastMigratedProjectIds: List<String> = emptyList()
+
     private val _requestedFileId = MutableStateFlow<String?>(null)
     val requestedFileId: StateFlow<String?> = _requestedFileId.asStateFlow()
 
     init {
         refreshPendingRetentionCleanup()
         refreshDuskManifests()
+        runAutoModularMigrationIfNeeded()
     }
 
     fun refreshDuskManifests() {
@@ -126,6 +135,117 @@ class StudiosViewModel(
             runCatching {
                 _duskProjectManifests.value = container.aioSandboxVfs.listAllProjectManifests()
                     .associateBy { it.projectId }
+            }
+        }
+    }
+
+    private fun runAutoModularMigrationIfNeeded() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val allDev = container.database.devFileDao().listAll()
+                val tombProjectIds = container.database.deletedCreationTombstoneDao().observeActive().first()
+                    .mapNotNull { it.projectId.takeIf(String::isNotBlank) }
+                    .toHashSet()
+                val existingManifests = container.aioSandboxVfs.listAllProjectManifests().associateBy { it.projectId }
+                val migrated = mutableListOf<String>()
+
+                allDev.filter { isRunnableDevFileForMigration(it) }.forEach { df ->
+                    val pid = df.projectId.ifBlank { "proj_legacy_${df.id.takeLast(8)}" }
+                    if (pid in tombProjectIds) return@forEach
+                    val root = container.aioSandboxVfs.projectDir(pid)
+                    val backupAlreadyDone = java.io.File(root, ".aio/legacy_original.html").exists() ||
+                        java.io.File(root, "src/app/main.js").exists() ||
+                        java.io.File(root, "src/main.js").exists()
+                    val existingM = existingManifests[pid]
+                    val hasInlineCssOrJs = df.content.contains("<style", ignoreCase = true) &&
+                        df.content.contains("<script", ignoreCase = true) &&
+                        df.content.length >= 1600
+                    if (!backupAlreadyDone && existingM == null && hasInlineCssOrJs) {
+                        val title = df.path.substringAfterLast('/').substringBeforeLast('.')
+                            .replace('_', ' ').trim().ifBlank { "Project" }
+                        container.aioSandboxVfs.modularizeSingleFileCreation(
+                            projectId = pid,
+                            title = title,
+                            rawHtmlOrAio = df.content,
+                            categoryHint = if (df.content.contains("canvas", ignoreCase = true)) "game" else "web-app",
+                            starred = df.isStarred
+                        )
+                        if (df.projectId.isBlank()) {
+                            container.database.devFileDao().upsert(df.copy(projectId = pid))
+                        }
+                        migrated += pid
+                    }
+                }
+                if (migrated.isNotEmpty()) {
+                    lastMigratedProjectIds = migrated
+                    _canUndoModularMigration.value = true
+                    _modularMigrationNotice.value =
+                        "Auto-organized ${migrated.size} legacy single-file ${if (migrated.size == 1) "project" else "projects"} into modular folders."
+                    _duskProjectManifests.value = container.aioSandboxVfs.listAllProjectManifests()
+                        .associateBy { it.projectId }
+                }
+            }
+        }
+    }
+
+    private fun isRunnableDevFileForMigration(file: DevFileEntity): Boolean {
+        val ext = file.path.substringAfterLast('.', "").lowercase()
+        val lang = file.language.lowercase()
+        return ext in setOf("html", "htm", "aio") || lang in setOf("html", "htm", "aio", "aio-ark")
+    }
+
+    fun undoAutoModularMigration() {
+        val ids = lastMigratedProjectIds
+        if (ids.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var reverted = 0
+            ids.forEach { pid ->
+                if (runCatching { container.aioSandboxVfs.undoModularizeSingleFile(pid) }.getOrDefault(false)) {
+                    reverted++
+                }
+            }
+            lastMigratedProjectIds = emptyList()
+            _canUndoModularMigration.value = false
+            _modularMigrationNotice.value = if (reverted > 0) "Reverted $reverted modularized project(s) back to single-file snapshot." else null
+            _duskProjectManifests.value = container.aioSandboxVfs.listAllProjectManifests()
+                .associateBy { it.projectId }
+        }
+    }
+
+    fun dismissModularMigrationNotice() {
+        lastMigratedProjectIds = emptyList()
+        _canUndoModularMigration.value = false
+        _modularMigrationNotice.value = null
+    }
+
+    fun toggleManifestFavorite(projectId: String) {
+        if (projectId.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val cur = container.aioSandboxVfs.readManifest(projectId)?.favorite ?: false
+            container.aioSandboxVfs.setManifestKey(projectId, "favorite", (!cur).toString())
+            _duskProjectManifests.value = container.aioSandboxVfs.listAllProjectManifests()
+                .associateBy { it.projectId }
+        }
+    }
+
+    suspend fun exportProjectAiopBytes(projectId: String): Pair<String, ByteArray>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val m = container.aioSandboxVfs.readManifest(projectId)
+            val slug = m?.slug ?: projectId.take(18)
+            "$slug.aiop" to container.aioSandboxVfs.exportProjectAiop(projectId)
+        }.getOrNull()
+    }
+
+    fun importProjectAiopBytes(bytes: ByteArray) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = container.aioSandboxVfs.importProjectAiop(bytes)
+            if (res.isSuccess) {
+                val m = res.getOrThrow()
+                _duskProjectManifests.value = container.aioSandboxVfs.listAllProjectManifests()
+                    .associateBy { it.projectId }
+                _lastCleanupNotice.value = "Imported \"${m.title}\" into /projects/${m.slug}/"
+            } else {
+                _lastCleanupNotice.value = "Import failed: ${res.exceptionOrNull()?.message ?: "invalid .aiop"}"
             }
         }
     }

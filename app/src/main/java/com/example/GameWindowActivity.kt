@@ -164,13 +164,18 @@ import androidx.core.view.doOnLayout
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.AioAuthEventBus
 import com.example.engine.AioRepairRequest
+import com.example.engine.AioSandboxVfs
 import com.example.engine.AioStaticValidator
 import com.example.engine.ArkEngineBuilder
 import com.example.engine.MediaLibraryManager
 import com.example.engine.MediaPlaybackBus
 import com.example.engine.MediaPlaybackService
 import com.example.engine.PendingCreationFixBus
+import com.example.engine.ProjectPreflightResult
+import com.example.engine.ProjectWebViewLoader
 import com.example.engine.WebViewBridgeSecurity
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import com.example.ui.components.AppInstallWizardDialog
 import com.example.ui.components.ArtifactCategory
 import com.example.ui.components.ArtifactClassifier
@@ -200,6 +205,11 @@ class GameWindowActivity : ComponentActivity() {
     private var currentAppScope: String = "default"
     @Volatile private var currentRawHtml: String = ""
     @Volatile private var currentPreparedHtml: String = ""
+    @Volatile private var currentProjectSlug: String? = null
+    @Volatile private var currentProjectRevision: Int = 1
+    @Volatile private var currentDeclaredPermissions: Set<String> = emptySet()
+    private val sandboxVfs by lazy { AioSandboxVfs(applicationContext) }
+    private val projectLoader by lazy { ProjectWebViewLoader(applicationContext, sandboxVfs) }
     private var launchIntentState by mutableStateOf<Intent?>(null)
     private var lastLoadedKey: String? = null
     private var toastSink: ((String) -> Unit)? = null
@@ -438,6 +448,20 @@ class GameWindowActivity : ComponentActivity() {
     private fun bridgePrefs(scope: String = currentAppScope) =
         getSharedPreferences("aio_creation_$scope", Context.MODE_PRIVATE)
 
+    private fun isBridgeCapabilityAllowed(method: String): Boolean {
+        val perms = currentDeclaredPermissions
+        if (perms.isEmpty()) return true
+        return when {
+            method.startsWith("sensors") -> perms.any { it in setOf("sensors", "accelerometer", "gyroscope", "compass") }
+            method.startsWith("media") -> perms.any { it in setOf("audio", "media", "music", "storage") }
+            method == "notifySetAlarm" || method == "notifySetTimer" -> perms.any { it in setOf("alarm", "alarms", "notify", "notifications") }
+            method == "notifyShow" -> perms.any { it in setOf("notify", "notifications") }
+            method == "deviceFlashlight" -> perms.any { it in setOf("camera", "flashlight", "torch", "device") }
+            method == "pickImage" || method.startsWith("files") -> perms.any { it in setOf("files", "storage", "photos", "media") }
+            else -> true
+        }
+    }
+
     private fun handleWebBridgeMessage(
         rawMessage: String?,
         sourceOrigin: Uri,
@@ -448,6 +472,12 @@ class GameWindowActivity : ComponentActivity() {
         val parsed = WebViewBridgeSecurity.parseBridgeMessage(rawMessage) ?: return
         val id = parsed.id
         val args = parsed.args
+        if (!isBridgeCapabilityAllowed(parsed.method)) {
+            val msg = "Capability '${parsed.method}' blocked: add permission to requires.permissions in project.aio"
+            onError(msg)
+            postBridgeReply(replyProxy, id, ok = false, error = msg)
+            return
+        }
         when (parsed.method) {
             "reportError" -> {
                 val rawMsg = args.optString("message", "").trim()
@@ -1134,22 +1164,25 @@ class GameWindowActivity : ComponentActivity() {
         isRemoteUrl: Boolean,
         gamePath: String,
         preparedHtml: String,
-        loadKey: String
+        loadKey: String,
+        projectOriginUrl: String? = null
     ) {
         val dispatchLoad = {
             if (!isFinishing && !isDestroyed) {
                 lastLoadedKey = loadKey
-                if (isRemoteUrl) {
-                    webView.loadUrl(gamePath)
-                } else {
-                    // Use local HTTPS origin so localStorage, ES modules, WebGL2, and Audio work cleanly
-                    webView.loadDataWithBaseURL(
-                        ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
-                        preparedHtml,
-                        "text/html",
-                        "utf-8",
-                        null
-                    )
+                when {
+                    isRemoteUrl -> webView.loadUrl(gamePath)
+                    !projectOriginUrl.isNullOrBlank() -> webView.loadUrl(projectOriginUrl)
+                    else -> {
+                        // Use local HTTPS origin so localStorage, ES modules, WebGL2, and Audio work cleanly
+                        webView.loadDataWithBaseURL(
+                            ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                            preparedHtml,
+                            "text/html",
+                            "utf-8",
+                            null
+                        )
+                    }
                 }
             }
         }
@@ -1237,26 +1270,59 @@ class GameWindowActivity : ComponentActivity() {
             ) {
                 val activeIntent = launchIntentState ?: intent
                 val gamePath = activeIntent.getStringExtra("EXTRA_GAME_PATH") ?: ""
+                val explicitProjectId = activeIntent.getStringExtra("EXTRA_PROJECT_ID").orEmpty()
                 val gameTitle = activeIntent.getStringExtra("EXTRA_GAME_TITLE")?.ifBlank { "App" } ?: "App"
                 val thumbPath = activeIntent.getStringExtra("EXTRA_THUMB_PATH").orEmpty()
                 val appHash = activeIntent.getStringExtra("EXTRA_APP_HASH").orEmpty()
                 val rawCategoryExtra = activeIntent.getStringExtra("EXTRA_ARTIFACT_CATEGORY").orEmpty()
-                val loadKey = "$gamePath|$appHash|$gameTitle"
+                val coroutineScope = rememberCoroutineScope()
+
+                val inferredProjectIdOrSlug = remember(explicitProjectId, gamePath, appHash) {
+                    explicitProjectId.ifBlank {
+                        val normPath = gamePath.replace('\\', '/')
+                        val marker = "/dusk/projects/"
+                        if (normPath.contains(marker)) {
+                            normPath.substringAfter(marker).substringBefore('/')
+                        } else {
+                            sandboxVfs.findProjectSlugByIdOrSlug(appHash).orEmpty()
+                        }
+                    }
+                }
+
+                var preflightResult by remember(inferredProjectIdOrSlug) { mutableStateOf<ProjectPreflightResult?>(null) }
+                LaunchedEffect(inferredProjectIdOrSlug) {
+                    preflightResult = if (inferredProjectIdOrSlug.isNotBlank()) {
+                        projectLoader.preflightProject(inferredProjectIdOrSlug)
+                    } else null
+                }
+
+                val activePreflight = preflightResult?.takeIf { it.ok && it.manifest != null }
+                val projectOriginLaunchUrl = activePreflight?.launchUrl
+                val loadKey = "$gamePath|$appHash|$gameTitle|${projectOriginLaunchUrl.orEmpty()}|${activePreflight?.manifest?.currentRevision ?: 0}"
 
                 val isRemoteUrl = remember(gamePath) {
                     gamePath.startsWith("http://", ignoreCase = true) ||
                         gamePath.startsWith("https://", ignoreCase = true)
                 }
-                val rawHtml = remember(loadKey) {
-                    if (!isRemoteUrl && gamePath.isNotEmpty()) {
-                        val f = File(gamePath)
-                        if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrElse { "" } else ""
-                    } else ""
-                }
-                val resolvedScope = remember(loadKey, appHash, gameTitle) {
-                    appHash.replace(Regex("[^A-Za-z0-9_-]"), "").ifBlank {
-                        gameTitle.hashCode().toUInt().toString(16)
+                val rawHtml = remember(loadKey, activePreflight) {
+                    val mainFile = activePreflight?.let { pf ->
+                        pf.projectRoot?.let { root ->
+                            sandboxVfs.resolveSafePath(root, pf.manifest?.normalizedMainPath().orEmpty())
+                        }
                     }
+                    when {
+                        mainFile != null && mainFile.exists() -> runCatching { mainFile.readText(Charsets.UTF_8) }.getOrElse { "" }
+                        !isRemoteUrl && gamePath.isNotEmpty() -> {
+                            val f = File(gamePath)
+                            if (f.exists()) runCatching { f.readText(Charsets.UTF_8) }.getOrElse { "" } else ""
+                        }
+                        else -> ""
+                    }
+                }
+                val resolvedScope = remember(loadKey, appHash, gameTitle, activePreflight) {
+                    (activePreflight?.manifest?.projectId ?: appHash)
+                        .replace(Regex("[^A-Za-z0-9_-]"), "")
+                        .ifBlank { gameTitle.hashCode().toUInt().toString(16) }
                 }
                 val preparedHtml = remember(loadKey, rawHtml, resolvedScope) {
                     if (rawHtml.isNotBlank()) {
@@ -1277,15 +1343,18 @@ class GameWindowActivity : ComponentActivity() {
                 val isContextualBarMedium = artifactCategory == ArtifactCategory.WEBSITE ||
                     artifactCategory == ArtifactCategory.DOCUMENT
 
-                LaunchedEffect(loadKey, preparedHtml, thumbPath, resolvedScope) {
+                LaunchedEffect(loadKey, preparedHtml, thumbPath, resolvedScope, activePreflight) {
                     currentTitle = gameTitle
                     currentThumbPath = thumbPath
                     currentAppScope = resolvedScope
                     currentRawHtml = rawHtml
                     currentPreparedHtml = preparedHtml
-                    extractDeclaredOrientation(preparedHtml)?.let { declared ->
-                        applyRequestedOrientation(declared)
-                    }
+                    currentProjectSlug = activePreflight?.manifest?.slug
+                    currentProjectRevision = activePreflight?.manifest?.currentRevision ?: 1
+                    currentDeclaredPermissions = activePreflight?.allowedPermissions.orEmpty()
+                    val declaredOrient = activePreflight?.manifest?.orientation?.takeIf { it.isNotBlank() && it != "auto" }
+                        ?: extractDeclaredOrientation(preparedHtml)
+                    declaredOrient?.let { declared -> applyRequestedOrientation(declared) }
                 }
 
                 var isExpandedControl by remember { mutableStateOf(false) }
@@ -1412,7 +1481,7 @@ class GameWindowActivity : ComponentActivity() {
                 }
 
                 // 5-second splash freeze watchdog: inspect window.AIO_APP_READY after 5s
-                LaunchedEffect(loadKey, reloadCounter, isRemoteUrl, bypassStaticGate) {
+                LaunchedEffect(loadKey, reloadCounter, isRemoteUrl, bypassStaticGate, activePreflight) {
                     if (isRemoteUrl) return@LaunchedEffect
                     splashStallWarning = null
                     delay(5_000L)
@@ -1436,6 +1505,13 @@ class GameWindowActivity : ComponentActivity() {
                                 "Startup stalled (${runtimeErrors.size} error${if (runtimeErrors.size == 1) "" else "s"}) · Tap to inspect"
                             } else {
                                 "Startup taking longer than 5s · Tap to inspect Console"
+                            }
+                        } else if (runtimeErrors.isEmpty() && activePreflight?.manifest != null) {
+                            coroutineScope.launch {
+                                projectLoader.markRevisionHealthy(
+                                    activePreflight.manifest.projectId,
+                                    activePreflight.manifest.currentRevision
+                                )
                             }
                         }
                     }
@@ -1966,6 +2042,24 @@ class GameWindowActivity : ComponentActivity() {
                                             request: WebResourceRequest?
                                         ): WebResourceResponse? {
                                             val reqUri = request?.url
+                                            val hostSlug = ProjectWebViewLoader.resolveHostSlug(reqUri)
+                                            if (hostSlug != null || currentProjectSlug != null) {
+                                                val served = projectLoader.interceptRequest(
+                                                    request = request,
+                                                    expectedProjectSlug = hostSlug ?: currentProjectSlug,
+                                                    expectedRevision = currentProjectRevision,
+                                                    mainEntryHtmlTransform = { rawEntry ->
+                                                        injectWindowRuntimeBridge(
+                                                            html = ArkEngineBuilder.ensurePlayableHtml(rawEntry),
+                                                            scopeName = currentAppScope
+                                                        )
+                                                    },
+                                                    onDiagnosticError = { diag ->
+                                                        runOnUiThread { recordRuntimeError(diag) }
+                                                    }
+                                                )
+                                                if (served != null) return served
+                                            }
                                             if (request?.method.equals("OPTIONS", ignoreCase = true)) {
                                                 return WebResourceResponse(
                                                     "text/plain",
@@ -1989,12 +2083,7 @@ class GameWindowActivity : ComponentActivity() {
                                             }
                                             val bundledPath = reqUri?.let(::resolveBundledVendorAssetPath)
                                             if (bundledPath != null) {
-                                                val mime = when {
-                                                    bundledPath.endsWith(".js") || bundledPath.endsWith(".mjs") ->
-                                                        "application/javascript"
-                                                    bundledPath.endsWith(".json") -> "application/json"
-                                                    else -> "application/octet-stream"
-                                                }
+                                                val mime = ProjectWebViewLoader.mimeTypeForPath(bundledPath)
                                                 val stream = runCatching { assets.open(bundledPath) }.getOrNull()
                                                 if (stream != null) {
                                                     return WebResourceResponse(
@@ -2124,13 +2213,13 @@ class GameWindowActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    loadWhenSized(this, isRemoteUrl, gamePath, preparedHtml, loadKey)
+                                    loadWhenSized(this, isRemoteUrl, gamePath, preparedHtml, loadKey, projectOriginLaunchUrl)
                                     activeWebView = this
                                 }
                             },
                             update = { wv ->
                                 if (lastLoadedKey != loadKey) {
-                                    loadWhenSized(wv, isRemoteUrl, gamePath, preparedHtml, loadKey)
+                                    loadWhenSized(wv, isRemoteUrl, gamePath, preparedHtml, loadKey, projectOriginLaunchUrl)
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -2263,6 +2352,24 @@ class GameWindowActivity : ComponentActivity() {
                                                 Text("Load Anyway")
                                             }
                                         } else {
+                                            if (activePreflight?.lastWorkingRevision != null) {
+                                                TextButton(
+                                                    onClick = {
+                                                        val pid = activePreflight.manifest?.projectId ?: return@TextButton
+                                                        coroutineScope.launch {
+                                                            val res = projectLoader.restoreLastWorkingRevision(pid)
+                                                            snapshotToast = res.getOrElse { it.message ?: "Restore failed" }
+                                                            preflightResult = projectLoader.preflightProject(pid)
+                                                            loadError = null
+                                                            runtimeErrors.clear()
+                                                            reloadCounter++
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("app_restore_last_working_btn")
+                                                ) {
+                                                    Text("Restore r${activePreflight.lastWorkingRevision}")
+                                                }
+                                            }
                                             TextButton(onClick = {
                                                 loadError = null
                                                 runtimeErrors.clear()
@@ -2270,7 +2377,7 @@ class GameWindowActivity : ComponentActivity() {
                                                 isLoading = true
                                                 reloadCounter++
                                                 activeWebView?.let { wv ->
-                                                    loadWhenSized(wv, isRemoteUrl, gamePath, preparedHtml, loadKey)
+                                                    loadWhenSized(wv, isRemoteUrl, gamePath, preparedHtml, loadKey, projectOriginLaunchUrl)
                                                 }
                                             }) {
                                                 Text("Reload")
@@ -2466,10 +2573,10 @@ class GameWindowActivity : ComponentActivity() {
                                             loadError = null
                                             isLoading = true
                                             reloadCounter++
-                                            if (isRemoteUrl) {
-                                                activeWebView?.reload()
-                                            } else {
-                                                activeWebView?.loadDataWithBaseURL(
+                                            when {
+                                                isRemoteUrl -> activeWebView?.reload()
+                                                !projectOriginLaunchUrl.isNullOrBlank() -> activeWebView?.loadUrl(projectOriginLaunchUrl)
+                                                else -> activeWebView?.loadDataWithBaseURL(
                                                     ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
                                                     preparedHtml,
                                                     "text/html",

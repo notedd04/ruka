@@ -53,8 +53,8 @@
     <string name="attachments_view_all">+%1$d View all</string>
     <string name="attachments_tray_title">Attachments (%1$d)</string>
     <string name="creations_undo_cleanup">Undo</string>
-    <string name="settings_show_unstarred_drafts_title">Show unstarred drafts in Creations</string>
-    <string name="settings_show_unstarred_drafts_subtitle">Include unapproved or verify-failed drafts alongside starred and approved creations.</string>
+    <string name="settings_show_unstarred_drafts_title">Show unstarred drafts in Projects</string>
+    <string name="settings_show_unstarred_drafts_subtitle">Include unapproved or verify-failed drafts alongside starred and approved projects.</string>
     <string name="pasted_source_search_hint">Search code or text…</string>
     <string name="pasted_source_jump_hint">Line #</string>
     <string name="roadmap_proceed_cta">Proceed</string>

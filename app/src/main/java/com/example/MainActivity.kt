@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
         val thumbPath = launchIntent.getStringExtra("EXTRA_THUMB_PATH").orEmpty()
         val appHash = launchIntent.getStringExtra("EXTRA_APP_HASH").orEmpty()
         val artifactCategory = launchIntent.getStringExtra("EXTRA_ARTIFACT_CATEGORY").orEmpty()
+        val projectId = launchIntent.getStringExtra("EXTRA_PROJECT_ID").orEmpty()
         val gwIntent = Intent(this, GameWindowActivity::class.java).apply {
             data = android.net.Uri.parse("aio://app/${appHash.ifBlank { "pinned" }}")
             putExtra("EXTRA_GAME_PATH", gamePath)
@@ -136,6 +137,9 @@ class MainActivity : ComponentActivity() {
             putExtra("EXTRA_APP_HASH", appHash)
             if (artifactCategory.isNotBlank()) {
                 putExtra("EXTRA_ARTIFACT_CATEGORY", artifactCategory)
+            }
+            if (projectId.isNotBlank()) {
+                putExtra("EXTRA_PROJECT_ID", projectId)
             }
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or

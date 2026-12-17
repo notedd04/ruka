@@ -41,7 +41,17 @@ data class AgenticRoadmapState(
     val planTitle: String = "",
     val isPlanMode: Boolean = false,
     val planApproved: Boolean = false,
-    val startedAtMillis: Long = System.currentTimeMillis()
+    val startedAtMillis: Long = System.currentTimeMillis(),
+    val projectId: String = "",
+    val planPhaseName: String = "Plan",
+    val planPoints: List<com.example.engine.PlanPoint> = emptyList(),
+    val activityByPoint: Map<String, List<com.example.engine.PlanActivityEntry>> = emptyMap(),
+    val verifyingPointId: String? = null,
+    val blockedPointId: String? = null,
+    val blockedReason: String = "",
+    val recentChangeNotice: String? = null,
+    val canRevertPlanChange: Boolean = false,
+    val bookkeepingSharePercent: Int = 0
 )
 
 data class PastedArtifactDescriptor(
@@ -145,30 +155,26 @@ object PromptInjectionBuilder {
         val patchConstraintLine = if (hasCachedActiveTarget) {
             "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `get_index_overview` / `search_index` / `read_for_task`, read only needed ranges (`read_symbol`, `read_region`, `read_file`), patch via `patch_symbol` / `patch_region` / `apply_patch`, and verify with `validate_index`."
         } else {
-            "- MODULAR WORKSPACE BUILD: Default project target is **$defaultStorageBackendLabel** backed by Dusk 4 GB Virtual OS (`/dusk/home/projects/`). Scaffold multi-file Clean Architecture with `dusk_scaffold` (templates: `android_app`, `game_engine`, `alarm_system`, `web_app`), write modules with `write_files_batch`/`write_file`, and for playable web/AIO previews expose a crisp entry `.html`/`.aio` alongside modular helpers."
+            "- MODULAR WORKSPACE BUILD: Default project target is **$defaultStorageBackendLabel** inside `/projects/<slug>/` (`project.aio` manifest). Scaffold multi-file Clean Architecture with `dusk_scaffold` (templates: `android`, `game`, `alarm`, `web`), write modules with `write_files_batch`/`write_file`, keep `run.main` accurate, and attach key outputs cleanly with `aio_attach`."
         }
 
         val modeSpecificInstructions = if (planModeEnabled) {
             buildString {
                 append("PLAN MODE IS ACTIVE (STRICT READ-ONLY ARCHITECT PHASE):\n")
-                append("1. Inspect existing project files/memory using read-only tools (`get_repo_map`, `read_file`, `search_index`, `shell` read commands, `web_search`) if any exist.\n")
-                append("2. DO NOT call write/mutation tools (`write_file`, `write_files_batch`, `dusk_scaffold`, `apply_patch`, `dusk_sync`, `dusk_build_apk`) and DO NOT emit final full-app code blocks yet.\n")
-                append("3. Emit a crisp 4-6 step roadmap JSON once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"]}`.\n")
-                append("4. Emit your complete architectural blueprint inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag covering:\n")
-                append("   - Problem & Target Architecture (packages/modules)\n")
-                append("   - File Map inside Dusk OS (exact relative paths)\n")
-                append("   - Verification & Build strategy (Unit tests / GitHub Actions APK / Preview)\n")
-                append("   - Open decisions (only if anything genuinely needs user confirmation)\n")
-                append("5. End concisely inviting the user to tap Proceed or request plan changes.")
+                append("1. Inspect existing project files/memory using read-only tools (`get_repo_map`, `read_file`, `search_index`, `plan.show`, `shell` read commands, `web_search`) if any exist.\n")
+                append("2. DO NOT call mutation tools (`write_file`, `write_files_batch`, `dusk_scaffold`, `apply_patch`, `dusk_sync`, `dusk_build_apk`) until the user approves the plan.\n")
+                append("3. Call `plan.create` with AT LEAST 4 unticked points (`[ ]`) and a real `plan_markdown` (>80 chars) written to `docs/PLAN.md` + `docs/ROADMAP.md`. NEVER pre-tick any point as `[x]` or `[/]`.\n")
+                append("4. Also summarize your blueprint inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag covering packages/modules, `/projects/<slug>/` file map, checks, and any 1 open question.\n")
+                append("5. Stop cleanly and let the user tap Proceed or Revise.")
             }
         } else {
             buildString {
-                append("1. PLAN: Start with one short plain-English sentence explaining what you are creating or fixing.\n")
-                append("2. MILESTONES: Emit a concise 4-6 step roadmap JSON once: `{\"roadmap\": [\"Step 1\", \"Step 2\", \"Step 3\", \"Step 4\"]}`. Focus sequentially on one step at a time.\n")
+                append("1. PLAN & POINT BRIEF: If no `docs/ROADMAP.md` exists yet for a multi-step build, call `plan.create` once with unticked `[ ]` points (or `plan.show` to inspect existing progress). Before editing the active point `Pn`, save a short 3–6 line point brief to `.aio/work/Pn.md` (files, approach, risk, check).\n")
+                append("2. SEQUENTIAL EXECUTION: Work ONLY on the current `[/]` active point in small modular patches. Do NOT start `P(n+1)` before `Pn` is `[x]`. Only use `plan.update` when changing plan structure, blocking, or submitting `done` with real check/command evidence; the engine handles routine status.\n")
                 if (hasCachedActiveTarget) {
-                    append("3. PATCH & VERIFY: Inspect affected symbols (`read_symbol` / `read_region`), apply modular patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), verify syntax (`validate_index` / `shell` checks), and summarize clickable workspace file links + verified behavior.")
+                    append("3. PATCH & VERIFY: Inspect affected symbols (`read_symbol` / `read_region`), apply modular patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), verify (`shell` `aio check` / `validate_index`), mark done with real evidence, and link deliverables via `aio_attach`.")
                 } else {
-                    append("3. BUILD CLEAN MODULES & VERIFY: For native Android apps, game engines, or alarm systems, scaffold Clean Architecture in Dusk OS (`dusk_scaffold` + `write_files_batch`/`write_file`) and trigger `dusk_sync` / `dusk_build_apk` when compiling a real Android APK. For instant visual sandbox apps, include a crisp runnable entry `.html`/`.aio` AND clean modular workspace files. Verify syntax/structure before concluding.")
+                    append("3. BUILD CLEAN MODULES & VERIFY: For native Android apps, game engines, or alarm systems, scaffold Clean Architecture in `/projects/<slug>/` (`dusk_scaffold` + `write_files_batch`/`write_file`), verify (`shell` `aio check`), and link artifacts via `aio_attach` (only emit runnable HTML fences when prototyping single-view previews).")
                 }
             }
         }
@@ -216,6 +222,7 @@ object PromptInjectionBuilder {
                 append("- Deliver genuinely working, non-stub code with clean separation of concerns.\n")
                 append(architectureRuleLine).append("\n")
                 append(patchConstraintLine).append("\n")
+                append("- Use window.AIOBridge.callNative() inside WebView apps when invoking native Android capabilities.\n")
                 append("- NEVER hallucinate external frameworks.\n")
                 append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
                 append("- AUTONOMOUS READ RULE: Read and workspace inspection tools execute silently without asking the user.\n")
@@ -244,6 +251,7 @@ object PromptInjectionBuilder {
                 append("- Deliver complete, modular, non-stub code.\n")
                 append(architectureRuleLine).append("\n")
                 append(patchConstraintLine).append("\n")
+                append("- Use window.AIOBridge.callNative() inside WebView apps when invoking native Android capabilities.\n")
                 append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
                 append("- AUTONOMOUS READ RULE: `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation.\n")
                 append("</constraints>\n\n")

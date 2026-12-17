@@ -142,12 +142,14 @@ class AioContainer(context: Context) {
     val projectFileCacheRepository = com.example.engine.ProjectFileCacheRepository(database)
     val projectMemoryBank = com.example.engine.ProjectMemoryBank(appContext, database)
     val aioSandboxVfs = com.example.engine.AioSandboxVfs(appContext)
+    val planRoadmapManager = com.example.engine.PlanRoadmapManager(aioSandboxVfs)
     val aioPatchEngine = com.example.engine.AioPatchEngine(database, projectFileCacheRepository, projectMemoryBank, aioSandboxVfs)
     val aioLocalShellEngine = com.example.engine.AioLocalShellEngine(
         vfs = aioSandboxVfs,
         db = database,
         fileCache = projectFileCacheRepository,
-        patchEngine = aioPatchEngine
+        patchEngine = aioPatchEngine,
+        planManager = planRoadmapManager
     )
     val activeMemorySliceBuilder = com.example.engine.ActiveMemorySliceBuilder(
         database,

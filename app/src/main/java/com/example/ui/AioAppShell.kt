@@ -222,7 +222,7 @@ fun AioAppShell(
             ),
             StudioTabDestination(
                 route = "creations",
-                label = "Creations",
+                label = "Projects",
                 selectedIcon = Icons.Filled.GridView,
                 unselectedIcon = Icons.Outlined.GridView,
                 testTag = "bottom_nav_creations"
@@ -458,6 +458,10 @@ fun AioAppShell(
     val lastCleanupNotice by studiosViewModel.lastCleanupNotice.collectAsStateWithLifecycle()
     val canUndoCleanup by studiosViewModel.canUndoCleanup.collectAsStateWithLifecycle()
     val pendingRetentionCleanup by studiosViewModel.pendingRetentionCleanup.collectAsStateWithLifecycle()
+    val activeTombstones by studiosViewModel.activeTombstones.collectAsStateWithLifecycle()
+    val duskProjectManifests by studiosViewModel.duskProjectManifests.collectAsStateWithLifecycle()
+    val modularMigrationNotice by studiosViewModel.modularMigrationNotice.collectAsStateWithLifecycle()
+    val canUndoModularMigration by studiosViewModel.canUndoModularMigration.collectAsStateWithLifecycle()
     val knowledgeNodes by studiosViewModel.knowledgeNodes.collectAsStateWithLifecycle()
     val activeCooldowns by chatViewModel.activeCooldowns.collectAsStateWithLifecycle()
     val activeAutoFallbackEnabled by chatViewModel.activeAutoFallbackEnabled.collectAsStateWithLifecycle()
@@ -812,6 +816,18 @@ fun AioAppShell(
                                     duskInitialFilePath = rel
                                     duskInitialTab = 0
                                     showDuskSheet = true
+                                },
+                                onEditPlanPoint = { pointId, newTitle, newCheckHint ->
+                                    chatViewModel.editPlanPoint(pointId, newTitle, newCheckHint)
+                                },
+                                onRetryBlockedPoint = { pointId ->
+                                    chatViewModel.retryBlockedPoint(pointId)
+                                },
+                                onSkipBlockedPoint = { pointId ->
+                                    chatViewModel.skipBlockedPoint(pointId)
+                                },
+                                onRevertPlanChange = {
+                                    chatViewModel.revertPlanChange()
                                 }
                             )
                         }
@@ -907,7 +923,11 @@ fun AioAppShell(
                                 },
                                 onDeleteDevFile = { studiosViewModel.deleteDevFile(it) },
                                 onDeleteCreativeAsset = { creativeViewModel.deleteAsset(it) },
-                                duskManifestsByProjectId = duskProjects.associateBy { it.projectId },
+                                activeTombstones = activeTombstones,
+                                duskManifestsByProjectId = (duskProjects.associateBy { it.projectId } + duskProjectManifests),
+                                onDeleteHistoricalCreation = { title, hash, pid, cid ->
+                                    studiosViewModel.deleteHistoricalCreation(title, hash, pid, cid)
+                                },
                                 onOpenInDusk = { pid ->
                                     duskInitialProjectId = pid
                                     duskInitialFilePath = null
@@ -920,6 +940,16 @@ fun AioAppShell(
                                     duskInitialFilePath = null
                                     duskInitialTab = 0
                                     showDuskSheet = true
+                                },
+                                modularMigrationNotice = modularMigrationNotice,
+                                canUndoModularMigration = canUndoModularMigration,
+                                onUndoModularMigration = { studiosViewModel.undoAutoModularMigration() },
+                                onDismissModularMigrationNotice = { studiosViewModel.dismissModularMigrationNotice() },
+                                onToggleFavoriteManifest = { studiosViewModel.toggleManifestFavorite(it) },
+                                onExportProjectAiop = { pid -> studiosViewModel.exportProjectAiopBytes(pid) },
+                                onImportProjectAiopBytes = { bytes ->
+                                    studiosViewModel.importProjectAiopBytes(bytes)
+                                    mainViewModel.refreshDuskWorkspace()
                                 }
                             )
                         }
@@ -1293,6 +1323,32 @@ fun AioAppShell(
                 onSyncProject = { pid, backend -> mainViewModel.syncProjectToCloud(pid, backend) },
                 onBuildAndroidApk = { pid -> mainViewModel.triggerDuskAndroidApkBuild(pid) },
                 onRefreshWorkflowRuns = { mainViewModel.refreshDuskWorkflowRuns() },
+                onExportAiop = { pid ->
+                    launchScope.launch {
+                        val exported = mainViewModel.exportDuskProjectAiop(pid)
+                        if (exported != null) {
+                            val (fileName, bytes) = exported
+                            val outFile = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
+                                .let { dir -> java.io.File(dir, fileName).apply { writeBytes(bytes) } }
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                outFile
+                            )
+                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "application/octet-stream"
+                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                putExtra(android.content.Intent.EXTRA_SUBJECT, fileName)
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(android.content.Intent.createChooser(sendIntent, "Share $fileName"))
+                            }
+                        } else {
+                            android.widget.Toast.makeText(context, "Could not export .aiop archive.", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
                 onDismiss = { showDuskSheet = false }
             )
         }

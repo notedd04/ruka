@@ -152,9 +152,15 @@ object OffscreenCreationInspector {
         context: Context,
         compiledHtml: String,
         contentHash: String,
-        timeoutMs: Long = 5_200L
+        timeoutMs: Long = 5_200L,
+        projectIdOrSlug: String? = null
     ): CreationInspectionReport? {
         if (compiledHtml.isBlank()) return null
+
+        val vfs = AioSandboxVfs(context.applicationContext)
+        val projectLoader = ProjectWebViewLoader(context.applicationContext, vfs)
+        val preflight = projectIdOrSlug?.takeIf { it.isNotBlank() }?.let { projectLoader.preflightProject(it) }?.takeIf { it.ok && it.manifest != null }
+        val baseOriginUrl = preflight?.manifest?.projectOriginBaseUrl() ?: ArkEngineBuilder.ARK_ORIGIN_BASE_URL
 
         val isLandscapeHint = Regex(
             """<meta[^>]*aio-orientation[^>]*landscape""",
@@ -237,13 +243,18 @@ object OffscreenCreationInspector {
                             ): WebResourceResponse? {
                                 val reqUri = request?.url
                                 val url = reqUri?.toString().orEmpty()
+                                if (preflight != null && ProjectWebViewLoader.resolveHostSlug(reqUri) != null) {
+                                    val served = projectLoader.interceptRequest(
+                                        request = request,
+                                        expectedProjectSlug = preflight.manifest?.slug,
+                                        expectedRevision = preflight.manifest?.currentRevision ?: 1,
+                                        onDiagnosticError = { diag -> recordInspectError(errors, diag) }
+                                    )
+                                    if (served != null) return served
+                                }
                                 val bundledPath = reqUri?.let { com.example.GameWindowActivity.resolveBundledVendorAssetPath(it) }
                                 if (bundledPath != null) {
-                                    val mime = when {
-                                        bundledPath.endsWith(".js") || bundledPath.endsWith(".mjs") -> "application/javascript"
-                                        bundledPath.endsWith(".json") -> "application/json"
-                                        else -> "application/octet-stream"
-                                    }
+                                    val mime = ProjectWebViewLoader.mimeTypeForPath(bundledPath)
                                     val stream = runCatching { context.applicationContext.assets.open(bundledPath) }.getOrNull()
                                     if (stream != null) {
                                         return WebResourceResponse(mime, "UTF-8", stream)
@@ -251,8 +262,8 @@ object OffscreenCreationInspector {
                                 }
                                 // Block external network fetches during offline sandbox inspection
                                 if (url.startsWith("http://") || url.startsWith("https://")) {
-                                    if (!url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL)) {
-                                        val mime = if (url.contains(".js", ignoreCase = true)) "application/javascript" else "text/plain"
+                                    if (!url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) && !url.startsWith(baseOriginUrl)) {
+                                        val mime = if (url.contains(".js", ignoreCase = true)) "text/javascript" else "text/plain"
                                         return WebResourceResponse(
                                             mime,
                                             "UTF-8",
@@ -275,7 +286,7 @@ object OffscreenCreationInspector {
                     webView.layout(0, 0, renderW, renderH)
 
                     webView.loadDataWithBaseURL(
-                        ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                        baseOriginUrl,
                         instrumentedHtml,
                         "text/html",
                         "utf-8",
