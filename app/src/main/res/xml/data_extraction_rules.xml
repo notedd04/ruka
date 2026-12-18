@@ -2,8 +2,16 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="aio_encrypted_key_vault.xml"/>
+        <exclude domain="sharedpref" path="aio_web_session_vault.xml"/>
+        <exclude domain="sharedpref" path="aio_stability_prefs.xml"/>
+        <exclude domain="file" path="aio_request_journals"/>
+        <exclude domain="file" path="aio_stability"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="aio_encrypted_key_vault.xml"/>
+        <exclude domain="sharedpref" path="aio_web_session_vault.xml"/>
+        <exclude domain="sharedpref" path="aio_stability_prefs.xml"/>
+        <exclude domain="file" path="aio_request_journals"/>
+        <exclude domain="file" path="aio_stability"/>
     </device-transfer>
 </data-extraction-rules>

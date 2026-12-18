@@ -180,6 +180,67 @@ class ChatViewModel(
     private val _highDemandPause = MutableStateFlow<HighDemandPauseState?>(null)
     val highDemandPause: StateFlow<HighDemandPauseState?> = _highDemandPause.asStateFlow()
 
+    val webUsageSnapshot: StateFlow<com.example.gemini.protocol.UsageSnapshot?> =
+        container.userPreferencesStore.activeWebAccountIdFlow
+            .flatMapLatest { accId ->
+                if (accId.isNullOrBlank()) flowOf(null)
+                else flow {
+                    emit(container.webSessionVault.getAccount(accId)?.usageSnapshot)
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeAccountLabel: StateFlow<String?> =
+        container.userPreferencesStore.activeWebAccountIdFlow
+            .map { accId ->
+                if (accId.isNullOrBlank()) null
+                else container.webSessionVault.getAccount(accId)?.label
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _rateLimitAskPrompt = MutableStateFlow<com.example.ui.components.RateLimitAskPromptUi?>(null)
+    val rateLimitAskPrompt: StateFlow<com.example.ui.components.RateLimitAskPromptUi?> = _rateLimitAskPrompt.asStateFlow()
+
+    private val _emptyReplyPrompt = MutableStateFlow<com.example.ui.components.EmptyReplyPromptUi?>(null)
+    val emptyReplyPrompt: StateFlow<com.example.ui.components.EmptyReplyPromptUi?> = _emptyReplyPrompt.asStateFlow()
+
+    fun handleRateLimitAction(action: com.example.ui.components.RateLimitAskAction) {
+        val prompt = _rateLimitAskPrompt.value ?: return
+        _rateLimitAskPrompt.value = null
+        when (action) {
+            com.example.ui.components.RateLimitAskAction.SWITCH_ACCOUNT -> {
+                prompt.nextAccountId?.let { nextId ->
+                    viewModelScope.launch {
+                        container.userPreferencesStore.setActiveWebAccountId(nextId)
+                    }
+                }
+            }
+            com.example.ui.components.RateLimitAskAction.SWITCH_MODEL -> {
+                prompt.nextModelId?.let { nextModel ->
+                    _selectedModelId.value = nextModel
+                }
+            }
+            com.example.ui.components.RateLimitAskAction.WAIT_FOR_RESET -> Unit
+            com.example.ui.components.RateLimitAskAction.CANCEL -> Unit
+        }
+    }
+
+    fun dismissEmptyReplyPrompt() {
+        _emptyReplyPrompt.value = null
+    }
+
+    fun syncRemoteChats() {
+        viewModelScope.launch {
+            val activeAccId = container.userPreferencesStore.activeWebAccountIdFlow.value ?: return@launch
+            val account = container.webSessionVault.getAccount(activeAccId) ?: return@launch
+            val client = container.geminiClientFactory.getClient(
+                com.example.gemini.protocol.GeminiConnectionMode.WEB_SESSION,
+                account
+            )
+            container.geminiAccountSyncCoordinator.refreshUsage(account, client)
+        }
+    }
+
     @Volatile
     private var currentDeveloperMode: Boolean = false
 
@@ -382,6 +443,15 @@ class ChatViewModel(
         statusCode: Int? = null,
         sourceHeader: String = ""
     ) {
+        if (model.providerId == ProviderId.GEMINI) {
+            // Spec §3 & §9: No global cooldown timers for Gemini. Waiting is driven by real usage state.
+            val activeAccId = container.userPreferencesStore.activeWebAccountIdFlow.value
+            if (!activeAccId.isNullOrBlank()) {
+                val resetAt = System.currentTimeMillis() + (cooldownMs ?: 45_000L)
+                container.webSessionVault.updateAccountState(activeAccId, com.example.gemini.protocol.AccountState.LIMITED(resetAt))
+            }
+            return
+        }
         val acctHash = providerAccountKeyHash(model.providerId)
         val resolvedMs = cooldownMs ?: com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(
             headerValue = sourceHeader.ifBlank { null },
@@ -5511,7 +5581,7 @@ class ChatViewModel(
         val live = activeLiveSession
         activeLiveSession = null
         if (live != null) {
-            CoroutineScope(Dispatchers.IO).launch { runCatching { live.close() } }
+            container.launchBackgroundCleanup { live.close() }
         }
         container.audioMediaHelper.stopPlayback()
         container.universalVoiceEngine.shutdown()

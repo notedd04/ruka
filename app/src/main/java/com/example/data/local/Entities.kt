@@ -502,3 +502,84 @@ data class ExternalSyncStateEntity(
     val lastSyncedAtMillis: Long = System.currentTimeMillis(),
     val conflictState: String = "CLEAN" // CLEAN | CONFLICT | PENDING_PUSH | PENDING_PULL
 )
+
+@Entity(
+    tableName = "remote_chat_bindings",
+    indices = [
+        androidx.room.Index(value = ["localConversationId", "accountId"], unique = true),
+        androidx.room.Index(value = ["remoteConversationId"])
+    ]
+)
+data class RemoteChatBindingEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val localConversationId: String,
+    val accountId: String,
+    val remoteConversationId: String,
+    val lastResponseId: String = "",
+    val lastChoiceId: String = "",
+    val remoteTitle: String = "",
+    val lastSyncedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "chat_task_records",
+    indices = [
+        androidx.room.Index(value = ["conversationId"], unique = true),
+        androidx.room.Index(value = ["updatedAtMillis"])
+    ]
+)
+data class ChatTaskRecordEntity(
+    @PrimaryKey val conversationId: String,
+    val currentRequest: String = "",
+    val planJson: String = "",
+    val currentStepIndex: Int = 0,
+    val currentStepTitle: String = "",
+    val pendingToolCallJson: String = "",
+    val lastGoodSnapshotHash: String = "",
+    val remoteChatIdsJson: String = "{}",
+    val status: String = "IDLE", // IDLE | RUNNING | WAITING_APPROVAL | BLOCKED | COMPLETED
+    val activeCreationId: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "work_logs",
+    indices = [
+        androidx.room.Index(value = ["messageId"]),
+        androidx.room.Index(value = ["conversationId", "stepIndex"]),
+        androidx.room.Index(value = ["createdAtMillis"])
+    ]
+)
+data class WorkLogEntity(
+    @PrimaryKey val id: String = java.util.UUID.randomUUID().toString(),
+    val conversationId: String,
+    val messageId: String,
+    val stepIndex: Int,
+    val stepTitle: String,
+    val toolName: String,
+    val inputSummary: String = "",
+    val outputSummary: String = "",
+    val exitCode: Int = 0,
+    val durationMs: Long = 0L,
+    val findingsJson: String = "[]",
+    val status: String = "SUCCESS", // RUNNING | SUCCESS | FAILED | STOPPED
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "creation_registry",
+    indices = [
+        androidx.room.Index(value = ["creationId"], unique = true),
+        androidx.room.Index(value = ["projectId"]),
+        androidx.room.Index(value = ["relativeFilePath"])
+    ]
+)
+data class CreationRegistryEntity(
+    @PrimaryKey val creationId: String,
+    val projectId: String,
+    val title: String,
+    val relativeFilePath: String, // e.g. "src/index.html"
+    val entryPath: String = "src/index.html",
+    val sourceHash: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)

@@ -41,7 +41,11 @@ import kotlinx.coroutines.withContext
         ChatAttachmentEntity::class,
         DeletedCreationTombstoneEntity::class,
         ModelCallDiagnosticEntity::class,
-        ExternalSyncStateEntity::class
+        ExternalSyncStateEntity::class,
+        RemoteChatBindingEntity::class,
+        ChatTaskRecordEntity::class,
+        WorkLogEntity::class,
+        CreationRegistryEntity::class
     ],
     version = AioDatabase.CURRENT_VERSION,
     exportSchema = true
@@ -73,9 +77,13 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun deletedCreationTombstoneDao(): DeletedCreationTombstoneDao
     abstract fun modelCallDiagnosticDao(): ModelCallDiagnosticDao
     abstract fun externalSyncStateDao(): ExternalSyncStateDao
+    abstract fun remoteChatBindingDao(): RemoteChatBindingDao
+    abstract fun chatTaskRecordDao(): ChatTaskRecordDao
+    abstract fun workLogDao(): WorkLogDao
+    abstract fun creationRegistryDao(): CreationRegistryDao
 
     companion object {
-        const val CURRENT_VERSION = 9
+        const val CURRENT_VERSION = 10
         const val DB_NAME = "aio_mobile_studio.db"
         private const val MAX_BACKUPS = 3
 
@@ -543,6 +551,105 @@ abstract class AioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10: Migration = object : Migration(9, 10) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `remote_chat_bindings` (
+                        `id` TEXT NOT NULL,
+                        `localConversationId` TEXT NOT NULL,
+                        `accountId` TEXT NOT NULL,
+                        `remoteConversationId` TEXT NOT NULL,
+                        `lastResponseId` TEXT NOT NULL,
+                        `lastChoiceId` TEXT NOT NULL,
+                        `remoteTitle` TEXT NOT NULL,
+                        `lastSyncedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_remote_chat_bindings_localConversationId_accountId` ON `remote_chat_bindings` (`localConversationId`, `accountId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_remote_chat_bindings_remoteConversationId` ON `remote_chat_bindings` (`remoteConversationId`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_task_records` (
+                        `conversationId` TEXT NOT NULL,
+                        `currentRequest` TEXT NOT NULL,
+                        `planJson` TEXT NOT NULL,
+                        `currentStepIndex` INTEGER NOT NULL,
+                        `currentStepTitle` TEXT NOT NULL,
+                        `pendingToolCallJson` TEXT NOT NULL,
+                        `lastGoodSnapshotHash` TEXT NOT NULL,
+                        `remoteChatIdsJson` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `activeCreationId` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`conversationId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_chat_task_records_updatedAtMillis` ON `chat_task_records` (`updatedAtMillis`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `work_logs` (
+                        `id` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `messageId` TEXT NOT NULL,
+                        `stepIndex` INTEGER NOT NULL,
+                        `stepTitle` TEXT NOT NULL,
+                        `toolName` TEXT NOT NULL,
+                        `inputSummary` TEXT NOT NULL,
+                        `outputSummary` TEXT NOT NULL,
+                        `exitCode` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `findingsJson` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_work_logs_messageId` ON `work_logs` (`messageId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_work_logs_conversationId_stepIndex` ON `work_logs` (`conversationId`, `stepIndex`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_work_logs_createdAtMillis` ON `work_logs` (`createdAtMillis`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `creation_registry` (
+                        `creationId` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `relativeFilePath` TEXT NOT NULL,
+                        `entryPath` TEXT NOT NULL,
+                        `sourceHash` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`creationId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_creation_registry_projectId` ON `creation_registry` (`projectId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_creation_registry_relativeFilePath` ON `creation_registry` (`relativeFilePath`)"
+                )
+            }
+        }
+
         /**
          * Every schema change from here on must add a [Migration] to this list and a matching
          * schema JSON (exported to app/schemas). Destructive fallback is deliberately NOT enabled
@@ -556,7 +663,8 @@ abstract class AioDatabase : RoomDatabase() {
             MIGRATION_5_6,
             MIGRATION_6_7,
             MIGRATION_7_8,
-            MIGRATION_8_9
+            MIGRATION_8_9,
+            MIGRATION_9_10
         )
 
         @Volatile

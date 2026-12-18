@@ -1,0 +1,461 @@
+package com.example.gemini.android
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import android.webkit.CookieManager
+import com.example.gemini.protocol.GeminiCapability
+import com.example.gemini.protocol.ModelInfo
+import com.example.gemini.protocol.ProtocolRedactor
+import com.example.gemini.protocol.UsageSnapshot
+import com.example.gemini.protocol.WebAccountState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+data class WebAccountRecord(
+    val id: String,
+    val label: String,
+    val state: WebAccountState = WebAccountState.ACTIVE,
+    val limitedUntilMillis: Long? = null,
+    val usageSnapshot: UsageSnapshot = UsageSnapshot(),
+    val capabilities: Set<GeminiCapability> = setOf(
+        GeminiCapability.TEXT,
+        GeminiCapability.STREAMING,
+        GeminiCapability.VISION,
+        GeminiCapability.IMAGE_GEN
+    ),
+    val modelsOffered: List<ModelInfo> = emptyList(),
+    val maskedCookieHint: String = "",
+    val lastGoodAtMillis: Long = 0L,
+    val lastRefreshedAtMillis: Long = 0L,
+    val cooldownUntilMillis: Long? = null // diagnostics only; never drives a global timer
+) {
+    val isHealthyForUse: Boolean
+        get() = state == WebAccountState.ACTIVE ||
+            (state == WebAccountState.LIMITED && (limitedUntilMillis ?: 0L) in 1L..System.currentTimeMillis())
+}
+
+/**
+ * Multi-account vault for Gemini Web sessions.
+ * - Cookies are encrypted with Android Keystore AES-256-GCM; never written plaintext to disk, logs,
+ *   crash reports, backups, or UI state.
+ * - UI and ViewModels see [WebAccountRecord] (account IDs & metadata only).
+ * - Host-restricted strictly to `gemini.google.com` and `accounts.google.com`.
+ */
+class WebSessionVault(context: Context) {
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val lock = Any()
+
+    private val _accounts = MutableStateFlow<List<WebAccountRecord>>(emptyList())
+    val accounts: StateFlow<List<WebAccountRecord>> = _accounts.asStateFlow()
+
+    init {
+        refreshFromDisk()
+    }
+
+    fun refreshFromDisk() {
+        synchronized(lock) {
+            val raw = prefs.getString(KEY_ACCOUNTS_METADATA, "[]") ?: "[]"
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: JSONArray()
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { parseRecord(it) }?.let { add(it) }
+                }
+            }
+            _accounts.value = list
+        }
+    }
+
+    fun listAccounts(): List<WebAccountRecord> = _accounts.value
+
+    fun findAccount(id: String): WebAccountRecord? = _accounts.value.firstOrNull { it.id == id }
+
+    fun saveAccountWithCookies(
+        existingId: String? = null,
+        label: String,
+        cookieHeader: String,
+        initialModels: List<ModelInfo> = emptyList(),
+        initialUsage: UsageSnapshot = UsageSnapshot()
+    ): WebAccountRecord {
+        val sanitizedHeader = sanitizeCookieHeader(cookieHeader)
+        require(extractCookieValue(sanitizedHeader, "__Secure-1PSID").isNotBlank()) {
+            "Missing required __Secure-1PSID session cookie."
+        }
+        val now = System.currentTimeMillis()
+        synchronized(lock) {
+            val current = _accounts.value.toMutableList()
+            val targetId = existingId?.takeIf { it.isNotBlank() } ?: "wacct_${UUID.randomUUID().toString().take(8)}"
+            val cleanLabel = label.trim().ifBlank { "Account ${current.size + 1}" }.take(40)
+            val prev = current.firstOrNull { it.id == targetId }
+
+            storeEncryptedBlob(targetId, sanitizedHeader)
+
+            val psidVal = extractCookieValue(sanitizedHeader, "__Secure-1PSID")
+            val masked = "PSID ••••${psidVal.takeLast(4).ifBlank { "****" }}"
+            val record = WebAccountRecord(
+                id = targetId,
+                label = cleanLabel,
+                state = WebAccountState.ACTIVE,
+                limitedUntilMillis = null,
+                usageSnapshot = if (initialUsage.readAtMillis != null) initialUsage else (prev?.usageSnapshot ?: UsageSnapshot()),
+                capabilities = prev?.capabilities ?: setOf(
+                    GeminiCapability.TEXT,
+                    GeminiCapability.STREAMING,
+                    GeminiCapability.VISION,
+                    GeminiCapability.IMAGE_GEN
+                ),
+                modelsOffered = initialModels.ifEmpty { prev?.modelsOffered.orEmpty() },
+                maskedCookieHint = masked,
+                lastGoodAtMillis = now,
+                lastRefreshedAtMillis = now,
+                cooldownUntilMillis = null
+            )
+
+            val idx = current.indexOfFirst { it.id == targetId }
+            if (idx >= 0) current[idx] = record else current.add(record)
+            persistMetadataLocked(current)
+            return record
+        }
+    }
+
+    fun renameAccount(accountId: String, newLabel: String) {
+        val clean = newLabel.trim().take(40)
+        if (clean.isBlank()) return
+        updateAccount(accountId) { it.copy(label = clean) }
+    }
+
+    fun updateAccountState(
+        accountId: String,
+        state: WebAccountState,
+        limitedUntilMillis: Long? = null,
+        cooldownUntilMillis: Long? = null
+    ) {
+        val now = System.currentTimeMillis()
+        updateAccount(accountId) { rec ->
+            rec.copy(
+                state = state,
+                limitedUntilMillis = if (state == WebAccountState.LIMITED) limitedUntilMillis else null,
+                lastGoodAtMillis = if (state == WebAccountState.ACTIVE) now else rec.lastGoodAtMillis,
+                cooldownUntilMillis = cooldownUntilMillis ?: rec.cooldownUntilMillis
+            )
+        }
+    }
+
+    fun updateUsageSnapshot(accountId: String, snapshot: UsageSnapshot) {
+        val now = System.currentTimeMillis()
+        updateAccount(accountId) { rec ->
+            val atCap = (snapshot.currentPercent ?: 0) >= 100 || (snapshot.weeklyPercent ?: 0) >= 100
+            rec.copy(
+                usageSnapshot = snapshot,
+                state = if (atCap) WebAccountState.LIMITED else if (rec.state == WebAccountState.LIMITED) WebAccountState.ACTIVE else rec.state,
+                limitedUntilMillis = if (atCap) snapshot.currentResetAtMillis else rec.limitedUntilMillis,
+                lastRefreshedAtMillis = now
+            )
+        }
+    }
+
+    fun updateModelsAndCapabilities(
+        accountId: String,
+        models: List<ModelInfo>,
+        capabilities: Set<GeminiCapability>
+    ) {
+        updateAccount(accountId) { rec ->
+            rec.copy(
+                modelsOffered = models.ifEmpty { rec.modelsOffered },
+                capabilities = rec.capabilities + capabilities
+            )
+        }
+    }
+
+    /** Updates rotated cookies (e.g. __Secure-1PSIDTS) inside encrypted vault immediately. */
+    fun mergeRotatedCookies(accountId: String, setCookiePairs: Map<String, String>) {
+        if (setCookiePairs.isEmpty()) return
+        synchronized(lock) {
+            val existing = getDecryptedCookieHeader(accountId).orEmpty()
+            if (existing.isBlank()) return
+            val map = parseCookiePairs(existing).toMutableMap()
+            setCookiePairs.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) map[k.trim()] = v.trim()
+            }
+            val merged = map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+            storeEncryptedBlob(accountId, merged)
+            val now = System.currentTimeMillis()
+            updateAccountLocked(accountId) { it.copy(lastRefreshedAtMillis = now, state = WebAccountState.ACTIVE) }
+        }
+    }
+
+    /** Disconnect clears session cookies & WebView CookieManager without deleting the account slot unless requested. */
+    fun disconnectAccount(accountId: String) {
+        synchronized(lock) {
+            prefs.edit().remove(blobKey(accountId)).apply()
+            updateAccountLocked(accountId) {
+                it.copy(state = WebAccountState.NEEDS_REAUTH, maskedCookieHint = "Disconnected")
+            }
+        }
+        clearAppWebViewCookies()
+    }
+
+    fun removeAccount(accountId: String) {
+        synchronized(lock) {
+            prefs.edit().remove(blobKey(accountId)).apply()
+            val updated = _accounts.value.filterNot { it.id == accountId }
+            persistMetadataLocked(updated)
+        }
+        clearAppWebViewCookies()
+    }
+
+    fun hasCookies(accountId: String): Boolean =
+        !getDecryptedCookieHeader(accountId).isNullOrBlank()
+
+    /** Strictly for the transport / proxy layer — UI/ViewModels must never read this. */
+    internal fun getDecryptedCookieHeader(accountId: String): String? {
+        synchronized(lock) {
+            val packed = prefs.getString(blobKey(accountId), null) ?: return null
+            return decryptString(packed)?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun updateAccount(accountId: String, transform: (WebAccountRecord) -> WebAccountRecord) {
+        synchronized(lock) {
+            updateAccountLocked(accountId, transform)
+        }
+    }
+
+    private fun updateAccountLocked(accountId: String, transform: (WebAccountRecord) -> WebAccountRecord) {
+        val list = _accounts.value.map { if (it.id == accountId) transform(it) else it }
+        persistMetadataLocked(list)
+    }
+
+    private fun persistMetadataLocked(list: List<WebAccountRecord>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(serializeRecord(it)) }
+        prefs.edit().putString(KEY_ACCOUNTS_METADATA, arr.toString()).apply()
+        _accounts.value = list
+    }
+
+    private fun storeEncryptedBlob(accountId: String, cookieHeader: String) {
+        val encrypted = encryptString(cookieHeader)
+        prefs.edit().putString(blobKey(accountId), encrypted).apply()
+    }
+
+    private fun blobKey(accountId: String): String = "blob_$accountId"
+
+    private fun getOrCreateAesKey(): SecretKey? {
+        return runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            generator.init(spec)
+            generator.generateKey()
+        }.getOrNull()
+    }
+
+    private fun encryptString(plaintext: String): String {
+        val ksKey = getOrCreateAesKey()
+        if (ksKey != null) {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, ksKey)
+            val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val body = Base64.encodeToString(cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+            return "ks1:$iv:$body"
+        }
+        // Fallback only in Robolectric/non-Keystore JVM test environment; generates app-local AES-GCM key
+        val testKeyBytes = getOrCreateTestFallbackKeyBytes()
+        val ivBytes = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(testKeyBytes, "AES"), GCMParameterSpec(128, ivBytes))
+        val body = Base64.encodeToString(cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        val iv = Base64.encodeToString(ivBytes, Base64.NO_WRAP)
+        return "fb1:$iv:$body"
+    }
+
+    private fun decryptString(encoded: String): String? {
+        return runCatching {
+            val parts = encoded.split(':', limit = 3)
+            if (parts.size != 3) return null
+            val prefix = parts[0]
+            val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+            val body = Base64.decode(parts[2], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            val key = if (prefix == "ks1") {
+                getOrCreateAesKey() ?: return null
+            } else {
+                javax.crypto.spec.SecretKeySpec(getOrCreateTestFallbackKeyBytes(), "AES")
+            }
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(body), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    private fun getOrCreateTestFallbackKeyBytes(): ByteArray {
+        val existing = prefs.getString("_jvm_fb_key", null)
+        if (!existing.isNullOrBlank()) return Base64.decode(existing, Base64.NO_WRAP)
+        val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        prefs.edit().putString("_jvm_fb_key", Base64.encodeToString(raw, Base64.NO_WRAP)).apply()
+        return raw
+    }
+
+    private fun serializeRecord(r: WebAccountRecord): JSONObject = JSONObject().apply {
+        put("id", r.id)
+        put("label", r.label)
+        put("state", r.state.name)
+        if (r.limitedUntilMillis != null) put("limitedUntilMillis", r.limitedUntilMillis)
+        put("maskedCookieHint", ProtocolRedactor.redact(r.maskedCookieHint))
+        put("lastGoodAtMillis", r.lastGoodAtMillis)
+        put("lastRefreshedAtMillis", r.lastRefreshedAtMillis)
+        if (r.cooldownUntilMillis != null) put("cooldownUntilMillis", r.cooldownUntilMillis)
+        put("capabilities", JSONArray(r.capabilities.map { it.name }))
+        put("usage", JSONObject().apply {
+            r.usageSnapshot.currentPercent?.let { put("currentPercent", it) }
+            r.usageSnapshot.currentResetAt?.let { put("currentResetAt", it) }
+            r.usageSnapshot.currentResetAtMillis?.let { put("currentResetAtMillis", it) }
+            r.usageSnapshot.weeklyPercent?.let { put("weeklyPercent", it) }
+            r.usageSnapshot.weeklyResetAt?.let { put("weeklyResetAt", it) }
+            r.usageSnapshot.readAtMillis?.let { put("readAtMillis", it) }
+            put("isEstimated", r.usageSnapshot.isEstimated)
+        })
+        put("models", JSONArray().apply {
+            r.modelsOffered.forEach { m ->
+                put(JSONObject().apply {
+                    put("id", m.id)
+                    put("displayName", m.displayName)
+                    put("shortName", m.shortName)
+                    put("isAlwaysAvailable", m.isAlwaysAvailable)
+                    put("isLimitedTier", m.isLimitedTier)
+                })
+            }
+        })
+    }
+
+    private fun parseRecord(obj: JSONObject): WebAccountRecord? {
+        val id = obj.optString("id", "").trim()
+        if (id.isBlank()) return null
+        val state = runCatching { WebAccountState.valueOf(obj.optString("state", "ACTIVE")) }
+            .getOrDefault(WebAccountState.ACTIVE)
+        val caps = buildSet {
+            val arr = obj.optJSONArray("capabilities") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                runCatching { GeminiCapability.valueOf(arr.optString(i)) }.getOrNull()?.let { add(it) }
+            }
+        }
+        val usageObj = obj.optJSONObject("usage")
+        val usage = if (usageObj != null) {
+            UsageSnapshot(
+                currentPercent = if (usageObj.has("currentPercent")) usageObj.optInt("currentPercent") else null,
+                currentResetAt = usageObj.optString("currentResetAt", "").takeIf { it.isNotBlank() },
+                currentResetAtMillis = if (usageObj.has("currentResetAtMillis")) usageObj.optLong("currentResetAtMillis") else null,
+                weeklyPercent = if (usageObj.has("weeklyPercent")) usageObj.optInt("weeklyPercent") else null,
+                weeklyResetAt = usageObj.optString("weeklyResetAt", "").takeIf { it.isNotBlank() },
+                readAtMillis = if (usageObj.has("readAtMillis")) usageObj.optLong("readAtMillis") else null,
+                isEstimated = usageObj.optBoolean("isEstimated", false)
+            )
+        } else UsageSnapshot()
+        val models = buildList {
+            val arr = obj.optJSONArray("models") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val mid = m.optString("id", "").trim()
+                if (mid.isNotBlank()) {
+                    add(
+                        ModelInfo(
+                            id = mid,
+                            displayName = m.optString("displayName", mid),
+                            shortName = m.optString("shortName", mid),
+                            isAlwaysAvailable = m.optBoolean("isAlwaysAvailable", false),
+                            isLimitedTier = m.optBoolean("isLimitedTier", false)
+                        )
+                    )
+                }
+            }
+        }
+        return WebAccountRecord(
+            id = id,
+            label = obj.optString("label", id).ifBlank { id },
+            state = state,
+            limitedUntilMillis = if (obj.has("limitedUntilMillis")) obj.optLong("limitedUntilMillis") else null,
+            usageSnapshot = usage,
+            capabilities = caps,
+            modelsOffered = models,
+            maskedCookieHint = obj.optString("maskedCookieHint", ""),
+            lastGoodAtMillis = obj.optLong("lastGoodAtMillis", 0L),
+            lastRefreshedAtMillis = obj.optLong("lastRefreshedAtMillis", 0L),
+            cooldownUntilMillis = if (obj.has("cooldownUntilMillis")) obj.optLong("cooldownUntilMillis") else null
+        )
+    }
+
+    companion object {
+        const val PREFS_NAME = "aio_web_session_vault"
+        private const val KEY_ACCOUNTS_METADATA = "accounts_meta_v1"
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "aio_web_session_aes256"
+
+        fun sanitizeCookieHeader(raw: String): String {
+            val cleaned = raw.trim()
+                .removePrefix("Cookie:")
+                .removePrefix("cookie:")
+                .trim()
+            val pairs = parseCookiePairs(cleaned)
+            return pairs.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        }
+
+        fun buildFromManualPair(psid: String, psidts: String?): String {
+            val p1 = psid.trim().removePrefix("__Secure-1PSID=").trim()
+            val p2 = psidts?.trim()?.removePrefix("__Secure-1PSIDTS=")?.trim().orEmpty()
+            return buildString {
+                append("__Secure-1PSID=").append(p1)
+                if (p2.isNotBlank()) {
+                    append("; __Secure-1PSIDTS=").append(p2)
+                }
+            }
+        }
+
+        fun extractCookieValue(cookieHeader: String, name: String): String {
+            return parseCookiePairs(cookieHeader).entries
+                .firstOrNull { it.key.equals(name, ignoreCase = true) }
+                ?.value.orEmpty()
+        }
+
+        fun parseCookiePairs(cookieHeader: String): Map<String, String> {
+            val map = LinkedHashMap<String, String>()
+            cookieHeader.split(';').forEach { part ->
+                val eq = part.indexOf('=')
+                if (eq > 0) {
+                    val k = part.substring(0, eq).trim()
+                    val v = part.substring(eq + 1).trim()
+                    if (k.isNotBlank() && v.isNotBlank()) {
+                        map[k] = v
+                    }
+                }
+            }
+            return map
+        }
+
+        fun clearAppWebViewCookies() {
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.removeAllCookies(null)
+                cm.flush()
+            }
+        }
+    }
+}

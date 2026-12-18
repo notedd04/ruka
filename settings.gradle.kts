@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "AIO Mobile"
 
 include(":app")
+include(":gemini-protocol")

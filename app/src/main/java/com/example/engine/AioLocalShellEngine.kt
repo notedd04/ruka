@@ -1028,7 +1028,11 @@ class AioLocalShellEngine(
                     ShellExecOutput(if (report.passed) 0 else 1, statusText, "dusk check", cwd)
                 } else {
                     val (manifestOk, manifestIssues) = vfs.validateProject(effectiveProjectId)
+                    // Spec §14: Bookkeeping is not code. Exclude .aio, .history, logs, and hidden files
                     val files = vfs.listProjectFiles(effectiveProjectId).filter {
+                        !it.relativePath.startsWith(".aio/") &&
+                        !it.relativePath.startsWith(".history/") &&
+                        !it.relativePath.startsWith("logs/") &&
                         it.language in setOf("html", "js", "css", "aio", "kt", "kts", "xml", "json")
                     }
                     if (files.isEmpty()) {
@@ -1042,7 +1046,7 @@ class AioLocalShellEngine(
                     val allIssues = mutableListOf<String>()
                     var warnings = 0
                     var passedAll = manifestOk
-                    if (!manifestOk) manifestIssues.forEach { allIssues += "- [MANIFEST] $it" }
+                    if (!manifestOk) manifestIssues.forEach { allIssues += "- [ERROR] project.aio: $it" }
                     files.forEach { entry ->
                         val text = vfs.readFileContent(effectiveProjectId, entry.relativePath).orEmpty()
                         val report = if (entry.language in setOf("kt", "kts", "java")) {
@@ -1064,6 +1068,10 @@ class AioLocalShellEngine(
                                 }
                             }
                         }
+                    }
+                    // Spec §14: A failing check with no findings is itself a bug and is reported as one
+                    if (!passedAll && allIssues.isEmpty()) {
+                        allIssues += "- [ERROR] internal: check failed with 0 findings (checker bug)"
                     }
                     val summaryMsg = if (passedAll) {
                         "aio check PASS (${files.size} file(s) verified, warnings=$warnings, entry=${manifest?.normalizedMainPath() ?: "src/index.html"})"

@@ -236,6 +236,11 @@ object AioStaticValidator {
         )
     }
 
+    private val UNDEFINED_SYMBOL_RE = Regex(
+        """(?:ReferenceError:\s*([A-Za-z_$][\w$]*)\s+is\s+not\s+defined|([A-Za-z_$][\w$]*)\s+is\s+not\s+(?:defined|a\s+function|iterable)|Cannot\s+(?:read|set)\s+propert(?:y|ies)\s+(?:of\s+undefined|['"]([A-Za-z_$][\w$]*)['"]))""",
+        RegexOption.IGNORE_CASE
+    )
+
     fun mapErrorToSymbol(
         filePath: String,
         rawContent: String,
@@ -243,20 +248,46 @@ object AioStaticValidator {
         radius: Int = 5
     ): LineSymbolMapping? {
         if (rawContent.isBlank()) return null
-        val lines = ProjectFileCacheRepository.normalizeNewlines(rawContent).lines()
+        val normalized = ProjectFileCacheRepository.normalizeNewlines(rawContent)
+        val lines = normalized.lines()
         if (lines.isEmpty()) return null
-        val ln = extractLineNumber(errorText) ?: return null
-        val clamped = ln.coerceIn(1, lines.size)
-        val indexDoc = AioIndexEngine.extractEmbeddedIndex(rawContent)
-            ?: AioIndexEngine.buildIndex(filePath = filePath, rawContent = rawContent)
+
+        val extractedLn = extractLineNumber(errorText)
+        val errIdent = UNDEFINED_SYMBOL_RE.find(errorText)?.let { m ->
+            listOf(1, 2, 3).firstNotNullOfOrNull { idx -> m.groupValues.getOrNull(idx)?.takeIf { it.isNotBlank() } }
+        }
+
+        // If runtime reported L1 / missing line (common for inline/injected HTML scripts) and an identifier
+        // appears in the error text, locate the actual JS line mentioning that identifier.
+        val resolvedLn = when {
+            extractedLn != null && extractedLn > 1 -> extractedLn
+            !errIdent.isNullOrBlank() -> {
+                val identRegex = Regex("""\b${Regex.escape(errIdent)}\b""")
+                val inScript = lines.indexOfFirst { line ->
+                    val trimmed = line.trim()
+                    !trimmed.startsWith("<!doctype", ignoreCase = true) &&
+                        !trimmed.startsWith("<html", ignoreCase = true) &&
+                        !trimmed.startsWith("<meta", ignoreCase = true) &&
+                        identRegex.containsMatchIn(line)
+                }
+                if (inScript >= 0) inScript + 1 else (extractedLn ?: 1)
+            }
+            extractedLn != null -> extractedLn
+            else -> return null
+        }
+
+        val clamped = resolvedLn.coerceIn(1, lines.size)
+        val indexDoc = AioIndexEngine.extractEmbeddedIndex(normalized)
+            ?: AioIndexEngine.buildIndex(filePath = filePath, rawContent = normalized)
         val matched = indexDoc.entries
-            .filter { clamped in it.startLine..it.endLine && it.category != "config.index" }
+            .filter { clamped in it.startLine..it.endLine && it.category != "config.index" && !it.name.startsWith("<!doctype", ignoreCase = true) }
             .minByOrNull { it.endLine - it.startLine }
-        val snippet = extractCodeSnippet(rawContent, clamped, radius)
+        val snippet = extractCodeSnippet(normalized, clamped, radius)
+        val symbolLabel = matched?.name ?: errIdent ?: "L$clamped"
         return LineSymbolMapping(
             lineNumber = clamped,
-            symbolName = matched?.name ?: "L$clamped",
-            category = matched?.category ?: "custom.region",
+            symbolName = symbolLabel,
+            category = matched?.category ?: "script.line",
             snippet = snippet
         )
     }

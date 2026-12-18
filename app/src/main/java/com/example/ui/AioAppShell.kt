@@ -202,9 +202,16 @@ fun AioAppShell(
 
     DisposableEffect(lifecycleOwner, preferences.systemOverlayEnabled) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                canDrawOverlay = voiceCoordinator.canDrawSystemOverlay()
-                voiceCoordinator.syncOverlayService(preferences.systemOverlayEnabled)
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    com.example.gemini.android.GeminiForegroundTurnService.isAppInForeground = true
+                    canDrawOverlay = voiceCoordinator.canDrawSystemOverlay()
+                    voiceCoordinator.syncOverlayService(preferences.systemOverlayEnabled)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    com.example.gemini.android.GeminiForegroundTurnService.isAppInForeground = false
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -376,6 +383,10 @@ fun AioAppShell(
     val conversationOffloadTasks by chatViewModel.conversationOffloadTasks.collectAsStateWithLifecycle()
     val messageAttachments by chatViewModel.conversationAttachments.collectAsStateWithLifecycle()
     val chatAudioPlaybackState by chatViewModel.audioPlaybackState.collectAsStateWithLifecycle()
+    val webUsageSnapshot by chatViewModel.webUsageSnapshot.collectAsStateWithLifecycle()
+    val activeAccountLabel by chatViewModel.activeAccountLabel.collectAsStateWithLifecycle()
+    val rateLimitAskPrompt by chatViewModel.rateLimitAskPrompt.collectAsStateWithLifecycle()
+    val emptyReplyPrompt by chatViewModel.emptyReplyPrompt.collectAsStateWithLifecycle()
 
     val duskQuotaStatus by mainViewModel.duskQuotaStatus.collectAsStateWithLifecycle()
     val duskProjects by mainViewModel.duskProjects.collectAsStateWithLifecycle()
@@ -828,6 +839,26 @@ fun AioAppShell(
                                 },
                                 onRevertPlanChange = {
                                     chatViewModel.revertPlanChange()
+                                },
+                                webUsageSnapshot = webUsageSnapshot,
+                                activeAccountLabel = activeAccountLabel,
+                                rateLimitAskPrompt = rateLimitAskPrompt,
+                                onRateLimitAction = { chatViewModel.handleRateLimitAction(it) },
+                                emptyReplyPrompt = emptyReplyPrompt,
+                                onRetryEmptyReply = {
+                                    chatViewModel.dismissEmptyReplyPrompt()
+                                    chatViewModel.regenerateLastResponse(
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
+                                },
+                                onContinueOnGeminiSite = {
+                                    val uri = android.net.Uri.parse("https://gemini.google.com/app")
+                                    context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
+                                },
+                                onSyncRemoteChats = {
+                                    chatViewModel.syncRemoteChats()
                                 }
                             )
                         }
@@ -1195,12 +1226,27 @@ fun AioAppShell(
         }
 
         if (voiceCallState.isOpen && voiceCallState.isMinimized) {
-            FloatingVoiceCallOrb(
+            com.example.ui.components.FloatingCallTray(
                 state = voiceCallState,
-                developerMode = preferences.developerMode,
-                onExpand = { chatViewModel.setVoiceCallMinimized(false) },
+                boundChatTitle = conversations.firstOrNull { it.id == activeConvId }?.title ?: "Active Chat",
+                reducedMotion = preferences.reducedMotion,
+                leftHandedMode = preferences.leftHandedCallTray,
+                onExpandToFull = { chatViewModel.setVoiceCallMinimized(false) },
                 onToggleMute = { chatViewModel.toggleMuteVoice() },
-                onEndCall = { chatViewModel.stopVoiceCall() }
+                onEndCall = { chatViewModel.stopVoiceCall() },
+                onSendTypedMessage = { text ->
+                    chatViewModel.sendMessage(
+                        userText = text,
+                        workspaceId = preferences.activeWorkspaceId,
+                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                        catalog = catalog
+                    )
+                },
+                onJumpToChat = {
+                    chatViewModel.setVoiceCallMinimized(true)
+                    navigateTo("chat")
+                }
             )
         }
 

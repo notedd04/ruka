@@ -10,6 +10,9 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.gemini.protocol.GeminiConnectionMode
+import com.example.gemini.protocol.MediaDeliveryPreference
+import com.example.gemini.protocol.RateLimitSwitchPolicy
 import com.example.ui.theme.IconCostume
 import com.example.ui.theme.ThemePreference
 import com.example.ui.theme.ThemeProfile
@@ -145,7 +148,15 @@ data class AppPreferences(
     val lastSecretSyncMillis: Long = 0L,
     val showUnstarredDrafts: Boolean = false,
     val defaultStorageBackend: ProjectStorageBackend = ProjectStorageBackend.GITHUB,
-    val hasChosenProjectStorageBackend: Boolean = false
+    val hasChosenProjectStorageBackend: Boolean = false,
+    val geminiConnectionMode: GeminiConnectionMode = GeminiConnectionMode.WEB_SESSION,
+    val activeWebAccountId: String = "",
+    val rateLimitSwitchPolicy: RateLimitSwitchPolicy = RateLimitSwitchPolicy.ASK_ME,
+    val mediaDeliveryPreference: MediaDeliveryPreference = MediaDeliveryPreference.STREAM_FIRST,
+    val webMediaCacheCapMb: Int = 64,
+    val pollinationsImageFallbackEnabled: Boolean = false,
+    val leftHandedCallTray: Boolean = false,
+    val reducedMotion: Boolean = false
 )
 
 class UserPreferencesStore(context: Context) {
@@ -223,7 +234,16 @@ class UserPreferencesStore(context: Context) {
             lastSecretSyncMillis = prefs[KEY_LAST_SECRET_SYNC_MILLIS] ?: 0L,
             showUnstarredDrafts = prefs[KEY_SHOW_UNSTARRED_DRAFTS] ?: false,
             defaultStorageBackend = ProjectStorageBackend.fromId(prefs[KEY_DEFAULT_STORAGE_BACKEND]),
-            hasChosenProjectStorageBackend = prefs[KEY_HAS_CHOSEN_STORAGE_BACKEND] ?: false
+            hasChosenProjectStorageBackend = prefs[KEY_HAS_CHOSEN_STORAGE_BACKEND] ?: false,
+            geminiConnectionMode = prefs[KEY_GEMINI_CONNECTION_MODE]?.let { GeminiConnectionMode.fromId(it) }
+                ?: GeminiConnectionMode.GOOGLE_ACCOUNT,
+            activeWebAccountId = prefs[KEY_ACTIVE_WEB_ACCOUNT_ID] ?: "",
+            rateLimitSwitchPolicy = RateLimitSwitchPolicy.fromId(prefs[KEY_RATE_LIMIT_SWITCH_POLICY]),
+            mediaDeliveryPreference = MediaDeliveryPreference.fromId(prefs[KEY_MEDIA_DELIVERY_PREFERENCE]),
+            webMediaCacheCapMb = (prefs[KEY_WEB_MEDIA_CACHE_CAP_MB] ?: 64).coerceIn(16, 512),
+            pollinationsImageFallbackEnabled = prefs[KEY_POLLINATIONS_IMAGE_FALLBACK] ?: false,
+            leftHandedCallTray = prefs[KEY_LEFT_HANDED_CALL_TRAY] ?: false,
+            reducedMotion = prefs[KEY_REDUCED_MOTION] ?: false
         )
     }
 
@@ -409,6 +429,38 @@ class UserPreferencesStore(context: Context) {
         store.edit { it[KEY_HAS_CHOSEN_STORAGE_BACKEND] = chosen }
     }
 
+    suspend fun setGeminiConnectionMode(mode: GeminiConnectionMode) {
+        store.edit { it[KEY_GEMINI_CONNECTION_MODE] = mode.id }
+    }
+
+    suspend fun setActiveWebAccountId(accountId: String) {
+        store.edit { it[KEY_ACTIVE_WEB_ACCOUNT_ID] = accountId.trim() }
+    }
+
+    suspend fun setRateLimitSwitchPolicy(policy: RateLimitSwitchPolicy) {
+        store.edit { it[KEY_RATE_LIMIT_SWITCH_POLICY] = policy.id }
+    }
+
+    suspend fun setMediaDeliveryPreference(pref: MediaDeliveryPreference) {
+        store.edit { it[KEY_MEDIA_DELIVERY_PREFERENCE] = pref.id }
+    }
+
+    suspend fun setWebMediaCacheCapMb(capMb: Int) {
+        store.edit { it[KEY_WEB_MEDIA_CACHE_CAP_MB] = capMb.coerceIn(16, 512) }
+    }
+
+    suspend fun setPollinationsImageFallbackEnabled(enabled: Boolean) {
+        store.edit { it[KEY_POLLINATIONS_IMAGE_FALLBACK] = enabled }
+    }
+
+    suspend fun setLeftHandedCallTray(enabled: Boolean) {
+        store.edit { it[KEY_LEFT_HANDED_CALL_TRAY] = enabled }
+    }
+
+    suspend fun setReducedMotion(enabled: Boolean) {
+        store.edit { it[KEY_REDUCED_MOTION] = enabled }
+    }
+
     private companion object {
         val KEY_THEME = stringPreferencesKey("theme_preference")
         val KEY_THEME_PROFILE = stringPreferencesKey("theme_profile")
@@ -448,5 +500,13 @@ class UserPreferencesStore(context: Context) {
         val KEY_SHOW_UNSTARRED_DRAFTS = booleanPreferencesKey("show_unstarred_drafts")
         val KEY_DEFAULT_STORAGE_BACKEND = stringPreferencesKey("default_storage_backend")
         val KEY_HAS_CHOSEN_STORAGE_BACKEND = booleanPreferencesKey("has_chosen_project_storage_backend")
+        val KEY_GEMINI_CONNECTION_MODE = stringPreferencesKey("gemini_connection_mode")
+        val KEY_ACTIVE_WEB_ACCOUNT_ID = stringPreferencesKey("active_web_account_id")
+        val KEY_RATE_LIMIT_SWITCH_POLICY = stringPreferencesKey("rate_limit_switch_policy")
+        val KEY_MEDIA_DELIVERY_PREFERENCE = stringPreferencesKey("media_delivery_preference")
+        val KEY_WEB_MEDIA_CACHE_CAP_MB = intPreferencesKey("web_media_cache_cap_mb")
+        val KEY_POLLINATIONS_IMAGE_FALLBACK = booleanPreferencesKey("pollinations_image_fallback_enabled")
+        val KEY_LEFT_HANDED_CALL_TRAY = booleanPreferencesKey("left_handed_call_tray")
+        val KEY_REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
     }
 }

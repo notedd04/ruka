@@ -394,6 +394,8 @@ fun GoogleWorkspaceHubCard(
                                         text = badgeText,
                                         fontFamily = JetBrainsMonoFamily,
                                         fontSize = 10.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         color = when {
                                             resource.apiBlocked -> MaterialTheme.colorScheme.onErrorContainer
                                             resource.connected -> MaterialTheme.colorScheme.primary
@@ -894,12 +896,16 @@ fun RemoteComputeHubCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("GitHub Codespaces", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "GitHub Codespaces",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        )
                         Surface(
                             color = if (remoteComputeState.githubConnected) {
                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
@@ -914,6 +920,8 @@ fun RemoteComputeHubCard(
                                 } else if (remoteComputeState.githubConnected) "Connected" else "Setup needed",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false,
                                 color = if (remoteComputeState.githubConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
@@ -1376,19 +1384,35 @@ fun RemoteComputeHubCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Google Colab & Compute Bridge", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = remoteComputeState.bridgeHealth.statusLabel,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.sp,
-                            color = if (remoteComputeState.bridgeHealth.reachable) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "Google Colab & Compute Bridge",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.align(Alignment.CenterVertically)
                         )
+                        Surface(
+                            color = if (remoteComputeState.bridgeHealth.reachable) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = remoteComputeState.bridgeHealth.statusLabel,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                color = if (remoteComputeState.bridgeHealth.reachable) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                     Text(
                         text = remoteComputeState.bridgeHealth.detail,

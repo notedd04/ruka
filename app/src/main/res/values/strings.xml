@@ -81,4 +81,5 @@
     <string name="dusk_settings_subtitle">Manage your sparse expandable workspace container, default project destination, and interactive Dusk terminal.</string>
     <string name="dusk_open_workspace_cta">Open Dusk Terminal &amp; Explorer</string>
     <string name="dusk_open_file_badge">Open in Dusk</string>
+    <string name="default_web_client_id">1022403651897-placeholder.apps.googleusercontent.com</string>
 </resources>

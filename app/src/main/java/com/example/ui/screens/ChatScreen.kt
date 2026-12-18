@@ -223,6 +223,12 @@ import com.example.data.local.ProjectStorageBackend
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Assignment
 import com.example.voice.VoiceCallUiState
+import com.example.gemini.protocol.UsageSnapshot
+import com.example.ui.components.EmptyReplyCard
+import com.example.ui.components.EmptyReplyPromptUi
+import com.example.ui.components.RateLimitAskAction
+import com.example.ui.components.RateLimitAskDialog
+import com.example.ui.components.RateLimitAskPromptUi
 
 @Composable
 private fun AioToolConfirmationCard(
@@ -473,6 +479,14 @@ fun ChatScreen(
     onRetryBlockedPoint: (String) -> Unit = {},
     onSkipBlockedPoint: (String) -> Unit = {},
     onRevertPlanChange: () -> Unit = {},
+    webUsageSnapshot: UsageSnapshot? = null,
+    activeAccountLabel: String? = null,
+    rateLimitAskPrompt: RateLimitAskPromptUi? = null,
+    onRateLimitAction: (RateLimitAskAction) -> Unit = {},
+    emptyReplyPrompt: EmptyReplyPromptUi? = null,
+    onRetryEmptyReply: () -> Unit = {},
+    onContinueOnGeminiSite: (() -> Unit)? = null,
+    onSyncRemoteChats: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -704,61 +718,88 @@ fun ChatScreen(
                         .padding(horizontal = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .widthIn(min = 112.dp, max = 260.dp)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                if (developerMode) showModelPicker = true else showTierPicker = true
-                            }
-                            .testTag("chat_select_model_chip")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .widthIn(min = 100.dp, max = 220.dp)
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    if (developerMode) showModelPicker = true else showTierPicker = true
+                                }
+                                .testTag("chat_select_model_chip")
                         ) {
-                            if (developerMode) {
-                                ProviderEmblemIcon(
-                                    providerId = (currentModel?.providerId ?: selectedProviderId).id,
-                                    tint = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
-                                    accent = tokens.highlightRim,
-                                    modifier = Modifier.size(14.dp)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                if (developerMode) {
+                                    ProviderEmblemIcon(
+                                        providerId = (currentModel?.providerId ?: selectedProviderId).id,
+                                        tint = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
+                                        accent = tokens.highlightRim,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    AioOrbitalEmblem(
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        accent = tokens.highlightRim,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = pillDisplayText,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                            } else {
-                                AioOrbitalEmblem(
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    accent = tokens.highlightRim,
+                                Spacer(Modifier.width(2.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                                    contentDescription = stringResource(R.string.cd_pick_model),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                text = pillDisplayText,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Icon(
-                                imageVector = Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = stringResource(R.string.cd_pick_model),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp)
-                            )
+                        }
+
+                        // Spec §§10, 15.1: Real usage chip beside model picker (e.g. 11% · 1:42 AM)
+                        val curPct = webUsageSnapshot?.currentPercent
+                        val curReset = webUsageSnapshot?.currentResetAt
+                        if (curPct != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.testTag("chat_header_usage_chip")
+                            ) {
+                                val chipText = if (!curReset.isNullOrBlank()) "$curPct% · $curReset" else "$curPct%"
+                                Text(
+                                    text = chipText,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.sp,
+                                    color = if (curPct >= 90) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1308,39 +1349,37 @@ fun ChatScreen(
                                 }
                             }
                         } else {
-                            // Unboxed editorial AI prose anchored by circular orbital emblem (Ref 2)
-                            Row(
+                            // Spec §10.6.A.3: Full width unindented assistant reply layout
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .animateItem()
-                                    .padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.Top
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    ),
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .padding(top = 2.dp)
-                                        .size(28.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        AioOrbitalEmblem(
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                            accent = tokens.highlightRim,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(20.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            AioOrbitalEmblem(
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                accent = tokens.highlightRim,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
                                     }
-                                }
 
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
                                     val msgHeaderLabel = if (developerMode) {
                                         catalog.firstOrNull {
                                             it.id == msg.modelId && it.providerId.id == msg.providerId
@@ -1365,121 +1404,127 @@ fun ChatScreen(
                                                 text = msg.switchNotice,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                maxLines = 2,
+                                                maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
+                                }
 
-                                    val msgIdx = remember(messages, msg.id) {
-                                        messages.indexOfFirst { it.id == msg.id }
-                                    }
-                                    val turnElapsedSec = remember(messages, msgIdx, msg.createdAtMillis) {
-                                        if (msgIdx > 0) {
-                                            val prevUser = messages.subList(0, msgIdx).lastOrNull { it.role == "user" }
-                                            prevUser?.let { ((msg.createdAtMillis - it.createdAtMillis) / 1000L).toInt().takeIf { sec -> sec > 0 } }
-                                        } else null
-                                    }
+                                val msgIdx = remember(messages, msg.id) {
+                                    messages.indexOfFirst { it.id == msg.id }
+                                }
+                                val turnElapsedSec = remember(messages, msgIdx, msg.createdAtMillis) {
+                                    if (msgIdx > 0) {
+                                        val prevUser = messages.subList(0, msgIdx).lastOrNull { it.role == "user" }
+                                        prevUser?.let { ((msg.createdAtMillis - it.createdAtMillis) / 1000L).toInt().takeIf { sec -> sec > 0 } }
+                                    } else null
+                                }
 
-                                    if (msg.reasoningTrace.isNotBlank()) {
-                                        ReasoningStatusHeader(
-                                            reasoningTrace = msg.reasoningTrace,
-                                            isStreaming = false,
-                                            messageKey = msg.id,
-                                            elapsedSeconds = turnElapsedSec,
-                                            onOpenSummarySheet = {
-                                                summarySheetConfig = SummarySheetConfig(
-                                                    isStreaming = false,
-                                                    reasoningTrace = msg.reasoningTrace,
-                                                    content = msg.content
-                                                )
-                                            }
-                                        )
-                                    }
-
-                                    val messageTools = toolConfirmations[msg.id].orEmpty()
-                                    MarkdownMessageContent(
-                                        markdown = msg.content,
+                                if (msg.reasoningTrace.isNotBlank()) {
+                                    ReasoningStatusHeader(
+                                        reasoningTrace = msg.reasoningTrace,
                                         isStreaming = false,
-                                        starredCreationIds = starredCreationIds,
-                                        onToggleStarCreation = onToggleStarCreation,
-                                        onOpenArkInStudio = onOpenArkInStudio,
-                                        onOpenDuskFile = onOpenDuskFile,
-                                        onSendFollowUp = onSendMessage,
-                                        hideInlineDeviceActionCards = messageTools.isNotEmpty(),
-                                        audioPlaybackState = audioPlaybackState,
-                                        onTogglePlayAudio = onTogglePlayAudio,
-                                        onSeekAudio = onSeekAudio
-                                    )
-                                    val proposedRoadmap = remember(msg.content) {
-                                        if (com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(msg.content).isEmpty()) {
-                                            com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(msg.content)
-                                        } else emptyList()
-                                    }
-                                    if (!isGenerating && msg.id == messages.lastOrNull()?.id && proposedRoadmap.isNotEmpty()) {
-                                        DotMatrixDraftCard(
-                                            progressPercent = 40,
-                                            draftTitle = "Proposed build plan",
-                                            kindLabel = "PLAN",
-                                            roadmapState = AgenticRoadmapState(
-                                                phase = com.example.ai.AgenticPhase.PLAN,
-                                                focusingOnStep = "Ready when you are",
-                                                steps = proposedRoadmap,
-                                                activeStepIndex = 0,
-                                                awaitingProceed = true
-                                            ),
-                                            onProceedPlan = onProceedPlan
-                                        )
-                                    }
-                                    CitationsChipRow(citations = citations)
-                                    messageTools.forEach { invocation ->
-                                        AioToolConfirmationCard(
-                                            invocation = invocation,
-                                            isOnline = isOnline,
-                                            onApprove = { onApproveTool(msg.id, invocation.id) },
-                                            onSkip = { onSkipTool(msg.id, invocation.id) }
-                                        )
-                                    }
-
-                                    val msgIndex = remember(messages.size, msg.id) {
-                                        messages.indexOfFirst { it.id == msg.id }
-                                    }
-                                    val precedingUserPrompt = remember(messages, msgIndex) {
-                                        if (msgIndex > 0) {
-                                            messages.subList(0, msgIndex)
-                                                .lastOrNull { it.role == "user" }
-                                                ?.content
-                                                .orEmpty()
-                                        } else {
-                                            ""
-                                        }
-                                    }
-                                    val showCodingEngineRetry = remember(msg.content, msg.reasoningTrace, precedingUserPrompt, isGenerating) {
-                                        !isGenerating && com.example.ai.RefusalDetector.isFalseRefusal(
-                                            content = msg.content,
-                                            reasoningTrace = msg.reasoningTrace,
-                                            userPrompt = precedingUserPrompt
-                                        )
-                                    }
-                                    if (showCodingEngineRetry) {
-                                        OutlinedButton(
-                                            onClick = { onRetryCodingEngine(msg) },
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier
-                                                .heightIn(min = 36.dp)
-                                                .testTag("retry_coding_engine_btn")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Psychology,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
+                                        messageKey = msg.id,
+                                        elapsedSeconds = turnElapsedSec,
+                                        onOpenSummarySheet = {
+                                            summarySheetConfig = SummarySheetConfig(
+                                                isStreaming = false,
+                                                reasoningTrace = msg.reasoningTrace,
+                                                content = msg.content
                                             )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Switch to Coding Engine & Retry")
                                         }
-                                    }
+                                    )
+                                }
 
+                                val messageTools = toolConfirmations[msg.id].orEmpty()
+                                MarkdownMessageContent(
+                                    markdown = msg.content,
+                                    isStreaming = false,
+                                    starredCreationIds = starredCreationIds,
+                                    onToggleStarCreation = onToggleStarCreation,
+                                    onOpenArkInStudio = onOpenArkInStudio,
+                                    onOpenDuskFile = onOpenDuskFile,
+                                    onSendFollowUp = onSendMessage,
+                                    hideInlineDeviceActionCards = messageTools.isNotEmpty(),
+                                    audioPlaybackState = audioPlaybackState,
+                                    onTogglePlayAudio = onTogglePlayAudio,
+                                    onSeekAudio = onSeekAudio
+                                )
+                                val proposedRoadmap = remember(msg.content) {
+                                    if (com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(msg.content).isEmpty()) {
+                                        com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(msg.content)
+                                    } else emptyList()
+                                }
+                                if (!isGenerating && msg.id == messages.lastOrNull()?.id && proposedRoadmap.isNotEmpty()) {
+                                    DotMatrixDraftCard(
+                                        progressPercent = 40,
+                                        draftTitle = "Proposed build plan",
+                                        kindLabel = "PLAN",
+                                        roadmapState = AgenticRoadmapState(
+                                            phase = com.example.ai.AgenticPhase.PLAN,
+                                            focusingOnStep = "Ready when you are",
+                                            steps = proposedRoadmap,
+                                            activeStepIndex = 0,
+                                            awaitingProceed = true
+                                        ),
+                                        onProceedPlan = onProceedPlan
+                                    )
+                                }
+                                CitationsChipRow(citations = citations)
+                                messageTools.forEach { invocation ->
+                                    AioToolConfirmationCard(
+                                        invocation = invocation,
+                                        isOnline = isOnline,
+                                        onApprove = { onApproveTool(msg.id, invocation.id) },
+                                        onSkip = { onSkipTool(msg.id, invocation.id) }
+                                    )
+                                }
+
+                                val msgIndex = remember(messages.size, msg.id) {
+                                    messages.indexOfFirst { it.id == msg.id }
+                                }
+                                val precedingUserPrompt = remember(messages, msgIndex) {
+                                    if (msgIndex > 0) {
+                                        messages.subList(0, msgIndex)
+                                            .lastOrNull { it.role == "user" }
+                                            ?.content
+                                            .orEmpty()
+                                    } else {
+                                        ""
+                                    }
+                                }
+                                val showCodingEngineRetry = remember(msg.content, msg.reasoningTrace, precedingUserPrompt, isGenerating) {
+                                    !isGenerating && com.example.ai.RefusalDetector.isFalseRefusal(
+                                        content = msg.content,
+                                        reasoningTrace = msg.reasoningTrace,
+                                        userPrompt = precedingUserPrompt
+                                    )
+                                }
+                                if (showCodingEngineRetry) {
+                                    OutlinedButton(
+                                        onClick = { onRetryCodingEngine(msg) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 36.dp)
+                                            .testTag("retry_coding_engine_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Psychology,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Switch to Coding Engine & Retry")
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1523,6 +1568,25 @@ fun ChatScreen(
                                             }
                                         }
                                     }
+
+                                    // Spec §§10, 10.4, 15.1: Small caption showing answering model and account
+                                    val answerCaption = buildString {
+                                        append(msg.modelId.ifBlank { "Gemini" })
+                                        if (!activeAccountLabel.isNullOrBlank() && msg.providerId.equals("gemini", ignoreCase = true)) {
+                                            append(" · $activeAccountLabel")
+                                        } else if (msg.providerId.isNotBlank() && !msg.providerId.equals("gemini", ignoreCase = true)) {
+                                            append(" · ${msg.providerId}")
+                                        }
+                                    }
+                                    Text(
+                                        text = answerCaption,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -1530,37 +1594,35 @@ fun ChatScreen(
 
                     if (isGenerating) {
                         item(key = "streaming_indicator") {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.Top
+                                    .padding(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Surface(
-                                    color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                    ),
-                                    shape = CircleShape,
-                                    modifier = Modifier
-                                        .padding(top = 2.dp)
-                                        .size(28.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        AioOrbitalEmblem(
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                            accent = tokens.highlightRim,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    Surface(
+                                        color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                        ),
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(20.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            AioOrbitalEmblem(
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                accent = tokens.highlightRim,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
                                     }
-                                }
 
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
                                     val waitingLabel = if (developerMode) {
                                         currentModel?.displayName ?: selectedModelId
                                     } else {
@@ -1571,130 +1633,150 @@ fun ChatScreen(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
 
-                                    ReasoningStatusHeader(
-                                        reasoningTrace = streamingReasoning,
-                                        streamingContent = streamingContent,
-                                        isStreaming = true,
-                                        activeToolStatus = activeToolStatus,
-                                        messageKey = "active_stream_${messages.size}",
-                                        waitingModelLabel = waitingLabel,
-                                        focusingStepHint = roadmapState?.takeIf { it.planPoints.isNotEmpty() }?.focusingOnStep,
-                                        onOpenSummarySheet = {
-                                            summarySheetConfig = SummarySheetConfig(
-                                                isStreaming = true,
-                                                reasoningTrace = streamingReasoning,
-                                                content = streamingContent
-                                            )
+                                val waitingLabel = if (developerMode) {
+                                    currentModel?.displayName ?: selectedModelId
+                                } else {
+                                    aioTier.label
+                                }
+
+                                ReasoningStatusHeader(
+                                    reasoningTrace = streamingReasoning,
+                                    streamingContent = streamingContent,
+                                    isStreaming = true,
+                                    activeToolStatus = activeToolStatus,
+                                    messageKey = "active_stream_${messages.size}",
+                                    waitingModelLabel = waitingLabel,
+                                    focusingStepHint = roadmapState?.takeIf { it.planPoints.isNotEmpty() }?.focusingOnStep,
+                                    onOpenSummarySheet = {
+                                        summarySheetConfig = SummarySheetConfig(
+                                            isStreaming = true,
+                                            reasoningTrace = streamingReasoning,
+                                            content = streamingContent
+                                        )
+                                    }
+                                )
+
+                                val isImageGenTool = remember(activeToolStatus) {
+                                    val lower = activeToolStatus.orEmpty().lowercase()
+                                    lower.isNotBlank() && ("image" in lower || "art" in lower || "illustration" in lower || "draw" in lower || "paint" in lower)
+                                }
+
+                                val latestPromptForDraft = remember(messages) {
+                                    messages.lastOrNull { it.role == "user" }?.content.orEmpty()
+                                }
+                                val earlyIntendedCategory = remember(latestPromptForDraft) {
+                                    AioStagedCreationEngine.detectIntendedCategory(latestPromptForDraft)
+                                }
+                                val hasStreamingCreationFence = remember(streamingContent) {
+                                    streamingContent.contains("```aio", ignoreCase = true) ||
+                                        streamingContent.contains("```html", ignoreCase = true) ||
+                                        streamingContent.contains("<!doctype", ignoreCase = true) ||
+                                        streamingContent.contains("@kind ", ignoreCase = true) ||
+                                        streamingContent.contains("<ui>", ignoreCase = true)
+                                }
+                                val isOffloadOrToolStreaming = remember(streamingContent, streamingReasoning, activeToolStatus) {
+                                    !activeToolStatus.isNullOrBlank() ||
+                                        streamingContent.contains("offload_codespace", ignoreCase = true) ||
+                                        streamingReasoning.contains("offload_codespace", ignoreCase = true) ||
+                                        streamingContent.contains("<tool_call", ignoreCase = true)
+                                }
+                                val showUnifiedDraftCard = roadmapState != null || isImageGenTool ||
+                                    (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank())
+                                if (isImageGenTool && roadmapState == null) {
+                                    DotMatrixDraftCard(
+                                        progressPercent = 54,
+                                        draftTitle = "Creating Artwork",
+                                        kindLabel = "IMAGE",
+                                        categoryHint = ArtifactCategory.ART_IMAGE,
+                                        lifecycleHint = ThumbnailLifecycleState.PROVISIONAL,
+                                        syncCursor = syncCursor
+                                    )
+                                } else if (roadmapState != null) {
+                                    DotMatrixDraftCard(
+                                        progressPercent = roadmapState.progressPercent,
+                                        draftTitle = roadmapState.focusingOnStep,
+                                        kindLabel = roadmapState.phase.label.uppercase(),
+                                        roadmapState = roadmapState,
+                                        syncCursor = syncCursor,
+                                        onProceedPlan = onProceedPlan,
+                                        onRetryBlockedPoint = onRetryBlockedPoint,
+                                        onSkipBlockedPoint = onSkipBlockedPoint,
+                                        onEditPlanPoint = onEditPlanPoint,
+                                        onRevertPlanChange = onRevertPlanChange,
+                                        onAskAboutBlockedPoint = { blockedPt ->
+                                            onSendMessage("Help resolve blocked step ${blockedPt.id} (${blockedPt.title}): ${blockedPt.reason}")
                                         }
                                     )
-
-                                    val isImageGenTool = remember(activeToolStatus) {
-                                        val lower = activeToolStatus.orEmpty().lowercase()
-                                        lower.isNotBlank() && ("image" in lower || "art" in lower || "illustration" in lower || "draw" in lower || "paint" in lower)
+                                } else if (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank()) {
+                                    val stagedSnapshot = remember(streamingReasoning, streamingContent, earlyIntendedCategory, latestPromptForDraft) {
+                                        AioStagedCreationEngine.assessLiveProgress(
+                                            reasoningTrace = streamingReasoning,
+                                            streamingContent = streamingContent,
+                                            category = earlyIntendedCategory,
+                                            promptHint = latestPromptForDraft
+                                        )
                                     }
-
-                                    val latestPromptForDraft = remember(messages) {
-                                        messages.lastOrNull { it.role == "user" }?.content.orEmpty()
-                                    }
-                                    val earlyIntendedCategory = remember(latestPromptForDraft) {
-                                        AioStagedCreationEngine.detectIntendedCategory(latestPromptForDraft)
-                                    }
-                                    val hasStreamingCreationFence = remember(streamingContent) {
-                                        streamingContent.contains("```aio", ignoreCase = true) ||
-                                            streamingContent.contains("```html", ignoreCase = true) ||
-                                            streamingContent.contains("<!doctype", ignoreCase = true) ||
-                                            streamingContent.contains("@kind ", ignoreCase = true) ||
-                                            streamingContent.contains("<ui>", ignoreCase = true)
-                                    }
-                                    val isOffloadOrToolStreaming = remember(streamingContent, streamingReasoning, activeToolStatus) {
-                                        !activeToolStatus.isNullOrBlank() ||
-                                            streamingContent.contains("offload_codespace", ignoreCase = true) ||
-                                            streamingReasoning.contains("offload_codespace", ignoreCase = true) ||
-                                            streamingContent.contains("<tool_call", ignoreCase = true)
-                                    }
-                                    val showUnifiedDraftCard = roadmapState != null || isImageGenTool ||
-                                        (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank())
-                                    if (isImageGenTool && roadmapState == null) {
+                                    if (stagedSnapshot.hasActiveDrafting) {
                                         DotMatrixDraftCard(
-                                            progressPercent = 54,
-                                            draftTitle = "Creating Artwork",
-                                            kindLabel = "IMAGE",
-                                            categoryHint = ArtifactCategory.ART_IMAGE,
-                                            lifecycleHint = ThumbnailLifecycleState.PROVISIONAL,
+                                            progressPercent = stagedSnapshot.progressPercent,
+                                            draftTitle = "",
+                                            kindLabel = earlyIntendedCategory.badge,
+                                            categoryHint = earlyIntendedCategory,
                                             syncCursor = syncCursor
-                                        )
-                                    } else if (roadmapState != null) {
-                                        DotMatrixDraftCard(
-                                            progressPercent = roadmapState.progressPercent,
-                                            draftTitle = roadmapState.focusingOnStep,
-                                            kindLabel = roadmapState.phase.label.uppercase(),
-                                            roadmapState = roadmapState,
-                                            syncCursor = syncCursor,
-                                            onProceedPlan = onProceedPlan,
-                                            onRetryBlockedPoint = onRetryBlockedPoint,
-                                            onSkipBlockedPoint = onSkipBlockedPoint,
-                                            onEditPlanPoint = onEditPlanPoint,
-                                            onRevertPlanChange = onRevertPlanChange,
-                                            onAskAboutBlockedPoint = { blockedPt ->
-                                                onSendMessage("Help resolve blocked step ${blockedPt.id} (${blockedPt.title}): ${blockedPt.reason}")
-                                            }
-                                        )
-                                    } else if (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank()) {
-                                        val stagedSnapshot = remember(streamingReasoning, streamingContent, earlyIntendedCategory, latestPromptForDraft) {
-                                            AioStagedCreationEngine.assessLiveProgress(
-                                                reasoningTrace = streamingReasoning,
-                                                streamingContent = streamingContent,
-                                                category = earlyIntendedCategory,
-                                                promptHint = latestPromptForDraft
-                                            )
-                                        }
-                                        if (stagedSnapshot.hasActiveDrafting) {
-                                            DotMatrixDraftCard(
-                                                progressPercent = stagedSnapshot.progressPercent,
-                                                draftTitle = "",
-                                                kindLabel = earlyIntendedCategory.badge,
-                                                categoryHint = earlyIntendedCategory,
-                                                syncCursor = syncCursor
-                                            )
-                                        }
-                                    }
-
-                                    val liveConfirmations = remember(activeConfirmationMessageId, toolConfirmations) {
-                                        activeConfirmationMessageId?.let { toolConfirmations[it].orEmpty() }.orEmpty()
-                                    }
-                                    liveConfirmations.forEach { invocation ->
-                                        AioToolConfirmationCard(
-                                            invocation = invocation,
-                                            isOnline = isOnline,
-                                            onApprove = { activeConfirmationMessageId?.let { onApproveTool(it, invocation.id) } },
-                                            onSkip = { activeConfirmationMessageId?.let { onSkipTool(it, invocation.id) } }
-                                        )
-                                    }
-
-                                    if (streamingContent.isNotBlank()) {
-                                        val isAutoVerifying = remember(streamingReasoning) {
-                                            streamingReasoning.contains("Auto-fixing code issues", ignoreCase = true) &&
-                                                !streamingReasoning.contains("Verified creation ready", ignoreCase = true)
-                                        }
-                                        MarkdownMessageContent(
-                                            markdown = streamingContent,
-                                            isStreaming = true,
-                                            isVerifying = isAutoVerifying,
-                                            suppressStreamingDraftCard = showUnifiedDraftCard,
-                                            starredCreationIds = starredCreationIds,
-                                            onToggleStarCreation = onToggleStarCreation,
-                                            onOpenArkInStudio = onOpenArkInStudio,
-                                            onOpenDuskFile = onOpenDuskFile,
-                                            onSendFollowUp = onSendMessage,
-                                            hideInlineDeviceActionCards = liveConfirmations.isNotEmpty(),
-                                            audioPlaybackState = audioPlaybackState,
-                                            onTogglePlayAudio = onTogglePlayAudio,
-                                            onSeekAudio = onSeekAudio
                                         )
                                     }
                                 }
+
+                                val liveConfirmations = remember(activeConfirmationMessageId, toolConfirmations) {
+                                    activeConfirmationMessageId?.let { toolConfirmations[it].orEmpty() }.orEmpty()
+                                }
+                                liveConfirmations.forEach { invocation ->
+                                    AioToolConfirmationCard(
+                                        invocation = invocation,
+                                        isOnline = isOnline,
+                                        onApprove = { activeConfirmationMessageId?.let { onApproveTool(it, invocation.id) } },
+                                        onSkip = { activeConfirmationMessageId?.let { onSkipTool(it, invocation.id) } }
+                                    )
+                                }
+
+                                if (streamingContent.isNotBlank()) {
+                                    val isAutoVerifying = remember(streamingReasoning) {
+                                        streamingReasoning.contains("Auto-fixing code issues", ignoreCase = true) &&
+                                            !streamingReasoning.contains("Verified creation ready", ignoreCase = true)
+                                    }
+                                    MarkdownMessageContent(
+                                        markdown = streamingContent,
+                                        isStreaming = true,
+                                        isVerifying = isAutoVerifying,
+                                        suppressStreamingDraftCard = showUnifiedDraftCard,
+                                        starredCreationIds = starredCreationIds,
+                                        onToggleStarCreation = onToggleStarCreation,
+                                        onOpenArkInStudio = onOpenArkInStudio,
+                                        onOpenDuskFile = onOpenDuskFile,
+                                        onSendFollowUp = onSendMessage,
+                                        hideInlineDeviceActionCards = liveConfirmations.isNotEmpty(),
+                                        audioPlaybackState = audioPlaybackState,
+                                        onTogglePlayAudio = onTogglePlayAudio,
+                                        onSeekAudio = onSeekAudio
+                                    )
+                                }
                             }
+                        }
+                    }
+
+                    if (!isGenerating && emptyReplyPrompt != null) {
+                        item(key = "empty_reply_notice_${emptyReplyPrompt.messageId}") {
+                            EmptyReplyCard(
+                                promptUi = emptyReplyPrompt,
+                                onRetry = onRetryEmptyReply,
+                                onPickOtherModel = {
+                                    if (developerMode) showModelPicker = true else showTierPicker = true
+                                },
+                                onContinueOnSite = onContinueOnGeminiSite,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
                         }
                     }
 
@@ -2230,42 +2312,121 @@ fun ChatScreen(
                         }
                     }
                 }
-            } else if (planModeEnabled) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(12.dp),
+            } else if (planModeEnabled || highThinkingEnabled || searchGroundingEnabled) {
+                // Spec §10.4: One slim row of mode chips (Plan, Deep think, Web search) above the input, each dismissible
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 760.dp)
                         .align(Alignment.CenterHorizontally)
-                        .padding(horizontal = 14.dp, vertical = 2.dp)
-                        .clickable { onTogglePlanMode() }
-                        .testTag("chat_plan_mode_active_pill")
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
+                    if (planModeEnabled) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
                             modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                        Text(
-                            text = "Plan Mode ON — AIO will align on an architecture plan before coding",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Turn off plan mode",
-                            modifier = Modifier.size(15.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                                .clickable { onTogglePlanMode() }
+                                .testTag("chat_mode_chip_plan")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Text(
+                                    text = "Plan",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Turn off plan mode",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
+                    if (highThinkingEnabled) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clickable { onToggleHighThinking() }
+                                .testTag("chat_mode_chip_deep_think")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Text(
+                                    text = "Deep Think",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Turn off deep think",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (searchGroundingEnabled) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clickable { onToggleSearchGrounding() }
+                                .testTag("chat_mode_chip_web_search")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.secondary)
+                                )
+                                Text(
+                                    text = "Web Search",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Turn off web search",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }

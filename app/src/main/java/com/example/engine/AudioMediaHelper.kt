@@ -279,6 +279,17 @@ class AudioMediaHelper(context: Context) {
         runCatching { stopPlaybackInternal() }
     }
 
+    fun release() {
+        recordingFlag.set(false)
+        runCatching {
+            activeRecorder?.stop()
+            activeRecorder?.release()
+        }
+        activeRecorder = null
+        runCatching { stopPlaybackInternal() }
+        runCatching { helperScope.coroutineContext[Job]?.cancel() }
+    }
+
     private fun stopPlaybackInternal() {
         progressJob?.cancel()
         progressJob = null

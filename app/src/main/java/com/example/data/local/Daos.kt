@@ -626,3 +626,75 @@ interface ExternalSyncStateDao {
     @Query("DELETE FROM external_sync_state WHERE projectId = :projectId AND targetType = :targetType")
     suspend fun clearForProject(projectId: String, targetType: String)
 }
+
+@Dao
+interface RemoteChatBindingDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(binding: RemoteChatBindingEntity)
+
+    @Query("SELECT * FROM remote_chat_bindings WHERE localConversationId = :convId AND accountId = :accountId LIMIT 1")
+    suspend fun getByConversationAndAccount(convId: String, accountId: String): RemoteChatBindingEntity?
+
+    @Query("SELECT * FROM remote_chat_bindings WHERE localConversationId = :convId")
+    fun observeForConversation(convId: String): Flow<List<RemoteChatBindingEntity>>
+
+    @Query("SELECT * FROM remote_chat_bindings WHERE remoteConversationId = :remoteId LIMIT 1")
+    suspend fun getByRemoteId(remoteId: String): RemoteChatBindingEntity?
+
+    @Query("DELETE FROM remote_chat_bindings WHERE localConversationId = :convId")
+    suspend fun deleteForConversation(convId: String)
+}
+
+@Dao
+interface ChatTaskRecordDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(record: ChatTaskRecordEntity)
+
+    @Query("SELECT * FROM chat_task_records WHERE conversationId = :convId LIMIT 1")
+    suspend fun getByConversationId(convId: String): ChatTaskRecordEntity?
+
+    @Query("SELECT * FROM chat_task_records WHERE conversationId = :convId LIMIT 1")
+    fun observeByConversationId(convId: String): Flow<ChatTaskRecordEntity?>
+
+    @Query("DELETE FROM chat_task_records WHERE conversationId = :convId")
+    suspend fun deleteByConversationId(convId: String)
+}
+
+@Dao
+interface WorkLogDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(item: WorkLogEntity)
+
+    @Update
+    suspend fun update(item: WorkLogEntity)
+
+    @Query("SELECT * FROM work_logs WHERE messageId = :messageId ORDER BY stepIndex ASC")
+    suspend fun listForMessage(messageId: String): List<WorkLogEntity>
+
+    @Query("SELECT * FROM work_logs WHERE messageId = :messageId ORDER BY stepIndex ASC")
+    fun observeForMessage(messageId: String): Flow<List<WorkLogEntity>>
+
+    @Query("SELECT * FROM work_logs WHERE conversationId = :conversationId ORDER BY createdAtMillis ASC")
+    suspend fun listForConversation(conversationId: String): List<WorkLogEntity>
+
+    @Query("DELETE FROM work_logs WHERE conversationId = :conversationId")
+    suspend fun deleteForConversation(conversationId: String)
+}
+
+@Dao
+interface CreationRegistryDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: CreationRegistryEntity)
+
+    @Query("SELECT * FROM creation_registry WHERE creationId = :creationId LIMIT 1")
+    suspend fun getByCreationId(creationId: String): CreationRegistryEntity?
+
+    @Query("SELECT * FROM creation_registry WHERE projectId = :projectId")
+    suspend fun getByProjectId(projectId: String): List<CreationRegistryEntity>
+
+    @Query("SELECT * FROM creation_registry WHERE creationId = :target OR relativeFilePath = :target OR projectId = :target LIMIT 1")
+    suspend fun findSourceForTarget(target: String): CreationRegistryEntity?
+
+    @Query("DELETE FROM creation_registry WHERE creationId = :creationId")
+    suspend fun deleteByCreationId(creationId: String)
+}

@@ -20,6 +20,11 @@ import com.example.engine.AudioMediaHelper
 import com.example.engine.UniversalVoiceEngine
 import com.example.engine.WorkflowExecutionEngine
 import com.example.voice.VoiceCallSessionCoordinator
+import com.example.core.stability.BreadcrumbLog
+import com.example.core.stability.CrashLoopGuard
+import com.example.core.stability.MainThreadWatchdog
+import com.example.core.stability.MemoryPressureRegistry
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,6 +34,14 @@ import kotlinx.coroutines.launch
 class AioContainer(context: Context) {
     val appContext: Context = context.applicationContext
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val breadcrumbs: BreadcrumbLog = BreadcrumbLog(appContext)
+    val crashLoopGuard: CrashLoopGuard = CrashLoopGuard(appContext, breadcrumbs)
+    val mainThreadWatchdog: MainThreadWatchdog = MainThreadWatchdog(
+        breadcrumbs = breadcrumbs,
+        crashDir = File(appContext.filesDir, "aio_stability")
+    )
 
     val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(appContext)
     val database: AioDatabase = AioDatabase.getInstance(appContext)
@@ -38,6 +51,21 @@ class AioContainer(context: Context) {
     val universalVoiceEngine: UniversalVoiceEngine = UniversalVoiceEngine(appContext)
     val voiceSessionCoordinator: VoiceCallSessionCoordinator = VoiceCallSessionCoordinator(appContext)
 
+    fun launchBackgroundCleanup(block: suspend () -> Unit) {
+        cleanupScope.launch {
+            runCatching { block() }
+        }
+    }
+
+    fun release() {
+        audioMediaHelper.release()
+        universalVoiceEngine.shutdown()
+        runCatching { localMediaProxy.shutdown() }
+        runCatching { webSessionClient.close() }
+        mainThreadWatchdog.stop()
+        breadcrumbs.flushAsync()
+    }
+
     val httpClient: okhttp3.OkHttpClient = okhttp3.OkHttpClient.Builder()
         .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
@@ -45,7 +73,36 @@ class AioContainer(context: Context) {
         .retryOnConnectionFailure(true)
         .build()
 
+    val diagnosticsLogger = com.example.gemini.android.DiagnosticsLogger(appContext, breadcrumbs)
+    val requestJournalStore = com.example.gemini.android.RequestJournalStore(appContext)
+    val webSessionVault = com.example.gemini.android.WebSessionVault(appContext)
+
     val geminiAdapter = GeminiFirebaseAdapter(keyVault, httpClient)
+    val webSessionClient = com.example.gemini.android.WebSessionGeminiClient(
+        baseHttpClient = httpClient,
+        vault = webSessionVault,
+        diagnostics = diagnosticsLogger,
+        journalStore = requestJournalStore,
+        isSafeMode = { crashLoopGuard.safeModeActive.value },
+        isDeveloperMode = { preferencesStore.snapshot.developerMode }
+    )
+    val localMediaProxy = com.example.gemini.android.LocalMediaStreamingProxy(
+        context = appContext,
+        webClient = webSessionClient,
+        diagnostics = diagnosticsLogger,
+        maxCacheBytes = preferencesStore.snapshot.webMediaCacheCapMb.toLong() * 1024L * 1024L
+    )
+    val geminiClientFactory = com.example.gemini.android.GeminiClientFactory(
+        webSessionClient = webSessionClient,
+        legacyGeminiAdapter = geminiAdapter,
+        webSessionVault = webSessionVault
+    )
+    val geminiAccountSyncCoordinator = com.example.gemini.android.GeminiAccountSyncCoordinator(
+        context = appContext,
+        database = database,
+        clientFactory = geminiClientFactory,
+        vault = webSessionVault
+    )
     val pollinationsAdapter = PollinationsAdapter(keyVault, httpClient)
     val openRouterAdapter = OpenRouterAdapter(
         keyVault = keyVault,

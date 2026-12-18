@@ -382,9 +382,29 @@ fun ArkWebStageView(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             view?.evaluateJavascript(
-                                "requestAnimationFrame(function(){window.dispatchEvent(new Event('resize'));});",
-                                null
-                            )
+                                """
+                                (function(){
+                                  try {
+                                    window.dispatchEvent(new Event('resize'));
+                                    var hasCanvasOrSvg = document.querySelectorAll('canvas,svg').length > 0;
+                                    var hasStyles = document.querySelectorAll('style,link[rel="stylesheet"]').length > 0 || (document.body && document.body.getAttribute('style'));
+                                    var txtLen = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
+                                    if (!hasCanvasOrSvg && !hasStyles && txtLen < 120) {
+                                      return 'UNFINISHED';
+                                    }
+                                    return 'OK';
+                                  } catch(e) { return 'OK'; }
+                                })();
+                                """.trimIndent()
+                            ) { status ->
+                                val clean = status?.trim('"', ' ')
+                                if (clean == "UNFINISHED" && stageBootError == null) {
+                                    MAIN_HANDLER.post {
+                                        stageBootError = "This preview looks unfinished (unstyled placeholder text with no canvas or layout)."
+                                        latestOnConsoleLog(StageConsoleEntry("ERROR", "This preview looks unfinished", 1))
+                                    }
+                                }
+                            }
                         }
 
                         override fun onReceivedError(
@@ -630,9 +650,9 @@ fun FullscreenArcadeDialog(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isCompactPhone = maxHeight < 700.dp || maxWidth < 380.dp
                 val stickSize = if (isCompactPhone) 96.dp else 122.dp
-                val padKeySize = if (isCompactPhone) 44.dp else 48.dp
+                val padKeySize = 48.dp
                 val padCenterGap = if (isCompactPhone) 32.dp else 44.dp
-                val actionScale = if (isCompactPhone) 0.86f else 1f
+                val actionScale = if (isCompactPhone) 0.88f else 1f
 
                 // TRUE edge-to-edge full-screen game canvas across both small & large phones
                 ArkWebStageView(
@@ -925,7 +945,7 @@ fun FullscreenArcadeDialog(
                                         ArcadeActionRoundButton(
                                             label = "M",
                                             subtitle = "MAP",
-                                            sizeDp = (46 * actionScale).toInt().coerceAtLeast(40),
+                                            sizeDp = (48 * actionScale).toInt().coerceAtLeast(48),
                                             accent = Color(0xFF94A3B8),
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", "m", "KeyM", 77)
@@ -935,7 +955,7 @@ fun FullscreenArcadeDialog(
                                         ArcadeActionRoundButton(
                                             label = "E",
                                             subtitle = "CAR",
-                                            sizeDp = (48 * actionScale).toInt().coerceAtLeast(42),
+                                            sizeDp = (48 * actionScale).toInt().coerceAtLeast(48),
                                             accent = Color(0xFFFACC15),
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", "e", "KeyE", 69)
@@ -948,7 +968,7 @@ fun FullscreenArcadeDialog(
                                             label = "",
                                             icon = Icons.Outlined.Bolt,
                                             subtitle = "NITRO",
-                                            sizeDp = (52 * actionScale).toInt().coerceAtLeast(44),
+                                            sizeDp = (52 * actionScale).toInt().coerceAtLeast(48),
                                             accent = Color(0xFF38BDF8),
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", "Shift", "ShiftLeft", 16)
@@ -958,7 +978,7 @@ fun FullscreenArcadeDialog(
                                         ArcadeActionRoundButton(
                                             label = "B",
                                             subtitle = "DRIFT",
-                                            sizeDp = (54 * actionScale).toInt().coerceAtLeast(46),
+                                            sizeDp = (54 * actionScale).toInt().coerceAtLeast(48),
                                             accent = tokens.glowPrimary,
                                             onPressChange = { down ->
                                                 dispatchKey(if (down) "keydown" else "keyup", " ", "Space", 32)

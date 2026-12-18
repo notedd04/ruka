@@ -87,7 +87,7 @@ fun ThemeProvider(
     avatarAccentSecondaryArgb: Long = 0L,
     customWallpaperPrimaryArgb: Long = 0L,
     customWallpaperSecondaryArgb: Long = 0L,
-    renderAmbientBackdrop: Boolean = true,
+    renderAmbientBackdrop: Boolean = false,
     onSetThemeProfile: (ThemeProfile) -> Unit = {},
     onSetThemePreference: (ThemePreference) -> Unit = {},
     onSetMoreVisuals: (Boolean) -> Unit = {},

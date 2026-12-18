@@ -1,0 +1,148 @@
+package com.example.gemini.protocol
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GeminiProtocolTests {
+
+    @Test
+    fun bootstrapParser_extractsTokensAndDiscoveredModels() {
+        val html = """
+            <!doctype html><html><script>
+            window.WIZ_global_data = {"SNlM0e":"AJv1234567890_secret_token","cfb2h":"boq_assistant-bard-web-server_20250601.02_p0","FdrFJe":"-9876543210"};
+            </script><body><div>Gemini 4</div><div>Gemini 2.5 Pro</div></body></html>
+        """.trimIndent()
+
+        val result = BootstrapParser.parse(html, GeminiProtocolConstants.ENDPOINT_APP, nowMillis = 1000L)
+        assertTrue(result is BootstrapParseResult.Success)
+        val ok = result as BootstrapParseResult.Success
+        assertEquals("AJv1234567890_secret_token", ok.tokens.snlm0e)
+        assertEquals("boq_assistant-bard-web-server_20250601.02_p0", ok.tokens.buildLabel)
+        assertEquals("-9876543210", ok.tokens.sessionId)
+        assertTrue(ok.discoveredModels.any { it.id == "gemini-4-hydrogen" })
+    }
+
+    @Test
+    fun bootstrapParser_detectsSignedOutAndConsentPages() {
+        val loginRes = BootstrapParser.parse(
+            html = "<html><title>Sign in - Google Accounts</title></html>",
+            finalUrl = "https://accounts.google.com/v3/signin/identifier"
+        )
+        assertEquals(GeminiErrorCode.AUTH_EXPIRED, (loginRes as BootstrapParseResult.Failure).code)
+
+        val consentRes = BootstrapParser.parse(
+            html = "<html><body>Before you continue to Google</body></html>",
+            finalUrl = "https://consent.google.com/m?continue=https://gemini.google.com"
+        )
+        assertEquals(GeminiErrorCode.CONSENT_OR_REGION, (consentRes as BootstrapParseResult.Failure).code)
+    }
+
+    @Test
+    fun requestBuilder_preservesConversationTupleAndRegenerate() {
+        val registry = ModelRegistryStore()
+        val tokens = BootstrapTokens("snlm_tok", "bl_1", "fsid_1", 100L)
+        val req = SendRequest(
+            requestId = "r1",
+            prompt = "Add enemies",
+            conversation = ConversationHandle("c_123", "r_456", "rc_789"),
+            modelId = "gemini-4-hydrogen",
+            isRegenerate = false
+        )
+        val built = StreamGenerateRequestBuilder.buildGenerate(req, tokens, registry, reqIdCounter = 100001)
+        assertTrue(built.url.contains("bl=bl_1"))
+        assertTrue(built.url.contains("f.sid=fsid_1"))
+        assertTrue(built.formFields["f.req"]?.contains("c_123") == true)
+        assertTrue(built.formFields["f.req"]?.contains("r_456") == true)
+        assertTrue(built.formFields["f.req"]?.contains("rc_789") == true)
+        assertNotNull(built.headers[GeminiProtocolConstants.MODEL_HEADER_NAME])
+
+        val regen = StreamGenerateRequestBuilder.buildGenerate(req.copy(isRegenerate = true), tokens, registry)
+        assertTrue(regen.formFields["f.req"]?.contains("r_456") == true)
+        assertFalse(regen.formFields["f.req"]?.contains("rc_789") == true)
+    }
+
+    @Test
+    fun framedStreamParser_handlesChunkedCumulativeFramesMediaAndThought() {
+        val parser = FramedStreamParser()
+        val frame1Inner = """[null,["c_chat1","r_resp1"],null,null,[["rc_01",["Hello "],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[["Planning step 1"]]]]]]"""
+        val frame2Inner = """[null,["c_chat1","r_resp1"],null,null,[["rc_01",["Hello world!"],null,null,null,null,null,null,null,null,null,null,[null,null,null,null,null,null,null,[["https://lh3.googleusercontent.com/gg-dl/sample_img.png"]]],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[["Planning step 1 complete"]]]]]]"""
+
+        val wire1 = ")]}'\n120\n" + wrapWrb(frame1Inner) + "\n"
+        val wire2 = "140\n" + wrapWrb(frame2Inner) + "\n"
+
+        // Split deliberately across arbitrary byte boundaries
+        val splitPoint = wire1.length / 2
+        val itemsA = parser.feedChunk(wire1.substring(0, splitPoint))
+        val itemsB = parser.feedChunk(wire1.substring(splitPoint))
+        val itemsC = parser.feedChunk(wire2)
+        val itemsEnd = parser.finish()
+
+        val combinedText = (itemsA + itemsB + itemsC + itemsEnd)
+            .filterIsInstance<ParsedStreamItem.TextUpdate>()
+            .joinToString("") { it.delta }
+
+        assertEquals("Hello world!", combinedText)
+        assertEquals("Hello world!", parser.currentText())
+        assertEquals("Planning step 1 complete", parser.currentThought())
+        assertEquals("c_chat1", parser.currentHandle().conversationId)
+        assertEquals("r_resp1", parser.currentHandle().responseId)
+        assertEquals("rc_01", parser.currentHandle().choiceId)
+        assertEquals(1, parser.currentMedia().size)
+        assertEquals(GeminiMediaKind.IMAGE, parser.currentMedia().first().kind)
+    }
+
+    @Test
+    fun framedStreamParser_classifiesRateLimitAndHttpErrors() {
+        val parser = FramedStreamParser()
+        val rateLimitWire = ")]}'\n[[\"wrb.fr\",null,null,null,null,[1037]]]\n"
+        val items = parser.feedChunk(rateLimitWire) + parser.finish()
+        val err = items.filterIsInstance<ParsedStreamItem.ProtocolError>().firstOrNull()
+        assertNotNull(err)
+        assertEquals(GeminiErrorCode.RATE_LIMITED, err?.code)
+
+        val http429 = FramedStreamParser.classifyHttpFailure(429, "limit", retryAfterHeader = "300")
+        assertEquals(GeminiErrorCode.RATE_LIMITED, http429.code)
+        assertEquals(300, http429.retryAfterSeconds)
+
+        val http503 = FramedStreamParser.classifyHttpFailure(503, "busy")
+        assertEquals(GeminiErrorCode.BUSY, http503.code)
+    }
+
+    @Test
+    fun redactor_removesAllCookiesTokensAndSecrets() {
+        val dirty = "Cookie: __Secure-1PSID=SECRET_PSID_VAL; __Secure-1PSIDTS=SECRET_TS_VAL\n" +
+            "{\"SNlM0e\":\"AJv99999_TOK\",\"f.sid\":\"123456789\"}\n" +
+            "at=AJv99999_FORM&f.req=1\n" +
+            "Authorization: Bearer ya29.supersecret"
+        val clean = ProtocolRedactor.redact(dirty)
+        assertFalse(clean.contains("SECRET_PSID_VAL"))
+        assertFalse(clean.contains("SECRET_TS_VAL"))
+        assertFalse(clean.contains("AJv99999_TOK"))
+        assertFalse(clean.contains("AJv99999_FORM"))
+        assertFalse(clean.contains("ya29.supersecret"))
+        assertTrue(clean.contains("[REDACTED]"))
+    }
+
+    @Test
+    fun usageParser_extractsRealFiguresAndReturnsNullWhenAbsent() {
+        val body = "Current usage: 11% used · Resets at 1:42 AM · Weekly usage: 1% · Resets Dec 24"
+        val snap = UsagePageParser.parseUsageHtmlOrJson(body, nowMillis = 5000L)
+        assertNotNull(snap)
+        assertEquals(11, snap?.currentPercent)
+        assertEquals("1:42 AM", snap?.currentResetAt)
+        assertEquals(1, snap?.weeklyPercent)
+        assertEquals("Dec 24", snap?.weeklyResetAt)
+        assertFalse(snap?.isEstimated ?: true)
+
+        assertNull(UsagePageParser.parseUsageHtmlOrJson("<html>no usage metrics here</html>"))
+    }
+
+    private fun wrapWrb(innerJson: String): String {
+        val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
+        return "[[\"wrb.fr\",null,\"$escaped\"]]"
+    }
+}

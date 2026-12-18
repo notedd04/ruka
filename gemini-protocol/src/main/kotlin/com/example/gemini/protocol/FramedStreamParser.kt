@@ -1,0 +1,425 @@
+package com.example.gemini.protocol
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import java.security.MessageDigest
+
+sealed interface ParsedStreamItem {
+    data class TextUpdate(val delta: String, val fullTextSoFar: String) : ParsedStreamItem
+    data class ThoughtUpdate(val delta: String, val fullThoughtSoFar: String) : ParsedStreamItem
+    data class HandleUpdate(val handle: ConversationHandle) : ParsedStreamItem
+    data class MediaFound(val item: GeminiMediaItem) : ParsedStreamItem
+    data class ProtocolError(
+        val code: GeminiErrorCode,
+        val message: String,
+        val retryAfterSeconds: Int? = null,
+        val redactedSample: String = ""
+    ) : ParsedStreamItem
+}
+
+/**
+ * Incremental streaming parser for Gemini StreamGenerate (`rt=c`) framed responses.
+ * Ports the frame envelope parsing from HanaokaYuzu/Gemini-API with monotonic delta diffing
+ * and defensive nested media/thought extraction.
+ */
+class FramedStreamParser(
+    private val differ: DeltaDiffer = DeltaDiffer()
+) {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val lineBuffer = StringBuilder()
+    private var strippedAntiXssi = false
+    private var expectedFrameSize: Int? = null
+    private val frameAccumulator = StringBuilder()
+
+    private var latestHandle = ConversationHandle()
+    private val discoveredMedia = LinkedHashMap<String, GeminiMediaItem>()
+    private var sawAnyWrbFrame = false
+    private var rawSampleCount = 0
+
+    fun currentHandle(): ConversationHandle = latestHandle
+    fun currentText(): String = differ.currentText()
+    fun currentThought(): String = differ.currentThought()
+    fun currentMedia(): List<GeminiMediaItem> = discoveredMedia.values.toList()
+
+    fun feedChunk(chunk: String): List<ParsedStreamItem> {
+        if (chunk.isEmpty()) return emptyList()
+        lineBuffer.append(chunk)
+        return drainBuffer(finalFlush = false)
+    }
+
+    fun finish(): List<ParsedStreamItem> {
+        val items = drainBuffer(finalFlush = true).toMutableList()
+        if (!sawAnyWrbFrame && items.none { it is ParsedStreamItem.ProtocolError }) {
+            val leftover = lineBuffer.toString().trim()
+            if (leftover.isNotBlank() && !leftover.startsWith(")]}'")) {
+                classifyRawHtmlOrTextFailure(leftover)?.let { items += it }
+            }
+        }
+        return items
+    }
+
+    private fun drainBuffer(finalFlush: Boolean): List<ParsedStreamItem> {
+        val results = mutableListOf<ParsedStreamItem>()
+        while (true) {
+            val nl = lineBuffer.indexOf('\n')
+            val line = if (nl >= 0) {
+                val part = lineBuffer.substring(0, nl).trimEnd('\r')
+                lineBuffer.delete(0, nl + 1)
+                part
+            } else if (finalFlush && lineBuffer.isNotEmpty()) {
+                val part = lineBuffer.toString().trimEnd('\r')
+                lineBuffer.setLength(0)
+                part
+            } else {
+                break
+            }
+
+            if (!strippedAntiXssi && line.trim() == ")]}'") {
+                strippedAntiXssi = true
+                continue
+            }
+            strippedAntiXssi = true
+
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+
+            if (expectedFrameSize == null && frameAccumulator.isEmpty() && trimmed.all { it.isDigit() }) {
+                expectedFrameSize = trimmed.toIntOrNull()
+                continue
+            }
+
+            if (expectedFrameSize != null) {
+                if (frameAccumulator.isNotEmpty()) frameAccumulator.append('\n')
+                frameAccumulator.append(line)
+                val accText = frameAccumulator.toString().trim()
+                if (accText.startsWith("[")) {
+                    val parsed = runCatching { json.parseToJsonElement(accText) }.getOrNull()
+                    if (parsed != null) {
+                        frameAccumulator.setLength(0)
+                        expectedFrameSize = null
+                        results += handleParsedEnvelope(parsed, accText)
+                    }
+                }
+            } else {
+                if (trimmed.startsWith("[")) {
+                    val parsed = runCatching { json.parseToJsonElement(trimmed) }.getOrNull()
+                    if (parsed != null) {
+                        results += handleParsedEnvelope(parsed, trimmed)
+                    }
+                } else {
+                    if (frameAccumulator.isNotEmpty()) frameAccumulator.append('\n')
+                    frameAccumulator.append(line)
+                    val accText = frameAccumulator.toString().trim()
+                    if (accText.startsWith("[")) {
+                        val parsed = runCatching { json.parseToJsonElement(accText) }.getOrNull()
+                        if (parsed != null) {
+                            frameAccumulator.setLength(0)
+                            results += handleParsedEnvelope(parsed, accText)
+                        }
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    private fun handleParsedEnvelope(root: JsonElement, rawFrame: String): List<ParsedStreamItem> {
+        val out = mutableListOf<ParsedStreamItem>()
+        val outerArray = root as? JsonArray ?: return out
+
+        // Some fixtures unwrap directly; standard rt=c sends [[ "wrb.fr", null, "<innerJson>" ], [ "e", ... ]]
+        val frames = if (outerArray.firstOrNull() is JsonPrimitive) listOf(outerArray) else outerArray.mapNotNull { it as? JsonArray }
+
+        for (frame in frames) {
+            val frameType = (frame.getOrNull(0) as? JsonPrimitive)?.content.orEmpty()
+            if (frameType == "e") {
+                val errCode = (frame.getOrNull(1) as? JsonPrimitive)?.intOrNull
+                if (errCode != null && errCode != 0) {
+                    // End marker frames like ["e", 4, null, null, <bytes>] carry byte count, not error, when slot 1 == 4 and no error msg
+                    if (errCode != 4) {
+                        out += classifyNumericError(errCode, rawFrame)
+                    }
+                }
+                continue
+            }
+            if (frameType != "wrb.fr") continue
+            sawAnyWrbFrame = true
+
+            // Check wrb.fr slot 5 error object if slot 2 payload is null
+            val payloadStr = (frame.getOrNull(2) as? JsonPrimitive)?.content
+            if (payloadStr.isNullOrBlank()) {
+                val errBlock = frame.getOrNull(5)
+                if (errBlock != null && errBlock !is JsonNull) {
+                    out += classifyWrbErrorBlock(errBlock, rawFrame)
+                }
+                continue
+            }
+
+            val innerRoot = runCatching { json.parseToJsonElement(payloadStr) }.getOrNull() as? JsonArray
+            if (innerRoot == null) {
+                if (rawSampleCount++ < 2) {
+                    out += ParsedStreamItem.ProtocolError(
+                        code = GeminiErrorCode.PROTOCOL_CHANGED,
+                        message = "Gemini client needs an update: unexpected frame body.",
+                        redactedSample = ProtocolRedactor.redactFrameSample(rawFrame)
+                    )
+                }
+                continue
+            }
+
+            // 1. Metadata tuple: innerRoot[1] = [cid, rid]
+            val metaArr = innerRoot.getOrNull(1) as? JsonArray
+            val cid = (metaArr?.getOrNull(0) as? JsonPrimitive)?.content?.trim().orEmpty()
+            val rid = (metaArr?.getOrNull(1) as? JsonPrimitive)?.content?.trim().orEmpty()
+            val titleHint = (innerRoot.getOrNull(2) as? JsonPrimitive)?.content?.trim().orEmpty()
+
+            // 2. Candidates: innerRoot[4]
+            val candidates = innerRoot.getOrNull(4) as? JsonArray
+            val primaryCand = candidates?.firstOrNull() as? JsonArray
+
+            val rcid = (primaryCand?.getOrNull(0) as? JsonPrimitive)?.content?.trim().orEmpty()
+            if (cid.isNotBlank() || rid.isNotBlank() || rcid.isNotBlank()) {
+                val updated = latestHandle.copy(
+                    conversationId = cid.ifBlank { latestHandle.conversationId },
+                    responseId = rid.ifBlank { latestHandle.responseId },
+                    choiceId = rcid.ifBlank { latestHandle.choiceId },
+                    remoteTitle = titleHint.ifBlank { latestHandle.remoteTitle }
+                )
+                if (updated != latestHandle) {
+                    latestHandle = updated
+                    out += ParsedStreamItem.HandleUpdate(updated)
+                }
+            }
+
+            // 3. Candidate text parts: primaryCand[1][0] (or joined primitives)
+            val textArray = primaryCand?.getOrNull(1) as? JsonArray
+            val cumulativeText = extractCandidateText(textArray)
+            if (cumulativeText.isNotEmpty()) {
+                val delta = differ.pushText(cumulativeText)
+                if (delta.isNotEmpty()) {
+                    out += ParsedStreamItem.TextUpdate(delta = delta, fullTextSoFar = differ.currentText())
+                }
+            }
+
+            // 4. Visible thinking (Gemini-API reads candidate[37][0][0] or candidate thinking block)
+            val thoughtText = extractThoughtText(primaryCand)
+            if (thoughtText.isNotEmpty()) {
+                val tDelta = differ.pushThought(thoughtText)
+                if (tDelta.isNotEmpty()) {
+                    out += ParsedStreamItem.ThoughtUpdate(delta = tDelta, fullThoughtSoFar = differ.currentThought())
+                }
+            }
+
+            // 5. Media (images, audio, music, voiceover, podcast, plan-gated video notices)
+            if (primaryCand != null) {
+                val mediaItems = extractMediaItems(primaryCand)
+                mediaItems.forEach { item ->
+                    if (!discoveredMedia.containsKey(item.id)) {
+                        discoveredMedia[item.id] = item
+                        out += ParsedStreamItem.MediaFound(item)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun extractCandidateText(textArray: JsonArray?): String {
+        if (textArray == null || textArray.isEmpty()) return ""
+        val first = textArray.getOrNull(0) as? JsonPrimitive
+        if (first != null && first.isString) return first.content
+        return textArray.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+            .joinToString("\n")
+    }
+
+    private fun extractThoughtText(cand: JsonArray?): String {
+        if (cand == null) return ""
+        // Known Gemini-API location: cand[37][0][0]
+        val slot37 = cand.getOrNull(37) as? JsonArray
+        val direct = ((slot37?.getOrNull(0) as? JsonArray)?.getOrNull(0) as? JsonPrimitive)
+            ?.takeIf { it.isString }?.content
+        if (!direct.isNullOrBlank()) return direct
+        // Alternative slot seen in newer builds: cand[37][0] as String
+        val alt = (slot37?.getOrNull(0) as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return alt.orEmpty()
+    }
+
+    private fun extractMediaItems(cand: JsonArray): List<GeminiMediaItem> {
+        val found = mutableListOf<GeminiMediaItem>()
+        val urlsSeen = LinkedHashSet<String>()
+
+        // Generated images array (cand[12][7][0] in HanaokaYuzu/Gemini-API) and web images (cand[12][1])
+        val slot12 = cand.getOrNull(12) as? JsonArray
+        if (slot12 != null) {
+            scanJsonForMedia(slot12, found, urlsSeen)
+        }
+        // Scan remaining higher-index extension slots (e.g., music, voiceover, podcast, video gate)
+        for (idx in 13 until cand.size) {
+            val el = cand.getOrNull(idx) ?: continue
+            if (idx == 37) continue // thinking slot already extracted
+            scanJsonForMedia(el, found, urlsSeen)
+        }
+        return found
+    }
+
+    private fun scanJsonForMedia(
+        element: JsonElement,
+        out: MutableList<GeminiMediaItem>,
+        urlsSeen: MutableSet<String>
+    ) {
+        when (element) {
+            is JsonArray -> {
+                // Pattern: [ [url, ...], title, alt ] or nested strings
+                element.forEach { child -> scanJsonForMedia(child, out, urlsSeen) }
+            }
+            is JsonPrimitive -> {
+                if (!element.isString) return
+                val raw = element.content.trim()
+                if (!raw.startsWith("https://") && !raw.startsWith("http://")) return
+                if (!urlsSeen.add(raw)) return
+                val lower = raw.lowercase()
+                val kind = when {
+                    lower.contains("lh3.googleusercontent.com/gg-dl") ||
+                        lower.contains("lh3.googleusercontent.com/aida") ||
+                        lower.contains("generated_image") ||
+                        lower.endsWith(".png") || lower.endsWith(".jpg") ||
+                        lower.endsWith(".jpeg") || lower.endsWith(".webp") -> GeminiMediaKind.IMAGE
+                    lower.contains("podcast") -> GeminiMediaKind.PODCAST
+                    lower.contains("music") -> GeminiMediaKind.MUSIC
+                    lower.contains("voiceover") || lower.contains("tts") -> GeminiMediaKind.VOICEOVER
+                    lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
+                        lower.endsWith(".wav") || lower.endsWith(".ogg") ||
+                        lower.contains("audio") -> GeminiMediaKind.AUDIO
+                    lower.endsWith(".mp4") || lower.endsWith(".webm") ||
+                        lower.contains("veo") || lower.contains("video") -> GeminiMediaKind.VIDEO
+                    else -> null
+                } ?: return
+
+                val mime = when (kind) {
+                    GeminiMediaKind.IMAGE -> "image/png"
+                    GeminiMediaKind.VIDEO -> "video/mp4"
+                    else -> "audio/mpeg"
+                }
+                out += GeminiMediaItem(
+                    id = shortHash(raw),
+                    kind = kind,
+                    url = raw,
+                    mimeType = mime,
+                    title = kind.name.lowercase().replaceFirstChar { it.uppercase() }
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    private fun classifyWrbErrorBlock(errBlock: JsonElement, rawFrame: String): ParsedStreamItem.ProtocolError {
+        val text = errBlock.toString()
+        val lower = text.lowercase()
+        val code = when {
+            "1052" in text || "unauthenticated" in lower || "login" in lower -> GeminiErrorCode.AUTH_EXPIRED
+            "1050" in text || "token" in lower || "xsrf" in lower -> GeminiErrorCode.TOKEN_STALE
+            "1037" in text || "1060" in text || "429" in text ||
+                "rate limit" in lower || "usage limit" in lower || "reached your limit" in lower -> GeminiErrorCode.RATE_LIMITED
+            "plan" in lower || "upgrade" in lower || "google ai ultra" in lower || "google ai pro" in lower ->
+                GeminiErrorCode.CAPABILITY_UNAVAILABLE
+            "overload" in lower || "high demand" in lower || "unavailable" in lower || "1013" in text ->
+                GeminiErrorCode.BUSY
+            else -> GeminiErrorCode.PROTOCOL_CHANGED
+        }
+        val friendly = when (code) {
+            GeminiErrorCode.AUTH_EXPIRED -> "Your Gemini session expired. Reconnect to continue."
+            GeminiErrorCode.TOKEN_STALE -> "Session token refreshed; retrying turn."
+            GeminiErrorCode.RATE_LIMITED -> "This Gemini account or tier reached its usage limit."
+            GeminiErrorCode.CAPABILITY_UNAVAILABLE -> "This feature requires an eligible Google AI plan on your account."
+            GeminiErrorCode.BUSY -> "Gemini is busy right now."
+            else -> "Gemini client needs an update to read this response."
+        }
+        return ParsedStreamItem.ProtocolError(
+            code = code,
+            message = friendly,
+            redactedSample = ProtocolRedactor.redactFrameSample(rawFrame)
+        )
+    }
+
+    private fun classifyNumericError(errCode: Int, rawFrame: String): ParsedStreamItem.ProtocolError {
+        val code = when (errCode) {
+            16 -> GeminiErrorCode.AUTH_EXPIRED
+            8 -> GeminiErrorCode.RATE_LIMITED
+            14 -> GeminiErrorCode.BUSY
+            else -> GeminiErrorCode.PROTOCOL_CHANGED
+        }
+        val msg = when (code) {
+            GeminiErrorCode.AUTH_EXPIRED -> "Session expired (error $errCode)."
+            GeminiErrorCode.RATE_LIMITED -> "Usage limit reached (error $errCode)."
+            GeminiErrorCode.BUSY -> "Gemini is busy (error $errCode)."
+            else -> "Gemini client needs an update (error $errCode)."
+        }
+        return ParsedStreamItem.ProtocolError(
+            code = code,
+            message = msg,
+            redactedSample = ProtocolRedactor.redactFrameSample(rawFrame)
+        )
+    }
+
+    private fun classifyRawHtmlOrTextFailure(raw: String): ParsedStreamItem.ProtocolError? {
+        val lower = raw.lowercase()
+        val code = when {
+            "servicelogin" in lower || "accounts.google.com" in lower -> GeminiErrorCode.AUTH_EXPIRED
+            "before you continue" in lower || "consent.google" in lower -> GeminiErrorCode.CONSENT_OR_REGION
+            "429" in lower || "too many requests" in lower -> GeminiErrorCode.RATE_LIMITED
+            else -> GeminiErrorCode.PROTOCOL_CHANGED
+        }
+        val msg = when (code) {
+            GeminiErrorCode.AUTH_EXPIRED -> "Your Gemini session signed out."
+            GeminiErrorCode.CONSENT_OR_REGION -> "Google consent or region verification interrupted the stream."
+            GeminiErrorCode.RATE_LIMITED -> "Gemini rate limit reached."
+            else -> "Gemini client needs an update: non-framed response received."
+        }
+        return ParsedStreamItem.ProtocolError(
+            code = code,
+            message = msg,
+            redactedSample = ProtocolRedactor.redactFrameSample(raw, 1200)
+        )
+    }
+
+    private fun shortHash(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        fun classifyHttpFailure(statusCode: Int, body: String, retryAfterHeader: String? = null): ParsedStreamItem.ProtocolError {
+            val retrySec = retryAfterHeader?.trim()?.toIntOrNull()
+            val lower = body.lowercase()
+            val code = when {
+                statusCode == 401 -> GeminiErrorCode.AUTH_EXPIRED
+                statusCode == 403 && ("xsrf" in lower || "token" in lower) -> GeminiErrorCode.TOKEN_STALE
+                statusCode == 403 && ("consent" in lower || "region" in lower) -> GeminiErrorCode.CONSENT_OR_REGION
+                statusCode == 403 -> GeminiErrorCode.AUTH_EXPIRED
+                statusCode == 429 -> GeminiErrorCode.RATE_LIMITED
+                statusCode in 500..599 -> GeminiErrorCode.BUSY
+                else -> GeminiErrorCode.NETWORK
+            }
+            val msg = when (code) {
+                GeminiErrorCode.AUTH_EXPIRED -> "Session expired (HTTP $statusCode). Please reconnect."
+                GeminiErrorCode.TOKEN_STALE -> "Session request token expired (HTTP $statusCode)."
+                GeminiErrorCode.RATE_LIMITED -> "Gemini usage limit reached (HTTP 429)."
+                GeminiErrorCode.BUSY -> "Gemini is busy (HTTP $statusCode)."
+                GeminiErrorCode.CONSENT_OR_REGION -> "Google consent or region check required (HTTP $statusCode)."
+                else -> "Network error (HTTP $statusCode)."
+            }
+            return ParsedStreamItem.ProtocolError(
+                code = code,
+                message = msg,
+                retryAfterSeconds = retrySec,
+                redactedSample = ProtocolRedactor.redactFrameSample(body, 800)
+            )
+        }
+    }
+}

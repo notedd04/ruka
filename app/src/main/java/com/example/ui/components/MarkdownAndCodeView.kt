@@ -14,11 +14,13 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -66,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -95,15 +99,19 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ai.GroundingCitation
 import com.example.engine.ArkEngineBuilder
@@ -155,14 +163,16 @@ import java.io.FileOutputStream
 
 internal sealed interface MarkdownBlock {
     data class Heading(val level: Int, val text: String) : MarkdownBlock
-    data class Paragraph(val text: String) : MarkdownBlock
+    data class Paragraph(val text: String, val isStreamingUnclosed: Boolean = false) : MarkdownBlock
     data class Bullet(val text: String) : MarkdownBlock
+    data class OrderedItem(val number: Int, val text: String) : MarkdownBlock
+    data object Divider : MarkdownBlock
     data class Quote(val text: String) : MarkdownBlock
     data class CodeFence(val language: String, val code: String) : MarkdownBlock
     data class MathBlock(val latex: String) : MarkdownBlock
     data class TableBlock(val headers: List<String>, val rows: List<List<String>>) : MarkdownBlock
     data class ImageBlock(val alt: String, val source: String) : MarkdownBlock
-    data class AudioBlock(val title: String, val source: String) : MarkdownBlock
+    data class AudioBlock(val title: String, val source: String, val coverUrl: String? = null) : MarkdownBlock
     data class DeviceActionBlock(val action: ParsedDeviceAction) : MarkdownBlock
     data class ChecklistBlock(val title: String, val items: List<String>) : MarkdownBlock
     data class FlashcardsBlock(val title: String, val cards: List<FlashcardPair>) : MarkdownBlock
@@ -223,6 +233,7 @@ fun MarkdownMessageContent(
     isVerifying: Boolean = false,
     hideInlineDeviceActionCards: Boolean = false,
     suppressStreamingDraftCard: Boolean = false,
+    foldLongReplies: Boolean = true,
     starredCreationIds: Set<String> = emptySet(),
     onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
     onOpenArkInStudio: (ArkProject) -> Unit = {},
@@ -232,67 +243,195 @@ fun MarkdownMessageContent(
     onTogglePlayAudio: (String) -> Unit = {},
     onSeekAudio: (Int) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val tokens = LocalAioVisualTokens.current
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val codeChipBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val blocks = remember(markdown, isStreaming, isVerifying, suppressStreamingDraftCard) {
         parseMarkdownBlocks(markdown, isStreaming, isVerifying, suppressStreamingDraftCard)
     }
+
+    val foldCutoffIndex = remember(blocks, isStreaming, foldLongReplies) {
+        if (!foldLongReplies || isStreaming) {
+            blocks.size
+        } else {
+            var totalLines = 0
+            var cutoff = blocks.size
+            var seenFirstParagraph = false
+            for (idx in blocks.indices) {
+                val b = blocks[idx]
+                val approxLines = when (b) {
+                    is MarkdownBlock.Paragraph -> b.text.lines().sumOf { 1 + (it.length / 46) }
+                    is MarkdownBlock.Bullet -> 1 + (b.text.length / 42)
+                    is MarkdownBlock.OrderedItem -> 1 + (b.text.length / 42)
+                    is MarkdownBlock.Heading -> 2
+                    is MarkdownBlock.Quote -> 2
+                    else -> 0
+                }
+                if (b is MarkdownBlock.Paragraph || b is MarkdownBlock.Bullet || b is MarkdownBlock.OrderedItem) {
+                    if (!seenFirstParagraph) {
+                        seenFirstParagraph = true
+                    } else if (totalLines + approxLines > 14 && idx >= 2) {
+                        cutoff = idx
+                        break
+                    }
+                }
+                totalLines += approxLines
+            }
+            cutoff
+        }
+    }
+    var showFullLongReply by remember(markdown) { mutableStateOf(false) }
+    val hasFoldedTail = foldCutoffIndex < blocks.size
+    val visibleBlocks = if (!hasFoldedTail || showFullLongReply) blocks else blocks.take(foldCutoffIndex)
+
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(AioSpacing.md)
     ) {
-        blocks.forEach { block ->
+        visibleBlocks.forEachIndexed { idx, block ->
+            val topListTight = (block is MarkdownBlock.Bullet || block is MarkdownBlock.OrderedItem) &&
+                idx > 0 && (visibleBlocks[idx - 1] is MarkdownBlock.Bullet || visibleBlocks[idx - 1] is MarkdownBlock.OrderedItem)
+            val itemModifier = if (topListTight) Modifier.padding(top = 0.dp) else Modifier
             when (block) {
                 is MarkdownBlock.Heading -> {
-                    val style = when (block.level) {
-                        1 -> MaterialTheme.typography.titleLarge
-                        2 -> MaterialTheme.typography.titleMedium
-                        else -> MaterialTheme.typography.titleSmall
+                    val style = if (block.level <= 1) {
+                        MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     }
                     Text(
-                        text = buildInlineAnnotated(block.text),
+                        text = buildInlineAnnotated(
+                            text = block.text,
+                            primaryColor = primaryColor,
+                            codeBg = codeChipBg,
+                            onOpenDuskPath = { path -> onOpenDuskFile("", path) },
+                            onOpenExternalUrl = { url ->
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            }
+                        ),
                         style = style,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = itemModifier
                     )
                 }
                 is MarkdownBlock.Paragraph -> {
-                    Text(
-                        text = buildInlineAnnotated(block.text),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                is MarkdownBlock.Bullet -> {
-                    Row(modifier = Modifier.fillMaxWidth()) {
+                    if (block.isStreamingUnclosed) {
                         Text(
-                            text = "•",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(end = 8.dp)
+                            text = block.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = itemModifier
                         )
+                    } else {
                         Text(
-                            text = buildInlineAnnotated(block.text),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = buildInlineAnnotated(
+                                text = block.text,
+                                primaryColor = primaryColor,
+                                codeBg = codeChipBg,
+                                onOpenDuskPath = { path -> onOpenDuskFile("", path) },
+                                onOpenExternalUrl = { url ->
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = itemModifier
                         )
                     }
                 }
+                is MarkdownBlock.Bullet -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.width(18.dp)
+                        )
+                        Text(
+                            text = buildInlineAnnotated(
+                                text = block.text,
+                                primaryColor = primaryColor,
+                                codeBg = codeChipBg,
+                                onOpenDuskPath = { path -> onOpenDuskFile("", path) },
+                                onOpenExternalUrl = { url ->
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                is MarkdownBlock.OrderedItem -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = "${block.number}.",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.widthIn(min = 24.dp).padding(end = 4.dp)
+                        )
+                        Text(
+                            text = buildInlineAnnotated(
+                                text = block.text,
+                                primaryColor = primaryColor,
+                                codeBg = codeChipBg,
+                                onOpenDuskPath = { path -> onOpenDuskFile("", path) },
+                                onOpenExternalUrl = { url ->
+                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                MarkdownBlock.Divider -> {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
                 is MarkdownBlock.Quote -> {
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(modifier = Modifier.padding(10.dp)) {
+                        Row(modifier = Modifier.padding(12.dp)) {
                             Spacer(
                                 modifier = Modifier
                                     .width(3.dp)
-                                    .height(20.dp)
+                                    .heightIn(min = 20.dp)
                                     .background(MaterialTheme.colorScheme.primary)
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = buildInlineAnnotated(block.text),
-                                style = MaterialTheme.typography.bodySmall,
+                                text = buildInlineAnnotated(
+                                    text = block.text,
+                                    primaryColor = primaryColor,
+                                    codeBg = codeChipBg,
+                                    onOpenDuskPath = { path -> onOpenDuskFile("", path) },
+                                    onOpenExternalUrl = { url ->
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                    }
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -306,18 +445,19 @@ fun MarkdownMessageContent(
                 }
                 is MarkdownBlock.MathBlock -> {
                     Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = block.latex,
                             style = MaterialTheme.typography.labelMedium,
                             fontFamily = JetBrainsMonoFamily,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .horizontalScroll(rememberScrollState())
-                                .padding(10.dp)
+                                .padding(12.dp)
                         )
                     }
                 }
@@ -331,6 +471,7 @@ fun MarkdownMessageContent(
                     InlineAudioPlayerCard(
                         title = block.title,
                         source = block.source,
+                        coverArtUrl = block.coverUrl,
                         playbackState = audioPlaybackState,
                         onTogglePlay = onTogglePlayAudio,
                         onSeek = onSeekAudio
@@ -411,6 +552,20 @@ fun MarkdownMessageContent(
                         onOpenFile = { onOpenDuskFile(block.projectId, block.relativePath) }
                     )
                 }
+            }
+        }
+
+        if (hasFoldedTail) {
+            TextButton(
+                onClick = { showFullLongReply = !showFullLongReply },
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("markdown_show_more_btn")
+            ) {
+                Text(
+                    text = if (showFullLongReply) "Show less" else "Show more",
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
         }
     }
@@ -1059,6 +1214,7 @@ private fun shareArtwork(context: Context, localFile: File?, sourceUrl: String) 
 private fun InlineAudioPlayerCard(
     title: String,
     source: String,
+    coverArtUrl: String? = null,
     playbackState: AudioPlaybackState,
     onTogglePlay: (String) -> Unit,
     onSeek: (Int) -> Unit,
@@ -1066,6 +1222,12 @@ private fun InlineAudioPlayerCard(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val container = remember {
+        runCatching { (context.applicationContext as? com.example.AioApplication)?.container }.getOrNull()
+    }
+    var savedOnce by remember(source) { mutableStateOf(false) }
+    var isSaving by remember(source) { mutableStateOf(false) }
     val localPath = remember(source) {
         when {
             source.startsWith("aio-audio://") -> source.removePrefix("aio-audio://")
@@ -1073,7 +1235,8 @@ private fun InlineAudioPlayerCard(
             else -> source
         }
     }
-    val localFile = remember(localPath) { File(localPath) }
+    val isHttpStream = localPath.startsWith("http://") || localPath.startsWith("https://")
+    val localFile = remember(localPath, isHttpStream) { if (isHttpStream) null else File(localPath) }
     val isCurrent = playbackState.filePath == localPath
     val isPlaying = isCurrent && playbackState.isPlaying
     val durationMs = if (isCurrent && playbackState.durationMs > 0) playbackState.durationMs else 0
@@ -1098,10 +1261,20 @@ private fun InlineAudioPlayerCard(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                if (!coverArtUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = coverArtUrl,
+                        contentDescription = "Audio cover art",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                    )
+                }
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (localFile.exists()) {
+                        if (isHttpStream || localFile?.exists() == true) {
                             onTogglePlay(localPath)
                         } else {
                             Toast.makeText(context, "Audio file unavailable", Toast.LENGTH_SHORT).show()
@@ -1144,8 +1317,10 @@ private fun InlineAudioPlayerCard(
                     Text(
                         text = if (durationMs > 0) {
                             "${formatMs(positionMs)} / ${formatMs(durationMs)}"
-                        } else if (localFile.exists()) {
-                            "Ready to play · Saved in Creations"
+                        } else if (isHttpStream) {
+                            if (savedOnce) "Saved on device" else "Ready to stream"
+                        } else if (localFile?.exists() == true) {
+                            "Ready to play"
                         } else {
                             "Audio unavailable"
                         },
@@ -1156,13 +1331,65 @@ private fun InlineAudioPlayerCard(
                 }
                 IconButton(
                     onClick = {
-                        if (localFile.exists()) {
+                        if (isSaving) return@IconButton
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        isSaving = true
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                if (isHttpStream) {
+                                    val accountId = container?.webSessionVault?.activeAccount()?.id.orEmpty()
+                                    val item = com.example.gemini.protocol.GeminiMediaItem(
+                                        id = "audio_${localPath.hashCode().toUInt()}",
+                                        kind = com.example.gemini.protocol.GeminiMediaKind.AUDIO,
+                                        url = localPath,
+                                        mimeType = "audio/mpeg",
+                                        title = title.ifBlank { "Gemini Audio" }
+                                    )
+                                    container?.localMediaProxy?.saveMediaToProjectOrDownloads(accountId, item)?.isSuccess == true
+                                } else if (localFile != null && localFile.exists()) {
+                                    val destDir = File(context.filesDir, "aio_saved_media").apply { mkdirs() }
+                                    val dst = File(destDir, localFile.name)
+                                    runCatching { localFile.copyTo(dst, overwrite = true); true }.getOrDefault(false)
+                                } else {
+                                    false
+                                }
+                            }
+                            isSaving = false
+                            if (ok) {
+                                savedOnce = true
+                                Toast.makeText(context, "Saved audio", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Unable to save audio", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("inline_audio_save_btn")
+                ) {
+                    Icon(
+                        imageVector = if (savedOnce) Icons.Outlined.Check else Icons.Outlined.Download,
+                        contentDescription = "Save audio",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (localFile != null && localFile.exists()) {
                             runCatching {
                                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", localFile)
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "audio/wav"
                                     putExtra(Intent.EXTRA_STREAM, uri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share Audio"))
+                            }
+                        } else if (isHttpStream) {
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, localPath)
                                 }
                                 context.startActivity(Intent.createChooser(intent, "Share Audio"))
                             }
@@ -1685,6 +1912,14 @@ fun CodeBlockCard(
     val clipboard = LocalClipboardManager.current
     val haptic = LocalHapticFeedback.current
     var copied by remember { mutableStateOf(false) }
+    var wrapLines by remember { mutableStateOf(true) }
+    var showAllLines by remember { mutableStateOf(false) }
+
+    val allLines = remember(code) { code.lines() }
+    val needsFold = allLines.size > 12
+    val visibleCode = remember(code, allLines, showAllLines, needsFold) {
+        if (!needsFold || showAllLines) code else allLines.take(12).joinToString("\n")
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -1694,10 +1929,24 @@ fun CodeBlockCard(
     }
 
     val tokens = LocalAioVisualTokens.current
+    val plainLang = when (language.trim().lowercase()) {
+        "kt", "kotlin" -> "Kotlin"
+        "js", "javascript" -> "JavaScript"
+        "ts", "typescript" -> "TypeScript"
+        "py", "python" -> "Python"
+        "html", "htm" -> "HTML"
+        "css" -> "CSS"
+        "json" -> "JSON"
+        "sh", "bash", "shell" -> "Shell"
+        "md", "markdown" -> "Markdown"
+        "" -> "Code"
+        else -> language.trim().replaceFirstChar { it.uppercase() }
+    }
+
     Surface(
         color = tokens.codeSurface,
-        border = BorderStroke(1.dp, tokens.glassBorderBottom),
-        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(14.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column {
@@ -1705,23 +1954,47 @@ fun CodeBlockCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(tokens.codeHeaderSurface)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = language.ifBlank { "code" }.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFamily,
-                    color = Color(0xFF94A3B8)
+                    text = plainLang,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        color = if (copied) tokens.glowPrimary.copy(alpha = 0.28f) else tokens.glassSurfaceElevated,
-                        border = BorderStroke(1.dp, if (copied) tokens.highlightRim else tokens.glassBorderBottom),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                wrapLines = !wrapLines
+                            }
+                            .testTag("toggle_code_wrap_button")
+                    ) {
+                        Text(
+                            text = if (wrapLines) "Wrap" else "Scroll",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                    Surface(
+                        color = if (copied) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -1741,25 +2014,79 @@ fun CodeBlockCard(
                             Icon(
                                 imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
                                 contentDescription = stringResource(R.string.cd_copy_content),
-                                tint = if (copied) tokens.highlightRim else Color(0xFFCBD5E1),
+                                tint = if (copied) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
                                 text = if (copied) "Copied" else "Copy",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (copied) tokens.highlightRim else Color(0xFFCBD5E1)
+                                color = if (copied) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
                 }
             }
-            Text(
-                text = highlightCodeAnnotated(code, tokens),
-                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
-                modifier = Modifier
-                    .horizontalScroll(rememberScrollState())
-                    .padding(14.dp)
-            )
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            if (wrapLines) {
+                Text(
+                    text = highlightCodeAnnotated(visibleCode, tokens),
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp)
+                )
+            } else {
+                val hScroll = rememberScrollState()
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = highlightCodeAnnotated(visibleCode, tokens),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        ),
+                        softWrap = false,
+                        modifier = Modifier
+                            .horizontalScroll(hScroll)
+                            .padding(14.dp)
+                    )
+                    if (hScroll.canScrollForward) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(20.dp)
+                                .height(36.dp)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color.Transparent, tokens.codeSurface)
+                                    )
+                                )
+                        )
+                    }
+                }
+            }
+            if (needsFold) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                )
+                TextButton(
+                    onClick = { showAllLines = !showAllLines },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("code_block_expand_btn")
+                ) {
+                    Text(
+                        text = if (showAllLines) "Show fewer lines" else "Show all (${allLines.size} lines)",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
         }
     }
 }
@@ -1778,8 +2105,6 @@ private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
     }
 
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
-    val colMinWidth = if (colCount <= 2) 128.dp else 96.dp
-    val colMaxWidth = if (colCount <= 2) 240.dp else 196.dp
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1789,100 +2114,168 @@ private fun MarkdownTableCard(headers: List<String>, rows: List<List<String>>) {
             .fillMaxWidth()
             .testTag("markdown_table_card")
     ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "TABLE · ${rows.size} rows",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFamily,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Surface(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        val tsv = buildString {
-                            if (headers.isNotEmpty()) appendLine(headers.joinToString("\t"))
-                            rows.forEach { appendLine(it.joinToString("\t")) }
-                        }.trim()
-                        clipboard.setText(AnnotatedString(tsv))
-                        copied = true
-                    },
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(999.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.testTag("copy_table_btn")
+        BoxWithConstraints {
+            val narrowStacked = maxWidth < 460.dp && colCount >= 2
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                            contentDescription = stringResource(R.string.cd_copy_content),
-                            tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = if (copied) "Copied" else "Copy",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-            androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                if (headers.isNotEmpty()) {
-                    Row(
+                    Text(
+                        text = "${rows.size} rows",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val tsv = buildString {
+                                if (headers.isNotEmpty()) appendLine(headers.joinToString("\t"))
+                                rows.forEach { appendLine(it.joinToString("\t")) }
+                            }.trim()
+                            clipboard.setText(AnnotatedString(tsv))
+                            copied = true
+                        },
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f))
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("copy_table_btn")
                     ) {
-                        headers.forEach { cell ->
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                contentDescription = stringResource(R.string.cd_copy_content),
+                                tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(13.dp)
+                            )
                             Text(
-                                text = cell,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.widthIn(min = colMinWidth, max = colMaxWidth)
+                                text = if (copied) "Copied" else "Copy",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
-                rows.forEachIndexed { rowIdx, row ->
-                    val rowBg = if (rowIdx % 2 == 1) {
-                        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f)
-                    } else {
-                        Color.Transparent
-                    }
-                    Row(
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                if (narrowStacked) {
+                    Column(
                         modifier = Modifier
-                            .background(rowBg)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        for (idx in 0 until colCount) {
-                            Text(
-                                text = row.getOrElse(idx) { "" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.widthIn(min = colMinWidth, max = colMaxWidth)
-                            )
+                        rows.forEachIndexed { rowIdx, row ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    for (idx in 0 until colCount) {
+                                        val label = headers.getOrNull(idx).orEmpty().ifBlank { "Column ${idx + 1}" }
+                                        val value = row.getOrElse(idx) { "" }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(0.38f)
+                                            )
+                                            Text(
+                                                text = value,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(0.62f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    if (rowIdx < rows.lastIndex) {
-                        androidx.compose.material3.HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                        )
+                } else {
+                    val colMinWidth = if (colCount <= 2) 136.dp else 112.dp
+                    val colMaxWidth = if (colCount <= 2) 260.dp else 220.dp
+                    val scrollState = rememberScrollState()
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.horizontalScroll(scrollState)) {
+                            if (headers.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    headers.forEach { cell ->
+                                        Text(
+                                            text = cell,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.widthIn(min = colMinWidth, max = colMaxWidth)
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                            rows.forEachIndexed { rowIdx, row ->
+                                val rowBg = if (rowIdx % 2 == 1) {
+                                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f)
+                                } else {
+                                    Color.Transparent
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .background(rowBg)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    for (idx in 0 until colCount) {
+                                        Text(
+                                            text = row.getOrElse(idx) { "" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.widthIn(min = colMinWidth, max = colMaxWidth)
+                                        )
+                                    }
+                                }
+                                if (rowIdx < rows.lastIndex) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                    )
+                                }
+                            }
+                        }
+                        if (scrollState.canScrollForward) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .width(24.dp)
+                                    .height(48.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color.Transparent, MaterialTheme.colorScheme.surfaceContainerLow)
+                                        )
+                                    )
+                            )
+                        }
                     }
                 }
             }
@@ -2431,6 +2824,16 @@ internal fun parseMarkdownBlocks(
                 result.add(MarkdownBlock.Bullet(trimmed.drop(2)))
                 i++
             }
+            trimmed == "---" || trimmed == "***" || trimmed == "___" -> {
+                result.add(MarkdownBlock.Divider)
+                i++
+            }
+            Regex("""^(\d{1,3})\.\s+(.+)$""").matches(trimmed) -> {
+                val m = Regex("""^(\d{1,3})\.\s+(.+)$""").find(trimmed)!!
+                val num = m.groupValues[1].toIntOrNull() ?: 1
+                result.add(MarkdownBlock.OrderedItem(num, m.groupValues[2]))
+                i++
+            }
             trimmed.isEmpty() -> i++
             else -> {
                 val para = StringBuilder(line)
@@ -2439,6 +2842,8 @@ internal fun parseMarkdownBlocks(
                     val next = lines[i].trim()
                     if (next.isEmpty() || next.startsWith("#") || next.startsWith("```") ||
                         next.startsWith("- ") || next.startsWith("* ") || next.startsWith("> ") ||
+                        next == "---" || next == "***" || next == "___" ||
+                        Regex("""^\d{1,3}\.\s+""").containsMatchIn(next) ||
                         next.startsWith("$$") || next.startsWith("|") ||
                         audioLineRegex.matches(next) || imageLineRegex.matches(next) ||
                         duskFileMarkerRegex.matches(next) || aioAttachMarkerRegex.matches(next) ||
@@ -2455,7 +2860,8 @@ internal fun parseMarkdownBlocks(
                     LEAKED_CSS_RULE_REGEX.findAll(paraTrim).count() >= 2 &&
                     paraTrim.contains(';')
                 if (!isRawToolJsonPara && !isLeakedCssPara) {
-                    result.add(MarkdownBlock.Paragraph(paraText))
+                    val hasUnclosedMarkdown = isStreaming && i >= lines.size && hasUnclosedInlineToken(paraText)
+                    result.add(MarkdownBlock.Paragraph(paraText, isStreamingUnclosed = hasUnclosedMarkdown))
                 }
             }
         }
@@ -2463,10 +2869,73 @@ internal fun parseMarkdownBlocks(
     return result
 }
 
-private fun buildInlineAnnotated(text: String): AnnotatedString = buildAnnotatedString {
+private fun hasUnclosedInlineToken(text: String): Boolean {
+    var boldOpen = false
+    var backtickOpen = false
+    var italicOpen = false
     var idx = 0
     while (idx < text.length) {
         when {
+            text.startsWith("**", idx) && !backtickOpen -> {
+                boldOpen = !boldOpen
+                idx += 2
+            }
+            text[idx] == '`' -> {
+                backtickOpen = !backtickOpen
+                idx++
+            }
+            text[idx] == '*' && !backtickOpen -> {
+                italicOpen = !italicOpen
+                idx++
+            }
+            else -> idx++
+        }
+    }
+    return boldOpen || backtickOpen || italicOpen
+}
+
+private fun looksLikeWorkspaceFilePath(token: String): Boolean {
+    val clean = token.trim()
+    if (clean.contains(' ') || clean.length < 3) return false
+    if (clean.startsWith("src/") || clean.startsWith(".aio/") || clean.startsWith("assets/")) return true
+    return clean.contains('/') ||
+        Regex("""^[A-Za-z0-9._-]+\.(?:kt|kts|html|htm|js|ts|css|json|md|xml|py|svg)$""", RegexOption.IGNORE_CASE)
+            .matches(clean)
+}
+
+private fun buildInlineAnnotated(
+    text: String,
+    primaryColor: Color = Color(0xFFB5492B),
+    codeBg: Color = Color(0x2264748B),
+    onOpenDuskPath: ((String) -> Unit)? = null,
+    onOpenExternalUrl: ((String) -> Unit)? = null
+): AnnotatedString = buildAnnotatedString {
+    var idx = 0
+    val linkRegex = Regex("""\[([^\]]+)]\((https?://[^)\s]+)\)""")
+    while (idx < text.length) {
+        val linkMatch = if (text[idx] == '[') linkRegex.matchAt(text, idx) else null
+        when {
+            linkMatch != null -> {
+                val label = linkMatch.groupValues[1]
+                val url = linkMatch.groupValues[2]
+                val host = runCatching { Uri.parse(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
+                val display = if (label.startsWith("http", ignoreCase = true) && host.isNotBlank()) host else label
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "url_$idx",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(
+                                color = primaryColor,
+                                textDecoration = TextDecoration.Underline,
+                                fontWeight = FontWeight.Medium
+                            )
+                        )
+                    ) { onOpenExternalUrl?.invoke(url) }
+                ) {
+                    append(display)
+                }
+                idx = linkMatch.range.last + 1
+            }
             text.startsWith("**", idx) -> {
                 val end = text.indexOf("**", idx + 2)
                 if (end > idx + 2) {
@@ -2475,20 +2944,39 @@ private fun buildInlineAnnotated(text: String): AnnotatedString = buildAnnotated
                     }
                     idx = end + 2
                 } else {
-                    append('*')
-                    idx++
+                    append("**")
+                    idx += 2
                 }
             }
             text[idx] == '`' -> {
                 val end = text.indexOf('`', idx + 1)
                 if (end > idx + 1) {
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = JetBrainsMonoFamily,
-                            background = Color(0x2264748B)
-                        )
-                    ) {
-                        append(text.substring(idx + 1, end))
+                    val token = text.substring(idx + 1, end)
+                    if (onOpenDuskPath != null && looksLikeWorkspaceFilePath(token)) {
+                        withLink(
+                            LinkAnnotation.Clickable(
+                                tag = "file_$idx",
+                                styles = TextLinkStyles(
+                                    style = SpanStyle(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        background = codeBg,
+                                        color = primaryColor,
+                                        textDecoration = TextDecoration.Underline
+                                    )
+                                )
+                            ) { onOpenDuskPath(token.trim()) }
+                        ) {
+                            append(" $token ")
+                        }
+                    } else {
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = JetBrainsMonoFamily,
+                                background = codeBg
+                            )
+                        ) {
+                            append(" $token ")
+                        }
                     }
                     idx = end + 1
                 } else {
@@ -2521,6 +3009,8 @@ private fun highlightCodeAnnotated(code: String, tokens: AioVisualTokens): Annot
         "fun", "val", "var", "class", "object", "interface", "return", "if", "else", "when", "for", "while",
         "extends", "func", "signal", "await", "import", "package", "suspend", "private", "const", "def", "async"
     )
+    val baseInk = if (tokens.isDark) Color(0xFFE8E6DF) else Color(0xFF1A1917)
+    val numberInk = if (tokens.isDark) Color(0xFFFBBF24) else Color(0xFF9A4E10)
     code.lines().forEachIndexed { lineIdx, line ->
         if (lineIdx > 0) append('\n')
         val trimmed = line.trimStart()
@@ -2532,11 +3022,184 @@ private fun highlightCodeAnnotated(code: String, tokens: AioVisualTokens): Annot
                 val tok = m.value
                 when {
                     tok in keywords -> withStyle(SpanStyle(color = tokens.codeKeyword, fontWeight = FontWeight.SemiBold)) { append(tok) }
-                    tok.all { it.isDigit() } -> withStyle(SpanStyle(color = tokens.highlightRim)) { append(tok) }
+                    tok.all { it.isDigit() } -> withStyle(SpanStyle(color = numberInk)) { append(tok) }
                     tok.startsWith("@") -> withStyle(SpanStyle(color = tokens.codeTag)) { append(tok) }
-                    else -> withStyle(SpanStyle(color = Color(0xFFE2E8F0))) { append(tok) }
+                    else -> withStyle(SpanStyle(color = baseInk)) { append(tok) }
                 }
             }
         }
     }
 }
+
+/**
+ * Strips fenced code blocks, inline markdown, raw links, HTML tags, and decorative emoji
+ * so Voice Call and Read Aloud speak natural sentences.
+ */
+fun cleanMarkdownForSpeech(markdown: String): String {
+    if (markdown.isBlank()) return ""
+    var cleaned = markdown.replace("\r\n", "\n")
+    cleaned = Regex("""```[\s\S]*?(?:```|$)""").replace(cleaned, " I put the code in the chat. ")
+    cleaned = Regex("""\[\[(?:DUSK_FILE|AIO_ATTACH):[^\]]*]]""").replace(cleaned, "")
+    cleaned = Regex("""!\[[^\]]*]\([^)]*\)""").replace(cleaned, "")
+    cleaned = Regex("""\[([^\]]+)]\(([^)]+)\)""").replace(cleaned) { m -> m.groupValues[1] }
+    cleaned = Regex("""https?://\S+""").replace(cleaned, "")
+    cleaned = Regex("""<[^>]+>""").replace(cleaned, " ")
+    cleaned = Regex("""(?m)^\s{0,3}#{1,6}\s*""").replace(cleaned, "")
+    cleaned = Regex("""(?m)^\s*(?:---|\*\*\*|___)\s*$""").replace(cleaned, " ")
+    cleaned = cleaned.replace("`", "")
+        .replace("**", "")
+        .replace("__", "")
+        .replace("*", "")
+    // Strip surrogate-pair / pictographic emoji so TTS doesn't spell symbol names.
+    val noEmoji = StringBuilder(cleaned.length)
+    var i = 0
+    while (i < cleaned.length) {
+        val cp = cleaned.codePointAt(i)
+        val charCount = Character.charCount(cp)
+        val isEmoji = cp in 0x1F300..0x1FAFF || cp in 0x2600..0x27BF || cp in 0xFE00..0xFE0F
+        if (!isEmoji) {
+            noEmoji.appendCodePoint(cp)
+        }
+        i += charCount
+    }
+    return noEmoji.toString()
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+}
+
+@Composable
+fun GeminiContinueOnSiteCard(
+    url: String = "https://gemini.google.com/app",
+    subtitle: String = "Open this thread on gemini.google.com to continue where AIO paused.",
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("gemini_continue_on_site_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.gemini_continue_on_site),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AioSecondaryButton(
+                text = "Open site",
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+fun MarkdownRenderingTestPage(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sampleMarkdown = remember {
+        """
+        # Heading One
+        ## Heading Two
+        Regular editorial prose with **bold emphasis**, *italic styling*, an inline code token `alpha`, a clickable file path `src/index.html`, and a [Gemini link](https://gemini.google.com/app).
+
+        - First bullet point with wrapping body prose so the hanging indent is obvious across two lines.
+        - Second bullet referencing `.aio/PLAN.md`.
+
+        1. Ordered item one checking spacing between list rows.
+        2. Ordered item two checking numeric alignment.
+
+        1️⃣ Emoji numbering stays plain prose and never collapses into a broken numbered list.
+
+        ---
+
+        > Calm quote block with a neutral surface and accent stripe.
+
+        ```kotlin
+        // Light & dark code block test
+        fun renderPreview(veryLongParameterNameToVerifyWrapAndScrollBehavior: String): Boolean {
+            return veryLongParameterNameToVerifyWrapAndScrollBehavior.isNotBlank()
+        }
+        // Line 5
+        // Line 6
+        // Line 7
+        // Line 8
+        // Line 9
+        // Line 10
+        // Line 11
+        // Line 12
+        // Line 13
+        // Line 14
+        ```
+
+        | Component | Policy | Status |
+        | --- | --- | --- |
+        | Table layout | Stacked on phone or fade-scrolled | Ready |
+        | Speech cleaner | Strips code and markup | Ready |
+
+        Long reply paragraph four to trigger the twelve-line fold tail toggle on completed assistant turns while keeping the opening answer visible at all times.
+        """.trimIndent()
+    }
+
+    AioSubScreenScaffold(
+        title = "Rendering Test Page",
+        subtitle = "Light/Dark · 130% scale verification",
+        onBack = onBack,
+        testTag = "markdown_rendering_test_page",
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            MarkdownMessageContent(
+                markdown = sampleMarkdown,
+                isStreaming = false,
+                foldLongReplies = true
+            )
+            AioSettingsGroup(title = "Unclosed streaming guard") {
+                Box(modifier = Modifier.padding(14.dp)) {
+                    MarkdownMessageContent(
+                        markdown = "Streaming live text with an unclosed **bold and `backtick",
+                        isStreaming = true,
+                        foldLongReplies = false
+                    )
+                }
+            }
+            AioSettingsGroup(title = "Speech cleaner preview") {
+                Text(
+                    text = cleanMarkdownForSpeech(sampleMarkdown),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+            GeminiContinueOnSiteCard()
+        }
+    }
+}
+

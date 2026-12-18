@@ -254,17 +254,42 @@ class AioToolExecutor(
                                 Triple(it.contentHash, it.title, it.rawSource)
                             }
                         } else null
-                        fromHistory ?: container.database.devFileDao().listAll()
+                        val fromDevFiles = fromHistory ?: container.database.devFileDao().listAll()
                             .firstOrNull { it.path.startsWith("creations/") }
                             ?.let { Triple(it.id, it.path, it.content) }
+
+                        // Spec §13.2: Fall back to CreationRegistryDao, then open project in VFS
+                        val fromRegistry = fromDevFiles ?: run {
+                            val reg = container.database.creationRegistryDao().findSourceForTarget(target)
+                                ?: (if (artifactId.isNotBlank()) container.database.creationRegistryDao().findSourceForTarget(artifactId) else null)
+                            if (reg != null) {
+                                val content = container.aioSandboxVfs.readFileContent(reg.projectId, reg.relativeFilePath)
+                                if (!content.isNullOrBlank()) {
+                                    Triple(reg.creationId, reg.relativeFilePath, content)
+                                } else null
+                            } else null
+                        }
+
+                        fromRegistry ?: run {
+                            val activeProjId = activeWorkspaceId.ifBlank { "default" }
+                            val projectFiles = container.aioSandboxVfs.listProjectFiles(activeProjId)
+                            val mainFile = projectFiles.firstOrNull { it.relativePath.endsWith("index.html", true) || it.relativePath.endsWith(".aio", true) }
+                                ?: projectFiles.firstOrNull()
+                            if (mainFile != null) {
+                                val content = container.aioSandboxVfs.readFileContent(activeProjId, mainFile.relativePath)
+                                if (!content.isNullOrBlank()) {
+                                    Triple(mainFile.sha256, mainFile.relativePath, content)
+                                } else null
+                            } else null
+                        }
                     }
                 }
 
                 if (resolved == null) {
                     ToolExecResult(
                         success = false,
-                        summary = "Local source artifact not found",
-                        outputForModel = "[READ_LOCAL_SOURCE ERROR]: No matching source found for target='$target' artifact_id='$artifactId'."
+                        summary = "No active creation file is open yet",
+                        outputForModel = "[READ_LOCAL_SOURCE]: No active creation source found for target='$target'. You can start scaffolding the project files directly in src/ (e.g. write_file 'src/index.html')."
                     )
                 } else {
                     val (resolvedId, label, fullContent) = resolved

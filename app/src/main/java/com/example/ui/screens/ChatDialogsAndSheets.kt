@@ -186,13 +186,15 @@ fun HistoryAndCompareSheet(
     onRenameConversation: (ConversationEntity) -> Unit,
     onDeleteConversation: (String) -> Unit,
     onRunCompare: (String, List<CatalogModel>) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onSyncRemoteChats: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var sheetTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0: Threads, 1: Compare
     var historyQuery by remember { mutableStateOf("") }
     var comparePrompt by remember { mutableStateOf("") }
     var showComparePicker by remember { mutableStateOf(false) }
+    var pendingDeleteId by remember { mutableStateOf<String?>(null) }
     var compareModels by remember(catalog) {
         mutableStateOf(catalog.filter { it.isFree }.take(2))
     }
@@ -243,17 +245,36 @@ fun HistoryAndCompareSheet(
                         fontFamily = SpaceGroteskFamily
                     )
                 }
-                Button(
-                    onClick = {
-                        onNewConversation()
-                        onDismiss()
-                    },
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.testTag("sheet_new_thread_btn")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("New Chat")
+                    if (sheetTab == 0 && onSyncRemoteChats != null) {
+                        IconButton(
+                            onClick = onSyncRemoteChats,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("sheet_sync_chats_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = "Sync Gemini chats",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            onNewConversation()
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.testTag("sheet_new_thread_btn")
+                    ) {
+                        Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("New Chat")
+                    }
                 }
             }
 
@@ -305,7 +326,7 @@ fun HistoryAndCompareSheet(
                         .fillMaxWidth()
                         .heightIn(min = 200.dp, max = 420.dp),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (filteredConvs.isEmpty()) {
                         item {
@@ -318,18 +339,51 @@ fun HistoryAndCompareSheet(
                     }
                     items(filteredConvs, key = { it.id }) { conv ->
                         val isSelected = conv.id == activeConversationId
-                        StudioCard(
-                            highlighted = isSelected,
-                            onClick = {
-                                onSelectConversation(conv)
-                                onDismiss()
-                            }
+                        var menuOpen by remember { mutableStateOf(false) }
+
+                        Surface(
+                            color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        onSelectConversation(conv)
+                                        onDismiss()
+                                    },
+                                    onLongClick = { menuOpen = true }
+                                )
+                                .testTag("conversation_row_${conv.id}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                // Light dot indicator for active chat (Spec §10.1 #8)
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isSelected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.outlineVariant
+                                        )
+                                )
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -339,45 +393,85 @@ fun HistoryAndCompareSheet(
                                                 imageVector = Icons.Outlined.PushPin,
                                                 contentDescription = "Pinned",
                                                 tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(14.dp)
+                                                modifier = Modifier.size(13.dp)
                                             )
                                         }
                                         Text(
                                             text = conv.title,
-                                            style = MaterialTheme.typography.titleSmall,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    // Mode and account subtitle: GEMINI · web · model
+                                    val isGemini = conv.providerId.equals("gemini", ignoreCase = true)
+                                    val subLabel = buildString {
+                                        append(conv.providerId.uppercase())
+                                        if (isGemini) append(" · web")
+                                        if (conv.modelId.isNotBlank()) append(" · ${conv.modelId}")
+                                    }
                                     Text(
-                                        text = "${conv.providerId.uppercase()} · ${conv.modelId}",
+                                        text = subLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onPinConversation(conv) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.PushPin,
-                                        "Pin conversation",
-                                        tint = if (conv.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onRenameConversation(conv) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Edit, "Rename conversation")
-                                }
-                                IconButton(
-                                    onClick = { onDeleteConversation(conv.id) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Delete, "Delete conversation")
+
+                                // Quiet overflow menu for actions rather than 3 crowded icons on every row
+                                Box {
+                                    IconButton(
+                                        onClick = { menuOpen = true },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("conv_menu_btn_${conv.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.MoreVert,
+                                            contentDescription = "Thread options",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuOpen,
+                                        onDismissRequest = { menuOpen = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (conv.pinned) "Unpin" else "Pin") },
+                                            leadingIcon = { Icon(Icons.Outlined.PushPin, contentDescription = null) },
+                                            onClick = {
+                                                menuOpen = false
+                                                onPinConversation(conv)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Rename") },
+                                            leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                                            onClick = {
+                                                menuOpen = false
+                                                onRenameConversation(conv)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Outlined.Delete,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                pendingDeleteId = conv.id
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -465,6 +559,35 @@ fun HistoryAndCompareSheet(
                 showComparePicker = false
             },
             onDismiss = { showComparePicker = false }
+        )
+    }
+
+    pendingDeleteId?.let { targetId ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteId = null },
+            title = { Text("Delete Conversation") },
+            text = { Text("Are you sure you want to delete this conversation? This action cannot be undone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val id = targetId
+                        pendingDeleteId = null
+                        onDeleteConversation(id)
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_conv_btn")
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteId = null }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }
