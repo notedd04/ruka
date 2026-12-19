@@ -7,11 +7,11 @@ This report strictly separates **what is verified on the JVM / Kotlin compiler**
 | Check | Result | Notes |
 | --- | --- | --- |
 | Debug Compilation (`:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`) | **PASS** | `BUILD SUCCESSFUL` with zero errors |
-| Release Compilation (`:app:compileReleaseKotlin`, `:app:compileReleaseJavaWithJavac`) | **PASS** | Fixed 3 missing references (`ChatViewModel.onAppResumeSync`, `ChatViewModel.openConversationById`, `HistoryAndCompareSheet.onDeleteConversationWithRemote`); `BUILD SUCCESSFUL` in 2m 32s |
-| `:gemini-protocol:test` (`GeminiProtocolTests`) | **PASS (7/7)** | 0 failures, 0 errors, 0 skipped |
-| `:app:testDebugUnitTest` (`AioV6ArchitectureTest`) | **PASS (3/3)** | Intent routing, script-line runtime error mapping, `GeminiMediaItem` metadata |
-| `:app:testDebugUnitTest` (`WebSessionAndDuskOverhaulTest`) | **PASS (10/10)** | Web session & Dusk overhaul pure-JVM checks |
-| Signed Release APK (`:app:assembleRelease -x lintVitalRelease`) | **PASS (6.6 MB, V2 signed)** | `Verifies` (`apksigner`, 1 signer), SHA-256 `fbbc9366cf949bdeb167e6b40cde6d06f08aa05720c80725799b1e68e71a356d`, exported identically to `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, and `apk.txt` |
+| Release Compilation (`:app:compileReleaseKotlin`, `:app:compileReleaseJavaWithJavac`) | **PASS** | `BUILD SUCCESSFUL` in 1m 11s (after hoisting `targetBackend` in `DuskWorkspaceSheet.kt` and adding `defaultMinSize` import in `ChatScreen.kt`) |
+| `:gemini-protocol:test` (`GeminiProtocolTests`) | **PASS (7/7)** | 0 failures, 0 errors, 0 skipped (previous run) |
+| `:app:testDebugUnitTest` (`AioV6ArchitectureTest`) | **PASS (3/3)** | Intent routing, script-line runtime error mapping, `GeminiMediaItem` metadata (previous run) |
+| `:app:testDebugUnitTest` (`WebSessionAndDuskOverhaulTest`) | **PASS (10/10)** | Web session & Dusk overhaul pure-JVM checks (previous run) |
+| Signed Release APK (`:app:assembleRelease -x lintVitalRelease`) | **PASS (6.6 MB, V2 signed)** | SHA-256 `08821eb69a972489bd387206d4c924adf86c798328b49088bc498d0460f45fda`, exported identically to `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, and `apk.txt` |
 
 ## Key Fixes Verified & Compiled in This Pass
 
@@ -38,6 +38,12 @@ This report strictly separates **what is verified on the JVM / Kotlin compiler**
    - `ChatViewModel.kt`: Added `sendTypedMessageInActiveVoiceCall(text)` routing Peek typed messages into the active voice call turn.
    - `AioAppShell.kt`: Wired `FloatingCallTray.onSendTypedMessage` to `sendTypedMessageInActiveVoiceCall` and passed `boundConversationTitle`.
    - `FloatingCallTray.kt` & `ChatDialogsAndSheets.kt`: Handled `WAITING`/`RECONNECTING` states, reset hint, bound thread/account caption, and `"Still there?"` idle prompt.
+
+4. **Project Storage Picker & Dusk Backend Switcher Fix:**
+   - `ChatScreen.kt`: Moved the storage picker `AlertDialog` out of the composer `Column` to the root dialog section with scrollable option cards (`Surface(onClick = ...)` + `RadioButton`), explicit **Save & continue** and **Not now** buttons, missing `defaultMinSize` import restored, and `remember(firstProjectStoragePromptVisible)` keying so background updates cannot reset the user's tap.
+   - `ChatViewModel.kt`: Added in-memory locking (`storageChoiceLockedInMemory`) and session dismissal (`storagePromptDismissedThisSession`) plus atomic `setDefaultStorageBackend(backend, markChosen = true)` so confirming or dismissing never re-opens the dialog in a loop.
+   - `MainWorkspaceViewModel.kt`, `DuskWorkspaceSheet.kt`, & `AioAppShell.kt`: Hoisted `targetBackend` and added interactive `GitHub` / `Drive` / `Dusk Local` chips in Dusk that update both the project manifest (`setStorageTarget`) and default storage preference.
+   - Verified no other `confirmButton = {}` dialogs or non-dismissible blocking onboarding gates remain (`GoogleSignInWelcomeScreen` supports `BackHandler` and **Continue on device**).
 
 ## Honest Real-Device Capture Checklist (Android 8.1 / WebView Chrome 101)
 - [ ] Run **Diagnostics → Raw frame logger (redacted)** during one live Gemini Web Session turn to confirm live `StreamGenerate` and usage-page shapes.

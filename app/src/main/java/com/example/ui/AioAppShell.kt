@@ -805,6 +805,7 @@ fun AioAppShell(
                                     )
                                 },
                                 firstProjectStoragePromptVisible = firstProjectStoragePromptVisible,
+                                defaultStorageBackend = preferences.defaultStorageBackend,
                                 onSelectFirstProjectStorage = { backend -> chatViewModel.confirmFirstProjectStorage(backend) },
                                 onDismissFirstProjectStoragePrompt = { chatViewModel.dismissFirstProjectStoragePrompt() },
                                 onOpenDuskWorkspace = {
@@ -1370,6 +1371,9 @@ fun AioAppShell(
                             android.widget.Toast.makeText(context, "Could not export .aiop archive.", android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }
+                },
+                onChangeProjectStorage = { pid, backend ->
+                    mainViewModel.setProjectAndDefaultStorageBackend(pid, backend)
                 },
                 onDismiss = { showDuskSheet = false }
             )

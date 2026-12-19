@@ -59,6 +59,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -472,6 +473,7 @@ fun ChatScreen(
     pendingPlanProposal: PlanProposalUi? = null,
     onRevisePlan: (feedback: String) -> Unit = {},
     firstProjectStoragePromptVisible: Boolean = false,
+    defaultStorageBackend: ProjectStorageBackend = ProjectStorageBackend.DUSK_LOCAL,
     onSelectFirstProjectStorage: (ProjectStorageBackend) -> Unit = {},
     onDismissFirstProjectStoragePrompt: () -> Unit = {},
     onOpenDuskWorkspace: () -> Unit = {},
@@ -2521,87 +2523,6 @@ fun ChatScreen(
                 }
             }
 
-            if (firstProjectStoragePromptVisible) {
-                AlertDialog(
-                    onDismissRequest = onDismissFirstProjectStoragePrompt,
-                    title = {
-                        Text(
-                            text = stringResource(R.string.storage_picker_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = stringResource(R.string.storage_picker_subtitle),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            ProjectStorageBackend.entries.forEach { backend ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (backend == ProjectStorageBackend.GITHUB) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                                        else MaterialTheme.colorScheme.outlineVariant
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onSelectFirstProjectStorage(backend) }
-                                        .testTag("storage_picker_choice_${backend.id}")
-                                ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = backend.label,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (backend == ProjectStorageBackend.GITHUB) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                            )
-                                            if (backend == ProjectStorageBackend.GITHUB) {
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                                    shape = RoundedCornerShape(4.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "Default",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = backend.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    confirmButton = {},
-                    dismissButton = {
-                        TextButton(
-                            onClick = onDismissFirstProjectStoragePrompt,
-                            modifier = Modifier.testTag("storage_picker_dismiss_btn")
-                        ) {
-                            Text("Cancel")
-                        }
-                    }
-                )
-            }
-
             if (highDemandPause != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -3123,6 +3044,103 @@ fun ChatScreen(
                 celebratingReleaseSummary = null
                 val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
                 runCatching { context.startActivity(intent) }
+            }
+        )
+    }
+
+    if (firstProjectStoragePromptVisible) {
+        var selectedStorage by remember(firstProjectStoragePromptVisible) {
+            mutableStateOf(defaultStorageBackend)
+        }
+        AlertDialog(
+            onDismissRequest = onDismissFirstProjectStoragePrompt,
+            title = {
+                Text(
+                    text = stringResource(R.string.storage_picker_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.storage_picker_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    ProjectStorageBackend.entries.forEach { backend ->
+                        val isSelected = selectedStorage == backend
+                        Surface(
+                            onClick = { selectedStorage = backend },
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .testTag("storage_picker_choice_${backend.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                androidx.compose.material3.RadioButton(
+                                    selected = isSelected,
+                                    onClick = { selectedStorage = backend }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = backend.shortLabel,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = backend.description,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onSelectFirstProjectStorage(selectedStorage) },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("storage_picker_confirm_btn")
+                ) {
+                    Text("Save & continue")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissFirstProjectStoragePrompt,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("storage_picker_dismiss_btn")
+                ) {
+                    Text("Not now")
+                }
             }
         )
     }

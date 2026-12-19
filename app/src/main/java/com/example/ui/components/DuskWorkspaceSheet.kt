@@ -127,6 +127,7 @@ fun DuskWorkspaceSheet(
     onBuildAndroidApk: (projectId: String) -> Unit,
     onRefreshWorkflowRuns: () -> Unit,
     onExportAiop: ((String) -> Unit)? = null,
+    onChangeProjectStorage: ((projectId: String, backend: ProjectStorageBackend) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -287,6 +288,15 @@ fun DuskWorkspaceSheet(
                 }
             }
 
+            val targetBackend = remember(selectedManifest, defaultStorageBackend) {
+                when (selectedManifest?.storageBackend?.lowercase()) {
+                    "google_drive" -> ProjectStorageBackend.GOOGLE_DRIVE
+                    "dusk_local" -> ProjectStorageBackend.DUSK_LOCAL
+                    "github" -> ProjectStorageBackend.GITHUB
+                    else -> defaultStorageBackend
+                }
+            }
+
             // Tab selector & Sync/CI actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -310,14 +320,6 @@ fun DuskWorkspaceSheet(
                     )
                 }
 
-                val targetBackend = remember(selectedManifest, defaultStorageBackend) {
-                    when (selectedManifest?.storageBackend?.lowercase()) {
-                        "google_drive" -> ProjectStorageBackend.GOOGLE_DRIVE
-                        "dusk_local" -> ProjectStorageBackend.DUSK_LOCAL
-                        "github" -> ProjectStorageBackend.GITHUB
-                        else -> defaultStorageBackend
-                    }
-                }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (onExportAiop != null) {
                         IconButton(
@@ -398,6 +400,30 @@ fun DuskWorkspaceSheet(
                                         modifier = Modifier.size(48.dp).testTag("dusk_refresh_ci_btn")
                                     ) {
                                         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh CI runs", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            if (onChangeProjectStorage != null) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    ProjectStorageBackend.entries.forEach { option ->
+                                        val isCurrent = targetBackend == option
+                                        FilterChip(
+                                            selected = isCurrent,
+                                            onClick = { onChangeProjectStorage(selectedProjectId, option) },
+                                            label = {
+                                                Text(
+                                                    text = option.shortLabel,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("dusk_storage_chip_${option.id}")
+                                        )
                                     }
                                 }
                             }

@@ -345,6 +345,12 @@ class ChatViewModel(
     private var currentHasChosenStorageBackend: Boolean = false
 
     @Volatile
+    private var storageChoiceLockedInMemory: Boolean = false
+
+    @Volatile
+    private var storagePromptDismissedThisSession: Boolean = false
+
+    @Volatile
     private var currentDefaultStorageBackend: com.example.data.local.ProjectStorageBackend =
         com.example.data.local.ProjectStorageBackend.GITHUB
 
@@ -577,8 +583,10 @@ class ChatViewModel(
                 currentDeveloperMode = prefs.developerMode
                 currentAutoApproveActions = prefs.autoApproveActions
                 currentAioTier = prefs.aioTier
-                currentHasChosenStorageBackend = prefs.hasChosenProjectStorageBackend
-                currentDefaultStorageBackend = prefs.defaultStorageBackend
+                if (prefs.hasChosenProjectStorageBackend || !storageChoiceLockedInMemory) {
+                    currentHasChosenStorageBackend = prefs.hasChosenProjectStorageBackend
+                    currentDefaultStorageBackend = prefs.defaultStorageBackend
+                }
                 if (!hasRestoredPersistedModel || (toggledDevMode && prefs.developerMode)) {
                     hasRestoredPersistedModel = true
                     val prefProv = ProviderId.entries.firstOrNull { it.id == prefs.selectedProviderId }
@@ -789,19 +797,23 @@ class ChatViewModel(
     }
 
     fun confirmFirstProjectStorage(backend: com.example.data.local.ProjectStorageBackend) {
+        storageChoiceLockedInMemory = true
+        storagePromptDismissedThisSession = false
         currentDefaultStorageBackend = backend
         currentHasChosenStorageBackend = true
         _firstProjectStoragePromptVisible.value = false
         val pendingAction = deferredSendAfterStorageChoice
         deferredSendAfterStorageChoice = null
         viewModelScope.launch {
-            container.preferencesStore.setDefaultStorageBackend(backend)
-            container.preferencesStore.setHasChosenProjectStorageBackend(true)
+            runCatching {
+                container.preferencesStore.setDefaultStorageBackend(backend, markChosen = true)
+            }
             pendingAction?.invoke()
         }
     }
 
     fun dismissFirstProjectStoragePrompt() {
+        storagePromptDismissedThisSession = true
         _firstProjectStoragePromptVisible.value = false
         deferredSendAfterStorageChoice = null
     }
@@ -1118,6 +1130,7 @@ class ChatViewModel(
         if (trimmed.isEmpty() && attachments.isEmpty()) return
 
         if (!currentHasChosenStorageBackend &&
+            !storagePromptDismissedThisSession &&
             !planApprovedForNextRun &&
             CreationSourceTracker.classifyPromptIntent(trimmed, false, attachments.isNotEmpty()) == PromptIntent.CREATE_NEW
         ) {

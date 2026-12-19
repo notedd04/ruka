@@ -1350,6 +1350,30 @@ class MainWorkspaceViewModel(
         }
     }
 
+    fun setProjectAndDefaultStorageBackend(
+        projectId: String,
+        backend: com.example.data.local.ProjectStorageBackend
+    ) {
+        viewModelScope.launch {
+            container.preferencesStore.setDefaultStorageBackend(backend, markChosen = true)
+            if (projectId.isNotBlank()) {
+                val manifest = runCatching { container.aioSandboxVfs.ensureProjectWorkspace(projectId) }.getOrNull()
+                if (manifest != null) {
+                    val remoteRef = when (backend) {
+                        com.example.data.local.ProjectStorageBackend.DUSK_LOCAL -> "dusk://${manifest.slug}"
+                        com.example.data.local.ProjectStorageBackend.GOOGLE_DRIVE -> manifest.remoteRef.takeIf { it.startsWith("drive:") }.orEmpty()
+                        com.example.data.local.ProjectStorageBackend.GITHUB -> manifest.remoteRef.takeIf { !it.startsWith("dusk://") && !it.startsWith("drive:") }.orEmpty()
+                    }
+                    runCatching {
+                        container.aioSandboxVfs.setStorageTarget(projectId, backend.id, remoteRef)
+                    }
+                }
+            }
+            _workspaceActionMessage.value = "Project storage switched to ${backend.shortLabel}."
+            refreshDuskWorkspace(projectId.ifBlank { null })
+        }
+    }
+
     fun refreshDuskQuota() {
         viewModelScope.launch {
             _duskQuotaStatus.value = container.aioSandboxVfs.computeQuotaStatus(pruneIfNeeded = false)
