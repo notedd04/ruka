@@ -49,6 +49,8 @@ enum class VoicePipelineMode(
 enum class VoiceCallPhase {
     IDLE,
     CONNECTING,
+    RECONNECTING,
+    WAITING,
     LISTENING,
     THINKING,
     SPEAKING,
@@ -69,6 +71,10 @@ data class VoiceCallUiState(
     val pipelineMode: VoicePipelineMode = VoicePipelineMode.CONTINUOUS_VAD,
     val phase: VoiceCallPhase = VoiceCallPhase.IDLE,
     val modelName: String = "AIO Voice",
+    val accountLabel: String? = null,
+    val boundConversationTitle: String? = null,
+    val waitingResetHint: String? = null,
+    val idlePromptVisible: Boolean = false,
     val activeVoiceLabel: String = "Device Neural",
     val voiceNaturalnessMode: VoiceNaturalnessMode = VoiceNaturalnessMode.GEMINI_NATURAL,
     val geminiVoiceName: String = "Aoede",
@@ -90,6 +96,8 @@ data class VoiceCallUiState(
 ) {
     val isCallRunning: Boolean
         get() = phase == VoiceCallPhase.CONNECTING ||
+            phase == VoiceCallPhase.RECONNECTING ||
+            phase == VoiceCallPhase.WAITING ||
             phase == VoiceCallPhase.LISTENING ||
             phase == VoiceCallPhase.THINKING ||
             phase == VoiceCallPhase.SPEAKING

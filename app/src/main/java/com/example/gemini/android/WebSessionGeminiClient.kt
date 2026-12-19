@@ -1,9 +1,11 @@
 package com.example.gemini.android
 
 import com.example.gemini.protocol.AccountRef
+import com.example.gemini.protocol.AttachmentRef
 import com.example.gemini.protocol.BootstrapParseResult
 import com.example.gemini.protocol.BootstrapParser
 import com.example.gemini.protocol.BootstrapTokens
+import com.example.gemini.protocol.ConnectedAppStatus
 import com.example.gemini.protocol.ConversationHandle
 import com.example.gemini.protocol.FramedStreamParser
 import com.example.gemini.protocol.GeminiCapability
@@ -13,12 +15,16 @@ import com.example.gemini.protocol.GeminiEvent
 import com.example.gemini.protocol.GeminiMediaItem
 import com.example.gemini.protocol.GeminiProtocolConstants
 import com.example.gemini.protocol.HealthReport
+import com.example.gemini.protocol.LibraryMediaSummary
 import com.example.gemini.protocol.ModelInfo
 import com.example.gemini.protocol.ModelRegistryStore
 import com.example.gemini.protocol.ParsedStreamItem
 import com.example.gemini.protocol.ProtocolRedactor
 import com.example.gemini.protocol.RemoteChatSummary
 import com.example.gemini.protocol.RemoteChatTurn
+import com.example.gemini.protocol.RemoteNotebookSummary
+import com.example.gemini.protocol.RemoteSkillSummary
+import com.example.gemini.protocol.ScheduledTaskSummary
 import com.example.gemini.protocol.SendRequest
 import com.example.gemini.protocol.StreamGenerateRequestBuilder
 import com.example.gemini.protocol.StreamPhase
@@ -186,10 +192,16 @@ class WebSessionGeminiClient(
         }
     }
 
+    data class VerifySessionOutcome(
+        val result: BootstrapParseResult,
+        val mergedCookieHeader: String
+    )
+
     /**
      * Tests raw cookie header directly during Sign-In/Paste/Manual Entry before committing to vault.
+     * Captures any Set-Cookie rotation returned by Google during bootstrap so re-auth saves fresh tokens.
      */
-    suspend fun verifyRawCookies(cookieHeader: String): BootstrapParseResult = withContext(Dispatchers.IO) {
+    suspend fun verifyRawCookies(cookieHeader: String): VerifySessionOutcome = withContext(Dispatchers.IO) {
         val clean = WebSessionVault.sanitizeCookieHeader(cookieHeader)
         val tempClient = baseHttpClient.newBuilder()
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
@@ -206,15 +218,46 @@ class WebSessionGeminiClient(
         runCatching {
             tempClient.newCall(req).execute().use { resp ->
                 val html = resp.body?.string().orEmpty()
-                BootstrapParser.parse(html, resp.request.url.toString())
+                val rotated = extractSetCookiePairs(resp.headers("Set-Cookie"))
+                val mergedHeader = if (rotated.isEmpty()) {
+                    clean
+                } else {
+                    val map = WebSessionVault.parseCookiePairs(clean).toMutableMap()
+                    rotated.forEach { (k, v) -> map[k] = v }
+                    map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                }
+                VerifySessionOutcome(
+                    result = BootstrapParser.parse(html, resp.request.url.toString()),
+                    mergedCookieHeader = mergedHeader
+                )
             }
         }.getOrElse { err ->
-            BootstrapParseResult.Failure(
-                code = GeminiErrorCode.NETWORK,
-                message = "Could not verify cookies: ${err.message ?: "network error"}",
-                redactedSample = ProtocolRedactor.redact(err.message.orEmpty())
+            VerifySessionOutcome(
+                result = BootstrapParseResult.Failure(
+                    code = GeminiErrorCode.NETWORK,
+                    message = "Could not verify cookies: ${err.message ?: "network error"}",
+                    redactedSample = ProtocolRedactor.redact(err.message.orEmpty())
+                ),
+                mergedCookieHeader = clean
             )
         }
+    }
+
+    private fun extractSetCookiePairs(setCookieHeaders: List<String>): Map<String, String> {
+        if (setCookieHeaders.isEmpty()) return emptyMap()
+        val updates = LinkedHashMap<String, String>()
+        setCookieHeaders.forEach { line ->
+            val firstPair = line.substringBefore(';').trim()
+            val eq = firstPair.indexOf('=')
+            if (eq > 0) {
+                val name = firstPair.substring(0, eq).trim()
+                val value = firstPair.substring(eq + 1).trim()
+                if (value.isNotBlank() && (name.startsWith("__Secure-1PSID") || name == "NID" || name == "SIDCC")) {
+                    updates[name] = value
+                }
+            }
+        }
+        return updates
     }
 
     override suspend fun models(): List<ModelInfo> {
@@ -262,6 +305,9 @@ class WebSessionGeminiClient(
             var tokenRetried = false
             var stallRetried = false
             var deliveredDone = false
+            var latestPartialText = ""
+            var latestPartialThought = ""
+            var latestHandle = req.conversation ?: ConversationHandle()
 
             while (!deliveredDone) {
                 try {
@@ -392,15 +438,18 @@ class WebSessionGeminiClient(
                                     }
 
                                     val now = System.currentTimeMillis()
+                                    latestPartialText = parser.currentText()
+                                    latestPartialThought = parser.currentThought()
+                                    latestHandle = currentHandle
                                     if ((pendingTextToEmit.isNotEmpty() || pendingThoughtToEmit.isNotEmpty()) &&
                                         now - lastUiEmitMs >= 30L
                                     ) {
                                         if (pendingThoughtToEmit.isNotEmpty()) {
-                                            send(GeminiEvent.Thought(pendingThoughtToEmit, parser.currentThought()))
+                                            send(GeminiEvent.Thought(pendingThoughtToEmit, latestPartialThought))
                                             pendingThoughtToEmit = ""
                                         }
                                         if (pendingTextToEmit.isNotEmpty()) {
-                                            send(GeminiEvent.TextDelta(pendingTextToEmit, parser.currentText()))
+                                            send(GeminiEvent.TextDelta(pendingTextToEmit, latestPartialText))
                                             pendingTextToEmit = ""
                                         }
                                         lastUiEmitMs = now
@@ -412,11 +461,12 @@ class WebSessionGeminiClient(
                                             RequestJournalEntry(
                                                 requestId = req.requestId,
                                                 accountId = acctId,
-                                                conversationId = req.conversation?.conversationId.orEmpty(),
+                                                conversationId = latestHandle.conversationId.ifBlank { req.conversation?.conversationId.orEmpty() },
+                                                localConversationId = req.localConversationId,
                                                 prompt = req.prompt,
                                                 state = "RUNNING",
-                                                partialText = parser.currentText(),
-                                                partialThought = parser.currentThought(),
+                                                partialText = latestPartialText,
+                                                partialThought = latestPartialThought,
                                                 modelId = req.modelId,
                                                 updatedAtMillis = now
                                             )
@@ -535,7 +585,25 @@ class WebSessionGeminiClient(
                         }
                     }
                 } catch (ce: CancellationException) {
-                    journalStore.delete(req.requestId)
+                    val soFar = latestPartialText
+                    if (soFar.isNotBlank()) {
+                        journalStore.upsert(
+                            RequestJournalEntry(
+                                requestId = req.requestId,
+                                accountId = acctId,
+                                conversationId = latestHandle.conversationId.ifBlank { req.conversation?.conversationId.orEmpty() },
+                                localConversationId = req.localConversationId,
+                                prompt = req.prompt,
+                                state = "INTERRUPTED",
+                                partialText = soFar,
+                                partialThought = latestPartialThought,
+                                modelId = req.modelId,
+                                updatedAtMillis = System.currentTimeMillis()
+                            )
+                        )
+                    } else {
+                        journalStore.delete(req.requestId)
+                    }
                     send(GeminiEvent.Cancelled)
                     throw ce
                 } catch (io: java.net.SocketTimeoutException) {
@@ -627,6 +695,110 @@ class WebSessionGeminiClient(
             )
             executeBatchPost(accountId, built) != null
         }
+
+    suspend fun renameRemoteChat(
+        conversationId: String,
+        newTitle: String,
+        accountId: String = activeAccount.id
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (conversationId.isBlank() || newTitle.isBlank() || accountId.isBlank() || !vault.hasCookies(accountId)) {
+            return@withContext false
+        }
+        val tokens = ensureTokens(accountId) ?: return@withContext false
+        val cleanTitle = org.json.JSONObject.quote(newTitle.trim().take(100))
+        val built = StreamGenerateRequestBuilder.buildBatchExecute(
+            rpcId = GeminiProtocolConstants.RPC_RENAME_CHAT,
+            payloadJson = "[\"$conversationId\",$cleanTitle]",
+            tokens = tokens,
+            reqIdCounter = reqCounter++
+        )
+        executeBatchPost(accountId, built) != null
+    }
+
+    /** Uploads a local file/image once to Gemini content-push so the resource ID can be reused across turns. */
+    suspend fun uploadFileForChat(
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        accountId: String = activeAccount.id
+    ): AttachmentRef? = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty() || accountId.isBlank() || !vault.hasCookies(accountId)) return@withContext null
+        val client = httpClientForAccount(accountId)
+        val req = Request.Builder()
+            .url(GeminiProtocolConstants.ENDPOINT_UPLOAD)
+            .header("Push-ID", "feeds/mcudyrk2a4khkz")
+            .header("X-Goog-Upload-File-Name", fileName.take(120))
+            .header("Content-Type", mimeType.ifBlank { "application/octet-stream" })
+            .post(bytes.toRequestBody((mimeType.ifBlank { "application/octet-stream" }).toMediaType()))
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val remoteId = resp.body?.string()?.trim().orEmpty()
+                if (remoteId.isBlank()) null
+                else AttachmentRef(
+                    id = "att_${remoteId.hashCode().toUInt()}",
+                    mimeType = mimeType,
+                    fileName = fileName,
+                    remoteResourceId = remoteId,
+                    byteSize = bytes.size.toLong()
+                )
+            }
+        }.getOrNull()
+    }
+
+    /** Lists Gemini skills if the account exposes batchexecute CNgdBe; returns empty otherwise (never mocked). */
+    suspend fun fetchSkills(accountId: String = activeAccount.id): List<RemoteSkillSummary> =
+        withContext(Dispatchers.IO) {
+            if (accountId.isBlank() || !vault.hasCookies(accountId)) return@withContext emptyList()
+            val tokens = ensureTokens(accountId) ?: return@withContext emptyList()
+            val built = StreamGenerateRequestBuilder.buildBatchExecute(
+                rpcId = GeminiProtocolConstants.RPC_READ_SKILLS,
+                payloadJson = "[3,[\"en\"],0]",
+                tokens = tokens,
+                reqIdCounter = reqCounter++
+            )
+            val body = executeBatchPost(accountId, built) ?: return@withContext emptyList()
+            UsagePageParser.parseSkillsBatchResponse(body)
+        }
+
+    suspend fun fetchNotebooks(accountId: String = activeAccount.id): List<RemoteNotebookSummary> =
+        emptyList()
+
+    suspend fun fetchConnectedAppsStatus(accountId: String = activeAccount.id): List<ConnectedAppStatus> =
+        withContext(Dispatchers.IO) {
+            val acct = vault.findAccount(accountId) ?: return@withContext emptyList()
+            val hasExt = com.example.gemini.protocol.GeminiCapability.EXTENSIONS in acct.capabilities
+            listOf(
+                ConnectedAppStatus(
+                    id = "google_workspace",
+                    name = "Google Workspace (Gmail, Calendar, Drive)",
+                    category = "From Google",
+                    connected = hasExt,
+                    detail = if (hasExt) "Enabled on Gemini site" else "Switch on at gemini.google.com/apps"
+                ),
+                ConnectedAppStatus(
+                    id = "youtube_music",
+                    name = "YouTube Music",
+                    category = "Media & streaming",
+                    connected = hasExt,
+                    detail = "Managed on gemini.google.com/apps"
+                ),
+                ConnectedAppStatus(
+                    id = "dropbox",
+                    name = "Dropbox",
+                    category = "Files & cloud",
+                    connected = false,
+                    detail = "Connect on gemini.google.com/apps"
+                )
+            )
+        }
+
+    suspend fun fetchScheduledActions(accountId: String = activeAccount.id): List<ScheduledTaskSummary> =
+        emptyList()
+
+    suspend fun fetchLibraryMedia(accountId: String = activeAccount.id): List<LibraryMediaSummary> =
+        emptyList()
 
     private fun executeBatchPost(accountId: String, built: com.example.gemini.protocol.BuiltStreamRequest): String? {
         val client = httpClientForAccount(accountId)

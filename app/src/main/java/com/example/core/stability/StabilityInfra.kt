@@ -31,9 +31,9 @@ object StabilityRedactor {
 
     fun redact(raw: String): String {
         if (raw.isBlank()) return raw
-        var out = COOKIE_NAME_RE.replace(raw) { m -> "${m.groupValues[1]}=[REDACTED]" }
+        var out = BEARER_RE.replace(raw, "Bearer [REDACTED]")
+        out = COOKIE_NAME_RE.replace(out) { m -> "${m.groupValues[1]}=[REDACTED]" }
         out = SNLM0E_RE.replace(out) { m -> "${m.groupValues[1]}[REDACTED]" }
-        out = BEARER_RE.replace(out, "Bearer [REDACTED]")
         out = KEY_VALUE_RE.replace(out, "[REDACTED_KEY]")
         return out
     }

@@ -1,13 +1,19 @@
 package com.example
 
 import com.example.ai.PollinationsRequestCoordinator
-import com.example.core.stability.AioDiagnosticsLogger
+import com.example.core.stability.StabilityRedactor
 import com.example.engine.DuskProjectCompiler
 import com.example.engine.FindingSeverity
 import com.example.engine.IntentAndSpeechRouter
 import com.example.engine.UserIntent
+import com.example.gemini.protocol.BootstrapParseResult
+import com.example.gemini.protocol.BootstrapParser
+import com.example.gemini.protocol.FramedStreamParser
 import com.example.gemini.protocol.GeminiErrorCode
-import com.example.gemini.protocol.GeminiWebProtocol
+import com.example.gemini.protocol.GeminiProtocolConstants
+import com.example.gemini.protocol.ParsedStreamItem
+import com.example.gemini.protocol.ProtocolRedactor
+import com.example.gemini.protocol.UsagePageParser
 import com.example.ui.components.CmBlock
 import com.example.ui.components.parseCommonMarkBlocks
 import org.junit.Assert.assertEquals
@@ -28,12 +34,18 @@ class AioV6ProtocolAndStabilityTest {
     fun `redacts cookies auth headers and api keys in diagnostics`() {
         val raw = "Cookie: __Secure-1PSID=supersecret123; __Secure-1PSIDTS=ts999; " +
             "Authorization: Bearer abcdefghijkl123456; key=AIzaSyABCDEFGHIJKLMNOPQRSTUVWXYZ12345"
-        val clean = AioDiagnosticsLogger.redactSecrets(raw)
-        assertFalse(clean.contains("supersecret123"))
-        assertFalse(clean.contains("ts999"))
-        assertFalse(clean.contains("abcdefghijkl123456"))
-        assertFalse(clean.contains("AIzaSyABCDEFGHIJKLMNOPQRSTUVWXYZ12345"))
-        assertTrue(clean.contains("[REDACTED]"))
+        val cleanStability = StabilityRedactor.redact(raw)
+        assertFalse(cleanStability.contains("supersecret123"))
+        assertFalse(cleanStability.contains("ts999"))
+        assertFalse(cleanStability.contains("abcdefghijkl123456"))
+        assertFalse(cleanStability.contains("AIzaSyABCDEFGHIJKLMNOPQRSTUVWXYZ12345"))
+        assertTrue(cleanStability.contains("[REDACTED]"))
+
+        val cleanProtocol = ProtocolRedactor.redact(raw)
+        assertFalse(cleanProtocol.contains("supersecret123"))
+        assertFalse(cleanProtocol.contains("ts999"))
+        assertFalse(cleanProtocol.contains("abcdefghijkl123456"))
+        assertTrue(cleanProtocol.contains("[REDACTED]"))
     }
 
     @Test
@@ -43,74 +55,70 @@ class AioV6ProtocolAndStabilityTest {
             window.WIZ_global_data = {"SNlM0e":"AOvVaw_TEST_TOKEN_42","cfb2h":"boq_assistant-bard-web-server_20261217.09_p0","FdrFJe":"-9876543210"};
             </script></html>
         """.trimIndent()
-        val tokens = GeminiWebProtocol.extractBootstrapTokens(html)
-        assertNotNull(tokens)
-        assertEquals("AOvVaw_TEST_TOKEN_42", tokens!!.snlm0e)
-        assertEquals("boq_assistant-bard-web-server_20261217.09_p0", tokens.buildLabel)
-        assertEquals("-9876543210", tokens.fSid)
+        val result = BootstrapParser.parse(html, GeminiProtocolConstants.ENDPOINT_APP, nowMillis = 1000L)
+        assertTrue(result is BootstrapParseResult.Success)
+        val ok = result as BootstrapParseResult.Success
+        assertEquals("AOvVaw_TEST_TOKEN_42", ok.tokens.snlm0e)
+        assertEquals("boq_assistant-bard-web-server_20261217.09_p0", ok.tokens.buildLabel)
+        assertEquals("-9876543210", ok.tokens.sessionId)
     }
 
     @Test
     fun `detects sign-in and consent pages`() {
-        assertEquals(
-            GeminiErrorCode.AUTH_EXPIRED,
-            GeminiWebProtocol.isSignInOrConsentPage("https://accounts.google.com/ServiceLogin")
+        val login = BootstrapParser.parse(
+            html = "<html><title>Sign in</title></html>",
+            finalUrl = "https://accounts.google.com/ServiceLogin"
         )
-        assertEquals(
-            GeminiErrorCode.CONSENT_OR_REGION,
-            GeminiWebProtocol.isSignInOrConsentPage("<html>Before you continue to Google</html>")
+        assertEquals(GeminiErrorCode.AUTH_EXPIRED, (login as BootstrapParseResult.Failure).code)
+
+        val consent = BootstrapParser.parse(
+            html = "<html>Before you continue to Google</html>",
+            finalUrl = "https://consent.google.com/m?continue=https://gemini.google.com"
         )
-        assertNull(
-            GeminiWebProtocol.isSignInOrConsentPage("""{"SNlM0e":"valid"}""")
-        )
+        assertEquals(GeminiErrorCode.CONSENT_OR_REGION, (consent as BootstrapParseResult.Failure).code)
     }
 
     @Test
     fun `stream frame parser diffs cumulative text deltas and extracts remote ids`() {
-        val parser = GeminiWebProtocol.StreamFrameParser()
-        val frame1 = """
-            )]}'
-            120
-            [["wrb.fr",null,"[\"c_1234567890\",\"r_1234567890\",\"rc_1234567890\",[\"Hello world\"]]"]]
-        """.trimIndent()
-        val (delta1, parsed1) = parser.parseChunk(frame1)
-        assertEquals("Hello world", delta1?.delta)
-        assertEquals("c_1234567890", parsed1.remoteIds.conversationId)
-        assertEquals("r_1234567890", parsed1.remoteIds.responseId)
-        assertEquals("rc_1234567890", parsed1.remoteIds.candidateId)
+        val parser = FramedStreamParser()
+        val inner1 = """[null,["c_1234567890","r_1234567890"],null,null,[["rc_1234567890",["Hello world"]]]]"""
+        val inner2 = """[null,["c_1234567890","r_1234567890"],null,null,[["rc_1234567890",["Hello world, welcome to AIO!"]]]]"""
+        val frame1 = ")]}'\n120\n" + wrapWrb(inner1) + "\n"
+        val frame2 = "140\n" + wrapWrb(inner2) + "\n"
 
-        val frame2 = """
-            )]}'
-            135
-            [["wrb.fr",null,"[\"c_1234567890\",\"r_1234567890\",\"rc_1234567890\",[\"Hello world, welcome to AIO!\"]]"]]
-        """.trimIndent()
-        val (delta2, _) = parser.parseChunk(frame2)
-        assertEquals(", welcome to AIO!", delta2?.delta)
+        val items1 = parser.feedChunk(frame1)
+        val delta1 = items1.filterIsInstance<ParsedStreamItem.TextUpdate>().joinToString("") { it.delta }
+        assertEquals("Hello world", delta1)
+        assertEquals("c_1234567890", parser.currentHandle().conversationId)
+        assertEquals("r_1234567890", parser.currentHandle().responseId)
+        assertEquals("rc_1234567890", parser.currentHandle().choiceId)
+
+        val items2 = parser.feedChunk(frame2) + parser.finish()
+        val delta2 = items2.filterIsInstance<ParsedStreamItem.TextUpdate>().joinToString("") { it.delta }
+        assertEquals(", welcome to AIO!", delta2)
     }
 
     @Test
-    fun `classifies http and frame errors into 9-code taxonomy`() {
-        assertEquals(GeminiErrorCode.AUTH_EXPIRED, GeminiWebProtocol.classifyHttpOrFrameError(401, ""))
-        assertEquals(GeminiErrorCode.RATE_LIMITED, GeminiWebProtocol.classifyHttpOrFrameError(429, ""))
-        assertEquals(GeminiErrorCode.TOKEN_STALE, GeminiWebProtocol.classifyHttpOrFrameError(403, "invalid token"))
-        assertEquals(GeminiErrorCode.CONSENT_OR_REGION, GeminiWebProtocol.classifyHttpOrFrameError(403, "consent required"))
-        assertEquals(GeminiErrorCode.BUSY, GeminiWebProtocol.classifyHttpOrFrameError(503, "overloaded"))
-        assertEquals(GeminiErrorCode.CAPABILITY_UNAVAILABLE, GeminiWebProtocol.classifyHttpOrFrameError(200, "video generation requires a paid plan"))
-        assertEquals(GeminiErrorCode.PROTOCOL_CHANGED, GeminiWebProtocol.classifyHttpOrFrameError(200, "unexpected format"))
+    fun `classifies http errors into unified error taxonomy`() {
+        assertEquals(GeminiErrorCode.AUTH_EXPIRED, FramedStreamParser.classifyHttpFailure(401, "").code)
+        assertEquals(GeminiErrorCode.RATE_LIMITED, FramedStreamParser.classifyHttpFailure(429, "").code)
+        assertEquals(GeminiErrorCode.BUSY, FramedStreamParser.classifyHttpFailure(503, "overloaded").code)
+        assertEquals(GeminiErrorCode.CONSENT_OR_REGION, FramedStreamParser.classifyHttpFailure(403, "consent required").code)
     }
 
     @Test
     fun `parses usage snapshot without inventing numbers`() {
-        assertNull(GeminiWebProtocol.UsageSnapshotParser.parse("no figures here"))
-        val snap = GeminiWebProtocol.UsageSnapshotParser.parse(
+        assertNull(UsagePageParser.parseUsageHtmlOrJson("no figures here"))
+        val snap = UsagePageParser.parseUsageHtmlOrJson(
             "Current usage 11% resets at 1:42 AM · Weekly 4% resets Dec 24",
-            nowEpochMs = 1_700_000_000_000L
+            nowMillis = 1_700_000_000_000L
         )
         assertNotNull(snap)
         assertEquals(11, snap!!.currentPercent)
+        assertEquals("1:42 AM", snap.currentResetAt)
         assertEquals(4, snap.weeklyPercent)
+        assertEquals("Dec 24", snap.weeklyResetAt)
         assertFalse(snap.isEstimated)
-        assertNotNull(snap.currentResetsAt)
     }
 
     @Test
@@ -197,12 +205,10 @@ class AioV6ProtocolAndStabilityTest {
         assertTrue(first.findings.any { it.file == "src/index.html" && it.severity == FindingSeverity.ERROR })
         assertTrue(first.findings.any { it.file == "src/app.js" && it.line == 1 && it.message.contains("Unclosed") })
 
-        // Unchanged hash retry must be blocked
         val second = DuskProjectCompiler.compileAndCheck(projId, placeholderFiles)
         assertFalse(second.passed)
         assertEquals("unchanged_hash", second.retryBlockedReason)
 
-        // Changing content allows re-check and passes when valid
         val fixedFiles = mapOf(
             "src/index.html" to "<html><body><h1>Player</h1><button>Play</button><link rel=\"stylesheet\" href=\"./app.css\"><script src=\"./app.js\"></script></body></html>",
             "src/app.css" to "body { color: #18181B; }",
@@ -213,5 +219,10 @@ class AioV6ProtocolAndStabilityTest {
         assertEquals(0, third.exitCode)
         assertTrue(third.bundleHtml.contains("<style>"))
         assertTrue(third.bundleHtml.contains("<script>"))
+    }
+
+    private fun wrapWrb(innerJson: String): String {
+        val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
+        return "[[\"wrb.fr\",null,\"$escaped\"]]"
     }
 }

@@ -18,8 +18,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -67,13 +69,18 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -93,6 +100,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -171,7 +179,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun HistoryAndCompareSheet(
     initialTab: Int = 0,
@@ -187,16 +195,40 @@ fun HistoryAndCompareSheet(
     onDeleteConversation: (String) -> Unit,
     onRunCompare: (String, List<CatalogModel>) -> Unit,
     onDismiss: () -> Unit,
-    onSyncRemoteChats: (() -> Unit)? = null
+    onSyncRemoteChats: (() -> Unit)? = null,
+    onDeleteConversationWithRemote: ((String, Boolean) -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var sheetTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0: Threads, 1: Compare
+    val context = LocalContext.current
+    val container = remember(context) { com.example.core.AioContainer.getInstance(context) }
+    val scope = rememberCoroutineScope()
+    val webAccounts by container.webSessionVault.accounts.collectAsState()
+    val activeWebAcct = webAccounts.firstOrNull { it.state == com.example.gemini.protocol.WebAccountState.ACTIVE } ?: webAccounts.firstOrNull()
+    var remoteChats by remember { mutableStateOf<List<com.example.gemini.protocol.RemoteChatSummary>>(emptyList()) }
+    var loadingRemote by remember { mutableStateOf(false) }
+    var importingRemoteId by remember { mutableStateOf<String?>(null) }
+
+    var sheetTab by remember(initialTab) { mutableIntStateOf(initialTab) } // 0: Threads, 1: From Gemini, 2: Compare
     var historyQuery by remember { mutableStateOf("") }
     var comparePrompt by remember { mutableStateOf("") }
     var showComparePicker by remember { mutableStateOf(false) }
     var pendingDeleteId by remember { mutableStateOf<String?>(null) }
     var compareModels by remember(catalog) {
         mutableStateOf(catalog.filter { it.isFree }.take(2))
+    }
+
+    LaunchedEffect(sheetTab, activeWebAcct?.id) {
+        if (sheetTab == 1 && activeWebAcct != null && remoteChats.isEmpty()) {
+            loadingRemote = true
+            remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
+                account = com.example.gemini.protocol.AccountRef(
+                    id = activeWebAcct.id,
+                    label = activeWebAcct.label
+                ),
+                geminiClient = container.webSessionClient
+            ).getOrDefault(emptyList())
+            loadingRemote = false
+        }
     }
 
     ModalBottomSheet(
@@ -240,7 +272,11 @@ fun HistoryAndCompareSheet(
                         }
                     }
                     Text(
-                        text = if (sheetTab == 0) "Conversations" else "Model Compare",
+                        text = when (sheetTab) {
+                            0 -> "Conversations"
+                            1 -> "From Gemini"
+                            else -> "Model Compare"
+                        },
                         style = MaterialTheme.typography.headlineSmall,
                         fontFamily = SpaceGroteskFamily
                     )
@@ -281,6 +317,7 @@ fun HistoryAndCompareSheet(
             SegmentedPillRow(
                 items = listOf(
                     "threads" to "Threads (${conversations.size})",
+                    "remote" to "From Gemini",
                     "compare" to "Compare"
                 ),
                 selectedIndex = sheetTab,
@@ -288,7 +325,140 @@ fun HistoryAndCompareSheet(
                 testTagPrefix = "history_sheet_tab"
             )
 
-            if (sheetTab == 0) {
+            if (sheetTab == 1) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 200.dp, max = 420.dp)
+                        .padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (activeWebAcct == null) {
+                        EmptyStudioState(
+                            icon = Icons.Outlined.History,
+                            title = "Connect Gemini First",
+                            subtitle = "Sign in to Gemini Web in Settings or Profile to browse and import your real remote chats."
+                        )
+                    } else if (loadingRemote) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                        }
+                    } else if (remoteChats.isEmpty()) {
+                        EmptyStudioState(
+                            icon = Icons.Outlined.History,
+                            title = "No Remote Chats Found",
+                            subtitle = "Tap Refresh to check ${activeWebAcct.label} on gemini.google.com."
+                        )
+                        Button(
+                            onClick = {
+                                loadingRemote = true
+                                scope.launch {
+                                    remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
+                                        account = com.example.gemini.protocol.AccountRef(
+                                            id = activeWebAcct.id,
+                                            label = activeWebAcct.label
+                                        ),
+                                        geminiClient = container.webSessionClient
+                                    ).getOrDefault(emptyList())
+                                    loadingRemote = false
+                                }
+                            },
+                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                        ) {
+                            Text("Refresh from Gemini")
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${activeWebAcct.label} · ${remoteChats.size} chats",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = {
+                                    loadingRemote = true
+                                    scope.launch {
+                                        remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
+                                            account = com.example.gemini.protocol.AccountRef(
+                                                id = activeWebAcct.id,
+                                                label = activeWebAcct.label
+                                            ),
+                                            geminiClient = container.webSessionClient
+                                        ).getOrDefault(emptyList())
+                                        loadingRemote = false
+                                    }
+                                }
+                            ) {
+                                Text("Refresh")
+                            }
+                        }
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(remoteChats, key = { it.conversationId }) { remote ->
+                                val isImporting = importingRemoteId == remote.conversationId
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !isImporting) {
+                                            importingRemoteId = remote.conversationId
+                                            scope.launch {
+                                                val wsId = conversations.firstOrNull()?.workspaceId ?: "ws_aio_dev"
+                                                val localId = container.geminiAccountSyncCoordinator.importRemoteChatAsThread(
+                                                    account = com.example.gemini.protocol.AccountRef(
+                                                        id = activeWebAcct.id,
+                                                        label = activeWebAcct.label
+                                                    ),
+                                                    remoteConversationId = remote.conversationId,
+                                                    remoteTitle = remote.title,
+                                                    workspaceId = wsId
+                                                )
+                                                importingRemoteId = null
+                                                conversations.firstOrNull { it.id == localId }?.let(onSelectConversation)
+                                                onSyncRemoteChats?.invoke()
+                                                onDismiss()
+                                            }
+                                        }
+                                        .testTag("import_remote_${remote.conversationId}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = remote.title.ifBlank { "Untitled Gemini chat" },
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (isImporting) "Importing full history…" else "Tap to import & continue 1:1",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isImporting) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (isImporting) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (sheetTab == 0) {
                 OutlinedTextField(
                     value = historyQuery,
                     onValueChange = { historyQuery = it },
@@ -563,16 +733,44 @@ fun HistoryAndCompareSheet(
     }
 
     pendingDeleteId?.let { targetId ->
+        var alsoDeleteRemote by remember(targetId) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { pendingDeleteId = null },
             title = { Text("Delete Conversation") },
-            text = { Text("Are you sure you want to delete this conversation? This action cannot be undone.") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Are you sure you want to delete this conversation? This action cannot be undone.")
+                    if (onDeleteConversationWithRemote != null && activeWebAcct != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { alsoDeleteRemote = !alsoDeleteRemote }
+                                .padding(top = 4.dp)
+                        ) {
+                            androidx.compose.material3.Checkbox(
+                                checked = alsoDeleteRemote,
+                                onCheckedChange = { alsoDeleteRemote = it }
+                            )
+                            Text(
+                                text = "Also delete on Gemini",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         val id = targetId
+                        val deleteRemote = alsoDeleteRemote
                         pendingDeleteId = null
-                        onDeleteConversation(id)
+                        if (onDeleteConversationWithRemote != null) {
+                            onDeleteConversationWithRemote(id, deleteRemote)
+                        } else {
+                            onDeleteConversation(id)
+                        }
                     },
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
@@ -805,19 +1003,34 @@ fun UniversalVoiceCallOverlay(
         }
     }
 
+    var callSeconds by remember { mutableStateOf(0) }
+    LaunchedEffect(state.isCallRunning) {
+        if (!state.isCallRunning) {
+            callSeconds = 0
+            return@LaunchedEffect
+        }
+        while (state.isCallRunning) {
+            kotlinx.coroutines.delay(1000L)
+            callSeconds += 1
+        }
+    }
+    val callTimerFormatted = remember(callSeconds) {
+        "%d:%02d".format(callSeconds / 60, callSeconds % 60)
+    }
+
     // Rendered as a true in-window full-bleed surface so Oppo ColorOS and other OEM ROMs
     // never letterbox or clip the call screen inside a compatibility Dialog window.
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF03050A))
+            .background(Color(0xFF0A0D14))
     ) {
         val isError = state.phase == VoiceCallPhase.ERROR
         val isActiveSpeech = state.phase == VoiceCallPhase.SPEAKING || state.phase == VoiceCallPhase.LISTENING
         val isThinking = state.phase == VoiceCallPhase.THINKING || state.phase == VoiceCallPhase.CONNECTING
         val phaseAccent = when {
-            isError -> Color(0xFFEF4444)
-            state.isMuted -> Color(0xFF64748B)
+            isError -> Color(0xFFE07A74)
+            state.isMuted -> Color(0xFF6E7787)
             state.phase == VoiceCallPhase.SPEAKING -> tokens.highlightRim
             state.phase == VoiceCallPhase.LISTENING -> tokens.glowPrimary
             isThinking -> tokens.glowSecondary
@@ -827,7 +1040,11 @@ fun UniversalVoiceCallOverlay(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF000000))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF0D111A), Color(0xFF090C12), Color(0xFF0C1018))
+                    )
+                )
                 .testTag("live_voice_call_overlay")
         ) {
             val isCompact = maxHeight < 660.dp || maxWidth < 360.dp
@@ -921,19 +1138,20 @@ fun UniversalVoiceCallOverlay(
                                     .background(phaseAccent)
                             )
                             Text(
-                                text = state.displayBadge(developerMode).uppercase(),
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
-                                letterSpacing = 0.7.sp,
-                                color = Color.White.copy(alpha = 0.88f),
+                                text = state.displayBadge(developerMode),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = Color.White.copy(alpha = 0.90f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
                                 contentDescription = "Voice settings",
-                                tint = Color.White.copy(alpha = 0.62f),
-                                modifier = Modifier.size(13.dp)
+                                tint = Color.White.copy(alpha = 0.66f),
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
@@ -1093,39 +1311,77 @@ fun UniversalVoiceCallOverlay(
 
                     Spacer(Modifier.height(if (isCompact) 20.dp else 28.dp))
 
-                    // Clean live caption: strips raw aio-action JSON/fences so only natural speech shows
+                    // Clean live caption & plain-word state indicator (Spec v2 §10.5)
                     val cleanReplyPartial = remember(state.currentReplyPartial) {
                         UniversalVoiceEngine.sanitizeLiveCaption(state.currentReplyPartial)
                     }
-                    val subtleCaption = when {
-                        isError && !state.errorMessage.isNullOrBlank() -> state.errorMessage
+                    val stateWord = when {
+                        isError -> "Waiting"
                         state.isMuted -> "Muted"
-                        state.liveUserPartial.isNotBlank() -> state.liveUserPartial
-                        cleanReplyPartial.isNotBlank() -> cleanReplyPartial
-                        state.phase == VoiceCallPhase.CONNECTING -> "Connecting"
+                        state.phase == VoiceCallPhase.CONNECTING || state.phase == VoiceCallPhase.RECONNECTING -> "Reconnecting"
+                        state.phase == VoiceCallPhase.WAITING -> "Waiting"
                         state.phase == VoiceCallPhase.THINKING -> "Thinking"
                         state.phase == VoiceCallPhase.SPEAKING -> "Speaking"
                         state.phase == VoiceCallPhase.LISTENING -> "Listening"
-                        else -> ""
+                        else -> "Ready"
                     }
-                    if (subtleCaption.isNotBlank()) {
-                        val isLiveSentence = state.liveUserPartial.isNotBlank() || cleanReplyPartial.isNotBlank()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            text = subtleCaption,
-                            fontFamily = if (isLiveSentence) SpaceGroteskFamily else JetBrainsMonoFamily,
-                            fontSize = if (isLiveSentence) 15.sp else 11.sp,
-                            letterSpacing = if (isLiveSentence) 0.sp else 1.2.sp,
-                            lineHeight = 21.sp,
-                            color = if (isError) Color(0xFFFCA5A5) else Color.White.copy(alpha = if (isLiveSentence) 0.88f else 0.48f),
-                            textAlign = TextAlign.Center,
-                            maxLines = if (isLiveSentence) 3 else 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 360.dp)
-                                .padding(horizontal = 16.dp)
+                            text = stateWord,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 18.sp
+                            ),
+                            color = if (isError) Color(0xFFFCA5A5) else Color.White.copy(alpha = 0.92f)
                         )
+                        if (state.isCallRunning && callSeconds > 0) {
+                            Text(
+                                text = callTimerFormatted,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = Color.White.copy(alpha = 0.50f)
+                            )
+                        }
                     }
+                    val bindingCaption = remember(state.boundConversationTitle, state.accountLabel) {
+                        listOfNotNull(
+                            state.boundConversationTitle?.takeIf { it.isNotBlank() },
+                            state.accountLabel?.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                    }
+                    val subtleCaption = when {
+                        state.idlePromptVisible -> "Still there? Tap to continue or end the call."
+                        state.phase == VoiceCallPhase.WAITING && !state.waitingResetHint.isNullOrBlank() -> "Rate limit reached · ${state.waitingResetHint}"
+                        isError && !state.errorMessage.isNullOrBlank() -> state.errorMessage
+                        state.liveUserPartial.isNotBlank() -> state.liveUserPartial
+                        cleanReplyPartial.isNotBlank() -> cleanReplyPartial
+                        bindingCaption.isNotBlank() -> bindingCaption
+                        else -> "Connected to this conversation"
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = subtleCaption,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = if (state.liveUserPartial.isNotBlank() || cleanReplyPartial.isNotBlank()) 16.sp else 13.sp,
+                            lineHeight = 22.sp
+                        ),
+                        color = if (isError) Color(0xFFFCA5A5) else Color.White.copy(
+                            alpha = if (state.liveUserPartial.isNotBlank() || cleanReplyPartial.isNotBlank()) 0.88f else 0.58f
+                        ),
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 360.dp)
+                            .padding(horizontal = 16.dp)
+                    )
                     AnimatedVisibility(
                         visible = showTranscript,
                         enter = fadeIn(tween(180)) + expandVertically(tween(220)),

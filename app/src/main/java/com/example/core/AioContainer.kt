@@ -12,6 +12,9 @@ import com.example.ai.ProviderId
 import com.example.ai.ProviderRegistry
 import com.example.core.security.EncryptedKeyVault
 import com.example.core.security.SecretProviderKey
+import com.example.core.stability.BreadcrumbLog
+import com.example.core.stability.CrashLoopGuard
+import com.example.core.stability.MainThreadWatchdog
 import com.example.data.local.AioDatabase
 import com.example.data.local.SeedDataInitializer
 import com.example.data.local.UserPreferencesStore
@@ -19,11 +22,16 @@ import com.example.data.remote.FirestoreSyncRepository
 import com.example.engine.AudioMediaHelper
 import com.example.engine.UniversalVoiceEngine
 import com.example.engine.WorkflowExecutionEngine
+import com.example.gemini.android.DiagnosticsLogger
+import com.example.gemini.android.GeminiAccountSyncCoordinator
+import com.example.gemini.android.GeminiClientFactory
+import com.example.gemini.android.LocalMediaStreamingProxy
+import com.example.gemini.android.RequestJournalStore
+import com.example.gemini.android.WebSessionGeminiClient
+import com.example.gemini.android.WebSessionVault
+import com.example.gemini.protocol.AccountRef
+import com.example.gemini.protocol.GeminiConnectionMode
 import com.example.voice.VoiceCallSessionCoordinator
-import com.example.core.stability.BreadcrumbLog
-import com.example.core.stability.CrashLoopGuard
-import com.example.core.stability.MainThreadWatchdog
-import com.example.core.stability.MemoryPressureRegistry
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +43,9 @@ class AioContainer(context: Context) {
     val appContext: Context = context.applicationContext
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    var cachedDeveloperMode: Boolean = false
 
     val breadcrumbs: BreadcrumbLog = BreadcrumbLog(appContext)
     val crashLoopGuard: CrashLoopGuard = CrashLoopGuard(appContext, breadcrumbs)
@@ -50,40 +61,6 @@ class AioContainer(context: Context) {
     val audioMediaHelper: AudioMediaHelper = AudioMediaHelper(appContext)
     val universalVoiceEngine: UniversalVoiceEngine = UniversalVoiceEngine(appContext)
     val voiceSessionCoordinator: VoiceCallSessionCoordinator = VoiceCallSessionCoordinator(appContext)
-    val geminiWebVault = com.example.gemini.android.GeminiWebAccountVault(appContext)
-    val geminiWebClient = com.example.gemini.android.GeminiWebClient(geminiWebVault)
-    val geminiMediaProxy = com.example.gemini.android.GeminiMediaStreamProxy(appContext, geminiWebClient)
-    val geminiSyncManager = com.example.gemini.android.GeminiAccountSyncManager(appContext, geminiWebVault, geminiWebClient)
-
-    fun launchBackgroundCleanup(block: suspend () -> Unit) {
-        cleanupScope.launch {
-            runCatching { block() }
-        }
-    }
-
-    fun release() {
-        audioMediaHelper.release()
-        universalVoiceEngine.shutdown()
-        runCatching { localMediaProxy.shutdown() }
-        runCatching { webSessionClient.close() }
-        mainThreadWatchdog.stop()
-        breadcrumbs.flushAsync()
-    }
-
-    fun launchBackgroundCleanup(block: suspend () -> Unit) {
-        cleanupScope.launch {
-            runCatching { block() }
-        }
-    }
-
-    fun release() {
-        audioMediaHelper.release()
-        universalVoiceEngine.shutdown()
-        runCatching { localMediaProxy.shutdown() }
-        runCatching { webSessionClient.close() }
-        mainThreadWatchdog.stop()
-        breadcrumbs.flushAsync()
-    }
 
     val httpClient: okhttp3.OkHttpClient = okhttp3.OkHttpClient.Builder()
         .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
@@ -92,35 +69,36 @@ class AioContainer(context: Context) {
         .retryOnConnectionFailure(true)
         .build()
 
-    val diagnosticsLogger = com.example.gemini.android.DiagnosticsLogger(appContext, breadcrumbs)
-    val requestJournalStore = com.example.gemini.android.RequestJournalStore(appContext)
-    val webSessionVault = com.example.gemini.android.WebSessionVault(appContext)
+    val diagnosticsLogger = DiagnosticsLogger(appContext, breadcrumbs)
+    val requestJournalStore = RequestJournalStore(appContext)
+    val webSessionVault = WebSessionVault(appContext)
 
     val geminiAdapter = GeminiFirebaseAdapter(keyVault, httpClient)
-    val webSessionClient = com.example.gemini.android.WebSessionGeminiClient(
+    val webSessionClient = WebSessionGeminiClient(
         baseHttpClient = httpClient,
         vault = webSessionVault,
         diagnostics = diagnosticsLogger,
         journalStore = requestJournalStore,
         isSafeMode = { crashLoopGuard.safeModeActive.value },
-        isDeveloperMode = { preferencesStore.snapshot.developerMode }
+        isDeveloperMode = { cachedDeveloperMode }
     )
-    val localMediaProxy = com.example.gemini.android.LocalMediaStreamingProxy(
+    val localMediaProxy = LocalMediaStreamingProxy(
         context = appContext,
         webClient = webSessionClient,
         diagnostics = diagnosticsLogger,
-        maxCacheBytes = preferencesStore.snapshot.webMediaCacheCapMb.toLong() * 1024L * 1024L
+        maxCacheBytes = 64L * 1024L * 1024L
     )
-    val geminiClientFactory = com.example.gemini.android.GeminiClientFactory(
+    val geminiClientFactory = GeminiClientFactory(
         webSessionClient = webSessionClient,
         legacyGeminiAdapter = geminiAdapter,
         webSessionVault = webSessionVault
     )
-    val geminiAccountSyncCoordinator = com.example.gemini.android.GeminiAccountSyncCoordinator(
+    val geminiAccountSyncCoordinator = GeminiAccountSyncCoordinator(
         context = appContext,
         database = database,
         clientFactory = geminiClientFactory,
-        vault = webSessionVault
+        vault = webSessionVault,
+        diagnostics = diagnosticsLogger
     )
     val pollinationsAdapter = PollinationsAdapter(keyVault, httpClient)
     val openRouterAdapter = OpenRouterAdapter(
@@ -239,24 +217,54 @@ class AioContainer(context: Context) {
         duskDependencyFetcher
     )
 
+    fun launchBackgroundCleanup(block: suspend () -> Unit) {
+        cleanupScope.launch {
+            runCatching { block() }
+        }
+    }
+
+    fun release() {
+        audioMediaHelper.release()
+        universalVoiceEngine.shutdown()
+        runCatching { localMediaProxy.shutdown() }
+        runCatching { webSessionClient.close() }
+        mainThreadWatchdog.stop()
+        breadcrumbs.flushAsync()
+    }
+
     init {
+        initScope.launch {
+            runCatching {
+                preferencesStore.preferences.collect { prefs ->
+                    cachedDeveloperMode = prefs.developerMode
+                    diagnosticsLogger.rawFrameCaptureEnabled = prefs.developerMode || com.example.BuildConfig.DEBUG
+                }
+            }
+        }
         initScope.launch {
             runCatching { SeedDataInitializer.ensureSeeded(database) }
             runCatching { keyVault.refreshStatuses() }
             runCatching { restoreEnabledCustomProviders() }
             runCatching {
                 val prefs = preferencesStore.preferences.first()
-                geminiMediaProxy.maxCacheBytes = prefs.mediaCacheLimitMb.toLong() * 1024L * 1024L
-                geminiWebClient.developerFrameLoggingEnabled = prefs.developerFrameLoggerEnabled
-                if (prefs.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION &&
-                    !com.example.core.stability.CrashLoopGuard.safeModeActive.value
-                ) {
-                    val acctId = prefs.activeWebAccountId.ifBlank { geminiWebVault.listAccounts().firstOrNull()?.id.orEmpty() }
-                    if (acctId.isNotBlank()) {
-                        geminiWebClient.init(
-                            com.example.gemini.protocol.AccountRef(id = acctId, label = "Active")
-                        )
-                        geminiSyncManager.schedulePeriodicCookieRefresh()
+                cachedDeveloperMode = prefs.developerMode
+                val isWebMode = prefs.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+                if (isWebMode && !crashLoopGuard.safeModeActive.value) {
+                    crashLoopGuard.isWebSessionSetupRunning = true
+                    try {
+                        val ref = geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+                        if (ref.id.isNotBlank()) {
+                            webSessionClient.init(
+                                AccountRef(
+                                    id = ref.id,
+                                    label = ref.label,
+                                    mode = GeminiConnectionMode.WEB_SESSION
+                                )
+                            )
+                            geminiAccountSyncCoordinator.refreshUsage(ref, webSessionClient)
+                        }
+                    } finally {
+                        crashLoopGuard.isWebSessionSetupRunning = false
                     }
                 }
             }

@@ -2,10 +2,13 @@ package com.example
 
 import com.example.engine.IntentClassifier
 import com.example.engine.UserIntent
+import com.example.gemini.protocol.BootstrapParseResult
 import com.example.gemini.protocol.BootstrapParser
 import com.example.gemini.protocol.DeltaDiffer
 import com.example.gemini.protocol.FramedStreamParser
+import com.example.gemini.protocol.GeminiErrorCode
 import com.example.gemini.protocol.GeminiProtocolConstants
+import com.example.gemini.protocol.ParsedStreamItem
 import com.example.gemini.protocol.ProtocolRedactor
 import com.example.gemini.protocol.UsagePageParser
 import org.junit.Assert.assertEquals
@@ -15,7 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Unit test suite verifying the Gemini Web Session protocol, IntentClassifier,
+ * Unit test suite verifying the unified :gemini-protocol module, IntentClassifier,
  * and Dusk overhaul components per Spec §13, §14, §15.
  */
 class WebSessionAndDuskOverhaulTest {
@@ -77,60 +80,59 @@ class WebSessionAndDuskOverhaulTest {
             </html>
         """.trimIndent()
 
-        val tokens = BootstrapParser.parse(html)
-        assertNotNull(tokens)
-        assertEquals("AIzaSyFakeToken12345", tokens?.snlm0e)
-        assertEquals("boq_assistant-bard-web-server_20261217.01_p0", tokens?.bl)
-        assertEquals("9876543210", tokens?.fsid)
+        val result = BootstrapParser.parse(html, GeminiProtocolConstants.ENDPOINT_APP)
+        assertTrue(result is BootstrapParseResult.Success)
+        val ok = result as BootstrapParseResult.Success
+        assertEquals("AIzaSyFakeToken12345", ok.tokens.snlm0e)
+        assertEquals("boq_assistant-bard-web-server_20261217.01_p0", ok.tokens.buildLabel)
+        assertEquals("9876543210", ok.tokens.sessionId)
     }
 
     @Test
-    fun testBootstrapParser_missingTokenReturnsNull() {
+    fun testBootstrapParser_missingTokenFailsWithAuthExpired() {
         val html = "<html><body>Sign in with Google</body></html>"
-        val tokens = BootstrapParser.parse(html)
-        assertEquals(null, tokens)
+        val result = BootstrapParser.parse(html, "https://accounts.google.com/v3/signin")
+        assertTrue(result is BootstrapParseResult.Failure)
+        assertEquals(GeminiErrorCode.AUTH_EXPIRED, (result as BootstrapParseResult.Failure).code)
     }
 
     @Test
     fun testDeltaDiffer_incrementalText() {
-        val delta1 = DeltaDiffer.computeDelta("", "Hello")
-        assertEquals("Hello", delta1)
-
-        val delta2 = DeltaDiffer.computeDelta("Hello", "Hello world")
-        assertEquals(" world", delta2)
-
-        val delta3 = DeltaDiffer.computeDelta("Hello world", "Hello world!")
-        assertEquals("!", delta3)
+        val differ = DeltaDiffer()
+        assertEquals("Hello", differ.pushText("Hello"))
+        assertEquals(" world", differ.pushText("Hello world"))
+        assertEquals("!", differ.pushText("Hello world!"))
+        assertEquals("", differ.pushText("Hello world!"))
     }
 
     @Test
     fun testFramedStreamParser_wrbfrFrames() {
-        val chunk = """
-            )]}'
-            [["wrb.fr",null,"[[\"c_123\",[\"r_456\"]],[\"Hello from Gemini\"]]"]]
-        """.trimIndent()
+        val inner = """[null,["c_123","r_456"],null,null,[["rc_1",["Hello from Gemini"]]]]"""
+        val escaped = inner.replace("\\", "\\\\").replace("\"", "\\\"")
+        val chunk = ")]}'\n99\n[[\"wrb.fr\",null,\"$escaped\"]]\n"
 
-        val frames = FramedStreamParser.extractFrames(chunk)
-        assertTrue(frames.isNotEmpty())
+        val parser = FramedStreamParser()
+        val items = parser.feedChunk(chunk) + parser.finish()
+        val text = items.filterIsInstance<ParsedStreamItem.TextUpdate>().joinToString("") { it.delta }
+        assertEquals("Hello from Gemini", text)
+        assertEquals("c_123", parser.currentHandle().conversationId)
     }
 
     @Test
-    fun testUsagePageParser_json() {
-        val json = """
-            {
-                "current_tier": "hydrogen",
-                "current_usage_percent": 14.5,
-                "current_reset_time": "1:42 AM",
-                "weekly_usage_percent": 2.0,
-                "weekly_reset_time": "Dec 24"
-            }
-        """.trimIndent()
-
-        val snapshot = UsagePageParser.parse(json)
+    fun testUsagePageParser_htmlAndChatList() {
+        val body = "Current usage 14% · Resets at 1:42 AM · Weekly 2% · Resets Dec 24"
+        val snapshot = UsagePageParser.parseUsageHtmlOrJson(body)
         assertNotNull(snapshot)
-        assertEquals(14.5f, snapshot?.currentPercent)
-        assertEquals("1:42 AM", snapshot?.currentResetTime)
-        assertEquals(2.0f, snapshot?.weeklyPercent)
+        assertEquals(14, snapshot?.currentPercent)
+        assertEquals("1:42 AM", snapshot?.currentResetAt)
+        assertEquals(2, snapshot?.weeklyPercent)
+        assertEquals("Dec 24", snapshot?.weeklyResetAt)
+
+        val chatListRaw = ")]}'\n99\n[[\"wrb.fr\",\"MaZiqc\",\"[[[\\\"c_abc123\\\",\\\"Spotify Player\\\"]]]\"]]\n"
+        val chats = UsagePageParser.parseChatListBatchResponse(chatListRaw)
+        assertEquals(1, chats.size)
+        assertEquals("c_abc123", chats.first().conversationId)
+        assertEquals("Spotify Player", chats.first().title)
     }
 
     @Test

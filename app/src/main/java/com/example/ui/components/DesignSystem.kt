@@ -624,3 +624,119 @@ fun AioSubScreenScaffold(
         }
     }
 }
+
+@Composable
+fun AioUsageMeterBar(
+    label: String,
+    percent: Int?,
+    resetHint: String?,
+    timestampHint: String,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    val isDark = LocalAioVisualTokens.current.isDark
+    val clamped = (percent ?: 0).coerceIn(0, 100)
+    val barColor = when {
+        percent == null -> scheme.outlineVariant
+        clamped >= 90 -> scheme.error
+        clamped >= 70 -> if (isDark) EditorialAmberDark else EditorialAmberLight
+        else -> scheme.primary
+    }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = scheme.onSurface
+            )
+            Text(
+                text = if (percent != null) "$clamped%" else "Checking",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = com.example.ui.theme.JetBrainsMonoFamily,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = if (percent != null && clamped >= 90) scheme.error else scheme.onSurfaceVariant
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(scheme.surfaceContainerHigh)
+        ) {
+            if (percent != null && clamped > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clamped / 100f)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(barColor)
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = resetHint?.takeIf { it.isNotBlank() }?.let { "Resets $it" } ?: "No reset window read",
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = timestampHint,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant.copy(alpha = 0.8f),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun AioCapabilityChip(
+    label: String,
+    active: Boolean,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) scheme.primaryContainer.copy(alpha = 0.55f) else scheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, if (active) scheme.primary.copy(alpha = 0.28f) else scheme.outlineVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) scheme.primary else scheme.onSurfaceVariant,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (active) scheme.onSurface else scheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}

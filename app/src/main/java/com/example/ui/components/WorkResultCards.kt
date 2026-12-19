@@ -43,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -129,7 +130,9 @@ data class RateLimitAskPromptUi(
     val fallbackModelLabel: String?,
     val nextHealthyAccountLabel: String?,
     val resetTimeFormatted: String?,
-    val accountLabel: String
+    val accountLabel: String,
+    val nextAccountId: String? = null,
+    val nextModelId: String? = null
 )
 
 data class EmptyReplyPromptUi(

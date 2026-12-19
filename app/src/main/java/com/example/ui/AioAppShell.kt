@@ -1209,7 +1209,9 @@ fun AioAppShell(
             ) {
                 com.example.ui.components.FloatingCallTray(
                     state = voiceCallState,
-                    owningChatTitle = conversations.firstOrNull { it.id == activeConvId }?.title?.ifBlank { "Current chat" } ?: "Current chat",
+                    owningChatTitle = voiceCallState.boundConversationTitle?.takeIf { it.isNotBlank() }
+                        ?: conversations.firstOrNull { it.id == activeConvId }?.title?.ifBlank { "Current chat" }
+                        ?: "Current chat",
                     reducedMotionEnabled = preferences.reducedMotionEnabled,
                     leftHandedTrayEnabled = preferences.leftHandedTrayEnabled,
                     onExpandToFullCall = { chatViewModel.setVoiceCallMinimized(false) },
@@ -1217,13 +1219,7 @@ fun AioAppShell(
                     onEndCall = { chatViewModel.stopVoiceCall() },
                     onInterruptSpeaking = { chatViewModel.interruptVoiceAndListen() },
                     onSendTypedMessage = { text ->
-                        chatViewModel.sendMessage(
-                            userText = text,
-                            workspaceId = preferences.activeWorkspaceId,
-                            workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
-                            knowledgeContextSummary = workspaceKnowledgeSummary,
-                            catalog = catalog
-                        )
+                        chatViewModel.sendTypedMessageInActiveVoiceCall(text)
                     },
                     onJumpToChat = { navigateTo("chat") }
                 )

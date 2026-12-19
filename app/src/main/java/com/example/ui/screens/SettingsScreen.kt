@@ -68,7 +68,7 @@ import com.example.engine.GithubDeviceCodePrompt
 import com.example.engine.NaturalVoiceOption
 import com.example.engine.OffloadedTaskState
 import com.example.engine.RemoteComputeState
-import com.example.gemini.protocol.GeminiAccountState
+import com.example.gemini.protocol.WebAccountState
 import com.example.ui.components.CalmBadgeTone
 import com.example.ui.components.CalmRowDivider
 import com.example.ui.components.CalmSettingsGroup
@@ -180,7 +180,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val appContainer = remember(context) { AioContainer.getInstance(context) }
-    val webAccounts by appContainer.geminiWebVault.accounts.collectAsState()
+    val webAccounts by appContainer.webSessionVault.accounts.collectAsState()
 
     var subRoute by rememberSaveable { mutableStateOf(SettingsSubRoute.HOME) }
     var editingKey by remember { mutableStateOf<SecretProviderKey?>(null) }
@@ -204,9 +204,9 @@ fun SettingsScreen(
                 val acct = webAccounts.firstOrNull { it.id == preferences.activeWebAccountId } ?: webAccounts.firstOrNull()
                 when {
                     acct == null -> "Not set up"
-                    acct.usage?.currentPercent != null -> "Web · ${acct.usage.currentPercent}%"
-                    acct.state == GeminiAccountState.ACTIVE -> "Web · Ready"
-                    acct.state == GeminiAccountState.LIMITED -> "Limited"
+                    acct.usageSnapshot.currentPercent != null -> "Web · ${acct.usageSnapshot.currentPercent}%"
+                    acct.state == WebAccountState.ACTIVE -> "Web · Ready"
+                    acct.state == WebAccountState.LIMITED -> "Limited"
                     else -> "Reconnect"
                 }
             }

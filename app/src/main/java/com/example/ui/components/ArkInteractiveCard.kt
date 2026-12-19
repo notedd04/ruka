@@ -520,7 +520,7 @@ fun ArkInteractiveCard(
                     }
                     HorizontalDivider()
                     DropdownMenuItem(
-                        text = { Text("Save to Creations") },
+                        text = { Text("Save to Projects") },
                         leadingIcon = { Icon(Icons.Outlined.OpenInNew, null, modifier = Modifier.size(18.dp)) },
                         onClick = {
                             showActionsMenu = false

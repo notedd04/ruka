@@ -488,6 +488,14 @@ fun ChatScreen(
     onRetryEmptyReply: () -> Unit = {},
     onContinueOnGeminiSite: (() -> Unit)? = null,
     onSyncRemoteChats: (() -> Unit)? = null,
+    geminiConnectionMode: com.example.data.local.GeminiConnectionMode = com.example.data.local.GeminiConnectionMode.WEB_SESSION,
+    activeWebAccountId: String = "",
+    recoverableJournal: com.example.gemini.android.RequestJournalEntry? = null,
+    onContinueRecoveredJournal: () -> Unit = {},
+    onRetryRecoveredJournal: () -> Unit = {},
+    onDismissRecoveredJournal: () -> Unit = {},
+    onDismissRateLimitAsk: () -> Unit = {},
+    onDeleteConversationWithRemote: ((String, Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -781,22 +789,31 @@ fun ChatScreen(
                             }
                         }
 
-                        // Spec §§10, 15.1: Real usage chip beside model picker (e.g. 11% · 1:42 AM)
+                        // Spec §§10, 15.1: Real usage chip beside model picker; never invent numbers ("checking" when unread)
                         val curPct = webUsageSnapshot?.currentPercent
                         val curReset = webUsageSnapshot?.currentResetAt
-                        if (curPct != null) {
+                        val isWebMode = geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+                        if (curPct != null || isWebMode) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier.testTag("chat_header_usage_chip")
                             ) {
-                                val chipText = if (!curReset.isNullOrBlank()) "$curPct% · $curReset" else "$curPct%"
+                                val chipText = if (curPct != null) {
+                                    buildString {
+                                        append("$curPct%")
+                                        if (!curReset.isNullOrBlank()) append(" · $curReset")
+                                        if (webUsageSnapshot?.isEstimated == true) append(" (est.)")
+                                    }
+                                } else {
+                                    "checking"
+                                }
                                 Text(
                                     text = chipText,
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 10.sp,
-                                    color = if (curPct >= 90) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if ((curPct ?: 0) >= 90) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                                 )
@@ -957,6 +974,68 @@ fun ChatScreen(
                 thickness = 1.dp,
                 color = MaterialTheme.colorScheme.outlineVariant
             )
+
+            if (recoverableJournal != null && !isGenerating) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("journal_recovery_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Interrupted reply saved",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val snippet = recoverableJournal.partialText.trim().take(160)
+                        Text(
+                            text = if (snippet.isNotBlank()) snippet else "A previous Gemini turn stopped before finishing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            androidx.compose.material3.Button(
+                                onClick = onContinueRecoveredJournal,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("journal_continue_btn")
+                            ) {
+                                Text("Continue")
+                            }
+                            OutlinedButton(
+                                onClick = onRetryRecoveredJournal,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("journal_retry_btn")
+                            ) {
+                                Text("Retry")
+                            }
+                            TextButton(
+                                onClick = onDismissRecoveredJournal,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("journal_dismiss_btn")
+                            ) {
+                                Text("Dismiss")
+                            }
+                        }
+                    }
+                }
+            }
 
             if (chatError != null) {
                 val isAppCheckOrTokenError = remember(chatError, developerMode) {
@@ -1471,6 +1550,16 @@ fun ChatScreen(
                                             awaitingProceed = true
                                         ),
                                         onProceedPlan = onProceedPlan
+                                    )
+                                }
+                                val mediaItems = remember(msg.citationsJson) {
+                                    com.example.ui.components.parseMediaItemsJson(msg.citationsJson)
+                                }
+                                mediaItems.forEach { mediaItem ->
+                                    com.example.ui.components.GeminiMediaPlayerCard(
+                                        accountId = activeWebAccountId,
+                                        item = mediaItem,
+                                        modifier = Modifier.padding(vertical = 4.dp)
                                     )
                                 }
                                 CitationsChipRow(citations = citations)
@@ -2967,7 +3056,9 @@ fun ChatScreen(
             },
             onDeleteConversation = onDeleteConversation,
             onRunCompare = onRunCompare,
-            onDismiss = { showHistorySheet = false }
+            onDismiss = { showHistorySheet = false },
+            onSyncRemoteChats = onSyncRemoteChats,
+            onDeleteConversationWithRemote = onDeleteConversationWithRemote
         )
     }
 
@@ -3033,6 +3124,14 @@ fun ChatScreen(
                 val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
                 runCatching { context.startActivity(intent) }
             }
+        )
+    }
+
+    rateLimitAskPrompt?.let { rlPrompt ->
+        RateLimitAskDialog(
+            promptUi = rlPrompt,
+            onAction = onRateLimitAction,
+            onDismiss = onDismissRateLimitAsk
         )
     }
 

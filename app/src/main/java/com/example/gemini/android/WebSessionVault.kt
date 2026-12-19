@@ -450,11 +450,33 @@ class WebSessionVault(context: Context) {
             return map
         }
 
+        fun mergeCookieHeaders(existing: String, incoming: String): String {
+            val map = LinkedHashMap<String, String>()
+            parseCookiePairs(existing).forEach { (k, v) -> map[k] = v }
+            parseCookiePairs(incoming).forEach { (k, v) -> map[k] = v }
+            return map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        }
+
         fun clearAppWebViewCookies() {
             runCatching {
                 val cm = CookieManager.getInstance()
                 cm.removeAllCookies(null)
                 cm.flush()
+            }
+        }
+
+        suspend fun clearAppWebViewCookiesAndAwait() {
+            kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                val resumed = java.util.concurrent.atomic.AtomicBoolean(false)
+                runCatching {
+                    val cm = CookieManager.getInstance()
+                    cm.removeAllCookies {
+                        runCatching { cm.flush() }
+                        if (resumed.compareAndSet(false, true)) cont.resume(Unit) {}
+                    }
+                }.onFailure {
+                    if (resumed.compareAndSet(false, true)) cont.resume(Unit) {}
+                }
             }
         }
     }

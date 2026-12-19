@@ -61,11 +61,14 @@ class GeminiForegroundTurnService : Service() {
         when (intent?.action) {
             ACTION_STOP_TURN -> {
                 val targetReqId = intent.getStringExtra(EXTRA_REQUEST_ID).orEmpty()
+                val container = AioContainer.getInstance(applicationContext)
                 if (targetReqId.isBlank()) {
+                    activeJobs.keys.forEach { id -> container.requestJournalStore.delete(id) }
                     activeJobs.values.forEach { it.cancel() }
                     activeJobs.clear()
                     stopForegroundAndSelf()
                 } else {
+                    container.requestJournalStore.delete(targetReqId)
                     activeJobs.remove(targetReqId)?.cancel()
                     if (activeJobs.isEmpty()) stopForegroundAndSelf()
                 }

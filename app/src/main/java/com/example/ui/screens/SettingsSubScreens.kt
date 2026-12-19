@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -74,18 +75,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.example.core.AioContainer
 import com.example.core.security.KeySourceStatus
 import com.example.core.security.SecretProviderKey
 import com.example.core.security.WorkspaceAuthSnapshot
-import com.example.core.stability.AioDiagnosticsLogger
-import com.example.core.stability.CrashLoopGuard
 import com.example.data.local.AppPreferences
 import com.example.data.local.GeminiConnectionMode
 import com.example.data.local.WebSessionLimitPolicy
-import com.example.gemini.android.GeminiWebAccountSummary
-import com.example.gemini.android.GeminiWebSignInDialog
-import com.example.gemini.protocol.GeminiAccountState
+import com.example.gemini.android.GeminiWebSignInActivity
+import com.example.gemini.android.WebAccountRecord
+import com.example.gemini.android.WebSessionVault
+import com.example.gemini.protocol.AccountRef
+import com.example.gemini.protocol.BootstrapParseResult
+import com.example.gemini.protocol.WebAccountState
 import com.example.ui.components.CalmBadgeTone
 import com.example.ui.components.CalmConfirmationDialog
 import com.example.ui.components.CalmDangerRow
@@ -448,11 +453,96 @@ fun GeminiConnectionSubScreen(
     val context = LocalContext.current
     val container = remember(context) { AioContainer.getInstance(context) }
     val scope = rememberCoroutineScope()
-    val accounts by container.geminiWebVault.accounts.collectAsState()
-    var showSignInDialog by remember { mutableStateOf(false) }
-    var accountPendingDisconnect by remember { mutableStateOf<GeminiWebAccountSummary?>(null) }
-    var cacheBytes by remember { mutableStateOf(container.geminiMediaProxy.cacheUsageBytes()) }
-    var savedBytes by remember { mutableStateOf(container.geminiMediaProxy.savedUsageBytes()) }
+    val accounts by container.webSessionVault.accounts.collectAsState()
+    var accountPendingDisconnect by remember { mutableStateOf<WebAccountRecord?>(null) }
+    var cacheBytes by remember { mutableStateOf(container.localMediaProxy.cacheUsedBytes()) }
+    var savedBytes by remember { mutableStateOf(container.localMediaProxy.savedUsedBytes()) }
+
+    var showFallbackPasteDialog by remember { mutableStateOf(false) }
+    var showFallbackManualDialog by remember { mutableStateOf(false) }
+    var pendingReauthAccount by remember { mutableStateOf<WebAccountRecord?>(null) }
+    var pasteHeaderDraft by remember { mutableStateOf("") }
+    var psidDraft by remember { mutableStateOf("") }
+    var psidtsDraft by remember { mutableStateOf("") }
+    var labelDraft by remember { mutableStateOf("") }
+    var verifyingFallback by remember { mutableStateOf(false) }
+    var fallbackError by remember { mutableStateOf("") }
+
+    val signInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val status = res.data?.getStringExtra(GeminiWebSignInActivity.RESULT_STATUS).orEmpty()
+        if (res.resultCode == Activity.RESULT_OK) {
+            val id = res.data?.getStringExtra(GeminiWebSignInActivity.RESULT_ACCOUNT_ID).orEmpty()
+            val acct = container.webSessionVault.findAccount(id)
+            Toast.makeText(
+                context,
+                if (pendingReauthAccount != null) "Reconnected ${acct?.label ?: "account"}" else "Connected ${acct?.label ?: "Gemini"}",
+                Toast.LENGTH_SHORT
+            ).show()
+            pendingReauthAccount = null
+        } else {
+            when (status) {
+                GeminiWebSignInActivity.FALLBACK_PASTE_HEADER -> {
+                    fallbackError = ""
+                    labelDraft = pendingReauthAccount?.label ?: "Account ${accounts.size + 1}"
+                    showFallbackPasteDialog = true
+                }
+                GeminiWebSignInActivity.FALLBACK_MANUAL_FIELDS -> {
+                    fallbackError = ""
+                    labelDraft = pendingReauthAccount?.label ?: "Account ${accounts.size + 1}"
+                    showFallbackManualDialog = true
+                }
+            }
+        }
+    }
+
+    fun launchWebSignIn(reauth: WebAccountRecord? = null) {
+        pendingReauthAccount = reauth
+        val label = reauth?.label ?: "Account ${accounts.size + 1}"
+        signInLauncher.launch(GeminiWebSignInActivity.createIntent(context, reauth?.id, label))
+    }
+
+    fun verifyAndSaveCookieHeader(rawHeader: String, label: String, existingId: String?) {
+        if (rawHeader.isBlank()) {
+            fallbackError = "Paste your cookie header first."
+            return
+        }
+        verifyingFallback = true
+        fallbackError = ""
+        scope.launch {
+            val outcome = container.webSessionClient.verifyRawCookies(rawHeader)
+            verifyingFallback = false
+            when (val parsed = outcome.result) {
+                is BootstrapParseResult.Success -> {
+                    val saved = runCatching {
+                        container.webSessionVault.saveAccountWithCookies(
+                            existingId = existingId,
+                            label = label,
+                            cookieHeader = outcome.mergedCookieHeader,
+                            initialModels = parsed.discoveredModels
+                        )
+                    }.getOrElse { err ->
+                        fallbackError = err.message ?: "Missing __Secure-1PSID cookie."
+                        return@launch
+                    }
+                    container.preferencesStore.setActiveWebAccountId(saved.id)
+                    container.preferencesStore.setGeminiConnectionMode(GeminiConnectionMode.WEB_SESSION)
+                    runCatching { container.webSessionClient.init(AccountRef(id = saved.id, label = saved.label)) }
+                    showFallbackPasteDialog = false
+                    showFallbackManualDialog = false
+                    pendingReauthAccount = null
+                    pasteHeaderDraft = ""
+                    psidDraft = ""
+                    psidtsDraft = ""
+                    Toast.makeText(context, "Connected ${saved.label}", Toast.LENGTH_SHORT).show()
+                }
+                is BootstrapParseResult.Failure -> {
+                    fallbackError = parsed.message.ifBlank { "Verification failed. Check cookies and retry." }
+                }
+            }
+        }
+    }
 
     val activeAcct = remember(accounts, preferences.activeWebAccountId) {
         accounts.firstOrNull { it.id == preferences.activeWebAccountId } ?: accounts.firstOrNull()
@@ -469,7 +559,6 @@ fun GeminiConnectionSubScreen(
                 .testTag("gemini_connection_subscreen"),
             contentPadding = PaddingValues(bottom = 80.dp)
         ) {
-            // Mode selector (3 modes, never silently changed)
             item {
                 CalmSettingsGroup(header = "Connection mode") {
                     GeminiConnectionMode.entries.forEachIndexed { idx, mode ->
@@ -523,7 +612,6 @@ fun GeminiConnectionSubScreen(
                 }
 
                 GeminiConnectionMode.WEB_SESSION -> {
-                    // Usage & status summary
                     item {
                         val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
                         CalmSettingsGroup(header = "Session status") {
@@ -533,48 +621,71 @@ fun GeminiConnectionSubScreen(
                                     body = "Connect your own Gemini account to chat, sync history, and stream generated media.",
                                     actionLabel = "Add account",
                                     actionTestTag = "gemini_add_account_empty_btn",
-                                    onAction = { showSignInDialog = true }
+                                    onAction = { launchWebSignIn(null) }
                                 )
                             } else {
                                 val badge = when (activeAcct.state) {
-                                    GeminiAccountState.ACTIVE -> "Connected"
-                                    GeminiAccountState.LIMITED -> "Limited"
-                                    GeminiAccountState.EXPIRED -> "Expired"
-                                    GeminiAccountState.NEEDS_REAUTH -> "Reconnect"
-                                    GeminiAccountState.DISABLED -> "Disabled"
+                                    WebAccountState.ACTIVE -> "Connected"
+                                    WebAccountState.LIMITED -> "Limited"
+                                    WebAccountState.EXPIRED -> "Expired"
+                                    WebAccountState.NEEDS_REAUTH -> "Reconnect"
+                                    WebAccountState.DISABLED -> "Disabled"
                                 }
                                 val tone = when (activeAcct.state) {
-                                    GeminiAccountState.ACTIVE -> CalmBadgeTone.SUCCESS
-                                    GeminiAccountState.LIMITED -> CalmBadgeTone.WARNING
-                                    GeminiAccountState.EXPIRED, GeminiAccountState.NEEDS_REAUTH -> CalmBadgeTone.ERROR
-                                    GeminiAccountState.DISABLED -> CalmBadgeTone.NEUTRAL
+                                    WebAccountState.ACTIVE -> CalmBadgeTone.SUCCESS
+                                    WebAccountState.LIMITED -> CalmBadgeTone.WARNING
+                                    WebAccountState.EXPIRED, WebAccountState.NEEDS_REAUTH -> CalmBadgeTone.ERROR
+                                    WebAccountState.DISABLED -> CalmBadgeTone.NEUTRAL
                                 }
                                 CalmSettingsRow(
                                     title = activeAcct.label,
-                                    subtitle = activeAcct.maskedPreview,
+                                    subtitle = activeAcct.maskedCookieHint.ifBlank { "Encrypted vault" },
                                     badgeText = badge,
-                                    badgeTone = tone
+                                    badgeTone = tone,
+                                    onClick = { launchWebSignIn(activeAcct) }
                                 )
                                 CalmRowDivider()
-                                val usage = activeAcct.usage
-                                val readTag = if (usage == null || usage.isEstimated) "estimated" else "read at ${timeFmt.format(Date(usage.readAtEpochMs))}"
-                                val curText = if (usage?.currentPercent != null) {
-                                    "${usage.currentPercent}% used${usage.currentResetsAt?.let { ", resets $it" }.orEmpty()} · $readTag"
+                                val usage = activeAcct.usageSnapshot
+                                val readAt = usage.readAtMillis
+                                val readTag = if (readAt == null || usage.isEstimated) {
+                                    "estimated"
+                                } else {
+                                    "read at ${timeFmt.format(Date(readAt))}"
+                                }
+                                val curText = if (usage.currentPercent != null) {
+                                    "${usage.currentPercent}% used${usage.currentResetAt?.let { ", resets $it" }.orEmpty()} · $readTag"
                                 } else {
                                     "Not read yet · $readTag"
                                 }
-                                val wkText = if (usage?.weeklyPercent != null) {
-                                    "Weekly ${usage.weeklyPercent}%${usage.weeklyResetsAt?.let { ", resets $it" }.orEmpty()} · $readTag"
+                                val wkText = if (usage.weeklyPercent != null) {
+                                    "Weekly ${usage.weeklyPercent}%${usage.weeklyResetAt?.let { ", resets $it" }.orEmpty()} · $readTag"
                                 } else null
                                 CalmSettingsRow(
                                     title = "Usage",
-                                    subtitle = listOfNotNull(curText, wkText).joinToString("\n")
+                                    subtitle = listOfNotNull(curText, wkText).joinToString("\n"),
+                                    trailing = {
+                                        TextButton(
+                                            onClick = {
+                                                scope.launch {
+                                                    val ref = AccountRef(id = activeAcct.id, label = activeAcct.label)
+                                                    val refreshed = container.geminiAccountSyncCoordinator.refreshUsage(ref, container.webSessionClient)
+                                                    Toast.makeText(
+                                                        context,
+                                                        if (refreshed?.currentPercent != null) "Usage: ${refreshed.currentPercent}%" else "Usage read finished",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            },
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                        ) {
+                                            Text("Refresh")
+                                        }
+                                    }
                                 )
                             }
                         }
                     }
 
-                    // Accounts list with single filled primary action
                     item {
                         CalmSettingsGroup(header = "Saved accounts") {
                             accounts.forEachIndexed { idx, acct ->
@@ -582,18 +693,31 @@ fun GeminiConnectionSubScreen(
                                 val selected = acct.id == activeAcct?.id
                                 CalmSettingsRow(
                                     title = acct.label,
-                                    subtitle = if (acct.hasRotatablePsidts) "Auto-refresh enabled" else "Single cookie session",
+                                    subtitle = if (selected) "Tap Reconnect to refresh session in place" else "Tap to switch active account",
                                     badgeText = if (selected) "Active" else acct.state.name.lowercase().replaceFirstChar { it.uppercase() },
                                     badgeTone = if (selected) CalmBadgeTone.ACCENT else CalmBadgeTone.NEUTRAL,
+                                    trailing = if (acct.state != WebAccountState.ACTIVE || selected) {
+                                        {
+                                            TextButton(
+                                                onClick = { launchWebSignIn(acct) },
+                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                            ) {
+                                                Text("Reconnect")
+                                            }
+                                        }
+                                    } else null,
                                     onClick = {
-                                        scope.launch { container.preferencesStore.setActiveWebAccountId(acct.id) }
+                                        scope.launch {
+                                            container.preferencesStore.setActiveWebAccountId(acct.id)
+                                            runCatching { container.webSessionClient.init(AccountRef(id = acct.id, label = acct.label)) }
+                                        }
                                     }
                                 )
                             }
                             if (accounts.isNotEmpty()) CalmRowDivider()
-                            Column(modifier = Modifier.padding(16.dp)) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = { showSignInDialog = true },
+                                    onClick = { launchWebSignIn(null) },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -602,11 +726,34 @@ fun GeminiConnectionSubScreen(
                                 ) {
                                     Text("Add account")
                                 }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    TextButton(
+                                        onClick = {
+                                            pendingReauthAccount = null
+                                            fallbackError = ""
+                                            labelDraft = "Account ${accounts.size + 1}"
+                                            showFallbackPasteDialog = true
+                                        },
+                                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                                    ) {
+                                        Text("Paste header")
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            pendingReauthAccount = null
+                                            fallbackError = ""
+                                            labelDraft = "Account ${accounts.size + 1}"
+                                            showFallbackManualDialog = true
+                                        },
+                                        modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                                    ) {
+                                        Text("2-field entry")
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // Limit policy (Spec v2 Section 5.3)
                     item {
                         CalmSettingsGroup(header = "When a limit is reached") {
                             WebSessionLimitPolicy.entries.forEachIndexed { idx, policy ->
@@ -630,7 +777,6 @@ fun GeminiConnectionSubScreen(
                         }
                     }
 
-                    // Media delivery & cache
                     item {
                         val cacheMb = String.format(Locale.US, "%.1f MB", cacheBytes / (1024f * 1024f))
                         val savedMb = String.format(Locale.US, "%.1f MB", savedBytes / (1024f * 1024f))
@@ -641,9 +787,11 @@ fun GeminiConnectionSubScreen(
                                 trailing = {
                                     TextButton(
                                         onClick = {
-                                            val freed = container.geminiMediaProxy.clearCache()
-                                            cacheBytes = container.geminiMediaProxy.cacheUsageBytes()
-                                            savedBytes = container.geminiMediaProxy.savedUsageBytes()
+                                            val before = container.localMediaProxy.cacheUsedBytes()
+                                            container.localMediaProxy.clearCache()
+                                            cacheBytes = container.localMediaProxy.cacheUsedBytes()
+                                            savedBytes = container.localMediaProxy.savedUsedBytes()
+                                            val freed = (before - cacheBytes).coerceAtLeast(0L)
                                             Toast.makeText(
                                                 context,
                                                 "Cleared ${String.format(Locale.US, "%.1f MB", freed / (1024f * 1024f))} cache",
@@ -690,20 +838,91 @@ fun GeminiConnectionSubScreen(
         }
     }
 
-    if (showSignInDialog) {
-        GeminiWebSignInDialog(
-            vault = container.geminiWebVault,
-            client = container.geminiWebClient,
-            defaultLabel = "Account ${accounts.size + 1}",
-            onConnected = { saved ->
-                showSignInDialog = false
-                scope.launch {
-                    container.preferencesStore.setActiveWebAccountId(saved.id)
-                    container.geminiSyncManager.schedulePeriodicCookieRefresh()
+    if (showFallbackPasteDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!verifyingFallback) showFallbackPasteDialog = false },
+            title = { Text("Paste cookie header") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = labelDraft,
+                        onValueChange = { labelDraft = it },
+                        label = { Text("Account label") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pasteHeaderDraft,
+                        onValueChange = { pasteHeaderDraft = it },
+                        label = { Text("Cookie header (__Secure-1PSID=...)") },
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (fallbackError.isNotBlank()) {
+                        Text(fallbackError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-                Toast.makeText(context, "Connected ${saved.label}", Toast.LENGTH_SHORT).show()
             },
-            onDismiss = { showSignInDialog = false }
+            confirmButton = {
+                Button(
+                    enabled = !verifyingFallback,
+                    onClick = { verifyAndSaveCookieHeader(pasteHeaderDraft, labelDraft, pendingReauthAccount?.id) }
+                ) {
+                    Text(if (verifyingFallback) "Verifying…" else "Verify & save")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !verifyingFallback, onClick = { showFallbackPasteDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showFallbackManualDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!verifyingFallback) showFallbackManualDialog = false },
+            title = { Text("Enter session cookies") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = labelDraft,
+                        onValueChange = { labelDraft = it },
+                        label = { Text("Account label") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = psidDraft,
+                        onValueChange = { psidDraft = it },
+                        label = { Text("__Secure-1PSID (required)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = psidtsDraft,
+                        onValueChange = { psidtsDraft = it },
+                        label = { Text("__Secure-1PSIDTS (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (fallbackError.isNotBlank()) {
+                        Text(fallbackError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !verifyingFallback,
+                    onClick = {
+                        val header = WebSessionVault.buildFromManualPair(psidDraft, psidtsDraft)
+                        verifyAndSaveCookieHeader(header, labelDraft, pendingReauthAccount?.id)
+                    }
+                ) {
+                    Text(if (verifyingFallback) "Verifying…" else "Verify & save")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !verifyingFallback, onClick = { showFallbackManualDialog = false }) { Text("Cancel") }
+            }
         )
     }
 
@@ -714,9 +933,8 @@ fun GeminiConnectionSubScreen(
             confirmLabel = "Disconnect",
             destructive = true,
             onConfirm = {
-                container.geminiWebVault.removeAccount(acct.id)
-                container.geminiSyncManager.clearMappingsForAccount(acct.id)
-                android.webkit.CookieManager.getInstance().removeAllCookies(null)
+                container.webSessionVault.removeAccount(acct.id)
+                WebSessionVault.clearAppWebViewCookies()
                 accountPendingDisconnect = null
                 Toast.makeText(context, "Disconnected ${acct.label}", Toast.LENGTH_SHORT).show()
             },
@@ -733,12 +951,15 @@ fun DiagnosticsSubScreen(
     val context = LocalContext.current
     val container = remember(context) { AioContainer.getInstance(context) }
     val scope = rememberCoroutineScope()
-    val safeMode by CrashLoopGuard.safeModeActive.collectAsState()
-    val logs by AioDiagnosticsLogger.recentDiagnostics.collectAsState()
-    val frames by AioDiagnosticsLogger.recentFrames.collectAsState()
+    val safeMode by container.crashLoopGuard.safeModeActive.collectAsState()
+    val logs by container.diagnosticsLogger.recentEvents.collectAsState()
+    val frames by container.diagnosticsLogger.rawFrameSamples.collectAsState()
+    val metrics by container.diagnosticsLogger.metrics.collectAsState()
 
     fun copyReport() {
-        val report = AioDiagnosticsLogger.buildCopyableDiagnosticsReport()
+        val report = container.diagnosticsLogger.buildCopyableDiagnosticReport(
+            container.crashLoopGuard.readLastCrashReport()
+        )
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("AIO Diagnostics", report))
         Toast.makeText(context, "Copied redacted diagnostics report", Toast.LENGTH_SHORT).show()
@@ -765,7 +986,7 @@ fun DiagnosticsSubScreen(
                             badgeTone = CalmBadgeTone.ERROR,
                             trailing = {
                                 TextButton(
-                                    onClick = { CrashLoopGuard.clearSafeMode(context) },
+                                    onClick = { container.crashLoopGuard.clearSafeMode() },
                                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                 ) {
                                     Text("Resume")
@@ -773,6 +994,15 @@ fun DiagnosticsSubScreen(
                             }
                         )
                     }
+                }
+            }
+
+            item {
+                CalmSettingsGroup(header = "Live metrics") {
+                    CalmSettingsRow(
+                        title = "Bootstrap ${metrics.lastBootstrapMs} ms · TTFT ${metrics.lastTtftMs} ms",
+                        subtitle = "Speed ${"%.1f".format(metrics.lastTokensPerSec)} tok/s · Watchdog max stall ${container.mainThreadWatchdog.longestObservedStallMs()} ms"
+                    )
                 }
             }
 
@@ -785,8 +1015,7 @@ fun DiagnosticsSubScreen(
                             Switch(
                                 checked = preferences.developerFrameLoggerEnabled,
                                 onCheckedChange = { enabled ->
-                                    container.geminiWebClient.developerFrameLoggingEnabled = enabled
-                                    AioDiagnosticsLogger.setFrameLoggingEnabled(enabled)
+                                    container.diagnosticsLogger.rawFrameCaptureEnabled = enabled
                                     scope.launch { container.preferencesStore.setDeveloperFrameLoggerEnabled(enabled) }
                                 }
                             )
@@ -810,10 +1039,10 @@ fun DiagnosticsSubScreen(
                             body = "Network, watchdog, and provider events will appear here."
                         )
                     } else {
-                        logs.takeLast(30).reversed().forEachIndexed { idx, entry ->
+                        logs.takeLast(30).reversed().forEachIndexed { idx, line ->
                             if (idx > 0) CalmRowDivider()
                             Text(
-                                text = "${entry.level}/${entry.tag}: ${entry.message}",
+                                text = line,
                                 fontFamily = JetBrainsMonoFamily,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -827,14 +1056,14 @@ fun DiagnosticsSubScreen(
             if (frames.isNotEmpty()) {
                 item {
                     CalmSettingsGroup(header = "Redacted frames (${frames.size})") {
-                        frames.takeLast(12).reversed().forEachIndexed { idx, frame ->
+                        frames.takeLast(12).reversed().forEachIndexed { idx, block ->
                             if (idx > 0) CalmRowDivider()
                             Text(
-                                text = "${frame.direction} ${frame.statusCode} · ${frame.endpoint}\n${frame.redactedPayload}",
+                                text = block,
                                 fontFamily = JetBrainsMonoFamily,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 4,
+                                maxLines = 5,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                             )

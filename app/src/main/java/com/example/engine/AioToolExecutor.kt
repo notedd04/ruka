@@ -240,6 +240,31 @@ class AioToolExecutor(
                 val resolved: Triple<String, String, String>? = withContext(Dispatchers.IO) {
                     val artDao = container.database.localSourceArtifactDao()
                     val devDao = container.database.devFileDao()
+                    val registryDao = container.database.creationRegistryDao()
+
+                    // 0) Authoritative 1:1 CreationRegistry lookup (Spec §13.2)
+                    val regMatch = runCatching {
+                        if (artifactId.isNotBlank()) {
+                            registryDao.getByCreationId(artifactId)
+                                ?: registryDao.findSourceForTarget(artifactId)
+                        } else null
+                    }.getOrNull() ?: runCatching {
+                        if (target.isNotBlank() && target != "pasted_text") {
+                            registryDao.findSourceForTarget(target)
+                        } else null
+                    }.getOrNull() ?: runCatching {
+                        if (projectId.isNotBlank()) {
+                            registryDao.getByProjectId(projectId).firstOrNull()
+                        } else null
+                    }.getOrNull()
+                    if (regMatch != null) {
+                        runCatching {
+                            val text = container.aioSandboxVfs.readFileContent(regMatch.projectId, regMatch.relativeFilePath)
+                            if (!text.isNullOrBlank()) {
+                                return@withContext Triple(regMatch.creationId, regMatch.relativeFilePath, text)
+                            }
+                        }
+                    }
 
                     // 1) Explicit artifactId lookup across all stores
                     if (artifactId.isNotBlank()) {

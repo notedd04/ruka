@@ -43,7 +43,7 @@
     <string name="settings_project_memory_title">Project Memory &amp; Patch Log</string>
     <string name="settings_project_memory_subtitle">Inspect AIO.md constitution, bounded MEMORY.md facts, cached file hashes, and incremental diffs.</string>
     <string name="roadmap_focusing_prefix">Focusing on: %1$s</string>
-    <string name="summary_sheet_title">Summary</string>
+    <string name="summary_sheet_title">Work summary</string>
     <string name="cd_close_summary">Close summary</string>
     <string name="cooldown_chip_format">%1$s rate limit · Resets in %2$s</string>
     <string name="cooldown_retry_now">Retry now</string>
@@ -81,5 +81,6 @@
     <string name="dusk_settings_subtitle">Manage your sparse expandable workspace container, default project destination, and interactive Dusk terminal.</string>
     <string name="dusk_open_workspace_cta">Open Dusk Terminal &amp; Explorer</string>
     <string name="dusk_open_file_badge">Open in Dusk</string>
+    <string name="gemini_continue_on_site">Continue on Gemini</string>
     <string name="default_web_client_id">1022403651897-placeholder.apps.googleusercontent.com</string>
 </resources>

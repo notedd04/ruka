@@ -68,8 +68,8 @@ class GeminiProtocolTests {
     @Test
     fun framedStreamParser_handlesChunkedCumulativeFramesMediaAndThought() {
         val parser = FramedStreamParser()
-        val frame1Inner = """[null,["c_chat1","r_resp1"],null,null,[["rc_01",["Hello "],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[["Planning step 1"]]]]]]"""
-        val frame2Inner = """[null,["c_chat1","r_resp1"],null,null,[["rc_01",["Hello world!"],null,null,null,null,null,null,null,null,null,null,[null,null,null,null,null,null,null,[["https://lh3.googleusercontent.com/gg-dl/sample_img.png"]]],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[["Planning step 1 complete"]]]]]]"""
+        val frame1Inner = """[null,["c_chat1","r_resp1"],null,null,[["rc_01",["Hello "],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[["Planning step 1"]]]]]"""
+        val frame2Inner = """[null,["c_chat1","r_resp1"],null,null,[["rc_01",["Hello world!"],null,null,null,null,null,null,null,null,null,null,[null,null,null,null,null,null,null,[["https://lh3.googleusercontent.com/gg-dl/sample_img.png"]]],null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,[["Planning step 1 complete"]]]]]"""
 
         val wire1 = ")]}'\n120\n" + wrapWrb(frame1Inner) + "\n"
         val wire2 = "140\n" + wrapWrb(frame2Inner) + "\n"

@@ -126,4 +126,34 @@ object UsagePageParser {
         val parts = firstCand.getOrNull(1) as? JsonArray ?: return null
         return (parts.getOrNull(0) as? JsonPrimitive)?.takeIf { it.isString }?.content
     }
+
+    /**
+     * Parses batchexecute `CNgdBe` skills/gems payload when returned; returns empty if unsupported.
+     */
+    fun parseSkillsBatchResponse(rawResponse: String): List<RemoteSkillSummary> {
+        val innerPayload = extractFirstWrbPayload(rawResponse) ?: return emptyList()
+        val root = runCatching { json.parseToJsonElement(innerPayload) }.getOrNull() as? JsonArray ?: return emptyList()
+        val out = mutableListOf<RemoteSkillSummary>()
+        collectSkillSummaries(root, out)
+        return out.distinctBy { it.id }
+    }
+
+    private fun collectSkillSummaries(el: JsonElement, out: MutableList<RemoteSkillSummary>) {
+        if (el !is JsonArray) return
+        val first = (el.getOrNull(0) as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+        val meta = el.getOrNull(1) as? JsonArray
+        val name = (meta?.getOrNull(0) as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+        if (first.isNotBlank() && first.length in 6..64 && !first.startsWith("c_") && name.isNotBlank()) {
+            val desc = (meta?.getOrNull(1) as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+            val slug = name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+            out += RemoteSkillSummary(
+                id = first,
+                name = name.take(60),
+                description = desc.take(160),
+                slashCommand = if (slug.isNotBlank()) "/$slug" else ""
+            )
+            return
+        }
+        el.forEach { collectSkillSummaries(it, out) }
+    }
 }

@@ -9,6 +9,7 @@ data class RequestJournalEntry(
     val requestId: String,
     val accountId: String,
     val conversationId: String,
+    val localConversationId: String = "",
     val prompt: String,
     val state: String, // RUNNING | COMPLETED | INTERRUPTED
     val partialText: String,
@@ -35,6 +36,7 @@ class RequestJournalStore(context: Context) {
                     put("requestId", entry.requestId)
                     put("accountId", entry.accountId)
                     put("conversationId", entry.conversationId)
+                    put("localConversationId", entry.localConversationId)
                     put("prompt", ProtocolRedactor.redact(entry.prompt.take(2000)))
                     put("state", entry.state)
                     put("partialText", ProtocolRedactor.redact(entry.partialText))
@@ -59,9 +61,11 @@ class RequestJournalStore(context: Context) {
     }
 
     fun listRecoverableForConversation(conversationId: String): List<RequestJournalEntry> {
+        if (conversationId.isBlank()) return emptyList()
         synchronized(lock) {
             return listAll().filter {
-                it.conversationId == conversationId && (it.state == "RUNNING" || it.state == "INTERRUPTED")
+                (it.localConversationId == conversationId || it.conversationId == conversationId) &&
+                    (it.state == "RUNNING" || it.state == "INTERRUPTED")
             }
         }
     }
@@ -76,6 +80,7 @@ class RequestJournalStore(context: Context) {
                         requestId = obj.optString("requestId"),
                         accountId = obj.optString("accountId"),
                         conversationId = obj.optString("conversationId"),
+                        localConversationId = obj.optString("localConversationId"),
                         prompt = obj.optString("prompt"),
                         state = obj.optString("state", "INTERRUPTED"),
                         partialText = obj.optString("partialText"),

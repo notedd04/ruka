@@ -729,7 +729,7 @@ fun CreationsScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Add,
-                        contentDescription = "New creation"
+                        contentDescription = "New project"
                     )
                 }
                 DropdownMenu(
@@ -817,7 +817,7 @@ fun CreationsScreen(
                     Box(contentAlignment = Alignment.TopEnd) {
                         Icon(
                             imageVector = Icons.Outlined.DeleteSweep,
-                            contentDescription = if (hasExpired) "Review expired creations" else "Clean up unstarred creations",
+                            contentDescription = if (hasExpired) "Review expired projects" else "Clean up unstarred projects",
                             tint = if (hasExpired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (hasExpired) {
@@ -1623,9 +1623,9 @@ fun CreationsScreen(
     if (confirmCleanupAll) {
         AlertDialog(
             onDismissRequest = { confirmCleanupAll = false },
-            title = { Text("Wipe unstarred creations?") },
+            title = { Text("Wipe unstarred projects?") },
             text = {
-                Text("Unstarred creations and unstarred media files will be removed. You can tap Undo in the banner before dismissing. Starred items remain saved in your library.")
+                Text("Unstarred projects and unstarred media files will be removed. You can tap Undo in the banner before dismissing. Starred items remain saved in your library.")
             },
             confirmButton = {
                 TextButton(
@@ -1647,7 +1647,7 @@ fun CreationsScreen(
     confirmDeleteDevFile?.let { file ->
         AlertDialog(
             onDismissRequest = { confirmDeleteDevFile = null },
-            title = { Text("Delete saved creation?") },
+            title = { Text("Delete saved project?") },
             text = { Text("Removes \"${file.path.substringAfterLast('/')}\" permanently from your library and Dusk workspace.") },
             confirmButton = {
                 TextButton(
@@ -2519,8 +2519,8 @@ private fun CreationsEmptyState(
                 OutlinedButton(
                     onClick = onResetFilter,
                     shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    modifier = Modifier.height(36.dp)
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Show All")
                 }

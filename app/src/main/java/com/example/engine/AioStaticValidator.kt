@@ -263,14 +263,24 @@ object AioStaticValidator {
             extractedLn != null && extractedLn > 1 -> extractedLn
             !errIdent.isNullOrBlank() -> {
                 val identRegex = Regex("""\b${Regex.escape(errIdent)}\b""")
-                val inScript = lines.indexOfFirst { line ->
+                val scriptStart = lines.indexOfFirst { it.contains("<script", ignoreCase = true) }
+                val inScriptTag = if (scriptStart >= 0) {
+                    val relIdx = lines.drop(scriptStart).indexOfFirst { line ->
+                        val trimmed = line.trim()
+                        !trimmed.startsWith("<!doctype", ignoreCase = true) &&
+                            !trimmed.startsWith("<script", ignoreCase = true) &&
+                            identRegex.containsMatchIn(line)
+                    }
+                    if (relIdx >= 0) scriptStart + relIdx else -1
+                } else -1
+                val fallbackIdx = if (inScriptTag >= 0) inScriptTag else lines.indexOfFirst { line ->
                     val trimmed = line.trim()
                     !trimmed.startsWith("<!doctype", ignoreCase = true) &&
                         !trimmed.startsWith("<html", ignoreCase = true) &&
                         !trimmed.startsWith("<meta", ignoreCase = true) &&
                         identRegex.containsMatchIn(line)
                 }
-                if (inScript >= 0) inScript + 1 else (extractedLn ?: 1)
+                if (fallbackIdx >= 0) fallbackIdx + 1 else (extractedLn ?: 1)
             }
             extractedLn != null -> extractedLn
             else -> return null

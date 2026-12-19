@@ -152,7 +152,7 @@ class FramedStreamParser(
             sawAnyWrbFrame = true
 
             // Check wrb.fr slot 5 error object if slot 2 payload is null
-            val payloadStr = (frame.getOrNull(2) as? JsonPrimitive)?.content
+            val payloadStr = (frame.getOrNull(2) as? JsonPrimitive)?.takeIf { it.isString }?.content
             if (payloadStr.isNullOrBlank()) {
                 val errBlock = frame.getOrNull(5)
                 if (errBlock != null && errBlock !is JsonNull) {
@@ -175,15 +175,15 @@ class FramedStreamParser(
 
             // 1. Metadata tuple: innerRoot[1] = [cid, rid]
             val metaArr = innerRoot.getOrNull(1) as? JsonArray
-            val cid = (metaArr?.getOrNull(0) as? JsonPrimitive)?.content?.trim().orEmpty()
-            val rid = (metaArr?.getOrNull(1) as? JsonPrimitive)?.content?.trim().orEmpty()
-            val titleHint = (innerRoot.getOrNull(2) as? JsonPrimitive)?.content?.trim().orEmpty()
+            val cid = (metaArr?.getOrNull(0) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+            val rid = (metaArr?.getOrNull(1) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
+            val titleHint = (innerRoot.getOrNull(2) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
 
             // 2. Candidates: innerRoot[4]
             val candidates = innerRoot.getOrNull(4) as? JsonArray
             val primaryCand = candidates?.firstOrNull() as? JsonArray
 
-            val rcid = (primaryCand?.getOrNull(0) as? JsonPrimitive)?.content?.trim().orEmpty()
+            val rcid = (primaryCand?.getOrNull(0) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
             if (cid.isNotBlank() || rid.isNotBlank() || rcid.isNotBlank()) {
                 val updated = latestHandle.copy(
                     conversationId = cid.ifBlank { latestHandle.conversationId },

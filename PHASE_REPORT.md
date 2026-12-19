@@ -1,45 +1,46 @@
 # AIO v6 Phase & Verification Report
 
-This report strictly separates **what is verified on the JVM / compiler** from **what awaits real Android 8.1 device capture**. No unmeasured numbers are estimated or invented.
+This report strictly separates **what is verified on the JVM / Kotlin compiler** from **what timed out in the cloud build container** and **what awaits real Android 8.1 device capture**. No unmeasured numbers are estimated or invented.
 
-## Automated Verification Results (Environment-Verified)
+## Automated Verification Results (Verified This Session)
 
 | Check | Result | Notes |
 | --- | --- | --- |
-| Debug Kotlin Compilation (`compile_applet`) | **PASS** | Compiled cleanly with zero errors |
-| `AioV6ProtocolAndStabilityTest` (Robolectric `@Config(sdk = [36])`) | **PASS (11/11)** | Executed via `./gradlew :app:testDebugUnitTest --tests "com.example.AioV6ProtocolAndStabilityTest"` in 22s |
-| Signed Release APK (`assembleRelease`) | **PASS (6.5 MB, V2 signed)** | SHA-256 `030b2e7acd33d318cf03397d214b3d52d45a6668e1b99ddf9c94113ce3756921`, exported identically to `safebuilds/aiov5.apk.txt`, `aiov5.apk.txt`, and `apk.txt` |
+| Debug Compilation (`:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`) | **PASS** | `BUILD SUCCESSFUL` with zero errors |
+| Release Compilation (`:app:compileReleaseKotlin`, `:app:compileReleaseJavaWithJavac`) | **PASS** | Fixed 3 missing references (`ChatViewModel.onAppResumeSync`, `ChatViewModel.openConversationById`, `HistoryAndCompareSheet.onDeleteConversationWithRemote`); `BUILD SUCCESSFUL` in 2m 32s |
+| `:gemini-protocol:test` (`GeminiProtocolTests`) | **PASS (7/7)** | 0 failures, 0 errors, 0 skipped |
+| `:app:testDebugUnitTest` (`AioV6ArchitectureTest`) | **PASS (3/3)** | Intent routing, script-line runtime error mapping, `GeminiMediaItem` metadata |
+| `:app:testDebugUnitTest` (`WebSessionAndDuskOverhaulTest`) | **PASS (10/10)** | Web session & Dusk overhaul pure-JVM checks |
+| Signed Release APK (`:app:assembleRelease -x lintVitalRelease`) | **PASS (6.6 MB, V2 signed)** | `Verifies` (`apksigner`, 1 signer), SHA-256 `fbbc9366cf949bdeb167e6b40cde6d06f08aa05720c80725799b1e68e71a356d`, exported identically to `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, and `apk.txt` |
 
-### Verified Unit Test Cases (11/11 Passed)
-1. Secret redaction of cookies, `Bearer` tokens, `Authorization` headers, and API keys (`AioDiagnosticsLogger.redactSecrets`).
-2. Bootstrap token extraction (`SNlM0e`, `cfb2h`, `FdrFJe`) from Gemini HTML fixture (`GeminiWebProtocol.extractBootstrapTokens`).
-3. Sign-in and consent/region page detection (`GeminiWebProtocol.isSignInOrConsentPage`).
-4. Cumulative stream frame delta diffing and remote ID (`c_`, `r_`, `rc_`) extraction across escaped `wrb.fr` payloads.
-5. 9-code HTTP & frame error taxonomy (`AUTH_EXPIRED`, `TOKEN_STALE`, `RATE_LIMITED`, `BUSY`, `NETWORK`, `CONSENT_OR_REGION`, `PROTOCOL_CHANGED`, `CAPABILITY_UNAVAILABLE`, `CANCELLED`).
-6. Usage snapshot parsing without inventing missing values (`UsageSnapshotParser`).
-7. Pollinations HTTP 402 payment block and clear behavior (`PollinationsRequestCoordinator`).
-8. Intent classification keeping casual chat, punctuation (`".."`), and artifact inquiries (`"the artifact?"`) out of Build mode (`IntentAndSpeechRouter`).
-9. Empty backtick rejection (`"``"`), machine tag stripping, and speech cleaning (`"I put the code in the chat."`).
-10. Streaming-safe CommonMark parsing (dividers, GFM tables, unclosed fence staying plain while streaming and closing cleanly).
-11. Dusk compiler placeholder rejection, exact JS brace-balance line reporting, unchanged-hash retry block, and local CSS/JS preview bundling.
+## Key Fixes Verified & Compiled in This Pass
 
-## Phase-by-Phase Status
+1. **Single Consolidated Gemini Web Session Stack (`:gemini-protocol` + `com.example.gemini.android.*`):**
+   - `MainActivity.kt` & `ChatViewModel.kt`: Implemented `onAppResumeSync()` (usage refresh + cross-check active thread on resume) and `openConversationById(id)` (deep-link navigation).
+   - `ChatDialogsAndSheets.kt`: Added `onDeleteConversationWithRemote` callback with `"Also delete on Gemini"` toggle in `HistoryAndCompareSheet`.
+   - `GeminiAccountSyncCoordinator.kt`: Switched `turn.role` references to `RemoteChatTurn.isUser` for 1:1 thread sync and import.
+   - `GeminiClientFactory.kt`: Aligned `LegacyAdapterGeminiClient` with `SendRequest.systemSeedOnNewChat` and disabled silent fallback (`allowAutoFallback = false`).
+   - `GeminiWebSignInActivity.kt`: Properly unwrapped `VerifySessionOutcome` from `verifyRawCookies` and persisted `mergedCookieHeader` (preserving fresh Google `Set-Cookie` rotation during sign-in/re-auth).
+   - `GeminiMediaPlayerCard.kt`: Rewired to `container.localMediaProxy` (`registerPlayableUrl` / `saveMediaToProjectOrDownloads`) and `GeminiMediaKind.IMAGE`.
+   - `AccountConnectionsScreen.kt`: Wired Sync button to `container.webSessionClient.rotateCookies` and `refreshUsage`.
+   - `ChatDialogsAndSheets.kt`: Updated `fetchRemoteChatList` callers to pass `AccountRef` + `container.webSessionClient` and unwrap `Result`.
 
-| Phase | Scope | Status | Verification Type |
-| --- | --- | --- | --- |
-| A | Codebase audit & fixes | **Implemented & documented** | Static audit + JVM unit tests (`AUDIT_REPORT.md`) |
-| 0 | Protocol codec & diagnostics logger | **Implemented; live capture pending** | Fixture-tested on JVM; real `StreamGenerate` capture awaits Android 8.1 device |
-| 1 | Keystore AES-GCM vault & 3-method sign-in | **Implemented; device login pending** | Code compiled; real WebView login on Chrome 101 awaits device |
-| 2 | Foreground turn service, request journal, no silent failover | **Implemented** | Code compiled; pause card & 402 block verified on JVM |
-| 3–5 | Media streaming proxy (`127.0.0.1` HTTP `206` Range), audio/image cards | **Implemented; live media capture pending** | Awaits live cookie-authenticated media URLs on device |
-| 6–7 | Real usage meter polling, capabilities discovery, sync worker | **Implemented; endpoint verification pending** | Parser verified on JVM; live usage page endpoint awaits device capture |
-| 8 | Chat integrity, Dusk compiler, dependency fetcher, delete sync | **Implemented & JVM-verified** | Compiler, router, and redaction passed 11/11 tests |
-| 9 | Voice speech cleaning & 4-form `FloatingCallTray` | **Implemented; latency benchmark pending** | Speech cleaning verified on JVM; 20-turn latency & barge-in await device |
-| 10 | Calm Stone-Indigo design system, grouped Settings, CommonMark renderer | **Implemented; light/dark screenshots pending** | Compiled cleanly; 130% font-scale visual audit awaits real device screenshots |
+2. **Dusk, Planning, Intent Routing, Creation Registry & Storage Caps:**
+   - `ChatViewModel.kt`: Wired `IntentClassifier.classify(latestUserMsg)` upfront in `executeStreamingCompletion` (punctuation-only messages return `"What would you like to do next?"` with no tools/plan/roadmap; casual chat clears `_roadmapState`), replaced raw `"Completed tool run:"` fallback with `"AIO summary: ..."`, and upserted `CreationRegistryEntity` + `ChatTaskRecordEntity` after creation saves.
+   - `AioToolExecutor.kt`: `read_local_source` queries `creationRegistryDao()` (`getByCreationId` / `findSourceForTarget` / `getByProjectId`) before scanning fallback stores.
+   - `AioStaticValidator.kt`: `mapErrorToSymbol` prioritizes lines inside `<script>` blocks when runtime errors report `L1` for undefined symbols.
+   - `AioSandboxVfs.kt`: Added `pruneHistoryAndLogs()` enforcing `.history/` caps (25 files / 25 MB, keeping `history.json`) and `logs/` caps (20 files / 10 MB).
+   - `OffscreenCreationInspector.kt`: Flags explicit placeholder previews (`"clean architecture dusk workspace ready"`, `"placeholder preview"`, bare `"score: 0"` stubs without canvas/svg).
+   - `ArkInteractiveCard.kt` & `res/values/strings.xml`: Standardized `"Save to Projects"` and `"Work summary"` labels.
+
+3. **Chat-Bound Voice Call & Floating Tray (Settings Layout Untouched):**
+   - `VoiceCallSessionCoordinator.kt`: Added `RECONNECTING` and `WAITING` phases plus `accountLabel`, `boundConversationTitle`, `waitingResetHint`, and `idlePromptVisible`.
+   - `ChatViewModel.kt`: Added `sendTypedMessageInActiveVoiceCall(text)` routing Peek typed messages into the active voice call turn.
+   - `AioAppShell.kt`: Wired `FloatingCallTray.onSendTypedMessage` to `sendTypedMessageInActiveVoiceCall` and passed `boundConversationTitle`.
+   - `FloatingCallTray.kt` & `ChatDialogsAndSheets.kt`: Handled `WAITING`/`RECONNECTING` states, reset hint, bound thread/account caption, and `"Still there?"` idle prompt.
 
 ## Honest Real-Device Capture Checklist (Android 8.1 / WebView Chrome 101)
-- [ ] Run **Diagnostics → Raw frame logger (redacted)** during one live Gemini Web Session turn and verify live `StreamGenerate` response shape & usage endpoint.
-- [ ] Test **WebView sign-in** across two accounts to confirm zero cookie bleed and fallback to pasted header / manual entry if Google blocks embedded WebView.
-- [ ] Verify **background turn survival** by leaving the app for 2 minutes mid-reply and force-stopping once to confirm `RequestJournal` recovery.
-- [ ] Capture **light & dark screenshots at 130% font scale** for Settings, Chat, Summary Sheet, and `FloatingCallTray` (Dot / Pill / Peek).
-- [ ] Record 20-turn voice first-audio stage timings and confirm barge-in stops speech within ~200 ms.
+- [ ] Run **Diagnostics → Raw frame logger (redacted)** during one live Gemini Web Session turn to confirm live `StreamGenerate` and usage-page shapes.
+- [ ] Test **WebView sign-in / in-place reconnect** across two accounts to verify zero cookie bleed and preserved 1:1 thread bindings.
+- [ ] Verify **background turn survival** (`GeminiForegroundTurnService`) and `RequestJournalStore` recovery on force-stop.
+- [ ] Record 20-turn voice first-audio stage timings, barge-in stop time, and light/dark screenshots at 130% font scale.

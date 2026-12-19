@@ -33,6 +33,11 @@ val StoneDarkDanger = Color(0xFFE07A7A)
 val StoneDarkSuccess = Color(0xFF66B58B)
 val StoneDarkWarning = Color(0xFFE2B46A)
 
+val EditorialGreenLight = StoneLightSuccess
+val EditorialGreenDark = StoneDarkSuccess
+val EditorialAmberLight = StoneLightWarning
+val EditorialAmberDark = StoneDarkWarning
+
 // =============================================================================
 // Canonical Flat Slate / Charcoal Surface Tokens (Legacy Theme Profiles)
 // =============================================================================

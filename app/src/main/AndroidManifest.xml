@@ -123,8 +123,14 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <activity
+            android:name=".gemini.android.GeminiWebSignInActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.AioMobile" />
+
         <service
-            android:name=".gemini.android.GeminiTurnForegroundService"
+            android:name=".gemini.android.GeminiForegroundTurnService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

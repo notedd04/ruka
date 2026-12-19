@@ -66,6 +66,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -297,15 +298,15 @@ fun DuskWorkspaceSheet(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
                         leadingIcon = { Icon(Icons.Outlined.FolderOpen, null, Modifier.size(16.dp)) },
-                        label = { Text("Files (${activeFiles.size})") },
-                        modifier = Modifier.testTag("dusk_tab_files")
+                        label = { Text("Files (${activeFiles.size})", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("dusk_tab_files")
                     )
                     FilterChip(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
                         leadingIcon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp)) },
-                        label = { Text("Terminal") },
-                        modifier = Modifier.testTag("dusk_tab_terminal")
+                        label = { Text("Terminal", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("dusk_tab_terminal")
                     )
                 }
 
@@ -394,7 +395,7 @@ fun DuskWorkspaceSheet(
                                 if (workflowRuns.isNotEmpty()) {
                                     IconButton(
                                         onClick = onRefreshWorkflowRuns,
-                                        modifier = Modifier.testTag("dusk_refresh_ci_btn")
+                                        modifier = Modifier.size(48.dp).testTag("dusk_refresh_ci_btn")
                                     ) {
                                         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh CI runs", modifier = Modifier.size(16.dp))
                                     }
@@ -485,7 +486,8 @@ fun DuskWorkspaceSheet(
                                 onClick = {
                                     clipboard.setText(AnnotatedString(if (isEditingFile) editDraft else fileText))
                                     Toast.makeText(context, "Copied $activeOpenPath", Toast.LENGTH_SHORT).show()
-                                }
+                                },
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy file content", modifier = Modifier.size(18.dp))
                             }
@@ -497,7 +499,7 @@ fun DuskWorkspaceSheet(
                                         isEditingFile = false
                                         Toast.makeText(context, "Saved $activeOpenPath", Toast.LENGTH_SHORT).show()
                                     },
-                                    modifier = Modifier.testTag("dusk_save_file_btn")
+                                    modifier = Modifier.size(48.dp).testTag("dusk_save_file_btn")
                                 ) {
                                     Icon(Icons.Outlined.Save, contentDescription = "Save file", tint = MaterialTheme.colorScheme.primary)
                                 }
@@ -507,7 +509,7 @@ fun DuskWorkspaceSheet(
                                         editDraft = fileText
                                         isEditingFile = true
                                     },
-                                    modifier = Modifier.testTag("dusk_edit_file_btn")
+                                    modifier = Modifier.size(48.dp).testTag("dusk_edit_file_btn")
                                 ) {
                                     Icon(Icons.Outlined.Edit, contentDescription = "Edit file")
                                 }
@@ -663,7 +665,7 @@ fun DuskWorkspaceSheet(
                     )
                     IconButton(
                         onClick = onClearTerminal,
-                        modifier = Modifier.testTag("dusk_clear_terminal_btn")
+                        modifier = Modifier.size(48.dp).testTag("dusk_clear_terminal_btn")
                     ) {
                         Icon(Icons.Outlined.DeleteOutline, contentDescription = "Clear terminal")
                     }
@@ -680,13 +682,16 @@ fun DuskWorkspaceSheet(
                             onClick = { onExecuteCommand(cmd, selectedProjectId) },
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
                             Text(
                                 text = cmd,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
                         }
                     }
@@ -818,7 +823,7 @@ fun DuskWorkspaceSheet(
                                     commandInput = ""
                                 }
                             },
-                            modifier = Modifier.testTag("dusk_terminal_run_btn")
+                            modifier = Modifier.size(48.dp).testTag("dusk_terminal_run_btn")
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.Send,

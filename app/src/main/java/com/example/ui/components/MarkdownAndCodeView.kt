@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -1337,7 +1338,7 @@ private fun InlineAudioPlayerCard(
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) {
                                 if (isHttpStream) {
-                                    val accountId = container?.webSessionVault?.activeAccount()?.id.orEmpty()
+                                    val accountId = container?.webSessionVault?.listAccounts()?.firstOrNull { it.isHealthyForUse }?.id.orEmpty()
                                     val item = com.example.gemini.protocol.GeminiMediaItem(
                                         id = "audio_${localPath.hashCode().toUInt()}",
                                         kind = com.example.gemini.protocol.GeminiMediaKind.AUDIO,
@@ -2362,14 +2363,87 @@ fun CitationsChipRow(
     }
 }
 
-fun parseCitationsJson(raw: String): List<GroundingCitation> = try {
-    val arr = JSONArray(raw)
-    (0 until arr.length()).map { i ->
-        val o = arr.getJSONObject(i)
-        GroundingCitation(o.optString("title", "Source"), o.optString("url", ""))
+fun parseCitationsJson(raw: String): List<GroundingCitation> {
+    if (raw.isBlank()) return emptyList()
+    return try {
+        val trimmed = raw.trim()
+        val arr = if (trimmed.startsWith("{")) {
+            org.json.JSONObject(trimmed).optJSONArray("citations") ?: return emptyList()
+        } else {
+            JSONArray(trimmed)
+        }
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            GroundingCitation(o.optString("title", "Source"), o.optString("url", ""))
+        }
+    } catch (_: Exception) {
+        emptyList()
     }
-} catch (_: Exception) {
-    emptyList()
+}
+
+fun parseMediaItemsJson(raw: String): List<com.example.gemini.protocol.GeminiMediaItem> {
+    if (raw.isBlank()) return emptyList()
+    return try {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return emptyList()
+        val arr = org.json.JSONObject(trimmed).optJSONArray("media") ?: return emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val kindName = o.optString("kind", "IMAGE")
+            val kind = com.example.gemini.protocol.GeminiMediaKind.entries.firstOrNull {
+                it.name.equals(kindName, ignoreCase = true)
+            } ?: com.example.gemini.protocol.GeminiMediaKind.IMAGE
+            com.example.gemini.protocol.GeminiMediaItem(
+                id = o.optString("id", "med_$i"),
+                kind = kind,
+                url = o.optString("url"),
+                title = o.optString("title"),
+                mimeType = o.optString("mimeType"),
+                coverArtUrl = o.optString("coverArtUrl"),
+                altText = o.optString("altText"),
+                expiresAtMillis = o.optLong("expiresAtMillis", 0L),
+                capabilityGatedMessage = o.optString("capabilityGatedMessage").takeIf { it.isNotBlank() }
+            )
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+fun serializeMessageExtrasJson(
+    citations: List<GroundingCitation>,
+    media: List<com.example.gemini.protocol.GeminiMediaItem> = emptyList()
+): String {
+    val citesArr = JSONArray().apply {
+        citations.forEach { c ->
+            put(org.json.JSONObject().apply {
+                put("title", c.title)
+                put("url", c.url)
+            })
+        }
+    }
+    if (media.isEmpty()) return citesArr.toString()
+    val mediaArr = JSONArray().apply {
+        media.forEach { m ->
+            put(org.json.JSONObject().apply {
+                put("id", m.id)
+                put("kind", m.kind.name)
+                put("url", m.url)
+                put("title", m.title)
+                put("mimeType", m.mimeType)
+                put("coverArtUrl", m.coverArtUrl)
+                put("altText", m.altText)
+                put("expiresAtMillis", m.expiresAtMillis)
+                if (!m.capabilityGatedMessage.isNullOrBlank()) {
+                    put("capabilityGatedMessage", m.capabilityGatedMessage)
+                }
+            })
+        }
+    }
+    return org.json.JSONObject().apply {
+        put("citations", citesArr)
+        put("media", mediaArr)
+    }.toString()
 }
 
 private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? {
@@ -3166,8 +3240,7 @@ fun MarkdownRenderingTestPage(
         title = "Rendering Test Page",
         subtitle = "Light/Dark · 130% scale verification",
         onBack = onBack,
-        testTag = "markdown_rendering_test_page",
-        modifier = modifier
+        testTag = "markdown_rendering_test_page"
     ) {
         Column(
             modifier = Modifier

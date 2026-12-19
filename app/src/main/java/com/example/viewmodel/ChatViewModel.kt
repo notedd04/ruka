@@ -62,6 +62,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -188,20 +189,22 @@ class ChatViewModel(
     val highDemandPause: StateFlow<HighDemandPauseState?> = _highDemandPause.asStateFlow()
 
     val webUsageSnapshot: StateFlow<com.example.gemini.protocol.UsageSnapshot?> =
-        container.userPreferencesStore.activeWebAccountIdFlow
+        container.preferencesStore.preferences
+            .map { it.activeWebAccountId }
             .flatMapLatest { accId ->
-                if (accId.isNullOrBlank()) flowOf(null)
+                if (accId.isBlank()) flowOf<com.example.gemini.protocol.UsageSnapshot?>(null)
                 else flow {
-                    emit(container.webSessionVault.getAccount(accId)?.usageSnapshot)
+                    emit(container.webSessionVault.findAccount(accId)?.usageSnapshot)
                 }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val activeAccountLabel: StateFlow<String?> =
-        container.userPreferencesStore.activeWebAccountIdFlow
+        container.preferencesStore.preferences
+            .map { it.activeWebAccountId }
             .map { accId ->
-                if (accId.isNullOrBlank()) null
-                else container.webSessionVault.getAccount(accId)?.label
+                if (accId.isBlank()) null
+                else container.webSessionVault.findAccount(accId)?.label
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
@@ -218,7 +221,7 @@ class ChatViewModel(
             com.example.ui.components.RateLimitAskAction.SWITCH_ACCOUNT -> {
                 prompt.nextAccountId?.let { nextId ->
                     viewModelScope.launch {
-                        container.userPreferencesStore.setActiveWebAccountId(nextId)
+                        container.preferencesStore.setActiveWebAccountId(nextId)
                     }
                 }
             }
@@ -228,7 +231,7 @@ class ChatViewModel(
                 }
             }
             com.example.ui.components.RateLimitAskAction.WAIT_FOR_RESET -> Unit
-            com.example.ui.components.RateLimitAskAction.CANCEL -> Unit
+            com.example.ui.components.RateLimitAskAction.DISMISS -> Unit
         }
     }
 
@@ -237,14 +240,36 @@ class ChatViewModel(
     }
 
     fun syncRemoteChats() {
-        viewModelScope.launch {
-            val activeAccId = container.userPreferencesStore.activeWebAccountIdFlow.value ?: return@launch
-            val account = container.webSessionVault.getAccount(activeAccId) ?: return@launch
-            val client = container.geminiClientFactory.getClient(
-                com.example.gemini.protocol.GeminiConnectionMode.WEB_SESSION,
-                account
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = container.preferencesStore.preferences.first()
+            val ref = container.geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+            if (ref.id.isBlank()) return@launch
+            val client = container.geminiClientFactory.clientFor(
+                com.example.gemini.protocol.GeminiConnectionMode.WEB_SESSION
             )
-            container.geminiAccountSyncCoordinator.refreshUsage(account, client)
+            client.init(ref)
+            container.geminiAccountSyncCoordinator.refreshUsage(ref, client)
+        }
+    }
+
+    /** Refreshes session health, usage snapshot, and cross-checks active conversation on app resume (Spec §15). */
+    fun onAppResumeSync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = container.preferencesStore.preferences.first()
+            if (prefs.geminiConnectionMode != com.example.data.local.GeminiConnectionMode.WEB_SESSION) return@launch
+            val ref = container.geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+            if (ref.id.isBlank()) return@launch
+            val client = container.geminiClientFactory.clientFor(
+                com.example.gemini.protocol.GeminiConnectionMode.WEB_SESSION
+            )
+            runCatching {
+                client.init(ref)
+                container.geminiAccountSyncCoordinator.refreshUsage(ref, client)
+                val convId = _activeConversationId.value
+                if (!convId.isNullOrBlank()) {
+                    container.geminiAccountSyncCoordinator.crossCheckOnOpen(convId, ref, client)
+                }
+            }
         }
     }
 
@@ -452,10 +477,16 @@ class ChatViewModel(
     ) {
         if (model.providerId == ProviderId.GEMINI) {
             // Spec §3 & §9: No global cooldown timers for Gemini. Waiting is driven by real usage state.
-            val activeAccId = container.userPreferencesStore.activeWebAccountIdFlow.value
-            if (!activeAccId.isNullOrBlank()) {
-                val resetAt = System.currentTimeMillis() + (cooldownMs ?: 45_000L)
-                container.webSessionVault.updateAccountState(activeAccId, com.example.gemini.protocol.AccountState.LIMITED(resetAt))
+            viewModelScope.launch(Dispatchers.IO) {
+                val activeAccId = container.preferencesStore.preferences.first().activeWebAccountId
+                if (activeAccId.isNotBlank()) {
+                    val resetAt = System.currentTimeMillis() + (cooldownMs ?: 45_000L)
+                    container.webSessionVault.updateAccountState(
+                        activeAccId,
+                        com.example.gemini.protocol.WebAccountState.LIMITED,
+                        limitedUntilMillis = resetAt
+                    )
+                }
             }
             return
         }
@@ -582,6 +613,13 @@ class ChatViewModel(
 
     fun selectConversation(conversation: ConversationEntity) {
         _activeConversationId.value = conversation.id
+        _chatError.value = null
+        _compactionNotice.value = null
+    }
+
+    fun openConversationById(id: String) {
+        if (id.isBlank()) return
+        _activeConversationId.value = id
         _chatError.value = null
         _compactionNotice.value = null
     }
@@ -2084,6 +2122,27 @@ class ChatViewModel(
         }
     }
 
+    /** Routes a typed message from the FloatingCallTray Peek panel into the active voice call turn (Spec §10.8). */
+    fun sendTypedMessageInActiveVoiceCall(text: String) {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return
+        val state = voiceCallState.value
+        if (!state.isOpen) return
+        activeVoiceTurnJob?.cancel()
+        container.universalVoiceEngine.stopSpeaking()
+        container.audioMediaHelper.stopPlayback()
+        val selected = resolveEffectiveModel(lastVoiceCatalog, emptyList())
+        activeVoiceTurnJob = viewModelScope.launch {
+            executeSingleVoiceTurn(
+                userSpokenText = cleaned,
+                model = selected,
+                workspaceId = lastVoiceWorkspaceId,
+                workspaceSystemPrompt = lastVoiceSystemPrompt,
+                knowledgeContextSummary = lastVoiceKnowledgeSummary
+            )
+        }
+    }
+
     fun triggerFallbackVoiceRecording(finishAndSend: Boolean) {
         if (!finishAndSend) {
             try {
@@ -2856,13 +2915,38 @@ class ChatViewModel(
             }
 
             val latestUserMsg = rawHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
+            val classifiedIntent = com.example.engine.IntentClassifier.classify(latestUserMsg)
+            if (classifiedIntent.isPunctuationOnly) {
+                val nowMs = System.currentTimeMillis()
+                _roadmapState.value = null
+                container.database.messageDao().upsert(
+                    MessageEntity(
+                        id = "msg_${UUID.randomUUID().toString().take(10)}",
+                        conversationId = convId,
+                        role = "assistant",
+                        content = "What would you like to do next?",
+                        providerId = activeModel.providerId.id,
+                        modelId = activeModel.id,
+                        actualModelUsed = activeModel.id,
+                        createdAtMillis = nowMs
+                    )
+                )
+                return
+            }
+
             val hasAttachedSource = attachments.any { (it.textSnippet?.length ?: 0) >= 120 } || resolvedPastedArtifacts.isNotEmpty()
             val hasInThreadCreation = CreationSourceTracker.findLatestInHistory(rawHistory) != null
-            val promptIntent = CreationSourceTracker.classifyPromptIntent(
+            val rawPromptIntent = CreationSourceTracker.classifyPromptIntent(
                 prompt = latestUserMsg,
                 hasInThreadCreation = hasInThreadCreation,
                 hasExplicitSourceAttachment = hasAttachedSource
             )
+            val promptIntent = if (classifiedIntent.intent == com.example.engine.UserIntent.CHAT && !hasAttachedSource) {
+                _roadmapState.value = null
+                PromptIntent.CASUAL_CHAT
+            } else {
+                rawPromptIntent
+            }
 
             // 1. Recover FULL source ONLY on genuine iterative creation edits (never on casual greetings/approvals/stop)
             val savedDevFiles = if (promptIntent == PromptIntent.EDIT_CREATION ||
@@ -3362,8 +3446,7 @@ class ChatViewModel(
                         } else ""
                     }
                 )
-                com.example.core.stability.AioDiagnosticsLogger.log(
-                    level = "WARN",
+                container.diagnosticsLogger.logEvent(
                     tag = "ChatFailoverGuard",
                     message = "Paused without silent provider switch: provider=${activeModel.providerId.id}, model=${activeModel.id}, code=$codeLabel, err=${errText.take(180)}"
                 )
@@ -4563,7 +4646,7 @@ class ChatViewModel(
                 } else if (patchedFilePaths.isNotEmpty()) {
                     "Updated ${patchedFilePaths.joinToString(", ") { it.substringAfterLast('/') }}."
                 } else if (cleanToolLines.isNotEmpty()) {
-                    "Completed tool run:\n${cleanToolLines.joinToString("\n") { "- $it" }}"
+                    "AIO summary: ${cleanToolLines.take(3).joinToString(" · ")}"
                 } else {
                     "Completed the requested action."
                 }
@@ -4735,8 +4818,7 @@ class ChatViewModel(
                 canSwitchWebAccount = activeModel.providerId == ProviderId.GEMINI,
                 isEmptyResponse = true
             )
-            com.example.core.stability.AioDiagnosticsLogger.log(
-                level = "WARN",
+            container.diagnosticsLogger.logEvent(
                 tag = "EmptyResponseGuard",
                 message = "Blocked degenerate/empty reply from ${activeModel.providerId.id}:${activeModel.id}"
             )
@@ -5228,6 +5310,30 @@ class ChatViewModel(
                         )
                     )
                     cpDao.pruneOldVersions(targetId, keepCount = 12)
+                }
+                // Maintain 1:1 CreationRegistry and ChatTaskRecord (Spec §§13.2, 15.1)
+                runCatching {
+                    container.database.creationRegistryDao().upsert(
+                        com.example.data.local.CreationRegistryEntity(
+                            creationId = targetId,
+                            projectId = projectId,
+                            title = extracted.project.title,
+                            relativeFilePath = canonicalPath,
+                            entryPath = canonicalPath,
+                            sourceHash = extracted.contentHash,
+                            updatedAtMillis = savedNow
+                        )
+                    )
+                    container.database.chatTaskRecordDao().upsert(
+                        com.example.data.local.ChatTaskRecordEntity(
+                            conversationId = convId,
+                            currentRequest = extracted.project.title,
+                            lastGoodSnapshotHash = extracted.contentHash,
+                            status = if (gateFailed) "BLOCKED" else "COMPLETED",
+                            activeCreationId = targetId,
+                            updatedAtMillis = savedNow
+                        )
+                    )
                 }
             }
         }

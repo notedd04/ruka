@@ -1,29 +1,32 @@
-# Installing AIO v6
+# AIO v6 — Build & Install Guide (`INSTALL.md`)
 
-## Safe Build Locations
-When the signed release APK export completes, identical copies are placed at:
-- `/safebuilds/aiov5.apk.txt`
-- `/aiov5.apk.txt`
-- `/apk.txt`
+## Installing the APK
+1. Export or locate the built release APK (verified **6.6 MB, V2 signed**, SHA-256 `fbbc9366cf949bdeb167e6b40cde6d06f08aa05720c80725799b1e68e71a356d`):
+   - `app/build/outputs/apk/release/app-release.apk`
+   - Identical safe-build copies: `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, and `apk.txt` (rename `.apk.txt` to `aiov6.apk` before installing).
+2. Transfer the APK to your Android phone (Android 7.0+ / tested target Android 8.1+).
+3. Allow installation from your file manager when prompted, then install.
 
-> Note: The `.apk.txt` extension prevents chat/cloud filters from stripping the binary. Rename the file to `aiov6.apk` before installing on Android.
+## First-Time Gemini Web Session Setup
+1. Open **Profile** (Account & Connections) -> **Gemini connection**.
+2. Choose **Web session** (your saved accounts remain encrypted locally with Android Keystore AES-GCM and are never included in backups).
+3. Tap **Add account** and use one of the three methods in order:
+   - **Connect with Google** (in-app WebView; reads cookies from this app's isolated store only, never Chrome).
+   - **Paste full cookie header** (fallback if Google blocks embedded sign-in).
+   - **Manual two-field entry** (`__Secure-1PSID` and optional `__Secure-1PSIDTS`).
+4. Under **When a limit is reached**, the default is **Ask me** (zero silent switching across providers, models, or accounts).
 
-## Install Steps
-1. Download one of the exported files and rename it from `.apk.txt` to `.apk`.
-2. Verify file integrity if desired using `sha256sum` against the exported hash printed in the build summary.
-3. Transfer the APK to your Android device (Android 8.1 / API 27 or newer).
-4. Allow **Install unknown apps** for your file manager when prompted, then install.
-5. Do **not** uninstall an older version signed with the same debug/release key if you want to keep local projects and chats intact.
+## Optional API Keys / Cloud Config
+- Third-party keys (if using API key mode instead of Web Session) are entered inside the app's **Models & keys** screen or via the **Secrets panel in AI Studio** (`BuildConfig`), never in `local.properties`.
 
-## Connecting Gemini Web Session
-1. Open **Settings → Account → Gemini connection**.
-2. Select **Web session**.
-3. Choose one of the three sign-in methods:
-   - **Connect with Google (WebView)** — isolated browser jar; clears cookies before and after capture.
-   - **Paste full cookie header** — fallback if Google blocks embedded WebView login.
-   - **Two-field manual entry** — masked `__Secure-1PSID` and optional `__Secure-1PSIDTS`.
-4. Leave **When a limit is reached** on **Ask me** (default) so AIO never switches accounts or providers silently.
+## Local Developer Verification Commands
+```bash
+# Pure-Kotlin protocol tests
+./gradlew :gemini-protocol:test --no-daemon
 
-## Troubleshooting & Safe Mode
-- If startup crashes twice within 60 seconds during Web session initialization, AIO automatically launches in **Safe mode** (skips auto-bootstrap). Open **Settings → Advanced → Developer mode → Diagnostics** to copy the redacted crash report and tap **Resume** when ready.
-- Project files live inside Dusk's virtual `/projects/<slug>/` workspace and are never deleted by unstarred draft cleanup.
+# Focused AIO v6 architecture & web session unit tests
+./gradlew :app:testDebugUnitTest --tests "com.example.AioV6ArchitectureTest" --tests "com.example.WebSessionAndDuskOverhaulTest" --no-daemon
+
+# Build release APK
+./gradlew :app:assembleRelease --no-daemon
+```

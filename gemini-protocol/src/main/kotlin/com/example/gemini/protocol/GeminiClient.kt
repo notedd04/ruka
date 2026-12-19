@@ -181,6 +181,7 @@ data class SendRequest(
     val requestId: String,
     val prompt: String,
     val conversation: ConversationHandle? = null,
+    val localConversationId: String = "",
     val modelId: String = "",
     val attachments: List<AttachmentRef> = emptyList(),
     val isRegenerate: Boolean = false,
@@ -224,6 +225,42 @@ data class RemoteChatTurn(
     val text: String,
     val responseId: String = "",
     val choiceId: String = ""
+)
+
+data class RemoteSkillSummary(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val slashCommand: String = ""
+)
+
+data class RemoteNotebookSummary(
+    val id: String,
+    val title: String,
+    val sourceCount: Int = 0
+)
+
+data class ConnectedAppStatus(
+    val id: String,
+    val name: String,
+    val category: String,
+    val connected: Boolean,
+    val detail: String = ""
+)
+
+data class ScheduledTaskSummary(
+    val id: String,
+    val title: String,
+    val scheduleText: String = "",
+    val enabled: Boolean = true
+)
+
+data class LibraryMediaSummary(
+    val id: String,
+    val kind: GeminiMediaKind,
+    val title: String,
+    val url: String,
+    val coverArtUrl: String = ""
 )
 
 interface GeminiClient {

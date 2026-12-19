@@ -151,10 +151,11 @@ fun FloatingCallTray(
         }
     }
 
-    val statusWord = remember(state.phase, state.isMuted) {
+    val statusWord = remember(state.phase, state.isMuted, state.waitingResetHint) {
         when {
             state.isMuted -> "Muted"
-            state.phase == VoiceCallPhase.CONNECTING -> "Reconnecting"
+            state.phase == VoiceCallPhase.CONNECTING || state.phase == VoiceCallPhase.RECONNECTING -> "Reconnecting"
+            state.phase == VoiceCallPhase.WAITING -> state.waitingResetHint?.takeIf { it.isNotBlank() }?.let { "Waiting · $it" } ?: "Waiting"
             state.phase == VoiceCallPhase.LISTENING -> "Listening"
             state.phase == VoiceCallPhase.THINKING -> "Thinking"
             state.phase == VoiceCallPhase.SPEAKING -> "Speaking"
@@ -182,7 +183,7 @@ fun FloatingCallTray(
         1f
     }
 
-    val showIdlePrompt = idleSeconds in 300L..599L
+    val showIdlePrompt = state.idlePromptVisible || idleSeconds in 300L..599L
 
     BoxWithConstraints(
         modifier = modifier

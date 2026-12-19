@@ -2,19 +2,13 @@ package com.example.engine
 
 /**
  * Classifies user intent per Spec §13 & §13.2:
- * 1. [CHAT]: Casual chat, greetings, banter, musings ("just chatting about games", "hmm", "..")
+ * 1. [UserIntent.CHAT]: Casual chat, greetings, banter, musings ("just chatting about games", "hmm", "..")
  *    -> Strictly NO plan card, NO approval card, NO tool runs.
- * 2. [PROJECT_QUESTION]: Explanation, exploration, questions about existing code or structure
+ * 2. [UserIntent.QUESTION]: Explanation, exploration, questions about existing code or structure
  *    -> Read-only analysis, answered without entering full build pipeline.
- * 3. [BUILD_REQUEST]: Explicit building, scaffolding, editing, bugfixing, testing, or feature generation
+ * 3. [UserIntent.BUILD_REQUEST]: Explicit building, scaffolding, editing, bugfixing, testing, or feature generation
  *    -> Enters Build mode with honest Definition of Done.
  */
-enum class UserIntent {
-    CHAT,
-    PROJECT_QUESTION,
-    BUILD_REQUEST
-}
-
 data class ClassifiedIntent(
     val intent: UserIntent,
     val confidence: Float,
@@ -87,7 +81,7 @@ object IntentClassifier {
         // If user is explicitly asking for the artifact/preview/zip, it's not starting a brand new build
         if (asksForArtifact && !BUILD_PATTERNS.any { it.containsMatchIn(trimmed) }) {
             return ClassifiedIntent(
-                intent = UserIntent.PROJECT_QUESTION,
+                intent = UserIntent.QUESTION,
                 confidence = 0.9f,
                 asksForArtifact = true,
                 asksForExportZip = asksForZip,
@@ -125,7 +119,7 @@ object IntentClassifier {
         val hasQuestionKeyword = QUESTION_PATTERNS.any { it.containsMatchIn(trimmed) } || trimmed.endsWith("?")
         if (hasQuestionKeyword) {
             return ClassifiedIntent(
-                intent = UserIntent.PROJECT_QUESTION,
+                intent = UserIntent.QUESTION,
                 confidence = 0.85f,
                 isFrustration = isFrustration,
                 asksForArtifact = asksForArtifact,

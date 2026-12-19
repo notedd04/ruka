@@ -1152,7 +1152,39 @@ class AioSandboxVfs(
             updated.put(arr.get(i))
         }
         indexFile.writeText(updated.toString(2))
+        pruneHistoryAndLogs(root)
         rec
+    }
+
+    private fun pruneHistoryAndLogs(
+        root: File,
+        maxHistoryFiles: Int = 25,
+        maxHistoryBytes: Long = 25L * 1024L * 1024L,
+        maxLogFiles: Int = 20,
+        maxLogBytes: Long = 10L * 1024L * 1024L
+    ) {
+        pruneDir(File(root, ".history"), maxHistoryFiles, maxHistoryBytes, excludeNames = setOf("history.json"))
+        pruneDir(File(root, "logs"), maxLogFiles, maxLogBytes, excludeNames = emptySet())
+    }
+
+    private fun pruneDir(dir: File, maxFiles: Int, maxBytes: Long, excludeNames: Set<String>) {
+        if (!dir.exists() || !dir.isDirectory) return
+        val candidates = dir.listFiles()
+            ?.filter { it.isFile && it.name !in excludeNames }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        var totalBytes = candidates.sumOf { it.length() }
+        var kept = 0
+        for (file in candidates) {
+            if (kept < maxFiles && totalBytes <= maxBytes) {
+                kept++
+            } else {
+                val sz = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) {
+                    totalBytes = (totalBytes - sz).coerceAtLeast(0L)
+                }
+            }
+        }
     }
 
     suspend fun listHistory(projectId: String, limit: Int = 20): List<VfsSnapshotRecord> = withContext(Dispatchers.IO) {

@@ -1,9 +1,12 @@
 package com.example.gemini.android
 
-import com.example.ai.AiMessage
-import com.example.ai.ChatRequest
+import com.example.ai.CatalogModel
+import com.example.ai.ChatTurn
 import com.example.ai.GeminiFirebaseAdapter
-import com.example.ai.StreamChunk
+import com.example.ai.ModelCapability
+import com.example.ai.NormalizedChatRequest
+import com.example.ai.NormalizedStreamEvent
+import com.example.ai.ProviderId
 import com.example.gemini.protocol.AccountRef
 import com.example.gemini.protocol.ConversationHandle
 import com.example.gemini.protocol.GeminiClient
@@ -40,7 +43,7 @@ class GeminiClientFactory(
         )
     }
 
-    suspend fun activeWebAccountRef(preferredAccountId: String): AccountRef {
+    fun activeWebAccountRef(preferredAccountId: String): AccountRef {
         val accounts = webSessionVault.listAccounts()
         val selected = accounts.firstOrNull { it.id == preferredAccountId }
             ?: accounts.firstOrNull { it.isHealthyForUse }
@@ -64,16 +67,19 @@ private class LegacyAdapterGeminiClient(
     }
 
     override suspend fun health(): HealthReport {
-        val hasConn = adapter.hasConnection()
+        val h = adapter.checkHealth()
+        val ok = h.configured && h.availableModelCount > 0
         return HealthReport(
-            ok = hasConn,
-            state = if (hasConn) WebAccountState.ACTIVE else WebAccountState.NEEDS_REAUTH,
-            message = if (hasConn) "${mode.label} connected" else "Configure ${mode.label} in Settings"
+            ok = ok,
+            state = if (ok) WebAccountState.ACTIVE else WebAccountState.NEEDS_REAUTH,
+            message = h.statusMessage.ifBlank {
+                if (ok) "${mode.label} connected" else "Configure ${mode.label} in Settings"
+            }
         )
     }
 
     override suspend fun models(): List<ModelInfo> =
-        adapter.fetchModels().getOrDefault(emptyList()).map { m ->
+        adapter.discoverModels(forceRefresh = false).getOrDefault(emptyList()).map { m ->
             ModelInfo(
                 id = m.id,
                 displayName = m.displayName,
@@ -86,42 +92,64 @@ private class LegacyAdapterGeminiClient(
         emit(GeminiEvent.Status(StreamPhase.CONNECTING, "Connecting via ${mode.label}…"))
         val fullText = StringBuilder()
         val fullThought = StringBuilder()
-        val chatReq = ChatRequest(
-            modelId = req.modelId.ifBlank { "gemini-4-hydrogen" },
-            messages = listOf(AiMessage(role = "user", text = req.prompt))
+        val targetModelId = req.modelId.ifBlank { "gemini-2.5-flash" }
+        val catalogModel = adapter.discoverModels(forceRefresh = false)
+            .getOrDefault(emptyList())
+            .firstOrNull { it.id == targetModelId }
+            ?: CatalogModel(
+                id = targetModelId,
+                providerId = ProviderId.GEMINI,
+                displayName = targetModelId,
+                description = mode.label,
+                contextLength = 1_000_000,
+                promptPricePerMillion = null,
+                completionPricePerMillion = null,
+                isFree = true,
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.STREAMING)
+            )
+
+        val chatReq = NormalizedChatRequest(
+            model = catalogModel,
+            messages = listOf(ChatTurn(role = "user", content = req.prompt)),
+            systemPrompt = req.systemSeedOnNewChat.orEmpty(),
+            enableHighThinking = false,
+            allowAutoFallback = false
         )
         var lastError: String? = null
-        adapter.streamChat(chatReq).collect { chunk ->
-            when (chunk) {
-                is StreamChunk.TextDelta -> {
-                    fullText.append(chunk.text)
-                    emit(GeminiEvent.TextDelta(chunk.text, fullText.toString()))
+        adapter.streamChat(chatReq).collect { ev ->
+            when (ev) {
+                is NormalizedStreamEvent.Delta -> {
+                    if (ev.reasoningDelta.isNotEmpty()) {
+                        fullThought.append(ev.reasoningDelta)
+                        emit(GeminiEvent.Thought(ev.reasoningDelta, fullThought.toString()))
+                    }
+                    if (ev.textDelta.isNotEmpty()) {
+                        fullText.append(ev.textDelta)
+                        emit(GeminiEvent.TextDelta(ev.textDelta, fullText.toString()))
+                    }
                 }
-                is StreamChunk.ReasoningDelta -> {
-                    fullThought.append(chunk.text)
-                    emit(GeminiEvent.Thought(chunk.text, fullThought.toString()))
-                }
-                is StreamChunk.Error -> {
-                    lastError = chunk.message
-                    val code = when (chunk.statusCode) {
-                        401, 403 -> GeminiErrorCode.AUTH_EXPIRED
-                        429 -> GeminiErrorCode.RATE_LIMITED
-                        in 500..599 -> GeminiErrorCode.BUSY
+                is NormalizedStreamEvent.Error -> {
+                    lastError = ev.message
+                    val code = when {
+                        ev.statusCode == 401 || ev.statusCode == 403 -> GeminiErrorCode.AUTH_EXPIRED
+                        ev.isRateLimit || ev.statusCode == 429 -> GeminiErrorCode.RATE_LIMITED
+                        ev.isUnavailable || ev.statusCode in 500..599 -> GeminiErrorCode.BUSY
                         else -> GeminiErrorCode.NETWORK
                     }
-                    emit(GeminiEvent.Error(code, chunk.message))
+                    emit(GeminiEvent.Error(code, ev.message))
                 }
-                is StreamChunk.Done -> {
+                is NormalizedStreamEvent.Completed -> {
+                    val outText = ev.fullText.ifBlank { fullText.toString() }
+                    val outThought = ev.reasoningTrace.ifBlank { fullThought.toString() }
                     emit(
                         GeminiEvent.Done(
-                            finalText = fullText.toString(),
-                            fullThought = fullThought.toString(),
+                            finalText = outText,
+                            fullThought = outThought,
                             handle = req.conversation ?: ConversationHandle(),
-                            modelUsed = chunk.actualModelId?.takeIf { it.isNotBlank() } ?: chatReq.modelId
+                            modelUsed = ev.actualModelId.takeIf { it.isNotBlank() } ?: targetModelId
                         )
                     )
                 }
-                else -> Unit
             }
         }
         if (lastError == null && fullText.isEmpty()) {

@@ -69,13 +69,13 @@ fun GeminiMediaPlayerCard(
 
     val proxiedUrl = remember(accountId, item.url) {
         if (accountId.isNotBlank() && item.url.startsWith("https://")) {
-            container.geminiMediaProxy.buildProxyUrl(accountId, item.url)
+            container.localMediaProxy.registerPlayableUrl(accountId, item)
         } else {
             item.url
         }
     }
 
-    if (item.mediaKind == "image") {
+    if (item.kind == com.example.gemini.protocol.GeminiMediaKind.IMAGE) {
         Surface(
             modifier = modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -111,10 +111,9 @@ fun GeminiMediaPlayerCard(
                         onClick = {
                             isSaving = true
                             scope.launch {
-                                val res = container.geminiMediaProxy.saveMediaPermanently(
+                                val res = container.localMediaProxy.saveMediaToProjectOrDownloads(
                                     accountId = accountId,
-                                    remoteUrl = item.url,
-                                    suggestedName = "gemini_${System.currentTimeMillis()}.png"
+                                    item = item
                                 )
                                 isSaving = false
                                 res.onSuccess {
@@ -230,7 +229,7 @@ fun GeminiMediaPlayerCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = item.title.ifBlank { item.mediaKind.replaceFirstChar { it.uppercase() } },
+                    text = item.title.ifBlank { item.kind.name.lowercase().replaceFirstChar { it.uppercase() } },
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -268,10 +267,9 @@ fun GeminiMediaPlayerCard(
                 onClick = {
                     isSaving = true
                     scope.launch {
-                        val res = container.geminiMediaProxy.saveMediaPermanently(
+                        val res = container.localMediaProxy.saveMediaToProjectOrDownloads(
                             accountId = accountId,
-                            remoteUrl = item.url,
-                            suggestedName = "gemini_${System.currentTimeMillis()}.mp3"
+                            item = item
                         )
                         isSaving = false
                         res.onSuccess {

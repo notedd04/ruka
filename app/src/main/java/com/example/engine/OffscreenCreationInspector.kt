@@ -360,9 +360,13 @@ object OffscreenCreationInspector {
                     }
 
                     // Software offscreen WebView cannot composite hardware WebGL textures, so avoid false blank flags on WebGL scenes with HUD/canvas
+                    val lowerHtml = compiledHtml.lowercase()
                     val hasDrawnCanvasOrSvg = Regex("<(canvas|svg)\\b", RegexOption.IGNORE_CASE).containsMatchIn(compiledHtml)
                     val hasStyledLayout = Regex("<style\\b|\\bstyle\\s*=|stylesheet", RegexOption.IGNORE_CASE).containsMatchIn(compiledHtml)
-                    val unstyledMinimalText = !hasDrawnCanvasOrSvg && !hasStyledLayout && wideMetrics.domTextLength < 120
+                    val hasExplicitPlaceholder = lowerHtml.contains("clean architecture dusk workspace ready") ||
+                        lowerHtml.contains("placeholder preview") ||
+                        (!hasDrawnCanvasOrSvg && Regex("""\bscore\s*:\s*0\b""", RegexOption.IGNORE_CASE).containsMatchIn(compiledHtml) && wideMetrics.domTextLength < 160)
+                    val unstyledMinimalText = (!hasDrawnCanvasOrSvg && !hasStyledLayout && wideMetrics.domTextLength < 120) || hasExplicitPlaceholder
                     val effectiveBlank = (isBlank && wideMetrics.domTextLength < 12 && !(isWebGlScene && !wideMetrics.hasCollapsedCanvas)) || unstyledMinimalText
 
                     CreationInspectionReport(
@@ -382,7 +386,7 @@ object OffscreenCreationInspector {
                         screensVerified = probeResult.screensVerified,
                         controlsTested = probeResult.controlsTested,
                         emojiUiCount = emojiUiCount,
-                        playtestSummary = if (unstyledMinimalText) "This preview looks unfinished (unstyled placeholder text with no canvas or styling)" else probeResult.summary,
+                        playtestSummary = if (unstyledMinimalText) "This preview looks unfinished (placeholder or unstyled content with no working view)" else probeResult.summary,
                         hasTopHudOverlap = wideMetrics.hasTopHudOverlap,
                         overlapDescription = wideMetrics.overlapDescription,
                         brokenImagesCount = wideMetrics.brokenImagesCount,

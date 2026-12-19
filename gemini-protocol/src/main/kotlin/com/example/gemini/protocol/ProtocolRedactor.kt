@@ -25,11 +25,11 @@ object ProtocolRedactor {
 
     fun redact(raw: String): String {
         if (raw.isBlank()) return raw
-        var out = COOKIE_HEADER_RE.replace(raw) { m -> "${m.groupValues[1]}=[REDACTED]" }
+        var out = BEARER_RE.replace(raw, "Bearer [REDACTED]")
+        out = COOKIE_HEADER_RE.replace(out) { m -> "${m.groupValues[1]}=[REDACTED]" }
         out = JSON_COOKIE_PAIR_RE.replace(out) { m -> "${m.groupValues[1]}[REDACTED]${m.groupValues[3]}" }
         out = PAGE_TOKEN_RE.replace(out) { m -> "${m.groupValues[1]}[REDACTED]" }
         out = FORM_TOKEN_RE.replace(out) { m -> "${m.groupValues[1]}[REDACTED]" }
-        out = BEARER_RE.replace(out, "Bearer [REDACTED]")
         out = KEY_RE.replace(out, "[REDACTED_KEY]")
         return out
     }

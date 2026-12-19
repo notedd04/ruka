@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
         }
         handleVoiceLaunchIntent(intent)
         handlePinnedCreationIntent(intent)
+        handleOpenConversationIntent(intent)
 
         setContent {
             val preferences by mainViewModel.preferences.collectAsStateWithLifecycle()
@@ -93,11 +94,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        com.example.gemini.android.GeminiForegroundTurnService.isAppInForeground = true
         appContainer.voiceSessionCoordinator.setAppForeground(true)
+        chatViewModel.onAppResumeSync()
     }
 
     override fun onStop() {
         super.onStop()
+        com.example.gemini.android.GeminiForegroundTurnService.isAppInForeground = false
         appContainer.voiceSessionCoordinator.setAppForeground(false)
         appContainer.voiceSessionCoordinator.syncOverlayService(
             mainViewModel.preferences.value.systemOverlayEnabled
@@ -112,11 +116,19 @@ class MainActivity : ComponentActivity() {
         }
         handleVoiceLaunchIntent(intent)
         handlePinnedCreationIntent(intent)
+        handleOpenConversationIntent(intent)
     }
 
     private fun handleVoiceLaunchIntent(launchIntent: Intent?) {
         if (launchIntent?.getBooleanExtra(FloatingVoiceOverlayService.EXTRA_EXPAND_VOICE, false) == true) {
             appContainer.voiceSessionCoordinator.requestExpandFromSystem()
+        }
+    }
+
+    private fun handleOpenConversationIntent(launchIntent: Intent?) {
+        val convId = launchIntent?.getStringExtra("extra_open_conversation_id").orEmpty()
+        if (convId.isNotBlank()) {
+            chatViewModel.openConversationById(convId)
         }
     }
 
