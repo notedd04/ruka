@@ -1000,7 +1000,7 @@ class AioToolExecutor(
                 val template = args.optString("template", "android").trim().ifBlank { "android" }
                 val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
                 val storage = args.optString("storage").trim().ifBlank {
-                    prefs?.defaultStorageBackend?.id ?: "github"
+                    prefs?.defaultStorageBackend?.id ?: "dusk_local"
                 }
                 val createdPaths = container.aioSandboxVfs.scaffoldCleanProject(
                     projectId = projectId,
@@ -1015,15 +1015,6 @@ class AioToolExecutor(
                     }
                 }
                 val manifest = container.aioSandboxVfs.readManifest(projectId)
-                val entryContent = manifest?.entryPath?.let { container.aioSandboxVfs.readFileContent(projectId, it) }
-                if (!entryContent.isNullOrBlank() && manifest != null) {
-                    container.aioPatchEngine.writeFile(
-                        projectId = projectId,
-                        filePath = manifest.entryPath,
-                        newContent = entryContent,
-                        rewriteReason = "Scaffolded $title ($template)"
-                    )
-                }
                 val fileLinks = createdPaths.take(16).map { rel ->
                     val text = container.aioSandboxVfs.readFileContent(projectId, rel).orEmpty()
                     val lines = text.lines().size
@@ -1035,6 +1026,26 @@ class AioToolExecutor(
                     summary = "Scaffolded $title (${createdPaths.size} modular files)",
                     outputForModel = "[DUSK_SCAFFOLD OK project=$projectId template=$template storage=$storage files=${createdPaths.size}]:\n$fileLinks",
                     patchedFilePath = manifest?.entryPath
+                )
+            }
+
+            "dusk_check" -> {
+                val explicitRetry = args.optBoolean("retry", false)
+                val compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
+                val report = DuskProjectCompiler.compileAndCheck(
+                    projectId = projectId,
+                    files = compileFiles,
+                    isExplicitUserRetry = explicitRetry
+                )
+                ToolExecResult(
+                    success = report.passed,
+                    summary = if (report.passed) {
+                        "Dusk check PASS (${report.projectKind}, ${compileFiles.size} file(s))"
+                    } else {
+                        "Dusk check FAIL (${report.findings.count { it.severity == FindingSeverity.ERROR }} error(s))"
+                    },
+                    outputForModel = "[DUSK_CHECK exit=${report.exitCode}]:\n${report.toCompactSummary()}",
+                    syntaxOk = report.passed
                 )
             }
 
@@ -2591,6 +2602,20 @@ class AioToolExecutor(
                 if (resolvedRepo.isBlank()) {
                     ToolExecResult(false, "Connect GitHub in Settings > Dusk OS & Storage to compile APKs via GitHub Actions.")
                 } else {
+                    val compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
+                    val preflight = DuskProjectCompiler.compileAndCheck(
+                        projectId = projectId,
+                        files = compileFiles,
+                        isExplicitUserRetry = true
+                    )
+                    if (!preflight.passed) {
+                        return ToolExecResult(
+                            success = false,
+                            summary = "Pre-flight check failed before APK build",
+                            outputForModel = "[DUSK_BUILD_APK BLOCKED — fix check errors first]:\n${preflight.toCompactSummary()}",
+                            syntaxOk = false
+                        )
+                    }
                     val syncFirst = args.optBoolean("sync_first", true)
                     val filesMap = container.aioSandboxVfs.collectSyncableFiles(projectId).toMutableMap()
                     if (!filesMap.containsKey(".github/workflows/aio-android-build.yml")) {

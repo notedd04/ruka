@@ -217,6 +217,12 @@ class MainWorkspaceViewModel(
     private val _duskWorkflowRuns = MutableStateFlow<List<com.example.engine.WorkflowRunSummary>>(emptyList())
     val duskWorkflowRuns: StateFlow<List<com.example.engine.WorkflowRunSummary>> = _duskWorkflowRuns.asStateFlow()
 
+    val duskBuildStatus: StateFlow<com.example.engine.DuskBackgroundBuildStatus?> =
+        container.duskBackgroundBuildManager.status
+
+    val activeDuskPlanState: StateFlow<com.example.engine.PlanState?> =
+        container.planRoadmapManager.activePlanState
+
     init {
         refreshCatalog(forceRefresh = false)
         observeGoogleProfileAndAvatar()
@@ -1388,6 +1394,7 @@ class MainWorkspaceViewModel(
             _duskProjects.value = container.aioSandboxVfs.listAllProjectManifests()
             _activeDuskFiles.value = container.aioSandboxVfs.listProjectFiles(pid)
             _duskTerminalCwd.value = container.aioLocalShellEngine.getProjectCwdDisplay(pid)
+            runCatching { container.planRoadmapManager.loadOrRehydrate(pid) }
         }
     }
 
@@ -1430,6 +1437,36 @@ class MainWorkspaceViewModel(
                 val bytes = container.aioSandboxVfs.exportProjectAiop(projectId)
                 "$slug.aiop" to bytes
             }.getOrNull()
+        }
+    }
+
+    suspend fun exportDuskProjectZip(projectId: String): Pair<String, ByteArray>? {
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val manifest = container.aioSandboxVfs.readManifest(projectId)
+                val slug = manifest?.slug ?: projectId.take(18)
+                val bytes = container.aioSandboxVfs.exportProjectZip(projectId)
+                "$slug.zip" to bytes
+            }.getOrNull()
+        }
+    }
+
+    fun runDuskProjectCheck(projectId: String) {
+        viewModelScope.launch {
+            val pid = projectId.trim().ifBlank { preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" } }
+            val files = container.aioSandboxVfs.readTextFilesForCompile(pid)
+            container.duskBackgroundBuildManager.enqueueBuildAndCheck(
+                projectId = pid,
+                files = files,
+                isExplicitUserRetry = true
+            ) { report ->
+                _workspaceActionMessage.value = if (report.passed) {
+                    "Dusk checks passed (${report.projectKind}, hash ${report.contentHash.take(8)})."
+                } else {
+                    val errs = report.findings.count { it.severity == com.example.engine.FindingSeverity.ERROR }
+                    "Dusk check found $errs error(s). Tap a finding to open the file."
+                }
+            }
         }
     }
 
@@ -1596,6 +1633,18 @@ class MainWorkspaceViewModel(
                 .ifBlank { container.codespaceWorkspaceManager.ensurePrivateWorkspaceRepo().getOrNull()?.fullName.orEmpty() }
             if (repo.isBlank()) {
                 _workspaceActionMessage.value = "Connect GitHub in Settings to build APKs on GitHub Actions."
+                return@launch
+            }
+            val compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
+            val preflight = com.example.engine.DuskProjectCompiler.compileAndCheck(
+                projectId = projectId,
+                files = compileFiles,
+                isExplicitUserRetry = true
+            )
+            if (!preflight.passed) {
+                val errs = preflight.findings.count { it.severity == com.example.engine.FindingSeverity.ERROR }
+                val first = preflight.findings.firstOrNull { it.severity == com.example.engine.FindingSeverity.ERROR }
+                _workspaceActionMessage.value = "Fix $errs check error(s) before APK build${if (first != null) " (${first.file}:${first.line})" else ""}."
                 return@launch
             }
             val files = container.aioSandboxVfs.collectSyncableFiles(projectId).toMutableMap()

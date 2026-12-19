@@ -7,11 +7,11 @@ This report strictly separates **what is verified on the JVM / Kotlin compiler**
 | Check | Result | Notes |
 | --- | --- | --- |
 | Debug Compilation (`:app:compileDebugKotlin`, `:app:compileDebugJavaWithJavac`) | **PASS** | `BUILD SUCCESSFUL` with zero errors |
-| Release Compilation (`:app:compileReleaseKotlin`, `:app:compileReleaseJavaWithJavac`) | **PASS** | `BUILD SUCCESSFUL` in 1m 11s (after hoisting `targetBackend` in `DuskWorkspaceSheet.kt` and adding `defaultMinSize` import in `ChatScreen.kt`) |
-| `:gemini-protocol:test` (`GeminiProtocolTests`) | **PASS (7/7)** | 0 failures, 0 errors, 0 skipped (previous run) |
-| `:app:testDebugUnitTest` (`AioV6ArchitectureTest`) | **PASS (3/3)** | Intent routing, script-line runtime error mapping, `GeminiMediaItem` metadata (previous run) |
-| `:app:testDebugUnitTest` (`WebSessionAndDuskOverhaulTest`) | **PASS (10/10)** | Web session & Dusk overhaul pure-JVM checks (previous run) |
-| Signed Release APK (`:app:assembleRelease -x lintVitalRelease`) | **PASS (6.6 MB, V2 signed)** | SHA-256 `08821eb69a972489bd387206d4c924adf86c798328b49088bc498d0460f45fda`, exported identically to `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, and `apk.txt` |
+| Release Compilation (`:app:compileReleaseKotlin`, `:app:compileReleaseJavaWithJavac`) | **PASS** | `BUILD SUCCESSFUL` in 1m |
+| `:gemini-protocol:test` (`GeminiProtocolTests`) | **PASS (7/7)** | 0 failures, 0 errors, 0 skipped |
+| `:app:testDebugUnitTest` (`AioV6ArchitectureTest`) | **PASS (3/3)** | Intent routing, script-line runtime error mapping, `GeminiMediaItem` metadata |
+| `:app:testDebugUnitTest` (`WebSessionAndDuskOverhaulTest`) | **PASS (14/14)** | Web session, intent routing, and 4 new `DuskProjectCompiler` checks (Android, JS comment/template braces, placeholder/retry guard, line-accurate brace errors) |
+| Signed Release APK (`:app:assembleRelease -x lintVitalRelease`) | **PASS (6.6 MB, V2 signed)** | `Verifies` (`apksigner`, 1 signer), SHA-256 `96c26407b4be53afba3a14df5d58960cbabfa3554a421cc69e912f10953845b3`, exported identically to `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, and `apk.txt` |
 
 ## Key Fixes Verified & Compiled in This Pass
 
@@ -44,6 +44,14 @@ This report strictly separates **what is verified on the JVM / Kotlin compiler**
    - `ChatViewModel.kt`: Added in-memory locking (`storageChoiceLockedInMemory`) and session dismissal (`storagePromptDismissedThisSession`) plus atomic `setDefaultStorageBackend(backend, markChosen = true)` so confirming or dismissing never re-opens the dialog in a loop.
    - `MainWorkspaceViewModel.kt`, `DuskWorkspaceSheet.kt`, & `AioAppShell.kt`: Hoisted `targetBackend` and added interactive `GitHub` / `Drive` / `Dusk Local` chips in Dusk that update both the project manifest (`setStorageTarget`) and default storage preference.
    - Verified no other `confirmButton = {}` dialogs or non-dismissible blocking onboarding gates remain (`GoogleSignInWelcomeScreen` supports `BackHandler` and **Continue on device**).
+
+5. **Dusk Compiler, Planning Integration, Tooling & ZIP Export Upgrade:**
+   - `DuskProjectCompiler.kt` & `DuskBackgroundBuildManager.kt`: Added native Android/Kotlin/Gradle detection, comment/string/template-literal-aware brace checking, relative module asset inlining, compact summary formatting, explicit user retry support, and dependency failure surfacing.
+   - `DuskDependencyFetcher.kt`: Preserves real extensions (`.css`, `.mjs`, `.json`, `.js`) and enforces a 25 MB LRU cache cap.
+   - `AioSandboxVfs.kt`: Added `exportProjectZip(projectId)` and `readTextFilesForCompile(projectId)`; defaulted `scaffoldCleanProject` to `dusk_local`.
+   - `AioLocalShellEngine.kt`: Unified `aio check` with `DuskProjectCompiler`, added `aio project export --zip`, preserved active storage backend in `dusk init`, and changed `dusk status` fallback to `dusk_local`.
+   - `AioToolRegistry.kt` & `AioToolExecutor.kt`: Added read-only `dusk_check` tool, removed double-write revision bump on `dusk_scaffold`, defaulted missing backend to `dusk_local`, and added pre-flight `DuskProjectCompiler` blocking before `dusk_build_apk` pushes to GitHub Actions.
+   - `MainWorkspaceViewModel.kt`, `DuskWorkspaceSheet.kt`, & `AioAppShell.kt`: Wired live `DuskBackgroundBuildManager` progress strip + clickable `file:line` finding chips, **Run Check** button, **Export ZIP / .aiop** menu, compact **Plan & Roadmap** status bar (jumping straight to `docs/ROADMAP.md`), and pre-flight check before GitHub Actions APK builds.
 
 ## Honest Real-Device Capture Checklist (Android 8.1 / WebView Chrome 101)
 - [ ] Run **Diagnostics → Raw frame logger (redacted)** during one live Gemini Web Session turn to confirm live `StreamGenerate` and usage-page shapes.

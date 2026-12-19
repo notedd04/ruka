@@ -383,6 +383,8 @@ fun AioAppShell(
     val duskTerminalHistory by mainViewModel.duskTerminalHistory.collectAsStateWithLifecycle()
     val duskTerminalCwd by mainViewModel.duskTerminalCwd.collectAsStateWithLifecycle()
     val duskWorkflowRuns by mainViewModel.duskWorkflowRuns.collectAsStateWithLifecycle()
+    val duskBuildStatus by mainViewModel.duskBuildStatus.collectAsStateWithLifecycle()
+    val activeDuskPlanState by mainViewModel.activeDuskPlanState.collectAsStateWithLifecycle()
 
     val planModeEnabled by chatViewModel.planModeEnabled.collectAsStateWithLifecycle()
     val pendingPlanProposal by chatViewModel.pendingPlanProposal.collectAsStateWithLifecycle()
@@ -1372,6 +1374,35 @@ fun AioAppShell(
                         }
                     }
                 },
+                onExportZip = { pid ->
+                    launchScope.launch {
+                        val exported = mainViewModel.exportDuskProjectZip(pid)
+                        if (exported != null) {
+                            val (fileName, bytes) = exported
+                            val outFile = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
+                                .let { dir -> java.io.File(dir, fileName).apply { writeBytes(bytes) } }
+                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                outFile
+                            )
+                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                type = "application/zip"
+                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                                putExtra(android.content.Intent.EXTRA_SUBJECT, fileName)
+                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(android.content.Intent.createChooser(sendIntent, "Share $fileName"))
+                            }
+                        } else {
+                            android.widget.Toast.makeText(context, "Could not export .zip archive.", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onRunProjectCheck = { pid -> mainViewModel.runDuskProjectCheck(pid) },
+                buildStatus = duskBuildStatus,
+                planState = activeDuskPlanState,
                 onChangeProjectStorage = { pid, backend ->
                     mainViewModel.setProjectAndDefaultStorageBackend(pid, backend)
                 },

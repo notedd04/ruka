@@ -94,8 +94,16 @@ import com.example.engine.DuskFileEntry
 import com.example.engine.DuskQuotaStatus
 import com.example.engine.VfsManifest
 import com.example.engine.WorkflowRunSummary
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import com.example.engine.DuskBackgroundBuildStatus
+import com.example.engine.FindingSeverity
+import com.example.engine.PlanPointStatus
+import com.example.engine.PlanState
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.viewmodel.DuskTerminalLine
@@ -127,6 +135,10 @@ fun DuskWorkspaceSheet(
     onBuildAndroidApk: (projectId: String) -> Unit,
     onRefreshWorkflowRuns: () -> Unit,
     onExportAiop: ((String) -> Unit)? = null,
+    onExportZip: ((String) -> Unit)? = null,
+    onRunProjectCheck: ((String) -> Unit)? = null,
+    buildStatus: DuskBackgroundBuildStatus? = null,
+    planState: PlanState? = null,
     onChangeProjectStorage: ((projectId: String, backend: ProjectStorageBackend) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -153,6 +165,7 @@ fun DuskWorkspaceSheet(
     var commandInput by remember { mutableStateOf("") }
     var elevationWarning by remember { mutableStateOf<Pair<String, String>?>(null) }
     var lastAckElevationId by remember { mutableStateOf<String?>(null) }
+    var showExportMenu by remember { mutableStateOf(false) }
 
     val selectedManifest = remember(projects, selectedProjectId) {
         projects.firstOrNull { it.projectId == selectedProjectId }
@@ -320,17 +333,62 @@ fun DuskWorkspaceSheet(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (onExportAiop != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (onRunProjectCheck != null) {
                         IconButton(
-                            onClick = { onExportAiop(selectedProjectId) },
-                            modifier = Modifier.size(48.dp).testTag("dusk_export_aiop_btn")
+                            onClick = { onRunProjectCheck(selectedProjectId) },
+                            modifier = Modifier.size(48.dp).testTag("dusk_run_check_btn")
                         ) {
                             Icon(
-                                Icons.Outlined.Share,
-                                contentDescription = "Export project as .aiop",
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = "Run Dusk project checks",
                                 tint = MaterialTheme.colorScheme.primary
                             )
+                        }
+                    }
+                    if (onExportAiop != null || onExportZip != null) {
+                        Box {
+                            IconButton(
+                                onClick = {
+                                    if (onExportZip != null && onExportAiop != null) {
+                                        showExportMenu = true
+                                    } else {
+                                        onExportZip?.invoke(selectedProjectId) ?: onExportAiop?.invoke(selectedProjectId)
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp).testTag("dusk_export_btn")
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Share,
+                                    contentDescription = "Export project",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showExportMenu,
+                                onDismissRequest = { showExportMenu = false }
+                            ) {
+                                if (onExportZip != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Export ZIP (.zip)") },
+                                        onClick = {
+                                            showExportMenu = false
+                                            onExportZip(selectedProjectId)
+                                        },
+                                        modifier = Modifier.testTag("dusk_export_zip_item")
+                                    )
+                                }
+                                if (onExportAiop != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Export AIO Package (.aiop)") },
+                                        onClick = {
+                                            showExportMenu = false
+                                            onExportAiop(selectedProjectId)
+                                        },
+                                        modifier = Modifier.testTag("dusk_export_aiop_item")
+                                    )
+                                }
+                            }
                         }
                     }
                     IconButton(
@@ -466,6 +524,168 @@ fun DuskWorkspaceSheet(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Live background build/check status & clickable findings
+            val projectBuildStatus = buildStatus?.takeIf { it.projectId == selectedProjectId }
+            if (projectBuildStatus != null) {
+                val report = projectBuildStatus.lastReport
+                val hasErrors = report != null && !report.passed
+                Surface(
+                    color = if (hasErrors) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                    else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasErrors) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                        else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("dusk_build_status_strip")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (hasErrors) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
+                                    contentDescription = null,
+                                    tint = if (hasErrors) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = projectBuildStatus.stepLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "${projectBuildStatus.progressPercent}%",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (projectBuildStatus.isRunning) {
+                            LinearProgressIndicator(
+                                progress = { (projectBuildStatus.progressPercent / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        val actionable = report?.findings
+                            ?.filter { it.severity == FindingSeverity.ERROR || it.severity == FindingSeverity.WARNING }
+                            ?.take(4)
+                            .orEmpty()
+                        if (actionable.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                actionable.forEach { finding ->
+                                    val canOpen = finding.file != "project" && activeFiles.any {
+                                        it.relativePath.equals(finding.file, ignoreCase = true)
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            if (canOpen) {
+                                                selectedTab = 0
+                                                openedFilePath = finding.file
+                                            }
+                                        },
+                                        enabled = canOpen,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (finding.severity == FindingSeverity.ERROR)
+                                                MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                                            else MaterialTheme.colorScheme.outlineVariant
+                                        )
+                                    ) {
+                                        Text(
+                                            text = "${finding.file.substringAfterLast('/')}:${finding.line} · ${finding.message.take(42)}",
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontSize = 10.sp,
+                                            color = if (finding.severity == FindingSeverity.ERROR)
+                                                MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Compact active plan/roadmap summary pill
+            val activePlan = planState?.takeIf { it.projectId == selectedProjectId && it.points.isNotEmpty() }
+            if (activePlan != null) {
+                val doneCount = activePlan.points.count {
+                    it.status == PlanPointStatus.DONE || it.status == PlanPointStatus.SKIPPED
+                }
+                val blockedPt = activePlan.blockedPoint
+                val activePt = activePlan.activePoint
+                Surface(
+                    color = if (blockedPt != null) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
+                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("dusk_plan_summary_strip")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Plan: ${activePlan.phase.label} · $doneCount/${activePlan.points.size} done",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val detail = when {
+                                blockedPt != null -> "Blocked ${blockedPt.id}: ${blockedPt.reason}"
+                                activePt != null -> "Active ${activePt.id}: ${activePt.title}"
+                                else -> activePlan.planTitle
+                            }
+                            Text(
+                                text = detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (blockedPt != null) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (activeFiles.any { it.relativePath.equals("docs/ROADMAP.md", true) }) {
+                            TextButton(
+                                onClick = {
+                                    selectedTab = 0
+                                    openedFilePath = "docs/ROADMAP.md"
+                                }
+                            ) {
+                                Text("Roadmap", maxLines = 1)
                             }
                         }
                     }

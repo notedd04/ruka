@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.engine.DuskProjectCompiler
+import com.example.engine.FindingSeverity
 import com.example.engine.IntentClassifier
 import com.example.engine.UserIntent
 import com.example.gemini.protocol.BootstrapParseResult
@@ -142,5 +144,69 @@ class WebSessionAndDuskOverhaulTest {
         assertFalse(redacted.contains("secret_cookie_val_123"))
         assertFalse(redacted.contains("ts_val_456"))
         assertTrue(redacted.contains("[REDACTED"))
+    }
+
+    @Test
+    fun testDuskCompiler_androidProjectPassesWithoutIndexHtml() {
+        val pid = "test_android_${System.nanoTime()}"
+        val files = mapOf(
+            "app/build.gradle.kts" to "android { compileSdk = 36 }",
+            "app/src/main/AndroidManifest.xml" to "<manifest package=\"com.example.demo\" />",
+            "app/src/main/java/com/example/demo/MainActivity.kt" to "class MainActivity { fun run() { val x = \"{\" } }",
+            "docs/ROADMAP.md" to "# Roadmap\n- [ ] P1 Setup",
+            ".aio/activity.json" to ""
+        )
+        val report = DuskProjectCompiler.compileAndCheck(pid, files, isExplicitUserRetry = true)
+        assertTrue(report.passed)
+        assertEquals("android", report.projectKind)
+        assertEquals(0, report.findings.count { it.severity == FindingSeverity.ERROR })
+    }
+
+    @Test
+    fun testDuskCompiler_ignoresBracesInCommentsAndTemplateLiteralsAndInlinesModules() {
+        val pid = "test_web_${System.nanoTime()}"
+        val files = mapOf(
+            "src/index.html" to """<html><body><link rel="stylesheet" href="./styles/app.css"><script type="module" src="./app/main.js?v=1"></script></body></html>""",
+            "src/styles/app.css" to "/* { comment brace */\nbody { color: white; }",
+            "src/app/main.js" to "// {\nconst msg = `hello { world`;\nexport function init() { return msg; }"
+        )
+        val report = DuskProjectCompiler.compileAndCheck(pid, files, isExplicitUserRetry = true)
+        assertTrue(report.passed)
+        assertEquals("web", report.projectKind)
+        assertTrue(report.bundleHtml.contains("<style>"))
+        assertTrue(report.bundleHtml.contains("""<script type="module">"""))
+        assertTrue(report.bundleHtml.contains("color: white"))
+        assertTrue(report.bundleHtml.contains("export function init"))
+    }
+
+    @Test
+    fun testDuskCompiler_blocksPlaceholderAndUnchangedRetry() {
+        val pid = "test_retry_${System.nanoTime()}"
+        val stubFiles = mapOf(
+            "src/index.html" to "<html><body><p>Clean Architecture Dusk Workspace ready.</p></body></html>"
+        )
+        val first = DuskProjectCompiler.compileAndCheck(pid, stubFiles, isExplicitUserRetry = false)
+        assertFalse(first.passed)
+        assertTrue(first.findings.any { it.message.contains("placeholder", ignoreCase = true) })
+
+        val second = DuskProjectCompiler.compileAndCheck(pid, stubFiles, isExplicitUserRetry = false)
+        assertFalse(second.passed)
+        assertEquals("unchanged_hash", second.retryBlockedReason)
+
+        DuskProjectCompiler.resetRetryGuard(pid)
+    }
+
+    @Test
+    fun testDuskCompiler_detectsUnclosedBraceWithLineNumber() {
+        val pid = "test_brace_${System.nanoTime()}"
+        val files = mapOf(
+            "src/index.html" to "<html><body><div id='app'></div></body></html>",
+            "src/app.js" to "const a = 1;\nfunction broken() {\n  return a;\n"
+        )
+        val report = DuskProjectCompiler.compileAndCheck(pid, files, isExplicitUserRetry = true)
+        assertFalse(report.passed)
+        val finding = report.findings.firstOrNull { it.file == "src/app.js" }
+        assertNotNull(finding)
+        assertEquals(2, finding?.line)
     }
 }

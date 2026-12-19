@@ -59,6 +59,7 @@ object AioToolRegistry {
         "write_file",
         "write_files_batch",
         "dusk_scaffold",
+        "dusk_check",
         "rollback_file",
         "shell",
         "plan_create",
@@ -225,6 +226,7 @@ object AioToolRegistry {
         append("\n  - plan_show: {} — Reads current phase, docs/ROADMAP.md, active point brief (.aio/work/Pn.md), and findings.")
         append("\n  - aio_attach: {\"path\":\"src/index.html\",\"note\":\"optional summary\"} — Emits a rich clickable aio://project/<id>/<path>@r<n> card in chat.")
         append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|game|alarm|web\",\"storage\":\"github|google_drive|dusk_local\"} — Scaffolds a Clean Architecture multi-file project tree in /projects/<slug>/ so modules stay small and clean.")
+        append("\n  - dusk_check: {\"retry\":false} — Runs the structured Dusk project compiler & verifier (HTML/CSS/JS or Android/Kotlin), returning exact file:line findings, hash, and bundle readiness.")
         append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
         append("\n  - write_file: {\"path\":\"src/index.html\",\"content\":\"...\",\"expected_hash\":\"optional\",\"rewrite_reason\":\"required when replacing >45% of existing file\"} — Transactional atomic file writer with automatic .history/ snapshot & pre-commit syntax gate.")
         append("\n  - write_files_batch: {\"files\":[{\"path\":\"...\",\"content\":\"...\",\"rewrite_reason\":\"optional\"}]} — Writes multiple small modular Clean Architecture files in one batch.")
@@ -390,6 +392,12 @@ object AioToolRegistry {
                 .put("template", strProp("One of: android, game, alarm, web"))
                 .put("storage", strProp("Optional: github, google_drive, or dusk_local")),
             listOf("title", "template")
+        )
+        addTool(
+            "dusk_check",
+            "Run the structured Dusk project compiler & verifier across the active workspace (Web/Game or Android/Kotlin), returning exact file:line findings, severity, content hash, and preview bundle status.",
+            JSONObject()
+                .put("retry", JSONObject().put("type", "boolean").put("description", "Set true only after user explicitly asks to re-run unchanged files"))
         )
         addTool(
             "write_file",
@@ -1252,6 +1260,7 @@ object AioToolRegistry {
                     val ttl = obj.optString("title", "Workspace").trim().ifBlank { "Workspace" }
                     Triple("Scaffold Clean Architecture", "$ttl ($t)".take(64), false)
                 }
+                "dusk_check" -> Triple("Run Dusk Project Check", "Compile & verify workspace files", false)
                 "write_file" -> {
                     val p = obj.optString("path").ifBlank { obj.optString("file_path") }.trim().ifBlank { "file" }
                     Triple("Write File", p.take(64), false)

@@ -1480,6 +1480,69 @@ class AioSandboxVfs(
     }
 
     /**
+     * Exports a standard portable `.zip` archive of the project (excluding `.aio/`, `.history/`, `logs/`, `dist/`, `.dusk*`).
+     */
+    suspend fun exportProjectZip(projectId: String): ByteArray = withContext(Dispatchers.IO) {
+        val root = projectDir(projectId)
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zos ->
+            root.walkTopDown()
+                .filter { file ->
+                    val rel = file.relativeTo(root).path.replace('\\', '/')
+                    file.isFile &&
+                        !rel.startsWith(".history/") &&
+                        !rel.startsWith(".aio/") &&
+                        !rel.startsWith("logs/") &&
+                        !rel.startsWith("dist/") &&
+                        !file.name.startsWith(".dusk")
+                }
+                .sortedBy { it.relativeTo(root).path }
+                .forEach { file ->
+                    val rel = file.relativeTo(root).path.replace('\\', '/')
+                    zos.putNextEntry(ZipEntry(rel))
+                    zos.write(file.readBytes())
+                    zos.closeEntry()
+                }
+        }
+        out.toByteArray()
+    }
+
+    /**
+     * Collects text source files across a project for Dusk compilation/checks, excluding bookkeeping directories and binaries.
+     */
+    suspend fun readTextFilesForCompile(projectId: String): Map<String, String> = withContext(Dispatchers.IO) {
+        val root = projectDir(projectId)
+        if (!root.exists()) return@withContext emptyMap()
+        val textExts = setOf(
+            "html", "htm", "css", "js", "mjs", "ts", "tsx", "jsx",
+            "json", "xml", "kt", "kts", "java", "gradle", "properties",
+            "aio", "md", "txt", "yml", "yaml", "svg", "toml"
+        )
+        val result = linkedMapOf<String, String>()
+        root.walkTopDown()
+            .filter { file ->
+                val rel = file.relativeTo(root).path.replace('\\', '/')
+                val ext = file.extension.lowercase()
+                file.isFile &&
+                    file.length() <= 1_500_000L &&
+                    ext in textExts &&
+                    !rel.startsWith(".history/") &&
+                    !rel.startsWith(".aio/") &&
+                    !rel.startsWith("logs/") &&
+                    !rel.startsWith("dist/") &&
+                    !file.name.startsWith(".dusk")
+            }
+            .sortedBy { it.relativeTo(root).path }
+            .forEach { file ->
+                val rel = file.relativeTo(root).path.replace('\\', '/')
+                runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.let { text ->
+                    result[rel] = text
+                }
+            }
+        result
+    }
+
+    /**
      * Imports a portable `.aiop` archive, validates `project.aio`, writes files safely, and updates the index.
      */
     suspend fun importProjectAiop(bytes: ByteArray): Result<VfsManifest> = withContext(Dispatchers.IO) {
@@ -1525,7 +1588,7 @@ class AioSandboxVfs(
         projectId: String,
         title: String,
         templateType: String,
-        storageBackend: String = "github"
+        storageBackend: String = "dusk_local"
     ): List<String> = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim().ifBlank { "AIO Project" }
         val normalizedType = templateType.trim().lowercase()

@@ -23,15 +23,35 @@ data class DuskCompileReport(
     val contentHash: String,
     val findings: List<DuskCheckFinding>,
     val bundleHtml: String = "",
-    val retryBlockedReason: String? = null
-)
+    val retryBlockedReason: String? = null,
+    val projectKind: String = "web"
+) {
+    fun toCompactSummary(): String = buildString {
+        if (passed) {
+            val warnCount = findings.count { it.severity == FindingSeverity.WARNING }
+            append("PASS ($projectKind, hash=${contentHash.take(8)}, warnings=$warnCount, ${durationMs}ms)")
+            if (bundleHtml.isNotBlank()) append(" · preview bundle ready")
+        } else {
+            val errs = findings.filter { it.severity == FindingSeverity.ERROR }
+            append("FAIL ($projectKind, ${errs.size} error(s), hash=${contentHash.take(8)}, ${durationMs}ms)")
+            if (!retryBlockedReason.isNullOrBlank()) append(" [retry_guard=$retryBlockedReason]")
+        }
+        findings.take(12).forEach { f ->
+            append("\n- [${f.severity}] ${f.file}:${f.line}: ${f.message}")
+        }
+        if (findings.size > 12) {
+            append("\n- ... (${findings.size - 12} more finding(s))")
+        }
+    }
+}
 
 /**
  * Structured Dusk project compiler & verifier (Spec v2 Sections 13.1 & 14):
+ * - Supports both Web/Game HTML+CSS+JS projects and native Android/Kotlin/Gradle projects.
  * - Every check returns exact file, line, message, and severity (never vague counts).
  * - Blocks stub/placeholder previews automatically ("Clean Architecture Dusk Workspace ready.").
  * - Enforces retry-requires-hash-change cap (max 3 retries on changed hashes).
- * - Keeps bookkeeping files (.aio/, ROADMAP.md, PLAN.md) out of code checks.
+ * - Keeps bookkeeping files (.aio/, .history/, logs/, ROADMAP.md, PLAN.md, AIO.md) out of code checks.
  */
 object DuskProjectCompiler {
     private const val MAX_RETRIES = 3
@@ -53,13 +73,15 @@ object DuskProjectCompiler {
     ): DuskCompileReport {
         val start = System.currentTimeMillis()
         val codeFiles = files.filterKeys { path ->
-            val lower = path.lowercase()
+            val lower = path.replace('\\', '/').lowercase()
             !lower.startsWith(".aio/") &&
                 !lower.startsWith(".history/") &&
                 !lower.startsWith("logs/") &&
+                !lower.startsWith("dist/") &&
                 !lower.endsWith("roadmap.md") &&
                 !lower.endsWith("plan.md") &&
-                !lower.endsWith("aio.md")
+                !lower.endsWith("aio.md") &&
+                !lower.endsWith("project.aio")
         }
 
         val canonicalHash = computeProjectHash(codeFiles)
@@ -67,49 +89,76 @@ object DuskProjectCompiler {
             val prevHash = lastFailedHashByProject[projectId]
             val prevRetries = retryCountByProject[projectId] ?: 0
             if (prevHash != null && prevHash == canonicalHash && prevRetries >= 1) {
+                val blockedReason = if (prevRetries >= MAX_RETRIES) "max_retries_reached" else "unchanged_hash"
+                val message = if (prevRetries >= MAX_RETRIES) {
+                    "Stopped after $MAX_RETRIES retries. Fix manually, try a different approach, or skip this step."
+                } else {
+                    "No files changed since last failed check. Edit the reported file before retrying."
+                }
                 return DuskCompileReport(
                     passed = false,
-                    exitCode = 2,
+                    exitCode = if (prevRetries >= MAX_RETRIES) 3 else 2,
                     durationMs = System.currentTimeMillis() - start,
                     contentHash = canonicalHash,
                     findings = listOf(
                         DuskCheckFinding(
                             file = "project",
                             line = 1,
-                            message = "No files changed since last failed check. Edit the reported file before retrying.",
+                            message = message,
                             severity = FindingSeverity.ERROR
                         )
                     ),
-                    retryBlockedReason = "unchanged_hash"
-                )
-            }
-            if (prevRetries >= MAX_RETRIES && prevHash == canonicalHash) {
-                return DuskCompileReport(
-                    passed = false,
-                    exitCode = 3,
-                    durationMs = System.currentTimeMillis() - start,
-                    contentHash = canonicalHash,
-                    findings = listOf(
-                        DuskCheckFinding(
-                            file = "project",
-                            line = 1,
-                            message = "Stopped after $MAX_RETRIES retries. Fix manually, try a different approach, or skip this step.",
-                            severity = FindingSeverity.ERROR
-                        )
-                    ),
-                    retryBlockedReason = "max_retries_reached"
+                    retryBlockedReason = blockedReason
                 )
             }
         }
 
+        val isAndroidProject = codeFiles.keys.any { path ->
+            val lower = path.replace('\\', '/').lowercase()
+            lower.endsWith(".kt") ||
+                lower.endsWith("androidmanifest.xml") ||
+                lower.endsWith("build.gradle.kts") ||
+                lower.endsWith("build.gradle")
+        }
+        val projectKind = if (isAndroidProject) "android" else "web"
+
         val findings = mutableListOf<DuskCheckFinding>()
         val htmlEntry = codeFiles.entries.firstOrNull {
+            it.key.replace('\\', '/').equals("src/index.html", ignoreCase = true)
+        } ?: codeFiles.entries.firstOrNull {
+            it.key.replace('\\', '/').equals("preview/index.html", ignoreCase = true)
+        } ?: codeFiles.entries.firstOrNull {
             it.key.endsWith("index.html", ignoreCase = true)
         } ?: codeFiles.entries.firstOrNull {
             it.key.endsWith(".html", ignoreCase = true) || it.key.endsWith(".aio", ignoreCase = true)
         }
 
-        if (htmlEntry == null) {
+        if (isAndroidProject) {
+            val hasManifest = codeFiles.keys.any { it.endsWith("AndroidManifest.xml", ignoreCase = true) }
+            val hasGradle = codeFiles.keys.any {
+                it.endsWith("build.gradle.kts", ignoreCase = true) || it.endsWith("build.gradle", ignoreCase = true)
+            }
+            if (!hasManifest) {
+                findings.add(
+                    DuskCheckFinding(
+                        file = "app/src/main/AndroidManifest.xml",
+                        line = 1,
+                        message = "Missing AndroidManifest.xml in Android project.",
+                        severity = FindingSeverity.WARNING
+                    )
+                )
+            }
+            if (!hasGradle) {
+                findings.add(
+                    DuskCheckFinding(
+                        file = "app/build.gradle.kts",
+                        line = 1,
+                        message = "Missing Gradle build file (build.gradle.kts).",
+                        severity = FindingSeverity.WARNING
+                    )
+                )
+            }
+        } else if (htmlEntry == null) {
             findings.add(
                 DuskCheckFinding(
                     file = "src/index.html",
@@ -128,22 +177,28 @@ object DuskProjectCompiler {
                 return@forEach
             }
             // Placeholder detection
-            lines.forEachIndexed { idx, line ->
-                val lLower = line.lowercase()
-                PLACEHOLDER_MARKERS.firstOrNull { it in lLower }?.let { marker ->
-                    findings.add(
-                        DuskCheckFinding(
-                            file = path,
-                            line = idx + 1,
-                            message = "Unfinished placeholder content detected (\"$marker\").",
-                            severity = FindingSeverity.ERROR
+            if (lowerPath.endsWith(".html") || lowerPath.endsWith(".htm") || lowerPath.endsWith(".js") ||
+                lowerPath.endsWith(".mjs") || lowerPath.endsWith(".kt") || lowerPath.endsWith(".aio")
+            ) {
+                lines.forEachIndexed { idx, line ->
+                    val lLower = line.lowercase()
+                    PLACEHOLDER_MARKERS.firstOrNull { it in lLower }?.let { marker ->
+                        findings.add(
+                            DuskCheckFinding(
+                                file = path,
+                                line = idx + 1,
+                                message = "Unfinished placeholder content detected (\"$marker\").",
+                                severity = FindingSeverity.ERROR
+                            )
                         )
-                    )
+                    }
                 }
             }
-            // Balanced brace check for JS/CSS files
-            if (lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") || lowerPath.endsWith(".css")) {
-                val (openLine, balance) = checkBraceBalance(content)
+            // Comment/string/template-literal-aware balanced brace check for code files
+            if (lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") || lowerPath.endsWith(".css") ||
+                lowerPath.endsWith(".kt") || lowerPath.endsWith(".kts") || lowerPath.endsWith(".java")
+            ) {
+                val (openLine, balance) = checkBraceBalance(content, isCss = lowerPath.endsWith(".css"))
                 if (balance != 0) {
                     findings.add(
                         DuskCheckFinding(
@@ -161,11 +216,15 @@ object DuskProjectCompiler {
                     findings.add(DuskCheckFinding(path, 1, "Missing <body> tag.", FindingSeverity.WARNING))
                 }
             }
+            // Basic XML well-formedness check for AndroidManifest / resource XML
+            if (lowerPath.endsWith(".xml") && !content.trimStart().startsWith("<")) {
+                findings.add(DuskCheckFinding(path, 1, "XML file does not start with a tag.", FindingSeverity.ERROR))
+            }
         }
 
         // Inline CSS & JS into a runnable single preview bundle when entry exists
         val bundled = if (htmlEntry != null) {
-            inlineLocalAssets(htmlEntry.value, codeFiles)
+            inlineLocalAssets(htmlEntry.key, htmlEntry.value, codeFiles)
         } else ""
 
         val errors = findings.filter { it.severity == FindingSeverity.ERROR }
@@ -187,7 +246,8 @@ object DuskProjectCompiler {
             durationMs = System.currentTimeMillis() - start,
             contentHash = canonicalHash,
             findings = findings,
-            bundleHtml = bundled
+            bundleHtml = bundled,
+            projectKind = projectKind
         )
     }
 
@@ -196,28 +256,68 @@ object DuskProjectCompiler {
         retryCountByProject.remove(projectId)
     }
 
-    private fun checkBraceBalance(source: String): Pair<Int, Int> {
+    private fun checkBraceBalance(source: String, isCss: Boolean): Pair<Int, Int> {
         var balance = 0
         var line = 1
         var firstUnmatchedLine = 1
         var inSingle = false
         var inDouble = false
+        var inTemplate = false
+        var inLineComment = false
+        var inBlockComment = false
         var i = 0
         while (i < source.length) {
             val c = source[i]
-            if (c == '\n') line++
-            if (c == '\\' && (inSingle || inDouble)) {
+            val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
+            if (c == '\n') {
+                line++
+                inLineComment = false
+            }
+            if (inLineComment) {
+                i++
+                continue
+            }
+            if (inBlockComment) {
+                if (c == '*' && next == '/') {
+                    inBlockComment = false
+                    i += 2
+                    continue
+                }
+                i++
+                continue
+            }
+            if (inSingle || inDouble || inTemplate) {
+                if (c == '\\') {
+                    i += 2
+                    continue
+                }
+                when {
+                    inSingle && c == '\'' -> inSingle = false
+                    inDouble && c == '"' -> inDouble = false
+                    inTemplate && c == '`' -> inTemplate = false
+                }
+                i++
+                continue
+            }
+            if (!isCss && c == '/' && next == '/') {
+                inLineComment = true
                 i += 2
                 continue
             }
-            when {
-                c == '\'' && !inDouble -> inSingle = !inSingle
-                c == '"' && !inSingle -> inDouble = !inDouble
-                !inSingle && !inDouble && c == '{' -> {
+            if (c == '/' && next == '*') {
+                inBlockComment = true
+                i += 2
+                continue
+            }
+            when (c) {
+                '\'' -> inSingle = true
+                '"' -> inDouble = true
+                '`' -> if (!isCss) inTemplate = true
+                '{' -> {
                     if (balance == 0) firstUnmatchedLine = line
                     balance++
                 }
-                !inSingle && !inDouble && c == '}' -> {
+                '}' -> {
                     balance--
                     if (balance < 0) return line to balance
                 }
@@ -227,19 +327,52 @@ object DuskProjectCompiler {
         return firstUnmatchedLine to balance
     }
 
-    private fun inlineLocalAssets(html: String, files: Map<String, String>): String {
+    private fun resolveRelativeAssetKey(entryPath: String, rawRef: String, files: Map<String, String>): String? {
+        val cleanRef = rawRef.substringBefore('?').substringBefore('#').trim()
+        if (cleanRef.startsWith("http://", true) || cleanRef.startsWith("https://", true) || cleanRef.startsWith("//") || cleanRef.startsWith("data:", true)) {
+            return null
+        }
+        val baseDir = entryPath.replace('\\', '/').substringBeforeLast('/', "")
+        val joined = if (cleanRef.startsWith("/")) {
+            cleanRef.trimStart('/')
+        } else if (baseDir.isBlank()) {
+            cleanRef
+        } else {
+            "$baseDir/$cleanRef"
+        }
+        val segments = mutableListOf<String>()
+        joined.replace('\\', '/').split('/').forEach { seg ->
+            when {
+                seg.isBlank() || seg == "." -> Unit
+                seg == ".." -> if (segments.isNotEmpty()) segments.removeAt(segments.lastIndex)
+                else -> segments.add(seg)
+            }
+        }
+        val normalized = segments.joinToString("/")
+        return files.keys.firstOrNull { it.replace('\\', '/').equals(normalized, ignoreCase = true) }
+            ?: files.keys.firstOrNull { it.replace('\\', '/').endsWith(cleanRef.removePrefix("./"), ignoreCase = true) }
+    }
+
+    private fun inlineLocalAssets(entryPath: String, html: String, files: Map<String, String>): String {
         var out = html
-        val cssRef = Regex("""<link[^>]+href=["']([^"']+\.css)["'][^>]*>""", RegexOption.IGNORE_CASE)
+        val cssRef = Regex("""<link[^>]+href=["']([^"']+\.css(?:\?[^"']*)?)["'][^>]*>""", RegexOption.IGNORE_CASE)
         out = cssRef.replace(out) { m ->
-            val ref = m.groupValues[1].removePrefix("./")
-            val content = files.entries.firstOrNull { it.key.endsWith(ref, ignoreCase = true) }?.value
+            val key = resolveRelativeAssetKey(entryPath, m.groupValues[1], files)
+            val content = key?.let { files[it] }
             if (content != null) "<style>\n$content\n</style>" else m.value
         }
-        val jsRef = Regex("""<script[^>]+src=["']([^"']+\.js)["'][^>]*>\s*</script>""", RegexOption.IGNORE_CASE)
+        val jsRef = Regex("""<script([^>]+)src=["']([^"']+\.(?:m?js)(?:\?[^"']*)?)["']([^>]*)>\s*</script>""", RegexOption.IGNORE_CASE)
         out = jsRef.replace(out) { m ->
-            val ref = m.groupValues[1].removePrefix("./")
-            val content = files.entries.firstOrNull { it.key.endsWith(ref, ignoreCase = true) }?.value
-            if (content != null) "<script>\n$content\n</script>" else m.value
+            val beforeAttrs = m.groupValues[1]
+            val src = m.groupValues[2]
+            val afterAttrs = m.groupValues[3]
+            val key = resolveRelativeAssetKey(entryPath, src, files)
+            val content = key?.let { files[it] }
+            if (content != null) {
+                val isModule = beforeAttrs.contains("module", true) || afterAttrs.contains("module", true)
+                val openTag = if (isModule) """<script type="module">""" else "<script>"
+                "$openTag\n$content\n</script>"
+            } else m.value
         }
         return out
     }

@@ -943,7 +943,7 @@ class AioLocalShellEngine(
                     append("Root: /projects/${manifest?.slug ?: effectiveDir.name}/ | Origin: ${manifest?.projectOriginBaseUrl() ?: ""}\n")
                     append("Used: ${quota.formattedUsed()} / ${quota.formattedMax()} (${String.format(Locale.US, "%.2f%%", quota.usedPercent)}) | Projects: ${quota.projectCount}\n")
                     append("Project: ${manifest?.title ?: effectiveDir.name} (id=${manifest?.projectId ?: effectiveProjectId}, rev=r${manifest?.currentRevision ?: 1}, status=${manifest?.status ?: "active"})\n")
-                    append("Storage Backend: ${manifest?.storageBackend ?: "github"}")
+                    append("Storage Backend: ${manifest?.storageBackend ?: "dusk_local"}")
                     if (!manifest?.remoteRef.isNullOrBlank()) append(" (${manifest?.remoteRef})")
                     append("\nEntry: ${manifest?.normalizedMainPath() ?: "src/index.html"} | Files: ${files.size}")
                     if (!manifest?.movedToProjectId.isNullOrBlank()) {
@@ -958,7 +958,8 @@ class AioLocalShellEngine(
                 val title = args.drop(2).joinToString(" ").ifBlank {
                     vfs.readManifest(effectiveProjectId)?.title ?: "Dusk Project"
                 }
-                val created = vfs.scaffoldCleanProject(effectiveProjectId, title, tpl)
+                val existingBackend = vfs.readManifest(effectiveProjectId)?.storageBackend?.takeIf { it.isNotBlank() } ?: "dusk_local"
+                val created = vfs.scaffoldCleanProject(effectiveProjectId, title, tpl, existingBackend)
                 created.forEach { rel ->
                     vfs.readFileContent(effectiveProjectId, rel)?.let { content ->
                         fileCache.cacheFile(effectiveProjectId, rel, content, markRead = true)
@@ -1069,14 +1070,28 @@ class AioLocalShellEngine(
                             }
                         }
                     }
+                    val compileFiles = vfs.readTextFilesForCompile(effectiveProjectId)
+                    val compileReport = DuskProjectCompiler.compileAndCheck(
+                        projectId = effectiveProjectId,
+                        files = compileFiles,
+                        isExplicitUserRetry = true
+                    )
+                    if (!compileReport.passed) {
+                        passedAll = false
+                        compileReport.findings.filter { it.severity == FindingSeverity.ERROR }.forEach { f ->
+                            val entryLine = "- [ERROR] ${f.file}:${f.line}: ${f.message}"
+                            if (entryLine !in allIssues) allIssues += entryLine
+                        }
+                    }
+                    warnings += compileReport.findings.count { it.severity == FindingSeverity.WARNING }
                     // Spec §14: A failing check with no findings is itself a bug and is reported as one
                     if (!passedAll && allIssues.isEmpty()) {
                         allIssues += "- [ERROR] internal: check failed with 0 findings (checker bug)"
                     }
                     val summaryMsg = if (passedAll) {
-                        "aio check PASS (${files.size} file(s) verified, warnings=$warnings, entry=${manifest?.normalizedMainPath() ?: "src/index.html"})"
+                        "aio check PASS (${files.size} file(s) verified, kind=${compileReport.projectKind}, warnings=$warnings, hash=${compileReport.contentHash.take(8)}, entry=${manifest?.normalizedMainPath() ?: "src/index.html"})"
                     } else {
-                        "aio check FAIL (${allIssues.size} error(s) across ${files.size} files):\n" + allIssues.joinToString("\n")
+                        "aio check FAIL (${allIssues.size} error(s) across ${files.size} files, kind=${compileReport.projectKind}, hash=${compileReport.contentHash.take(8)}):\n" + allIssues.joinToString("\n")
                     }
                     ShellExecOutput(if (passedAll) 0 else 1, summaryMsg, "aio check", cwd)
                 }
@@ -1248,14 +1263,16 @@ class AioLocalShellEngine(
             "export" -> {
                 val m = vfs.readManifest(projectId)
                 val slug = m?.slug ?: projectDir.name
-                val bytes = vfs.exportProjectAiop(projectId)
-                val outFile = File(projectDir, "dist/$slug.aiop").apply { parentFile?.mkdirs() }
+                val asZip = rest.any { it.equals("--zip", true) || it.equals("zip", true) || it.equals("-z", true) }
+                val ext = if (asZip) "zip" else "aiop"
+                val bytes = if (asZip) vfs.exportProjectZip(projectId) else vfs.exportProjectAiop(projectId)
+                val outFile = File(projectDir, "dist/$slug.$ext").apply { parentFile?.mkdirs() }
                 outFile.writeBytes(bytes)
-                val uri = AioSandboxVfs.buildAioFileUri(m?.projectId ?: projectId, "dist/$slug.aiop", m?.currentRevision ?: 1)
+                val uri = AioSandboxVfs.buildAioFileUri(m?.projectId ?: projectId, "dist/$slug.$ext", m?.currentRevision ?: 1)
                 ShellExecOutput(
                     0,
-                    "Exported /projects/$slug/dist/$slug.aiop (${DuskQuotaStatus.formatBytes(bytes.size.toLong())})\n" +
-                        "[[AIO_ATTACH:$uri|Exported .aiop package]]",
+                    "Exported /projects/$slug/dist/$slug.$ext (${DuskQuotaStatus.formatBytes(bytes.size.toLong())})\n" +
+                        "[[AIO_ATTACH:$uri|Exported .$ext package]]",
                     "aio project export",
                     cwd
                 )
