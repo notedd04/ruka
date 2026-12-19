@@ -42,24 +42,25 @@ object AioThemeColorSchemes {
     fun lightSchemeFor(profile: ThemeProfile): ColorScheme = resolveColorScheme(profile, isDark = false)
 
     fun byName(name: String): ThemeProfile = when (name.trim().lowercase()) {
+        "stone indigo", "stone_indigo" -> ThemeProfile.STONE_INDIGO
         "cobalt obsidian", "cobalt_obsidian" -> ThemeProfile.COBALT_OBSIDIAN
         "neon cyberpunk", "cyberpunk neon", "cyberpunk_neon" -> ThemeProfile.CYBERPUNK_NEON
         "sunset luxe", "sunset_luxe" -> ThemeProfile.SUNSET_LUXE
         "matrix amber", "matrix_amber" -> ThemeProfile.MATRIX_AMBER
         "arctic aurora", "arctic_aurora" -> ThemeProfile.ARCTIC_AURORA
-        else -> ThemeProfile.COBALT_OBSIDIAN
+        else -> ThemeProfile.STONE_INDIGO
     }
 }
 
 @Immutable
 data class ThemeProviderController(
-    val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
+    val themeProfile: ThemeProfile = ThemeProfile.STONE_INDIGO,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
-    val moreVisualsEnabled: Boolean = true,
+    val moreVisualsEnabled: Boolean = false,
     val isDark: Boolean = true,
-    val colorScheme: ColorScheme = resolveColorScheme(ThemeProfile.COBALT_OBSIDIAN, isDark = true),
-    val visualTokens: AioVisualTokens = resolveAioVisualTokens(ThemeProfile.COBALT_OBSIDIAN, isDark = true),
+    val colorScheme: ColorScheme = resolveColorScheme(ThemeProfile.STONE_INDIGO, isDark = true),
+    val visualTokens: AioVisualTokens = resolveAioVisualTokens(ThemeProfile.STONE_INDIGO, isDark = true),
     val availableProfiles: List<ThemeProfile> = ThemeProfile.entries,
     val onSetThemeProfile: (ThemeProfile) -> Unit = {},
     val onSetThemePreference: (ThemePreference) -> Unit = {},
@@ -71,16 +72,15 @@ val LocalThemeProvider = compositionLocalOf { ThemeProviderController() }
 
 /**
  * Root Compose ThemeProvider that resolves the Material 3 [ColorScheme] and rich [AioVisualTokens]
- * for "Cobalt Obsidian", "Neon Cyberpunk", "Sunset Luxe", "Matrix Amber" (plus "Arctic Aurora"),
- * smoothly animates transitions between profiles, exposes [LocalThemeProvider], and renders the
- * glass & glow ambient backdrop whenever [moreVisualsEnabled] is active.
+ * for "Stone Indigo" (default) plus optional atmosphere profiles, smoothly animates transitions,
+ * and exposes [LocalThemeProvider].
  */
 @Composable
 fun ThemeProvider(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
-    themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
+    themeProfile: ThemeProfile = ThemeProfile.STONE_INDIGO,
     iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
-    moreVisualsEnabled: Boolean = true,
+    moreVisualsEnabled: Boolean = false,
     dynamicColor: Boolean = false,
     useGoogleAvatarAccent: Boolean = false,
     avatarAccentPrimaryArgb: Long = 0L,

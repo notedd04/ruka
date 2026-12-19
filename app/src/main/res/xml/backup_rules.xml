@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="sharedpref" path="aio_encrypted_key_vault.xml"/>
-    <exclude domain="sharedpref" path="aio_web_session_vault.xml"/>
-    <exclude domain="sharedpref" path="aio_stability_prefs.xml"/>
+    <exclude domain="sharedpref" path="aio_gemini_web_vault.xml"/>
+    <exclude domain="sharedpref" path="aio_stability_state.xml"/>
     <exclude domain="sharedpref" path="com.google.firebase.appcheck.debug.store"/>
-    <exclude domain="file" path="aio_request_journals"/>
-    <exclude domain="file" path="aio_stability"/>
+    <exclude domain="file" path="request_journals"/>
+    <exclude domain="file" path="diagnostics"/>
 </full-backup-content>

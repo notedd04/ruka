@@ -362,7 +362,7 @@ fun ProjectMemorySheet(
                             EmptyMemoryStateCard(
                                 icon = Icons.Outlined.Code,
                                 title = "No cached project files",
-                                subtitle = "Creations and pasted source files appear here with SHA-256 hashes once opened or edited in chat."
+                                subtitle = "Projects and pasted source files appear here with SHA-256 hashes once opened or edited in chat."
                             )
                         }
                     } else {
@@ -490,7 +490,7 @@ fun ProjectMemorySheet(
             onDismissRequest = { confirmClearAll = false },
             title = { Text("Reset Workspace Memory?") },
             text = {
-                Text("This clears saved memory entries, cached file hashes, and the patch diff journal for workspace \"$workspaceId\". Your Creations and chat messages remain untouched.")
+                Text("This clears saved memory entries, cached file hashes, and the patch diff journal for workspace \"$workspaceId\". Your Projects and chat messages remain untouched.")
             },
             confirmButton = {
                 Button(

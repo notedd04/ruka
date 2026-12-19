@@ -1668,7 +1668,7 @@ fun CreationsScreen(
         AlertDialog(
             onDismissRequest = { confirmDeleteHistorical = null },
             title = { Text("Delete creation?") },
-            text = { Text("Removes \"${hist.title}\" permanently from Creations and Dusk workspace.") },
+            text = { Text("Removes \"${hist.title}\" permanently from Projects and Dusk workspace.") },
             confirmButton = {
                 TextButton(
                     onClick = {

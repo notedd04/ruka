@@ -50,6 +50,25 @@ class AioContainer(context: Context) {
     val audioMediaHelper: AudioMediaHelper = AudioMediaHelper(appContext)
     val universalVoiceEngine: UniversalVoiceEngine = UniversalVoiceEngine(appContext)
     val voiceSessionCoordinator: VoiceCallSessionCoordinator = VoiceCallSessionCoordinator(appContext)
+    val geminiWebVault = com.example.gemini.android.GeminiWebAccountVault(appContext)
+    val geminiWebClient = com.example.gemini.android.GeminiWebClient(geminiWebVault)
+    val geminiMediaProxy = com.example.gemini.android.GeminiMediaStreamProxy(appContext, geminiWebClient)
+    val geminiSyncManager = com.example.gemini.android.GeminiAccountSyncManager(appContext, geminiWebVault, geminiWebClient)
+
+    fun launchBackgroundCleanup(block: suspend () -> Unit) {
+        cleanupScope.launch {
+            runCatching { block() }
+        }
+    }
+
+    fun release() {
+        audioMediaHelper.release()
+        universalVoiceEngine.shutdown()
+        runCatching { localMediaProxy.shutdown() }
+        runCatching { webSessionClient.close() }
+        mainThreadWatchdog.stop()
+        breadcrumbs.flushAsync()
+    }
 
     fun launchBackgroundCleanup(block: suspend () -> Unit) {
         cleanupScope.launch {
@@ -213,12 +232,34 @@ class AioContainer(context: Context) {
         projectFileCacheRepository,
         projectMemoryBank
     )
+    val duskDependencyFetcher = com.example.engine.DuskDependencyFetcher(appContext, httpClient)
+    val duskBackgroundBuildManager = com.example.engine.DuskBackgroundBuildManager(
+        appContext,
+        aioSandboxVfs,
+        duskDependencyFetcher
+    )
 
     init {
         initScope.launch {
             runCatching { SeedDataInitializer.ensureSeeded(database) }
             runCatching { keyVault.refreshStatuses() }
             runCatching { restoreEnabledCustomProviders() }
+            runCatching {
+                val prefs = preferencesStore.preferences.first()
+                geminiMediaProxy.maxCacheBytes = prefs.mediaCacheLimitMb.toLong() * 1024L * 1024L
+                geminiWebClient.developerFrameLoggingEnabled = prefs.developerFrameLoggerEnabled
+                if (prefs.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION &&
+                    !com.example.core.stability.CrashLoopGuard.safeModeActive.value
+                ) {
+                    val acctId = prefs.activeWebAccountId.ifBlank { geminiWebVault.listAccounts().firstOrNull()?.id.orEmpty() }
+                    if (acctId.isNotBlank()) {
+                        geminiWebClient.init(
+                            com.example.gemini.protocol.AccountRef(id = acctId, label = "Active")
+                        )
+                        geminiSyncManager.schedulePeriodicCookieRefresh()
+                    }
+                }
+            }
             runCatching {
                 if (database.offloadedTaskDao().listActive().isNotEmpty()) {
                     offloadTaskCoordinator.startForegroundWatcherIfNeeded()

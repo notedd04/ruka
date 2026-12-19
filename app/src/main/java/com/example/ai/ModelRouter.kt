@@ -135,8 +135,10 @@ class ModelRouter {
                 needsVideo = needsVideo
             )
             val reachable = m.providerId == ProviderId.GEMINI ||
-                m.providerId == ProviderId.POLLINATIONS ||
-                m.providerId in connectedProviderIds
+                (m.providerId == ProviderId.POLLINATIONS &&
+                    m.providerId in connectedProviderIds &&
+                    !PollinationsRequestCoordinator.isPaymentBlocked()) ||
+                (m.providerId != ProviderId.POLLINATIONS && m.providerId in connectedProviderIds)
             val allowedCost = m.isFree || (m.providerId == ProviderId.GEMINI && !m.id.contains("pro-preview-paid", ignoreCase = true))
             m.isAvailable &&
                 reachable &&

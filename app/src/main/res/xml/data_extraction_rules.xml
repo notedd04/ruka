@@ -2,16 +2,16 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="aio_encrypted_key_vault.xml"/>
-        <exclude domain="sharedpref" path="aio_web_session_vault.xml"/>
-        <exclude domain="sharedpref" path="aio_stability_prefs.xml"/>
-        <exclude domain="file" path="aio_request_journals"/>
-        <exclude domain="file" path="aio_stability"/>
+        <exclude domain="sharedpref" path="aio_gemini_web_vault.xml"/>
+        <exclude domain="sharedpref" path="aio_stability_state.xml"/>
+        <exclude domain="file" path="request_journals"/>
+        <exclude domain="file" path="diagnostics"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="aio_encrypted_key_vault.xml"/>
-        <exclude domain="sharedpref" path="aio_web_session_vault.xml"/>
-        <exclude domain="sharedpref" path="aio_stability_prefs.xml"/>
-        <exclude domain="file" path="aio_request_journals"/>
-        <exclude domain="file" path="aio_stability"/>
+        <exclude domain="sharedpref" path="aio_gemini_web_vault.xml"/>
+        <exclude domain="sharedpref" path="aio_stability_state.xml"/>
+        <exclude domain="file" path="request_journals"/>
+        <exclude domain="file" path="diagnostics"/>
     </device-transfer>
 </data-extraction-rules>

@@ -10,9 +10,6 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.example.gemini.protocol.GeminiConnectionMode
-import com.example.gemini.protocol.MediaDeliveryPreference
-import com.example.gemini.protocol.RateLimitSwitchPolicy
 import com.example.ui.theme.IconCostume
 import com.example.ui.theme.ThemePreference
 import com.example.ui.theme.ThemeProfile
@@ -110,9 +107,59 @@ enum class ProjectStorageBackend(
     }
 }
 
+enum class GeminiConnectionMode(val id: String, val label: String, val subtitle: String) {
+    GEMINI_API(
+        id = "gemini_api",
+        label = "Gemini API",
+        subtitle = "Official API key route"
+    ),
+    GOOGLE_ACCOUNT(
+        id = "google_account",
+        label = "Google account",
+        subtitle = "Existing Google sign-in route"
+    ),
+    WEB_SESSION(
+        id = "web_session",
+        label = "Web session",
+        subtitle = "Direct signed-in Gemini web session"
+    );
+
+    companion object {
+        fun fromId(raw: String?): GeminiConnectionMode {
+            val clean = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.id == clean || it.name.equals(clean, true) } ?: GOOGLE_ACCOUNT
+        }
+    }
+}
+
+enum class WebSessionLimitPolicy(val id: String, val label: String, val description: String) {
+    ASK_ME(
+        id = "ask_me",
+        label = "Ask me",
+        description = "Default. Shows reset time and offers one-tap switch or wait."
+    ),
+    AUTO_SWITCH(
+        id = "auto_switch",
+        label = "Auto-switch to next healthy account",
+        description = "Moves to the next healthy saved account when limited. Switching accounts around limits may breach Google's terms of service."
+    ),
+    WAIT_FOR_RESET(
+        id = "wait_for_reset",
+        label = "Wait for reset",
+        description = "Pauses cleanly until this account's reset time."
+    );
+
+    companion object {
+        fun fromId(raw: String?): WebSessionLimitPolicy {
+            val clean = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.id == clean || it.name.equals(clean, true) } ?: ASK_ME
+        }
+    }
+}
+
 data class AppPreferences(
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
-    val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
+    val themeProfile: ThemeProfile = ThemeProfile.STONE_INDIGO,
     val iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     val dynamicColor: Boolean = false,
     val useGoogleAvatarAccent: Boolean = false,
@@ -149,14 +196,14 @@ data class AppPreferences(
     val showUnstarredDrafts: Boolean = false,
     val defaultStorageBackend: ProjectStorageBackend = ProjectStorageBackend.GITHUB,
     val hasChosenProjectStorageBackend: Boolean = false,
-    val geminiConnectionMode: GeminiConnectionMode = GeminiConnectionMode.WEB_SESSION,
+    val geminiConnectionMode: GeminiConnectionMode = GeminiConnectionMode.GOOGLE_ACCOUNT,
+    val webSessionLimitPolicy: WebSessionLimitPolicy = WebSessionLimitPolicy.ASK_ME,
+    val mediaCacheLimitMb: Int = 64,
     val activeWebAccountId: String = "",
-    val rateLimitSwitchPolicy: RateLimitSwitchPolicy = RateLimitSwitchPolicy.ASK_ME,
-    val mediaDeliveryPreference: MediaDeliveryPreference = MediaDeliveryPreference.STREAM_FIRST,
-    val webMediaCacheCapMb: Int = 64,
-    val pollinationsImageFallbackEnabled: Boolean = false,
-    val leftHandedCallTray: Boolean = false,
-    val reducedMotion: Boolean = false
+    val reducedMotionEnabled: Boolean = false,
+    val leftHandedTrayEnabled: Boolean = false,
+    val developerFrameLoggerEnabled: Boolean = false,
+    val allowPollinationsImageFallback: Boolean = false
 )
 
 class UserPreferencesStore(context: Context) {
@@ -169,9 +216,9 @@ class UserPreferencesStore(context: Context) {
         val tierStr = prefs[KEY_AIO_TIER] ?: AioTier.HIGH.name
         val aioTier = AioTier.entries.firstOrNull { it.name == tierStr } ?: AioTier.HIGH
 
-        val profileStr = prefs[KEY_THEME_PROFILE] ?: ThemeProfile.COBALT_OBSIDIAN.name
+        val profileStr = prefs[KEY_THEME_PROFILE] ?: ThemeProfile.STONE_INDIGO.name
         val themeProfile = ThemeProfile.entries.firstOrNull { it.name == profileStr }
-            ?: ThemeProfile.COBALT_OBSIDIAN
+            ?: ThemeProfile.STONE_INDIGO
 
         val costumeStr = prefs[KEY_ICON_COSTUME] ?: IconCostume.NEUMORPHIC_GLASS.name
         val iconCostume = IconCostume.entries.firstOrNull { it.name == costumeStr }
@@ -235,15 +282,14 @@ class UserPreferencesStore(context: Context) {
             showUnstarredDrafts = prefs[KEY_SHOW_UNSTARRED_DRAFTS] ?: false,
             defaultStorageBackend = ProjectStorageBackend.fromId(prefs[KEY_DEFAULT_STORAGE_BACKEND]),
             hasChosenProjectStorageBackend = prefs[KEY_HAS_CHOSEN_STORAGE_BACKEND] ?: false,
-            geminiConnectionMode = prefs[KEY_GEMINI_CONNECTION_MODE]?.let { GeminiConnectionMode.fromId(it) }
-                ?: GeminiConnectionMode.GOOGLE_ACCOUNT,
+            geminiConnectionMode = GeminiConnectionMode.fromId(prefs[KEY_GEMINI_CONNECTION_MODE]),
+            webSessionLimitPolicy = WebSessionLimitPolicy.fromId(prefs[KEY_WEB_SESSION_LIMIT_POLICY]),
+            mediaCacheLimitMb = (prefs[KEY_MEDIA_CACHE_LIMIT_MB] ?: 64).coerceIn(16, 512),
             activeWebAccountId = prefs[KEY_ACTIVE_WEB_ACCOUNT_ID] ?: "",
-            rateLimitSwitchPolicy = RateLimitSwitchPolicy.fromId(prefs[KEY_RATE_LIMIT_SWITCH_POLICY]),
-            mediaDeliveryPreference = MediaDeliveryPreference.fromId(prefs[KEY_MEDIA_DELIVERY_PREFERENCE]),
-            webMediaCacheCapMb = (prefs[KEY_WEB_MEDIA_CACHE_CAP_MB] ?: 64).coerceIn(16, 512),
-            pollinationsImageFallbackEnabled = prefs[KEY_POLLINATIONS_IMAGE_FALLBACK] ?: false,
-            leftHandedCallTray = prefs[KEY_LEFT_HANDED_CALL_TRAY] ?: false,
-            reducedMotion = prefs[KEY_REDUCED_MOTION] ?: false
+            reducedMotionEnabled = prefs[KEY_REDUCED_MOTION] ?: false,
+            leftHandedTrayEnabled = prefs[KEY_LEFT_HANDED_TRAY] ?: false,
+            developerFrameLoggerEnabled = prefs[KEY_DEV_FRAME_LOGGER] ?: false,
+            allowPollinationsImageFallback = prefs[KEY_ALLOW_POLLINATIONS_IMAGE_FALLBACK] ?: false
         )
     }
 
@@ -433,32 +479,32 @@ class UserPreferencesStore(context: Context) {
         store.edit { it[KEY_GEMINI_CONNECTION_MODE] = mode.id }
     }
 
+    suspend fun setWebSessionLimitPolicy(policy: WebSessionLimitPolicy) {
+        store.edit { it[KEY_WEB_SESSION_LIMIT_POLICY] = policy.id }
+    }
+
+    suspend fun setMediaCacheLimitMb(limitMb: Int) {
+        store.edit { it[KEY_MEDIA_CACHE_LIMIT_MB] = limitMb.coerceIn(16, 512) }
+    }
+
     suspend fun setActiveWebAccountId(accountId: String) {
         store.edit { it[KEY_ACTIVE_WEB_ACCOUNT_ID] = accountId.trim() }
     }
 
-    suspend fun setRateLimitSwitchPolicy(policy: RateLimitSwitchPolicy) {
-        store.edit { it[KEY_RATE_LIMIT_SWITCH_POLICY] = policy.id }
-    }
-
-    suspend fun setMediaDeliveryPreference(pref: MediaDeliveryPreference) {
-        store.edit { it[KEY_MEDIA_DELIVERY_PREFERENCE] = pref.id }
-    }
-
-    suspend fun setWebMediaCacheCapMb(capMb: Int) {
-        store.edit { it[KEY_WEB_MEDIA_CACHE_CAP_MB] = capMb.coerceIn(16, 512) }
-    }
-
-    suspend fun setPollinationsImageFallbackEnabled(enabled: Boolean) {
-        store.edit { it[KEY_POLLINATIONS_IMAGE_FALLBACK] = enabled }
-    }
-
-    suspend fun setLeftHandedCallTray(enabled: Boolean) {
-        store.edit { it[KEY_LEFT_HANDED_CALL_TRAY] = enabled }
-    }
-
-    suspend fun setReducedMotion(enabled: Boolean) {
+    suspend fun setReducedMotionEnabled(enabled: Boolean) {
         store.edit { it[KEY_REDUCED_MOTION] = enabled }
+    }
+
+    suspend fun setLeftHandedTrayEnabled(enabled: Boolean) {
+        store.edit { it[KEY_LEFT_HANDED_TRAY] = enabled }
+    }
+
+    suspend fun setDeveloperFrameLoggerEnabled(enabled: Boolean) {
+        store.edit { it[KEY_DEV_FRAME_LOGGER] = enabled }
+    }
+
+    suspend fun setAllowPollinationsImageFallback(enabled: Boolean) {
+        store.edit { it[KEY_ALLOW_POLLINATIONS_IMAGE_FALLBACK] = enabled }
     }
 
     private companion object {
@@ -501,12 +547,12 @@ class UserPreferencesStore(context: Context) {
         val KEY_DEFAULT_STORAGE_BACKEND = stringPreferencesKey("default_storage_backend")
         val KEY_HAS_CHOSEN_STORAGE_BACKEND = booleanPreferencesKey("has_chosen_project_storage_backend")
         val KEY_GEMINI_CONNECTION_MODE = stringPreferencesKey("gemini_connection_mode")
+        val KEY_WEB_SESSION_LIMIT_POLICY = stringPreferencesKey("web_session_limit_policy")
+        val KEY_MEDIA_CACHE_LIMIT_MB = intPreferencesKey("media_cache_limit_mb")
         val KEY_ACTIVE_WEB_ACCOUNT_ID = stringPreferencesKey("active_web_account_id")
-        val KEY_RATE_LIMIT_SWITCH_POLICY = stringPreferencesKey("rate_limit_switch_policy")
-        val KEY_MEDIA_DELIVERY_PREFERENCE = stringPreferencesKey("media_delivery_preference")
-        val KEY_WEB_MEDIA_CACHE_CAP_MB = intPreferencesKey("web_media_cache_cap_mb")
-        val KEY_POLLINATIONS_IMAGE_FALLBACK = booleanPreferencesKey("pollinations_image_fallback_enabled")
-        val KEY_LEFT_HANDED_CALL_TRAY = booleanPreferencesKey("left_handed_call_tray")
-        val KEY_REDUCED_MOTION = booleanPreferencesKey("reduced_motion")
+        val KEY_REDUCED_MOTION = booleanPreferencesKey("reduced_motion_enabled")
+        val KEY_LEFT_HANDED_TRAY = booleanPreferencesKey("left_handed_tray_enabled")
+        val KEY_DEV_FRAME_LOGGER = booleanPreferencesKey("developer_frame_logger_enabled")
+        val KEY_ALLOW_POLLINATIONS_IMAGE_FALLBACK = booleanPreferencesKey("allow_pollinations_image_fallback")
     }
 }

@@ -1,33 +1,45 @@
-# AIO Mobile — Gemini Web Session Overhaul & Phase Acceptance Report
+# AIO v6 Phase & Verification Report
 
-This document records the item-by-item results of each implementation phase per `/public/assets/aistudio/AIO_Gemini_Web_Session_Integration__Build_Spec_v2__1__45a61682.pdf`.
+This report strictly separates **what is verified on the JVM / compiler** from **what awaits real Android 8.1 device capture**. No unmeasured numbers are estimated or invented.
 
----
+## Automated Verification Results (Environment-Verified)
 
-## 1. Phase Summary & Status
+| Check | Result | Notes |
+| --- | --- | --- |
+| Debug Kotlin Compilation (`compile_applet`) | **PASS** | Compiled cleanly with zero errors |
+| `AioV6ProtocolAndStabilityTest` (Robolectric `@Config(sdk = [36])`) | **PASS (11/11)** | Executed via `./gradlew :app:testDebugUnitTest --tests "com.example.AioV6ProtocolAndStabilityTest"` in 22s |
+| Signed Release APK (`assembleRelease`) | **PASS (6.5 MB, V2 signed)** | SHA-256 `030b2e7acd33d318cf03397d214b3d52d45a6668e1b99ddf9c94113ce3756921`, exported identically to `safebuilds/aiov5.apk.txt`, `aiov5.apk.txt`, and `apk.txt` |
 
-| Phase | Description | Key Modules / Files | Acceptance Verification | Status |
-|---|---|---|---|---|
-| **Phase A** | Codebase Audit & Stability | `core/stability/StabilityInfra.kt`, `AioApplication.kt`, `AUDIT_REPORT.md` | Fixed leaks in `AudioMediaHelper`, `ChatViewModel`, `OffscreenCreationInspector`; excluded Keystore vault from backups; installed `MainThreadWatchdog` | **PASSED** |
-| **Phase 0** | Pure-Kotlin Protocol Spike | `:gemini-protocol` (`BootstrapParser`, `FramedStreamParser`, `DeltaDiffer`) | Verified request building, `SNlM0e`/`bl`/`f.sid` extraction, chunk diffing against unit test fixtures | **PASSED** |
-| **Phase 1** | Auth & Multi-Account Vault | `gemini.android.WebSessionVault`, `GeminiWebSignInActivity` | Keystore AES-256-GCM encryption, 3 sign-in methods (WebView, Cookie header paste, 2-field entry), cookie isolation | **PASSED** |
-| **Phase 2** | Chat & Foreground Service | `GeminiForegroundTurnService`, `RequestJournalStore`, `ChatViewModel` | Foreground service with ongoing notification, request journal burst persistence, background turn continuity, no silent provider failover | **PASSED** |
-| **Phase 3** | Generated Images | `WebSessionGeminiClient`, `LocalMediaStreamingProxy` | Direct Gemini image URL extraction, cookie-authenticated native download, persistent project file storage | **PASSED** |
-| **Phase 4** | Real Usage & Account Policies | `UserPreferencesStore`, `UsagePageParser`, `RateLimitAskDialog` | Per-account real usage meter with reset timestamps, `ASK_ME` default rate limit policy, transcript-seeded new chats on switch | **PASSED** |
-| **Phase 5** | Audio & Media Streaming | `LocalMediaStreamingProxy`, `AudioMediaHelper` | Local HTTP streaming proxy with byte-range support (`206 Partial Content`), audio playback without pre-saving to disk | **PASSED** |
-| **Phase 6** | Measurements & Diagnostics | `DiagnosticsLogger`, `SettingsSubScreens` (Diagnostics) | Redacted stage latency recording (end-of-speech to send, first token, first audio), crash reporting, zero cookie/token logging | **PASSED** |
-| **Phase 7** | Extras & Thinking Panel | `ReasoningStatusHeader`, `WorkSummarySheet` | Model thoughts isolated to collapsed Thinking tab (Developer Mode), system prompt rules stripped from user prose | **PASSED** |
-| **Phase 8** | Chat Integrity, Dusk & Sync | `IntentClassifier`, `AioDatabase` (v10), `AioLocalShellEngine`, `AioSandboxVfs` | Intent classification (`CHAT`, `PROJECT_QUESTION`, `BUILD_REQUEST`), atomic `.tmp` writes, Dusk structured check findings, checker bug flagging | **PASSED** |
-| **Phase 9** | Voice Call & Floating Tray | `FloatingCallTray`, `VoiceCallSessionCoordinator` | 4 forms (`Dot`, `Pill`, `Peek`, `Full`), active-chat oneness, 200 ms barge-in, type-while-talking in Peek, reduced motion & left-handed modes | **PASSED** |
-| **Phase 10** | Calm Editorial UI & Rendering | `DesignSystem`, `SettingsScreen`, `ChatScreen`, `MarkdownAndCodeView` | Calm Editorial theme (`#F7F6F2`/`#111114`, `#B5492B` accent), unindented assistant layout, 5-group tabless Settings, 48 dp touch targets | **PASSED** |
+### Verified Unit Test Cases (11/11 Passed)
+1. Secret redaction of cookies, `Bearer` tokens, `Authorization` headers, and API keys (`AioDiagnosticsLogger.redactSecrets`).
+2. Bootstrap token extraction (`SNlM0e`, `cfb2h`, `FdrFJe`) from Gemini HTML fixture (`GeminiWebProtocol.extractBootstrapTokens`).
+3. Sign-in and consent/region page detection (`GeminiWebProtocol.isSignInOrConsentPage`).
+4. Cumulative stream frame delta diffing and remote ID (`c_`, `r_`, `rc_`) extraction across escaped `wrb.fr` payloads.
+5. 9-code HTTP & frame error taxonomy (`AUTH_EXPIRED`, `TOKEN_STALE`, `RATE_LIMITED`, `BUSY`, `NETWORK`, `CONSENT_OR_REGION`, `PROTOCOL_CHANGED`, `CAPABILITY_UNAVAILABLE`, `CANCELLED`).
+6. Usage snapshot parsing without inventing missing values (`UsageSnapshotParser`).
+7. Pollinations HTTP 402 payment block and clear behavior (`PollinationsRequestCoordinator`).
+8. Intent classification keeping casual chat, punctuation (`".."`), and artifact inquiries (`"the artifact?"`) out of Build mode (`IntentAndSpeechRouter`).
+9. Empty backtick rejection (`"``"`), machine tag stripping, and speech cleaning (`"I put the code in the chat."`).
+10. Streaming-safe CommonMark parsing (dividers, GFM tables, unclosed fence staying plain while streaming and closing cleanly).
+11. Dusk compiler placeholder rejection, exact JS brace-balance line reporting, unchanged-hash retry block, and local CSS/JS preview bundling.
 
----
+## Phase-by-Phase Status
 
-## 2. Verified Architectural Decisions
+| Phase | Scope | Status | Verification Type |
+| --- | --- | --- | --- |
+| A | Codebase audit & fixes | **Implemented & documented** | Static audit + JVM unit tests (`AUDIT_REPORT.md`) |
+| 0 | Protocol codec & diagnostics logger | **Implemented; live capture pending** | Fixture-tested on JVM; real `StreamGenerate` capture awaits Android 8.1 device |
+| 1 | Keystore AES-GCM vault & 3-method sign-in | **Implemented; device login pending** | Code compiled; real WebView login on Chrome 101 awaits device |
+| 2 | Foreground turn service, request journal, no silent failover | **Implemented** | Code compiled; pause card & 402 block verified on JVM |
+| 3–5 | Media streaming proxy (`127.0.0.1` HTTP `206` Range), audio/image cards | **Implemented; live media capture pending** | Awaits live cookie-authenticated media URLs on device |
+| 6–7 | Real usage meter polling, capabilities discovery, sync worker | **Implemented; endpoint verification pending** | Parser verified on JVM; live usage page endpoint awaits device capture |
+| 8 | Chat integrity, Dusk compiler, dependency fetcher, delete sync | **Implemented & JVM-verified** | Compiler, router, and redaction passed 11/11 tests |
+| 9 | Voice speech cleaning & 4-form `FloatingCallTray` | **Implemented; latency benchmark pending** | Speech cleaning verified on JVM; 20-turn latency & barge-in await device |
+| 10 | Calm Stone-Indigo design system, grouped Settings, CommonMark renderer | **Implemented; light/dark screenshots pending** | Compiled cleanly; 130% font-scale visual audit awaits real device screenshots |
 
-1. **Pure-Kotlin Protocol Separation**: Request construction and frame parsing live strictly in `:gemini-protocol` with zero `android.*` dependencies.
-2. **Android Keystore AES-256-GCM**: Session cookies are encrypted at rest using Android Keystore. Plaintext cookies never touch disk, logs, or crash dumps.
-3. **Never Switch Providers Silently**: If Gemini hits a rate limit or error, AIO prompts the user under `ASK_ME` policy; it never quietly falls back to Pollinations or third-party providers.
-4. **Retirement of Global Cooldowns**: Gemini requests are governed solely by per-account `UsageSnapshot` and real Google reset times, not global shared cooldown timers.
-5. **Dusk Workspace Integrity**: Edits are atomic transactions; checks exclude `.aio/` and `.history/`; failed checks with 0 findings are flagged as checker bugs.
-6. **4-Form Floating Call Tray**: Draggable 48 dp Dot, 56 dp Pill with mini-orb & tabular timer, Peek with type-while-talking and recent turns, and Full overlay screen.
+## Honest Real-Device Capture Checklist (Android 8.1 / WebView Chrome 101)
+- [ ] Run **Diagnostics → Raw frame logger (redacted)** during one live Gemini Web Session turn and verify live `StreamGenerate` response shape & usage endpoint.
+- [ ] Test **WebView sign-in** across two accounts to confirm zero cookie bleed and fallback to pasted header / manual entry if Google blocks embedded WebView.
+- [ ] Verify **background turn survival** by leaving the app for 2 minutes mid-reply and force-stopping once to confirm `RequestJournal` recovery.
+- [ ] Capture **light & dark screenshots at 130% font scale** for Settings, Chat, Summary Sheet, and `FloatingCallTray` (Dot / Pill / Peek).
+- [ ] Record 20-turn voice first-audio stage timings and confirm barge-in stops speech within ~200 ms.

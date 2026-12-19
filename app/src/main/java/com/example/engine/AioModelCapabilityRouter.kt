@@ -89,7 +89,9 @@ object AioModelCapabilityRouter {
                     key !in excludeModelKeys &&
                     m.isAvailable &&
                     m.providerId !in excludeProviders &&
-                    (m.providerId in connectedProviderIds || m.providerId == ProviderId.POLLINATIONS) &&
+                    (m.providerId in connectedProviderIds &&
+                        (m.providerId != ProviderId.POLLINATIONS ||
+                            !com.example.ai.PollinationsRequestCoordinator.isPaymentBlocked())) &&
                     !isCooldownActive(m) &&
                     (allowPaidFallback || !failedModel.isFree || m.isFree) &&
                     supportsMedia(m, needsVision = needsVision, needsVideo = needsVideo) &&
@@ -128,7 +130,9 @@ object AioModelCapabilityRouter {
                 key != currentKey &&
                     key !in excludeModelKeys &&
                     m.isAvailable &&
-                    (m.providerId in connectedProviderIds || m.providerId == ProviderId.POLLINATIONS) &&
+                    (m.providerId in connectedProviderIds &&
+                        (m.providerId != ProviderId.POLLINATIONS ||
+                            !com.example.ai.PollinationsRequestCoordinator.isPaymentBlocked())) &&
                     !RefusalDetector.isOverRefusalNanoModel(m) &&
                     (allowPaidFallback || !currentModel.isFree || m.isFree) &&
                     supportsMedia(m, needsVision = needsVision, needsVideo = needsVideo) &&
@@ -170,7 +174,9 @@ object AioModelCapabilityRouter {
         val candidates = catalog.filter { m ->
             m.isAvailable &&
                 m.isFree &&
-                (m.providerId in connectedProviderIds || m.providerId == ProviderId.POLLINATIONS) &&
+                (m.providerId in connectedProviderIds &&
+                    (m.providerId != ProviderId.POLLINATIONS ||
+                        !com.example.ai.PollinationsRequestCoordinator.isPaymentBlocked())) &&
                 !isCooldownActive(m) &&
                 ModelCapability.TEXT in m.capabilities &&
                 !m.id.contains("r1", ignoreCase = true) &&

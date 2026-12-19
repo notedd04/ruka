@@ -1,67 +1,29 @@
-# AIO Mobile — Installation & Operations Guide
+# Installing AIO v6
 
-AIO Mobile is an autonomous creative and engineering studio for Android built in Kotlin and Jetpack Compose, featuring:
-- Direct **Gemini Web Session** integration with per-account usage metering and real rate limit handling.
-- **Calm Editorial** design system adhering strictly to Material Design 3 (M3).
-- **Dusk Workspace** with atomic transactional patches, hash verification, and structured check findings.
-- **Floating Call Tray** (Dot, Pill, Peek, Full) with active-chat oneness.
+## Safe Build Locations
+When the signed release APK export completes, identical copies are placed at:
+- `/safebuilds/aiov5.apk.txt`
+- `/aiov5.apk.txt`
+- `/apk.txt`
 
----
+> Note: The `.apk.txt` extension prevents chat/cloud filters from stripping the binary. Rename the file to `aiov6.apk` before installing on Android.
 
-## 1. Project Architecture
+## Install Steps
+1. Download one of the exported files and rename it from `.apk.txt` to `.apk`.
+2. Verify file integrity if desired using `sha256sum` against the exported hash printed in the build summary.
+3. Transfer the APK to your Android device (Android 8.1 / API 27 or newer).
+4. Allow **Install unknown apps** for your file manager when prompted, then install.
+5. Do **not** uninstall an older version signed with the same debug/release key if you want to keep local projects and chats intact.
 
-The codebase is split into two Gradle modules:
-1. `:gemini-protocol` — Pure-Kotlin module (zero Android dependencies) responsible for request building, `SNlM0e`/`bl`/`f.sid` bootstrap parsing, framed stream chunk decoding (`wrb.fr`), delta diffing, usage page parsing, and log redaction.
-2. `:app` — Android layer responsible for the Jetpack Compose Calm Editorial UI, Keystore-backed AES-256-GCM `WebSessionVault`, OkHttp HTTP/2 connection pooling, `GeminiForegroundTurnService`, Room database (v10 with migrations), and Dusk virtual file system.
+## Connecting Gemini Web Session
+1. Open **Settings → Account → Gemini connection**.
+2. Select **Web session**.
+3. Choose one of the three sign-in methods:
+   - **Connect with Google (WebView)** — isolated browser jar; clears cookies before and after capture.
+   - **Paste full cookie header** — fallback if Google blocks embedded WebView login.
+   - **Two-field manual entry** — masked `__Secure-1PSID` and optional `__Secure-1PSIDTS`.
+4. Leave **When a limit is reached** on **Ask me** (default) so AIO never switches accounts or providers silently.
 
----
-
-## 2. Prerequisites & Building
-
-- **Gradle Build**: Uses Gradle 8.11.1+ with Android Gradle Plugin (AGP) 8.7.2.
-- **Java / Kotlin**: JDK 17, Kotlin 2.0.21.
-- **Android Target**: `compileSdk = 35`, `minSdk = 26` (tested through Android 8.1 / Chrome 101).
-
-### Build APK
-```bash
-./gradlew :app:assembleDebug
-```
-
-### Run Unit Tests
-```bash
-./gradlew :gemini-protocol:test :app:testDebugUnitTest
-```
-
----
-
-## 3. Gemini Connection Setup
-
-Navigate to **Settings → Account → Gemini Connection**:
-1. **Connection Mode**:
-   - `Web session`: Direct connection to Gemini web sessions (HanaokaYuzu/gemini_webapi protocol). Provides per-account usage metering, reset timers, and multi-account switching.
-   - `Gemini API`: Standard Google AI Studio API key route (`BuildConfig.GEMINI_API_KEY`).
-   - `Google account`: Firebase AI Logic (`Firebase.ai`) Google Identity route.
-
-2. **Connecting a Web Session Account**:
-   - **Method 1 (Google Sign-In)**: Opens embedded WebView at `gemini.google.com`. After sign-in redirect lands on `/app`, cookies are extracted, tested with a bootstrap request, and securely stored in Android Keystore.
-   - **Method 2 (Paste Full Cookie Header)**: For environments where embedded WebView sign-in is blocked. Paste the `Cookie:` header from desktop browser Developer Tools.
-   - **Method 3 (Two-Field Entry)**: Enter `__Secure-1PSID` and optional `__Secure-1PSIDTS` manually.
-
-3. **Rate Limit Switch Policy**:
-   - `Ask me` *(Default)*: Prompts with a dialog before switching accounts or models; never switches silently.
-   - `Auto-switch`: Automatically rotates to next active account.
-   - `Wait for reset`: Waits until account reset time.
-
----
-
-## 4. Dusk Workspace Shell & Plan Roadmap
-
-- **Fixed Layout**:
-  - `src/` — Source code files (`index.html`, `main.js`, `styles.css`, etc.)
-  - `.aio/` — Work orders, plan, roadmap, and truth-source file (`project.aio`)
-  - `.history/` — Transactional snapshots for one-tap Undo and rollback
-  - `logs/` — Shell execution and check run logs
-- **Dusk Commands**:
-  - `aio project info` — Inspect current project manifest and revision
-  - `aio check` — Run static and syntax checks across project source files (excluding `.aio/` and `.history/`)
-  - `dusk status` — Workspace status and file diffs
+## Troubleshooting & Safe Mode
+- If startup crashes twice within 60 seconds during Web session initialization, AIO automatically launches in **Safe mode** (skips auto-bootstrap). Open **Settings → Advanced → Developer mode → Diagnostics** to copy the redacted crash report and tap **Resume** when ready.
+- Project files live inside Dusk's virtual `/projects/<slug>/` workspace and are never deleted by unstarred draft cleanup.

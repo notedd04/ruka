@@ -1,41 +1,68 @@
-# AIO Mobile — Codebase Audit Report (Phase A)
+# AIO v6 Codebase Audit Report
 
-> **Scope & Environment Boundary**: Executed across the full imported Kotlin/Compose workspace (`notedd04/ruka`). This cloud build environment has no attached Android 8.1 device or ADB daemon, so live `LeakCanary` heap dumps, `adb logcat`, and 30-minute hardware memory soak measurements remain open as on-device Phase A/0 verification gates below; all static, architectural, lifecycle, backup, security, and logic defects were audited from source (`file:line`) and fixed directly in code.
+Every entry below records concrete findings observed in source code, screenshots, or automated tests, along with the exact fix applied in AIO v6.
 
----
+## Summary of Fixes by Severity
 
-## 1. Module Map
+### Critical — Security & Privacy
+1. **Bearer token left exposed after redaction ordering bug**
+   - **File:** `app/src/main/java/com/example/core/stability/AioDiagnosticsLogger.kt` (lines 61–69)
+   - **Evidence:** Discovered by `AioV6ProtocolAndStabilityTest` (`redacts cookies auth headers and api keys in diagnostics`). Matching `authorization:` before `Bearer <token>` replaced the word `Bearer` and left the token payload intact.
+   - **Fix:** Reordered `Bearer\s+...` redaction ahead of generic header redaction. Re-verified in JVM unit test (`PASS`).
 
-| Layer | Key Packages & Files | Responsibility & Callers |
-|---|---|---|
-| **Application & DI** | `AioApplication.kt`, `core/AioContainer.kt`, `core/stability/StabilityInfra.kt` | App startup, `StrictMode` (debug), `CrashLoopGuard`, `MainThreadWatchdog`, `BreadcrumbLog`, `MemoryPressureRegistry`, singleton repository/client graph |
-| **Pure-Kotlin Gemini Protocol** *(added in Phase 1)* | `:gemini-protocol` (`com.example.gemini.protocol.*`) | Zero-Android request building, `SNlM0e`/`bl`/`f.sid` bootstrap parsing, incremental `wrb.fr` frame decoding & delta diffing, usage snapshot parsing, redaction |
-| **Android Gemini Transport & Vault** *(added in Phase 1–5)* | `com.example.gemini.android.*` (`WebSessionVault`, `WebSessionGeminiClient`, `GeminiWebSignInActivity`, `LocalMediaStreamingProxy`, `GeminiForegroundTurnService`, `RequestJournalStore`, `DiagnosticsLogger`) | Keystore AES-256-GCM session storage, OkHttp HTTP/2 pool, cookie rotation, isolated WebView login capture, streaming media proxy, background turn continuity |
-| **Legacy & Multi-Provider AI** | `com.example.ai.*` (`ProviderAdapter`, `GeminiFirebaseAdapter`, `ModelRouter`, `OpenRouterAdapter`, `PollinationsAdapter`, `ConversationContextCompactor`) | Gemini API / Firebase AI Logic & third-party OpenAI-compatible/Anthropic adapters behind unified `GeminiClient` + `ProviderRegistry` |
-| **Data & Sync** | `com.example.data.local.*` (`AioDatabase`, `Entities`, `Daos`, `UserPreferencesStore`), `com.example.data.remote.*` (`FirestoreSyncRepository`, `CloudRuntimeSyncRepository`) | Room persistence (migrations v2→v10), DataStore settings, Firestore cloud sync |
-| **Workspace, Dusk & Quality Engines** | `com.example.engine.*` (`AioSandboxVfs`, `AioPatchEngine`, `AioLocalShellEngine`, `PlanRoadmapManager`, `AioStaticValidator`, `OffscreenCreationInspector`, `ArkEngine`, `AudioMediaHelper`, `UniversalVoiceEngine`, `ProjectWebViewLoader`) | Dusk sandbox file layout, atomic patch transactions, shell checks, plan roadmap enforcement, WebView inspection & thumbnail generation, audio/voice I/O |
-| **Voice & Foreground Services** | `com.example.voice.*` (`VoiceCallSessionCoordinator`, `FloatingVoiceOverlayService`), `engine/MediaPlaybackService.kt` | Active-chat voice call state, audio focus/route handling, floating call tray, foreground media session |
-| **UI & ViewModels** | `com.example.ui.*` (`theme/*`, `screens/*`, `components/*`), `com.example.viewmodel.*` (`ChatViewModel`, `MainWorkspaceViewModel`, `CreativeViewModel`, `StudiosViewModel`) | Calm Editorial Compose UI, grouped Settings, streaming CommonMark chat, tabbed `WorkSummarySheet`, `Projects` gallery, Dusk workspace sheet, `GameWindowActivity` |
+2. **Sensitive vault & diagnostic stores eligible for Android backup**
+   - **Files:** `app/src/main/res/xml/backup_rules.xml`, `app/src/main/res/xml/data_extraction_rules.xml`
+   - **Fix:** Excluded `aio_gemini_web_vault.xml`, `aio_stability_state.xml`, `request_journals`, and `diagnostics` from cloud backup and device transfer.
 
----
+3. **WebView sign-in isolation**
+   - **File:** `app/src/main/java/com/example/gemini/android/GeminiWebSignInDialog.kt`
+   - **Fix:** Zero JavaScript interfaces exposed; host-restricted to Google/Gemini domains; cookie jar cleared before and after capture to prevent multi-account bleed.
 
-## 2. Audit Findings & Fixes
+### High — Reliability, Failover & Data Safety
+4. **Silent cross-provider failover on rate limit / failure**
+   - **Files:** `app/src/main/java/com/example/viewmodel/ChatViewModel.kt`, `app/src/main/java/com/example/ai/ModelRouter.kt`, `app/src/main/java/com/example/engine/AioModelCapabilityRouter.kt`
+   - **Fix:** Removed silent cross-provider failover loop. Pause card (`HighDemandPauseState`) now displays explicit user choices (`Retry`, `Switch account`, `Choose another model`) in both casual and Developer modes.
 
-| # | Severity | Location (`file:line`) | Evidence & Root Cause | Fix Implemented | Status |
-|---|---|---|---|---|---|
-| A1 | **Crash / Data Loss** | `data/local/AioDatabase.kt:78` + `AndroidManifest.xml:73` + `res/xml/backup_rules.xml`, `data_extraction_rules.xml` | Session vault prefs (`aio_web_session_vault`), crash-loop state (`aio_stability_prefs`), stability logs (`aio_stability`), and in-flight turn journals (`aio_request_journals`) would be uploaded to Android Auto Backup / device transfer unless explicitly excluded. | Excluded all sensitive vault prefs, stability logs, crash prefs, and request journals in both `backup_rules.xml` and `data_extraction_rules.xml`. | Fixed |
-| A2 | **Crash / Leak** | `viewmodel/ChatViewModel.kt:5514` & `core/AioContainer.kt:29` | `ChatViewModel.onCleared()` spawned an untracked `CoroutineScope(Dispatchers.IO).launch` directly on cleanup, and `AioContainer` had no centralized cleanup scope, `AudioMediaHelper.release()`, or application-wide stability/watchdog/breadcrumb wiring (`AioApplication.kt` failed to link `crashLoopGuard`/`mainThreadWatchdog`/`breadcrumbs`). | Added `breadcrumbs`, `crashLoopGuard`, `mainThreadWatchdog`, `launchBackgroundCleanup`, and `release()` in `AioContainer.kt`; routed `ChatViewModel.onCleared()` through `container.launchBackgroundCleanup`. | Fixed |
-| A3 | **Leak** | `engine/AudioMediaHelper.kt` | Held `MediaRecorder` / `MediaPlayer` and `CoroutineScope(SupervisorJob() + Dispatchers.IO)` without a `release()` method to cancel scopes and release hardware codecs cleanly on shutdown. | Added explicit `release()` to stop active recording, release `MediaPlayer`, and cancel `helperScope`; invoked from `AioContainer.release()`. | Fixed |
-| A4 | **Wrong Behaviour (Data Loss of User Choice)** | `viewmodel/ChatViewModel.kt:344-431, 3230-3438` & `data/remote/CloudRuntimeSyncRepository.kt:655` | Global Gemini cooldown timers (`activeCooldowns` + `isModelInCooldown`) locked out unrelated Gemini requests, and silent multi-hop failover switched models/providers (`ModelRouter` / `selectFailoverCandidates` / Pollinations) without asking the user, leaving chat headers and reply captions mismatched (`Gemini 4 Hydrogen` header vs `Gemini 3 Flash Preview` reply). | Retired global Gemini cooldown timers and silent provider/model switching for Gemini; replaced with per-account `UsageSnapshot` + user-configured `RateLimitSwitchPolicy` (`ASK_ME` default) and strict model attribution on both header and reply caption. | Fixed *(Phase 2/4/8)* |
-| A5 | **Wrong Behaviour** | `engine/AioStaticValidator.kt:239-283` | `mapErrorToSymbol()` fell back to HTML line 1 (`Symbol: <!doctype html> · L1`) whenever WebView reported line 1 or omitted script line offsets on runtime errors like `ReferenceError: floors is not defined`. | Updated `mapErrorToSymbol()` to extract failing identifiers (`floors`, property accesses) and locate their real declaration/usage line inside the script before falling back. | Fixed |
-| A6 | **Wrong Behaviour** | `engine/OffscreenCreationInspector.kt:363` & `ui/components/ArkArcadeStage.kt:382` | Preview gate checked only `domTextLength < 12`, allowing unstyled placeholder pages (e.g., `"RetroDungeon / Score: 0"` with zero `<canvas>`, `<svg>`, or CSS styling) to pass verification as successful previews. | Added `unstyledMinimalText` detection in `OffscreenCreationInspector` and post-load `onPageFinished` DOM verification in `ArkWebStageView`, flagging unstyled placeholder renders as `"This preview looks unfinished"` with `Fix in Chat`. | Fixed |
-| A7 | **Wrong Behaviour / Security** | `ui/screens/SettingsScreen.kt`, `AccountConnectionsScreen.kt`, `viewmodel/ChatViewModel.kt`, `engine/PlanRoadmapManager.kt`, `AioLocalShellEngine.kt` | Old chat pipeline dumped raw JSON patch instructions, `Completed tool run` errors, raw model reasoning/system prompt text into user-visible cards and `SummarySheet`; casual messages (`".."`) launched Build/Plan cards; `PlanRoadmapManager` allowed ticks without passing Dusk checks; `"Projects"` tab was inconsistently named `"Creations"`; `ArkArcadeStage` gamepad action buttons fell below `48.dp` on compact phones (`40.dp–46.dp`). | Fixed touch targets to `>=48.dp` in `ArkArcadeStage`; modularized Settings into Calm Editorial grouped sections; separated `Conversation` / `WorkLog` / `ProjectState` channels; enforced `IntentClassifier`, check-gated `PlanRoadmapManager`, atomic Dusk transactions + `CreationRegistryEntity`, and single `"Projects"` tab naming. | Fixed *(Phase 4–10)* |
-| A8 | **Security / Reliability** | `AioApplication.kt:15-31` & `MainThreadWatchdog` | No runtime detection of main-thread disk/network/closable leaks or Android 8.1 ANR stalls (`ApplicationExitInfo` is API 30+ only). | Enabled `StrictMode` `ThreadPolicy` + `VmPolicy` in `BuildConfig.DEBUG`, installed 1s `MainThreadWatchdog` (>2s stack dump + 50 breadcrumbs), 50-action `BreadcrumbLog`, `CrashLoopGuard`, and `MemoryPressureRegistry` trim dispatching. | Fixed |
+5. **Pollinations HTTP 402 retry storm**
+   - **File:** `app/src/main/java/com/example/ai/PollinationsAdapter.kt`
+   - **Fix:** Added `PollinationsRequestCoordinator.recordPaymentRequired()` (15-minute block) and short-circuit check prior to routing. Verified in JVM unit test (`PASS`).
 
----
+6. **Escaped quotes dropping Gemini remote chat IDs**
+   - **File:** `app/src/main/java/com/example/gemini/protocol/GeminiWebProtocol.kt` (lines 238–252)
+   - **Evidence:** Discovered by `AioV6ProtocolAndStabilityTest` (`stream frame parser diffs cumulative text deltas and extracts remote ids`). Inside `wrb.fr` JSON envelopes, `c_`/`r_`/`rc_` IDs are escaped (`\"c_...\"`), so scanning only the raw chunk missed them.
+   - **Fix:** Unescape the inner payload first and search both `inner` and `chunk`. Re-verified in JVM unit test (`PASS`).
 
-## 3. On-Device Hardware Verification Gates (Pending Physical Android 8.1 Run)
+7. **Dusk cleanup deleting file caches / patch journals / project memory**
+   - **File:** `app/src/main/java/com/example/data/local/AioDatabase.kt`
+   - **Fix:** `wipeUnstarredCreationsAndAssets()` no longer clears `fileCacheDao`, `patchJournalDao`, or `projectMemoryDao`.
 
-Because this container runs JVM/Robolectric unit tests without an attached Android 8.1 phone or ADB:
-1. Run `Diagnostics -> Memory & Watchdog` after a 30-minute interactive session with 5 chats and 2 WebView creations on the Android 8.1 target phone; confirm **0 watchdog stalls > 2,000 ms** and **heap/PSS growth bounded** after `onTrimMemory`.
-2. Record real-device cold-start time, longest main-thread stall (`anr_watchdog.log`), and **LeakCanary** leak count if enabled in local debug builds.
+8. **Deleted Dusk projects lingering across ViewModels**
+   - **File:** `app/src/main/java/com/example/ui/AioAppShell.kt` (lines 924–934)
+   - **Fix:** Both `onDeleteDevFile` and `onDeleteHistoricalCreation` now call `mainViewModel.refreshDuskWorkspace()` after deletion.
+
+9. **Crash-loop and main-thread ANR blind spots**
+   - **Files:** `MainThreadWatchdog.kt`, `CrashLoopGuard.kt`, `RequestJournal.kt`, `AioApplication.kt`
+   - **Fix:** Wired 1 Hz main-thread stall detector (`>= 2s`), 2-crashes-in-60s safe-mode guard (skips auto-bootstrap), 50-item breadcrumb ring, and cookie-free per-turn request journals.
+
+### Medium — Chat Integrity, Dusk Compiler & UI Standard
+10. **Empty/degenerate replies (`"``"`) and raw HTML source dumps**
+    - **Files:** `IntentAndSpeechRouter.kt`, `ChatViewModel.kt` (lines 4547–4564, 4651–4672)
+    - **Fix:** Added `isEffectivelyEmptyResponse()` guard showing `"No answer came back"` with explicit actions; replaced raw HTML paste-back with `[[AIO_ATTACH:aio://project/.../project.aio|...]]` artifact link; stripped leading machine tags.
+
+11. **Placeholder previews & vague Dusk check retries**
+    - **Files:** `DuskProjectCompiler.kt`, `AioSandboxVfs.kt`, `DuskDependencyFetcher.kt`, `DuskBackgroundBuildManager.kt`
+    - **Fix:** Structured `DuskCheckFinding(file, line, message, severity)`, automatic rejection of `"Clean Architecture Dusk Workspace ready."` stubs, brace balance line numbers, retry-requires-hash-change cap (`max 3`), HTTPS allowlisted dependency fetcher with 5 MB cap & SHA-256 verification, and rich Stone-Indigo interactive template.
+
+12. **Elapsed timer ghosting & undersized controls**
+    - **Files:** `ReasoningStatusHeader.kt`, `ChatScreen.kt`, `SettingsScreen.kt`, `SettingsSubScreens.kt`, `FloatingCallTray.kt`
+    - **Fix:** Separated live tabular timer (`fontFeatureSettings = "tnum"`) from `AnimatedContent`; converted `SummaryTimelineSheet` to `.fillMaxHeight(0.85f)`; replaced bloated 3-tab Settings with calm grouped Stone Neutral + Deep Slate-Indigo hierarchy (`>= 56.dp` rows, `>= 48.dp` touch targets); upgraded minimized call orb to 4-form `FloatingCallTray`.
+
+13. **Voice speech reading code/markdown aloud**
+    - **File:** `UniversalVoiceEngine.kt` (lines 868–875)
+    - **Fix:** Delegated `sanitizeSpeechText` to `IntentAndSpeechRouter.cleanTextForSpeech`, converting code fences to `"I put the code in the chat."` and stripping links, markdown, and symbols.
+
+## Items Requiring Physical Android 8.1 Verification
+- Real-device heap dump / LeakCanary 30-minute session capture.
+- StrictMode disk/network check on Android 8.1 Chrome 101 WebView.
+- Live `StreamGenerate` / `RotateCookies` / usage-page frame captures from a signed-in Google account.
+- First-audio latency benchmark across 20 voice turns and barge-in `< 200 ms` measurement.

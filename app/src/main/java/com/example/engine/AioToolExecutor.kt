@@ -238,58 +238,77 @@ class AioToolExecutor(
                 val reqEnd = args.optInt("end_line", args.optInt("endLine", reqStart + 119)).coerceAtLeast(reqStart)
 
                 val resolved: Triple<String, String, String>? = withContext(Dispatchers.IO) {
-                    if (target == "pasted_text" || artifactId.isNotBlank()) {
-                        val dao = container.database.localSourceArtifactDao()
-                        val art = if (artifactId.isNotBlank()) {
-                            dao.getById(artifactId)
-                        } else if (conversationId.isNotBlank()) {
-                            dao.latestByConversation(conversationId)
-                        } else null
-                        art?.let { Triple(it.id, it.label, it.content) }
-                    } else {
-                        val fromHistory = if (conversationId.isNotBlank()) {
-                            val msgs = container.database.messageDao().listByConversation(conversationId)
-                                .map { com.example.ai.ChatTurn(if (it.role == "assistant") "assistant" else "user", it.content) }
-                            CreationSourceTracker.findLatestInHistory(msgs)?.let {
-                                Triple(it.contentHash, it.title, it.rawSource)
+                    val artDao = container.database.localSourceArtifactDao()
+                    val devDao = container.database.devFileDao()
+
+                    // 1) Explicit artifactId lookup across all stores
+                    if (artifactId.isNotBlank()) {
+                        artDao.getById(artifactId)?.let { return@withContext Triple(it.id, it.label, it.content) }
+                        devDao.getById(artifactId)?.let { return@withContext Triple(it.id, it.path, it.content) }
+                        val allDev = devDao.listAll()
+                        allDev.firstOrNull {
+                            it.projectId == artifactId ||
+                                it.identityHash == artifactId ||
+                                it.path.equals(artifactId, ignoreCase = true) ||
+                                it.path.endsWith("/$artifactId", ignoreCase = true)
+                        }?.let { return@withContext Triple(it.id, it.path, it.content) }
+                        // Fallback: check Dusk VFS by projectId or slug
+                        runCatching {
+                            val manifest = container.aioSandboxVfs.readManifest(artifactId)
+                            if (manifest != null) {
+                                val entry = manifest.normalizedMainPath()
+                                val text: String? = container.aioSandboxVfs.readFileContent(manifest.projectId, entry)
+                                    ?: container.aioSandboxVfs.readManifest(manifest.projectId)?.toJson()?.toString()
+                                if (!text.isNullOrBlank()) {
+                                    return@withContext Triple(manifest.projectId, entry, text)
+                                }
                             }
-                        } else null
-                        val fromDevFiles = fromHistory ?: container.database.devFileDao().listAll()
-                            .firstOrNull { it.path.startsWith("creations/") }
-                            ?.let { Triple(it.id, it.path, it.content) }
-
-                        // Spec §13.2: Fall back to CreationRegistryDao, then open project in VFS
-                        val fromRegistry = fromDevFiles ?: run {
-                            val reg = container.database.creationRegistryDao().findSourceForTarget(target)
-                                ?: (if (artifactId.isNotBlank()) container.database.creationRegistryDao().findSourceForTarget(artifactId) else null)
-                            if (reg != null) {
-                                val content = container.aioSandboxVfs.readFileContent(reg.projectId, reg.relativeFilePath)
-                                if (!content.isNullOrBlank()) {
-                                    Triple(reg.creationId, reg.relativeFilePath, content)
-                                } else null
-                            } else null
-                        }
-
-                        fromRegistry ?: run {
-                            val activeProjId = activeWorkspaceId.ifBlank { "default" }
-                            val projectFiles = container.aioSandboxVfs.listProjectFiles(activeProjId)
-                            val mainFile = projectFiles.firstOrNull { it.relativePath.endsWith("index.html", true) || it.relativePath.endsWith(".aio", true) }
-                                ?: projectFiles.firstOrNull()
-                            if (mainFile != null) {
-                                val content = container.aioSandboxVfs.readFileContent(activeProjId, mainFile.relativePath)
-                                if (!content.isNullOrBlank()) {
-                                    Triple(mainFile.sha256, mainFile.relativePath, content)
-                                } else null
-                            } else null
                         }
                     }
+
+                    // 2) Pasted text target
+                    if (target == "pasted_text" && conversationId.isNotBlank()) {
+                        artDao.latestByConversation(conversationId)?.let {
+                            return@withContext Triple(it.id, it.label, it.content)
+                        }
+                    }
+
+                    // 3) Active project in Dusk VFS
+                    if (projectId.isNotBlank()) {
+                        runCatching {
+                            val manifest = container.aioSandboxVfs.readManifest(projectId)
+                            if (manifest != null) {
+                                val entry = manifest.normalizedMainPath()
+                                val text = container.aioSandboxVfs.readFileContent(manifest.projectId, entry)
+                                if (!text.isNullOrBlank()) {
+                                    return@withContext Triple(manifest.projectId, entry, text)
+                                }
+                            }
+                        }
+                    }
+
+                    // 4) Latest creation extracted from conversation history
+                    val fromHistory = if (conversationId.isNotBlank()) {
+                        val msgs = container.database.messageDao().listByConversation(conversationId)
+                            .map { com.example.ai.ChatTurn(if (it.role == "assistant") "assistant" else "user", it.content) }
+                        CreationSourceTracker.findLatestInHistory(msgs)?.let {
+                            Triple(it.contentHash, it.title, it.rawSource)
+                        }
+                    } else null
+                    if (fromHistory != null) return@withContext fromHistory
+
+                    // 5) Most recent creation devFile matching projectId or creations/
+                    val allDev = devDao.listAll()
+                    val byProj = if (projectId.isNotBlank()) allDev.firstOrNull { it.projectId == projectId } else null
+                    (byProj ?: allDev.firstOrNull { it.path.startsWith("creations/") })
+                        ?.let { Triple(it.id, it.path, it.content) }
                 }
 
                 if (resolved == null) {
                     ToolExecResult(
                         success = false,
-                        summary = "No active creation file is open yet",
-                        outputForModel = "[READ_LOCAL_SOURCE]: No active creation source found for target='$target'. You can start scaffolding the project files directly in src/ (e.g. write_file 'src/index.html')."
+                        summary = "No active project file found yet",
+                        outputForModel = "[READ_LOCAL_SOURCE]: No saved source matched target='$target' artifact_id='$artifactId'. Use list_files or check project.aio first."
                     )
                 } else {
                     val (resolvedId, label, fullContent) = resolved

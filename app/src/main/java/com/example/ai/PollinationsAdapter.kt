@@ -49,13 +49,26 @@ object PollinationsRequestCoordinator {
 
     private const val MAX_COOLDOWN_MS = 120_000L
     private const val DEFAULT_429_COOLDOWN_MS = 4_000L
+    private const val PAYMENT_REQUIRED_BLOCK_MS = 15 * 60_000L
 
     private val semaphore = Semaphore(permits = 2)
     private val cooldownMutex = Mutex()
     private val cooldownUntilMs = HashMap<String, Long>()
+    @Volatile
+    private var paymentBlockedUntilMs: Long = 0L
 
     private val imageDedupMutex = Mutex()
     private val inFlightImages = HashMap<String, CompletableDeferred<Result<ByteArray>>>()
+
+    fun isPaymentBlocked(nowMs: Long = System.currentTimeMillis()): Boolean = nowMs < paymentBlockedUntilMs
+
+    fun recordPaymentRequired(nowMs: Long = System.currentTimeMillis()) {
+        paymentBlockedUntilMs = nowMs + PAYMENT_REQUIRED_BLOCK_MS
+    }
+
+    fun clearPaymentBlock() {
+        paymentBlockedUntilMs = 0L
+    }
 
     suspend fun <T> withPermit(block: suspend () -> T): T = semaphore.withPermit { block() }
 
@@ -111,6 +124,7 @@ object PollinationsRequestCoordinator {
     }
 
     suspend fun resetForTests() {
+        paymentBlockedUntilMs = 0L
         cooldownMutex.withLock { cooldownUntilMs.clear() }
         imageDedupMutex.withLock { inFlightImages.clear() }
     }
@@ -478,6 +492,18 @@ class PollinationsAdapter(
         var terminalEmitted = false
         var includeTools = fitted.second != null
 
+        val hasPollinationsKey = keyVault.getKey(SecretProviderKey.POLLINATIONS).isNotBlank()
+        if (!hasPollinationsKey && PollinationsRequestCoordinator.isPaymentBlocked()) {
+            emit(
+                NormalizedStreamEvent.Error(
+                    message = "Pollinations requires a paid API key (HTTP 402). Add a key in Models & Keys or choose another provider.",
+                    statusCode = 402,
+                    isUnavailable = true
+                )
+            )
+            return@flow
+        }
+
         PollinationsRequestCoordinator.withPermit {
             for ((attemptIdx, route) in routes.withIndex()) {
                 currentCoroutineContext().ensureActive()
@@ -531,6 +557,10 @@ class PollinationsAdapter(
                             lastStatusCode = resp.code
                             val retryHdr = resp.header("Retry-After").orEmpty()
                             when {
+                                resp.code == 402 -> {
+                                    PollinationsRequestCoordinator.recordPaymentRequired()
+                                    lastError = "Pollinations requires a paid API key (HTTP 402). Add a key in Models & Keys or choose another provider."
+                                }
                                 resp.code == 429 -> {
                                     sawRateLimit = true
                                     val waitMs = PollinationsRequestCoordinator.recordRateLimit(

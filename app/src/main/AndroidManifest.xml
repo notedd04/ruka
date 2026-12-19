@@ -117,13 +117,6 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
-        <activity
-            android:name=".gemini.android.GeminiWebSignInActivity"
-            android:exported="false"
-            android:hardwareAccelerated="true"
-            android:resizeableActivity="true"
-            android:theme="@style/Theme.AioMobile" />
-
         <service
             android:name=".data.remote.AioBuildStatusService"
             android:enabled="true"
@@ -131,7 +124,7 @@
             android:foregroundServiceType="dataSync" />
 
         <service
-            android:name=".gemini.android.GeminiForegroundTurnService"
+            android:name=".gemini.android.GeminiTurnForegroundService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />

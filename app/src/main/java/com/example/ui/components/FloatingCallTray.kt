@@ -1,29 +1,29 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -31,52 +31,55 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.BluetoothAudio
 import androidx.compose.material.icons.outlined.CallEnd
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ClosedCaption
-import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.Headset
+import androidx.compose.material.icons.outlined.ClosedCaptionOff
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
-import androidx.compose.material.icons.outlined.Send
+import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material.icons.outlined.PhoneInTalk
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.voice.VoiceCallPhase
 import com.example.voice.VoiceCallUiState
 import kotlinx.coroutines.delay
@@ -88,589 +91,601 @@ enum class CallTrayForm {
     PEEK
 }
 
+enum class VoiceAudioRoute(val label: String) {
+    SPEAKER("Speaker"),
+    EARPIECE("Earpiece"),
+    BLUETOOTH("Bluetooth")
+}
+
 /**
- * Clean, Calm 4-form Floating Call Tray per Spec §10.8:
- * - [CallTrayForm.DOT]: 48 dp draggable orb alone, snaps to screen edge.
- * - [CallTrayForm.PILL]: 56 dp tall floating pill with mini-orb, state word, timer, Mute and End.
- * - [CallTrayForm.PEEK]: swipe up / pull up shows last 3 transcript lines, type-while-talking input,
- *   audio route, captions toggle, and chat title link.
- * - [Full]: reached by tapping the pill or the full-screen icon.
+ * 4-form Floating Call Tray adhering to AIO v6 Spec v2 Section 10.8:
+ * - Dot (48dp draggable edge-snapping orb)
+ * - Pill (56dp calm default docked above tab bar / input)
+ * - Peek (last 3 transcript lines, type-while-talking, audio route, captions, chat link)
+ * - Full call screen (via tap / swipe up)
+ *
+ * Uses solid Material 3 theme surface, hairline border, single accent (error only on End),
+ * tabular timer figures, and 220-280ms spring morph with reduced-motion fade fallback.
  */
 @Composable
 fun FloatingCallTray(
     state: VoiceCallUiState,
-    boundChatTitle: String = "Active Chat",
-    reducedMotion: Boolean = false,
-    leftHandedMode: Boolean = false,
-    onExpandToFull: () -> Unit,
+    owningChatTitle: String = "Current chat",
+    buildProgressLabel: String? = null,
+    reducedMotionEnabled: Boolean = false,
+    leftHandedTrayEnabled: Boolean = false,
+    initialForm: CallTrayForm = CallTrayForm.PILL,
+    onExpandToFullCall: () -> Unit,
     onToggleMute: () -> Unit,
     onEndCall: () -> Unit,
+    onInterruptSpeaking: () -> Unit = {},
     onSendTypedMessage: (String) -> Unit = {},
     onJumpToChat: () -> Unit = {},
+    onOpenSummary: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
+    var form by remember { mutableStateOf(initialForm) }
+    var captionsEnabled by remember { mutableStateOf(true) }
+    var audioRoute by remember { mutableStateOf(VoiceAudioRoute.SPEAKER) }
+    var typedText by remember { mutableStateOf("") }
 
-    var form by rememberSaveable { mutableStateOf(CallTrayForm.PILL) }
-    var captionsEnabled by rememberSaveable { mutableStateOf(true) }
-    var audioRouteSpeaker by rememberSaveable { mutableStateOf(true) }
-    var typedDraft by rememberSaveable { mutableStateOf("") }
+    var elapsedSeconds by remember { mutableLongStateOf(0L) }
+    var idleSeconds by remember { mutableLongStateOf(0L) }
 
-    // Call duration timer in seconds
-    var elapsedSeconds by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(state.isOpen) {
-        while (state.isOpen) {
+    // Track call duration & idle guard (5 min prompt / 10 min auto-end per Spec v2 10.8)
+    LaunchedEffect(state.isCallRunning, state.phase, state.liveUserPartial) {
+        if (!state.isCallRunning) return@LaunchedEffect
+        while (state.isCallRunning) {
             delay(1000L)
-            elapsedSeconds++
+            elapsedSeconds += 1L
+            if (state.phase == VoiceCallPhase.LISTENING && state.liveUserPartial.isBlank()) {
+                idleSeconds += 1L
+                if (idleSeconds >= 600L) {
+                    onEndCall()
+                    break
+                }
+            } else {
+                idleSeconds = 0L
+            }
         }
     }
 
-    val formattedTimer = remember(elapsedSeconds) {
-        val mins = elapsedSeconds / 60
-        val secs = elapsedSeconds % 60
-        String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+    val statusWord = remember(state.phase, state.isMuted) {
+        when {
+            state.isMuted -> "Muted"
+            state.phase == VoiceCallPhase.CONNECTING -> "Reconnecting"
+            state.phase == VoiceCallPhase.LISTENING -> "Listening"
+            state.phase == VoiceCallPhase.THINKING -> "Thinking"
+            state.phase == VoiceCallPhase.SPEAKING -> "Speaking"
+            state.phase == VoiceCallPhase.ERROR -> "Waiting"
+            else -> "Ready"
+        }
     }
 
-    // Mini-orb pulse animation
-    val infiniteTransition = rememberInfiniteTransition(label = "tray_orb")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (state.phase == VoiceCallPhase.SPEAKING) 600 else 1400,
-                easing = if (reducedMotion) LinearEasing else FastOutSlowInEasing
-            ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_scale"
-    )
-
-    // State word per Spec §10.8
-    val stateWord = when {
-        state.isMuted -> "Muted"
-        state.phase == VoiceCallPhase.LISTENING -> "Listening"
-        state.phase == VoiceCallPhase.THINKING -> "Thinking"
-        state.phase == VoiceCallPhase.SPEAKING -> "Speaking"
-        state.phase == VoiceCallPhase.CONNECTING -> "Connecting"
-        state.phase == VoiceCallPhase.ERROR -> "Reconnecting"
-        else -> "Ready"
+    val timerText = remember(elapsedSeconds) {
+        val m = elapsedSeconds / 60
+        val s = elapsedSeconds % 60
+        "%d:%02d".format(m, s)
     }
+
+    val pulseScale = if (!reducedMotionEnabled && (state.phase == VoiceCallPhase.SPEAKING || state.phase == VoiceCallPhase.LISTENING)) {
+        val inf = rememberInfiniteTransition(label = "call_orb_pulse")
+        val p by inf.animateFloat(
+            initialValue = 0.94f,
+            targetValue = 1.08f,
+            animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+            label = "orb_scale"
+        )
+        p + (state.amplitude.coerceIn(0f, 1f) * 0.14f)
+    } else {
+        1f
+    }
+
+    val showIdlePrompt = idleSeconds in 300L..599L
 
     BoxWithConstraints(
         modifier = modifier
-            .fillMaxSize()
-            .testTag("floating_call_tray_root")
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        val maxW = constraints.maxWidth.toFloat()
-        val maxH = constraints.maxHeight.toFloat()
+        val maxWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        var dotOffsetX by remember(leftHandedTrayEnabled) {
+            mutableFloatStateOf(if (leftHandedTrayEnabled) 0f else (maxWidthPx - 144f).coerceAtLeast(0f))
+        }
+        var dotOffsetY by remember { mutableFloatStateOf(0f) }
 
-        var dotOffsetX by remember { mutableFloatStateOf(if (leftHandedMode) 16f else (maxW - 64f * density.density)) }
-        var dotOffsetY by remember { mutableFloatStateOf(maxH * 0.45f) }
-
-        when (form) {
-            CallTrayForm.DOT -> {
-                // Form 1: Dot (48 dp draggable orb alone, snaps to edge per Spec §10.8)
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset(dotOffsetX.roundToInt(), dotOffsetY.roundToInt()) }
-                        .size(48.dp)
-                        .shadow(4.dp, CircleShape)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                        .pointerInput(Unit) {
-                            detectDragGestures(
-                                onDragEnd = {
-                                    // Snap to nearest horizontal edge
-                                    val screenMid = maxW / 2f
-                                    dotOffsetX = if (dotOffsetX < screenMid) 16f else (maxW - 48f * density.density - 16f)
-                                }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                dotOffsetX = (dotOffsetX + dragAmount.x).coerceIn(12f, maxW - 48f * density.density - 12f)
-                                dotOffsetY = (dotOffsetY + dragAmount.y).coerceIn(60f, maxH - 120f * density.density)
-                            }
-                        }
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            form = CallTrayForm.PILL
-                        }
-                        .testTag("floating_call_tray_dot"),
-                    contentAlignment = Alignment.Center
-                ) {
+        AnimatedContent(
+            targetState = form,
+            transitionSpec = {
+                if (reducedMotionEnabled) {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(160))
+                } else {
+                    (fadeIn(tween(220)) + scaleIn(tween(240), initialScale = 0.92f)) togetherWith
+                        (fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.94f))
+                }
+            },
+            label = "floating_call_tray_morph"
+        ) { targetForm ->
+            when (targetForm) {
+                CallTrayForm.DOT -> {
                     Box(
                         modifier = Modifier
-                            .size((26.dp * (if (reducedMotion) 1f else pulseScale)))
-                            .clip(CircleShape)
-                            .background(
-                                if (state.isMuted) MaterialTheme.colorScheme.outline
-                                else MaterialTheme.colorScheme.primary
-                            )
-                    )
-                }
-            }
-
-            CallTrayForm.PILL -> {
-                // Form 2: Pill (default, 56 dp tall, floating with 12 dp margins per Spec §10.8)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 6.dp,
-                        shadowElevation = 6.dp,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
                             .fillMaxWidth()
-                            .widthIn(max = 520.dp)
-                            .height(56.dp)
-                            .clickable {
-                                // Tap to expand to Peek
-                                form = CallTrayForm.PEEK
-                            }
-                            .testTag("floating_call_tray_pill")
+                            .padding(vertical = 2.dp),
+                        contentAlignment = if (leftHandedTrayEnabled) Alignment.CenterStart else Alignment.CenterEnd
                     ) {
-                        Row(
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shadowElevation = 6.dp,
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .offset { IntOffset(dotOffsetX.roundToInt().coerceIn(0, (maxWidthPx - 140f).roundToInt().coerceAtLeast(0)), dotOffsetY.roundToInt().coerceIn(-200, 0)) }
+                                .size(48.dp)
+                                .pointerInput(maxWidthPx) {
+                                    detectDragGestures(
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dotOffsetX += dragAmount.x
+                                            dotOffsetY += dragAmount.y
+                                        },
+                                        onDragEnd = {
+                                            // Snap smoothly to nearest horizontal edge
+                                            dotOffsetX = if (dotOffsetX < maxWidthPx / 2f) 0f else (maxWidthPx - 144f).coerceAtLeast(0f)
+                                        }
+                                    )
+                                }
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    form = CallTrayForm.PILL
+                                }
+                                .semantics {
+                                    contentDescription = "Voice call $statusWord, $timerText. Tap to expand."
+                                    liveRegion = LiveRegionMode.Polite
+                                }
+                                .testTag("call_tray_dot")
                         ) {
-                            // Left section (or right in left-handed mode): Mini orb + State word + timer
-                            val infoSection = @Composable {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    // Mini orb
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size((16.dp * (if (reducedMotion) 1f else pulseScale)))
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (state.isMuted) MaterialTheme.colorScheme.outline
-                                                    else MaterialTheme.colorScheme.primary
-                                                )
-                                        )
-                                    }
-
-                                    Column(verticalArrangement = Arrangement.Center) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = stateWord,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = "·",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.outline
-                                            )
-                                            Text(
-                                                text = formattedTimer,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-
-                                        // Optional live caption line
-                                        if (captionsEnabled && (state.liveUserPartial.isNotBlank() || state.currentReplyPartial.isNotBlank())) {
-                                            val captionText = if (state.currentReplyPartial.isNotBlank()) state.currentReplyPartial else state.liveUserPartial
-                                            Text(
-                                                text = captionText,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = MaterialTheme.colorScheme.outline
-                                            )
-                                        }
-                                    }
+                            Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .scale(pulseScale)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                if (state.isMuted) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MicOff,
+                                        contentDescription = "Muted",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                 }
-                            }
-
-                            // Controls section: Mute & End buttons (48 dp touch targets)
-                            val controlsSection = @Composable {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    // Shrink to Dot icon
-                                    IconButton(
-                                        onClick = { form = CallTrayForm.DOT },
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("tray_shrink_to_dot_btn")
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(10.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.outline)
-                                        )
-                                    }
-
-                                    // One-tap Mute
-                                    IconButton(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onToggleMute()
-                                        },
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("tray_mute_btn")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (state.isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
-                                            contentDescription = if (state.isMuted) "Unmute call" else "Mute call",
-                                            tint = if (state.isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-
-                                    // One-tap End (alarm red tint, firm haptic per Spec §10.8)
-                                    IconButton(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onEndCall()
-                                        },
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("tray_end_call_btn")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CallEnd,
-                                            contentDescription = "End voice call",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (leftHandedMode) {
-                                controlsSection()
-                                infoSection()
-                            } else {
-                                infoSection()
-                                controlsSection()
                             }
                         }
                     }
                 }
-            }
 
-            CallTrayForm.PEEK -> {
-                // Form 3: Peek (pull up shows last 3 turns, type-while-talking, route selector, captions toggle)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 8.dp,
-                        shadowElevation = 8.dp,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 560.dp)
-                            .testTag("floating_call_tray_peek")
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            // Header row: chat name link + timer + expand to full + collapse to pill
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                CallTrayForm.PILL -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (showIdlePrompt) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.clickable {
-                                        onJumpToChat()
-                                    }
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = boundChatTitle,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 200.dp)
-                                    )
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                                        contentDescription = "Go to bound chat",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = formattedTimer,
+                                        text = "Still there? Ending soon to save usage.",
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f)
                                     )
-
-                                    // Expand to Full call screen
-                                    IconButton(
-                                        onClick = onExpandToFull,
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Fullscreen,
-                                            contentDescription = "Open full call screen",
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-
-                                    // Collapse back to Pill
-                                    IconButton(
-                                        onClick = { form = CallTrayForm.PILL },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(16.dp)
-                                                .height(3.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                                .background(MaterialTheme.colorScheme.outline)
-                                        )
+                                    TextButton(onClick = { idleSeconds = 0L }) {
+                                        Text("Keep open")
                                     }
                                 }
                             }
+                        }
 
-                            // Last 3 transcript turns (Spec §10.8)
-                            val recentTurns = state.transcriptTurns.takeLast(3)
-                            if (recentTurns.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    recentTurns.forEach { turn ->
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.Top
-                                        ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shadowElevation = 6.dp,
+                            shape = RoundedCornerShape(28.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .pointerInput(Unit) {
+                                    detectVerticalDragGestures { _, dragAmount ->
+                                        if (dragAmount < -24f) form = CallTrayForm.PEEK
+                                        else if (dragAmount > 24f) form = CallTrayForm.DOT
+                                    }
+                                }
+                                .testTag("call_tray_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (leftHandedTrayEnabled) {
+                                    CallTrayEndAndMuteButtons(
+                                        isMuted = state.isMuted,
+                                        onToggleMute = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleMute()
+                                        },
+                                        onEndCall = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onEndCall()
+                                        }
+                                    )
+                                }
+
+                                // Mini orb (tapping interrupts speech or expands full call)
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            if (state.phase == VoiceCallPhase.SPEAKING) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onInterruptSpeaking()
+                                            } else {
+                                                onExpandToFullCall()
+                                            }
+                                        }
+                                        .testTag("call_tray_orb_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(26.dp)
+                                            .scale(pulseScale)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                    if (state.isMuted) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.MicOff,
+                                            contentDescription = "Muted",
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+
+                                // Status + tabular timer + optional build chip
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onExpandToFullCall() }
+                                        .padding(horizontal = 4.dp)
+                                        .semantics { liveRegion = LiveRegionMode.Polite }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = statusWord,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = timerText,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (!buildProgressLabel.isNullOrBlank()) {
+                                        Text(
+                                            text = buildProgressLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.clickable { onOpenSummary() }
+                                        )
+                                    } else if (captionsEnabled) {
+                                        val caption = state.liveUserPartial.ifBlank { state.currentReplyPartial }
+                                        if (caption.isNotBlank()) {
                                             Text(
-                                                text = if (turn.isUser) "You:" else "AIO:",
+                                                text = caption,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (turn.isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
-                                            )
-                                            Text(
-                                                text = turn.text,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
                                 }
-                            }
 
-                            // Route Selector & Captions toggle
+                                // Peek toggle
+                                IconButton(
+                                    onClick = { form = CallTrayForm.PEEK },
+                                    modifier = Modifier.testTag("call_tray_peek_toggle")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.KeyboardArrowUp,
+                                        contentDescription = "Expand call preview",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                if (!leftHandedTrayEnabled) {
+                                    CallTrayEndAndMuteButtons(
+                                        isMuted = state.isMuted,
+                                        onToggleMute = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleMute()
+                                        },
+                                        onEndCall = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onEndCall()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                CallTrayForm.PEEK -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 6.dp,
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    if (dragAmount > 28f) form = CallTrayForm.PILL
+                                    else if (dragAmount < -28f) onExpandToFullCall()
+                                }
+                            }
+                            .testTag("call_tray_peek")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                // Audio route toggle (Speaker vs Earpiece/Headset)
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (audioRouteSpeaker) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.clickable {
-                                        audioRouteSpeaker = !audioRouteSpeaker
-                                    }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onJumpToChat() }
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (audioRouteSpeaker) Icons.AutoMirrored.Outlined.VolumeUp else Icons.Outlined.Headset,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = if (audioRouteSpeaker) "Speaker" else "Earpiece",
-                                            style = MaterialTheme.typography.labelMedium
-                                        )
-                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .scale(pulseScale)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                    Text(
+                                        text = "$statusWord · $timerText",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Outlined.ChatBubbleOutline,
+                                        contentDescription = "Open owning chat",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = owningChatTitle,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-
-                                // Captions toggle
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (captionsEnabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.clickable {
-                                        captionsEnabled = !captionsEnabled
-                                    }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                Row {
+                                    IconButton(
+                                        onClick = { form = CallTrayForm.PILL },
+                                        modifier = Modifier.testTag("call_tray_collapse_peek")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.ClosedCaption,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
+                                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                                            contentDescription = "Collapse preview"
                                         )
-                                        Text(
-                                            text = if (captionsEnabled) "Captions ON" else "Captions OFF",
-                                            style = MaterialTheme.typography.labelMedium
+                                    }
+                                    IconButton(
+                                        onClick = onExpandToFullCall,
+                                        modifier = Modifier.testTag("call_tray_open_full")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.OpenInFull,
+                                            contentDescription = "Open full call screen"
                                         )
                                     }
                                 }
                             }
 
-                            // Type while talking text field (Spec §10.8)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                            // Last 3 transcript lines
+                            val recentTurns = state.transcriptTurns.takeLast(3)
+                            if (recentTurns.isEmpty()) {
+                                Text(
+                                    text = "Live transcript appears here as you speak.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                recentTurns.forEach { turn ->
+                                    Text(
+                                        text = "${if (turn.isUser) "You" else "AIO"}: ${turn.text}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (turn.isUser) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            // Type while talking
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedTextField(
-                                    value = typedDraft,
-                                    onValueChange = { typedDraft = it },
-                                    placeholder = { Text("Type while talking...", style = MaterialTheme.typography.bodySmall) },
+                                    value = typedText,
+                                    onValueChange = { typedText = it },
+                                    placeholder = { Text("Type into this call…", style = MaterialTheme.typography.bodySmall) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("tray_type_while_talking_input"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                                    ),
-                                    singleLine = true
+                                        .testTag("call_tray_typed_input")
                                 )
                                 IconButton(
                                     onClick = {
-                                        val text = typedDraft.trim()
-                                        if (text.isNotBlank()) {
-                                            onSendTypedMessage(text)
-                                            typedDraft = ""
+                                        val msg = typedText.trim()
+                                        if (msg.isNotEmpty()) {
+                                            idleSeconds = 0L
+                                            onSendTypedMessage(msg)
+                                            typedText = ""
                                         }
                                     },
-                                    enabled = typedDraft.isNotBlank(),
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("tray_send_typed_btn")
+                                    modifier = Modifier.testTag("call_tray_send_typed")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Send,
-                                        contentDescription = "Send typed message into call",
-                                        tint = if (typedDraft.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                        modifier = Modifier.size(20.dp)
+                                        imageVector = Icons.AutoMirrored.Outlined.Send,
+                                        contentDescription = "Send message to call",
+                                        tint = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
 
-                            // Bottom actions row: Mute & End Call
+                            // Bottom control bar: route, captions, dot shrink, mute, end
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (state.isMuted) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onToggleMute()
-                                        }
-                                        .testTag("peek_mute_btn")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    IconButton(
+                                        onClick = {
+                                            val next = when (audioRoute) {
+                                                VoiceAudioRoute.SPEAKER -> VoiceAudioRoute.EARPIECE
+                                                VoiceAudioRoute.EARPIECE -> VoiceAudioRoute.BLUETOOTH
+                                                VoiceAudioRoute.BLUETOOTH -> VoiceAudioRoute.SPEAKER
+                                            }
+                                            audioRoute = next
+                                        },
+                                        modifier = Modifier.testTag("call_tray_audio_route")
                                     ) {
                                         Icon(
-                                            imageVector = if (state.isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
-                                            contentDescription = null,
-                                            tint = if (state.isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = if (state.isMuted) "Unmute" else "Mute",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (state.isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                            imageVector = when (audioRoute) {
+                                                VoiceAudioRoute.SPEAKER -> Icons.Outlined.VolumeUp
+                                                VoiceAudioRoute.EARPIECE -> Icons.Outlined.PhoneInTalk
+                                                VoiceAudioRoute.BLUETOOTH -> Icons.Outlined.BluetoothAudio
+                                            },
+                                            contentDescription = "Audio route: ${audioRoute.label}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
-                                    modifier = Modifier
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onEndCall()
-                                        }
-                                        .testTag("peek_end_call_btn")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    IconButton(
+                                        onClick = { captionsEnabled = !captionsEnabled },
+                                        modifier = Modifier.testTag("call_tray_captions_toggle")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Outlined.CallEnd,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = "End Call",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.error
+                                            imageVector = if (captionsEnabled) Icons.Outlined.ClosedCaption else Icons.Outlined.ClosedCaptionOff,
+                                            contentDescription = if (captionsEnabled) "Hide captions" else "Show captions",
+                                            tint = if (captionsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    TextButton(
+                                        onClick = { form = CallTrayForm.DOT },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Shrink")
+                                    }
                                 }
+                                CallTrayEndAndMuteButtons(
+                                    isMuted = state.isMuted,
+                                    onToggleMute = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleMute()
+                                    },
+                                    onEndCall = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onEndCall()
+                                    }
+                                )
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallTrayEndAndMuteButtons(
+    isMuted: Boolean,
+    onToggleMute: () -> Unit,
+    onEndCall: () -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            onClick = onToggleMute,
+            modifier = Modifier.testTag("call_tray_mute_btn")
+        ) {
+            Icon(
+                imageVector = if (isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
+                contentDescription = if (isMuted) "Unmute microphone" else "Mute microphone",
+                tint = if (isMuted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+            )
+        }
+        Spacer(Modifier.width(2.dp))
+        IconButton(
+            onClick = onEndCall,
+            modifier = Modifier.testTag("call_tray_end_btn")
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.error,
+                shape = CircleShape,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.CallEnd,
+                        contentDescription = "End call",
+                        tint = MaterialTheme.colorScheme.onError,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }

@@ -2043,9 +2043,42 @@ class AioSandboxVfs(
 
     private fun buildModularWebAppTemplate(title: String): Map<String, String> = linkedMapOf(
         "src/styles/app.css" to """
-            :root { color-scheme: dark; font-family: system-ui, -apple-system, sans-serif; }
-            body { margin: 0; background: #111315; color: #e3e3e3; padding: max(16px, env(safe-area-inset-top)) 16px 24px; }
-            .shell { max-width: 680px; margin: 0 auto; background: #191c20; border: 1px solid #2b3036; border-radius: 16px; padding: 18px; }
+            :root {
+              --bg: #f7f6f3;
+              --surface: #ffffff;
+              --hairline: #e6e3dc;
+              --ink: #18181b;
+              --muted: #64646b;
+              --accent: #37426b;
+              --accent-soft: #eceff6;
+              color-scheme: light dark;
+              font-family: system-ui, -apple-system, sans-serif;
+            }
+            @media (prefers-color-scheme: dark) {
+              :root {
+                --bg: #111214;
+                --surface: #191b1f;
+                --hairline: #2a2d34;
+                --ink: #f2f2f4;
+                --muted: #9ca3af;
+                --accent: #8fa2d6;
+                --accent-soft: #242b3d;
+              }
+            }
+            * { box-sizing: border-box; }
+            body { margin: 0; background: var(--bg); color: var(--ink); padding: max(16px, env(safe-area-inset-top)) 16px 88px; }
+            .shell { max-width: 680px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+            .header { display: flex; justify-content: space-between; align-items: center; }
+            .header h1 { font-size: 20px; margin: 0; font-weight: 600; }
+            .badge { background: var(--accent-soft); color: var(--accent); padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500; }
+            .card { background: var(--surface); border: 1px solid var(--hairline); border-radius: 16px; padding: 14px; }
+            .row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--hairline); }
+            .row:last-child { border-bottom: none; }
+            input[type="text"] { width: 100%; background: var(--surface); color: var(--ink); border: 1px solid var(--hairline); border-radius: 12px; padding: 11px 12px; font-size: 15px; }
+            button.primary { background: var(--accent); color: #fff; border: none; border-radius: 10px; padding: 10px 14px; font-size: 14px; font-weight: 500; cursor: pointer; }
+            button.tab { flex: 1; background: transparent; color: var(--muted); border: none; padding: 10px; font-size: 13px; border-radius: 10px; cursor: pointer; }
+            button.tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+            .tabs { display: flex; gap: 6px; background: var(--surface); border: 1px solid var(--hairline); padding: 4px; border-radius: 14px; }
         """.trimIndent(),
         "src/state/store.js" to """
             export const createStore = (initial) => {
@@ -2069,12 +2102,68 @@ class AioSandboxVfs(
             </head>
             <body>
               <main class="shell" id="app-root">
-                <h2 style="margin-top:0">$title</h2>
-                <p style="opacity:.8">Clean Architecture Dusk Workspace ready.</p>
+                <div class="header">
+                  <h1>$title</h1>
+                  <span class="badge" id="item-count">0 items</span>
+                </div>
+                <div class="tabs" role="tablist">
+                  <button class="tab active" data-tab="overview">Overview</button>
+                  <button class="tab" data-tab="items">Items</button>
+                </div>
+                <section class="card" id="composer">
+                  <div style="display:flex;gap:8px">
+                    <input type="text" id="entry-input" placeholder="Add a new item…" />
+                    <button class="primary" id="add-btn">Add</button>
+                  </div>
+                </section>
+                <section class="card" id="list-card"></section>
               </main>
-              <script type="module">
-                import { createStore } from './state/store.js';
-                window.__duskStore = createStore({ title: "$title" });
+              <script>
+                const state = { tab: 'overview', items: ['Welcome note', 'Quick task'] };
+                const listEl = document.getElementById('list-card');
+                const countEl = document.getElementById('item-count');
+                const inputEl = document.getElementById('entry-input');
+                function render() {
+                  countEl.textContent = state.items.length + (state.items.length === 1 ? ' item' : ' items');
+                  listEl.innerHTML = '';
+                  if (!state.items.length) {
+                    const p = document.createElement('p');
+                    p.style.color = 'var(--muted)';
+                    p.textContent = 'No items yet. Add one above.';
+                    listEl.appendChild(p);
+                    return;
+                  }
+                  state.items.forEach((label, idx) => {
+                    const row = document.createElement('div');
+                    row.className = 'row';
+                    const txt = document.createElement('span');
+                    txt.style.flex = '1';
+                    txt.textContent = label;
+                    const del = document.createElement('button');
+                    del.className = 'tab';
+                    del.style.flex = '0';
+                    del.textContent = 'Remove';
+                    del.onclick = () => { state.items.splice(idx, 1); render(); };
+                    row.appendChild(txt);
+                    row.appendChild(del);
+                    listEl.appendChild(row);
+                  });
+                }
+                document.getElementById('add-btn').onclick = () => {
+                  const val = inputEl.value.trim();
+                  if (!val) return;
+                  state.items.unshift(val);
+                  inputEl.value = '';
+                  render();
+                };
+                document.querySelectorAll('.tab[data-tab]').forEach((btn) => {
+                  btn.onclick = () => {
+                    state.tab = btn.dataset.tab;
+                    document.querySelectorAll('.tab[data-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+                    render();
+                  };
+                });
+                render();
               </script>
             </body>
             </html>

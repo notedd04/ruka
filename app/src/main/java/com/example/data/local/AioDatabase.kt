@@ -792,11 +792,6 @@ suspend fun AioDatabase.wipeUnstarredCreationsAndAssets(): UnstarredWipeSnapshot
             )
         )
         creationCheckpointDao().deleteByCreationId(file.id)
-        if (file.projectId.isNotBlank()) {
-            fileCacheDao().deleteByProject(file.projectId)
-            patchJournalDao().deleteByProject(file.projectId)
-            projectMemoryDao().deleteByProject(file.projectId)
-        }
     }
     devFileDao().deleteAllUnstarredCreations()
     creativeAssetDao().deleteAllUnstarred()

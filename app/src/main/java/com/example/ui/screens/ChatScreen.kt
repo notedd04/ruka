@@ -455,6 +455,7 @@ fun ChatScreen(
     onRetryHighDemand: () -> Unit = {},
     onSwitchTierAndRetry: (AioTier) -> Unit = {},
     onDismissHighDemand: () -> Unit = {},
+    onSwitchWebAccount: () -> Unit = {},
     audioPlaybackState: com.example.engine.AudioPlaybackState = com.example.engine.AudioPlaybackState(),
     onTogglePlayAudio: (String) -> Unit = {},
     onSeekAudio: (Int) -> Unit = {},
@@ -2514,7 +2515,7 @@ fun ChatScreen(
 
             if (highDemandPause != null) {
                 Surface(
-                    color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
@@ -2540,12 +2541,12 @@ fun ChatScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Schedule,
-                                    contentDescription = "Request paused",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    contentDescription = if (highDemandPause.isEmptyResponse) "No answer came back" else "Request paused",
+                                    tint = if (highDemandPause.isEmptyResponse) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "Request paused",
+                                    text = if (highDemandPause.isEmptyResponse) "No answer came back" else "Request paused",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -2553,12 +2554,12 @@ fun ChatScreen(
                             }
                             IconButton(
                                 onClick = onDismissHighDemand,
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.testTag("high_demand_dismiss_btn")
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
                                     contentDescription = "Dismiss pause notice",
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -2567,13 +2568,27 @@ fun ChatScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (highDemandPause.failedModelName.isNotBlank() || highDemandPause.resetTimeHint.isNotBlank()) {
+                            val metaLine = buildString {
+                                if (highDemandPause.failedModelName.isNotBlank()) append(highDemandPause.failedModelName)
+                                if (highDemandPause.resetTimeHint.isNotBlank()) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("Resets ${highDemandPause.resetTimeHint}")
+                                }
+                            }
+                            Text(
+                                text = metaLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
                                 onClick = onRetryHighDemand,
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("high_demand_retry_btn")
@@ -2582,12 +2597,34 @@ fun ChatScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Retry")
                             }
+                            if (highDemandPause.canSwitchWebAccount) {
+                                OutlinedButton(
+                                    onClick = onSwitchWebAccount,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("high_demand_switch_account_btn")
+                                ) {
+                                    Text("Switch account")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (developerMode) showModelPicker = true else showTierPicker = true
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("high_demand_choose_model_btn")
+                            ) {
+                                Text("Choose another model")
+                            }
                             AioTier.entries.filter { it != highDemandPause.tier }.forEach { altTier ->
                                 OutlinedButton(
                                     onClick = { onSwitchTierAndRetry(altTier) },
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
-                                        .heightIn(min = 36.dp)
+                                        .heightIn(min = 48.dp)
                                         .testTag("high_demand_switch_${altTier.name.lowercase()}")
                                 ) {
                                     Text("Try ${altTier.label}")

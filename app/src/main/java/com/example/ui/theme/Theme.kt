@@ -29,6 +29,14 @@ enum class ThemeProfile(
     val previewSecondary: Color,
     val previewBackdrop: Color
 ) {
+    STONE_INDIGO(
+        label = "Stone Indigo",
+        tagline = "Calm Studio Default",
+        description = "Warm stone neutral surfaces with a single deep slate-indigo accent for clarity and focus.",
+        previewPrimary = Color(0xFF37426B),
+        previewSecondary = Color(0xFF8FA2D6),
+        previewBackdrop = Color(0xFF111214)
+    ),
     COBALT_OBSIDIAN(
         label = "Cobalt Obsidian",
         tagline = "Electric Sapphire",
@@ -124,13 +132,14 @@ data class AioVisualTokens(
 )
 
 val LocalAioVisualTokens = compositionLocalOf {
-    resolveAioVisualTokens(ThemeProfile.COBALT_OBSIDIAN, isDark = true)
+    resolveAioVisualTokens(ThemeProfile.STONE_INDIGO, isDark = true)
 }
 
 val LocalIconCostume = compositionLocalOf { IconCostume.NEUMORPHIC_GLASS }
 
 fun resolveAioVisualTokens(profile: ThemeProfile, isDark: Boolean): AioVisualTokens {
     val accentPrimary = when (profile) {
+        ThemeProfile.STONE_INDIGO -> if (isDark) StoneDarkAccent else StoneLightAccent
         ThemeProfile.COBALT_OBSIDIAN -> if (isDark) CobaltDarkPrimary else CobaltLightPrimary
         ThemeProfile.CYBERPUNK_NEON -> if (isDark) CyberDarkPrimary else CyberLightPrimary
         ThemeProfile.SUNSET_LUXE -> if (isDark) SunsetDarkPrimary else SunsetLightPrimary
@@ -138,6 +147,7 @@ fun resolveAioVisualTokens(profile: ThemeProfile, isDark: Boolean): AioVisualTok
         ThemeProfile.ARCTIC_AURORA -> if (isDark) ArcticDarkPrimary else ArcticLightPrimary
     }
     val accentSecondary = when (profile) {
+        ThemeProfile.STONE_INDIGO -> if (isDark) StoneDarkMuted else StoneLightMuted
         ThemeProfile.COBALT_OBSIDIAN -> if (isDark) CobaltDarkTertiary else CobaltLightTertiary
         ThemeProfile.CYBERPUNK_NEON -> if (isDark) CyberDarkSecondary else CyberLightSecondary
         ThemeProfile.SUNSET_LUXE -> if (isDark) SunsetDarkSecondary else SunsetLightSecondary
@@ -161,14 +171,14 @@ fun resolveAioVisualTokens(profile: ThemeProfile, isDark: Boolean): AioVisualTok
             glassSurfaceElevated = SlateDarkSurfaceElevated,
             glassBorderTop = SlateDarkDivider,
             glassBorderBottom = SlateDarkDivider,
-            neuShadowDark = Color(0xFF050507).copy(alpha = 0.60f),
-            neuHighlightLight = Color.White.copy(alpha = 0.06f),
-            orbCoreInner = SlateDarkOnSurface,
+            neuShadowDark = Color(0xFF010409).copy(alpha = 0.72f),
+            neuHighlightLight = Color.White.copy(alpha = 0.08f),
+            orbCoreInner = Color(0xFFE6EDF3),
             orbCoreMid = accentPrimary,
             orbCoreOuter = SlateDarkCanvas,
             voiceBackdrop = SlateDarkCanvas,
-            codeSurface = EditorialCodeSurfaceDark,
-            codeHeaderSurface = EditorialCodeHeaderDark,
+            codeSurface = SlateDarkCanvas,
+            codeHeaderSurface = SlateDarkSurface,
             codeKeyword = accentPrimary,
             codeTag = accentSecondary,
             codeComment = SlateDarkOnSurfaceVariant,
@@ -190,24 +200,80 @@ fun resolveAioVisualTokens(profile: ThemeProfile, isDark: Boolean): AioVisualTok
             glassSurfaceElevated = SlateLightSurfaceLow,
             glassBorderTop = SlateLightDivider,
             glassBorderBottom = SlateLightOutline,
-            neuShadowDark = Color(0xFF8C877C).copy(alpha = 0.16f),
+            neuShadowDark = Color(0xFF94A3B8).copy(alpha = 0.20f),
             neuHighlightLight = Color.White.copy(alpha = 0.90f),
-            orbCoreInner = SlateLightSurfaceElevated,
+            orbCoreInner = Color(0xFFE2E8F0),
             orbCoreMid = accentPrimary,
             orbCoreOuter = SlateLightOnSurface,
-            voiceBackdrop = SlateLightCanvas,
-            codeSurface = EditorialCodeSurfaceLight,
-            codeHeaderSurface = EditorialCodeHeaderLight,
+            voiceBackdrop = StoneLightCanvas,
+            codeSurface = StoneLightSurfaceLow,
+            codeHeaderSurface = StoneLightSurfaceHigh,
             codeKeyword = accentPrimary,
-            codeTag = accentSecondary,
-            codeComment = SlateLightOnSurfaceVariant,
+            codeTag = StoneLightInk,
+            codeComment = StoneLightMuted,
             freeBadge = accentPrimary,
-            paidBadge = SlateLightOnSurfaceVariant
+            paidBadge = StoneLightMuted
         )
     }
 }
 
 fun resolveColorScheme(profile: ThemeProfile, isDark: Boolean): ColorScheme = when (profile) {
+    ThemeProfile.STONE_INDIGO -> if (isDark) {
+        darkColorScheme(
+            primary = StoneDarkAccent,
+            onPrimary = StoneDarkCanvas,
+            primaryContainer = StoneDarkAccentSoft,
+            onPrimaryContainer = StoneDarkInk,
+            secondary = StoneDarkMuted,
+            onSecondary = StoneDarkCanvas,
+            secondaryContainer = StoneDarkSurfaceHigh,
+            onSecondaryContainer = StoneDarkInk,
+            tertiary = StoneDarkAccent,
+            tertiaryContainer = StoneDarkAccentSoft,
+            onTertiaryContainer = StoneDarkInk,
+            background = StoneDarkCanvas,
+            onBackground = StoneDarkInk,
+            surface = StoneDarkSurface,
+            onSurface = StoneDarkInk,
+            surfaceVariant = StoneDarkSurfaceLow,
+            onSurfaceVariant = StoneDarkMuted,
+            surfaceContainerLowest = StoneDarkCanvas,
+            surfaceContainerLow = StoneDarkSurfaceLow,
+            surfaceContainer = StoneDarkSurface,
+            surfaceContainerHigh = StoneDarkSurfaceHigh,
+            outline = StoneDarkOutline,
+            outlineVariant = StoneDarkHairline,
+            error = StoneDarkDanger
+        )
+    } else {
+        lightColorScheme(
+            primary = StoneLightAccent,
+            onPrimary = StoneLightSurface,
+            primaryContainer = StoneLightAccentSoft,
+            onPrimaryContainer = StoneLightAccent,
+            secondary = StoneLightMuted,
+            onSecondary = StoneLightSurface,
+            secondaryContainer = StoneLightSurfaceLow,
+            onSecondaryContainer = StoneLightInk,
+            tertiary = StoneLightAccent,
+            tertiaryContainer = StoneLightAccentSoft,
+            onTertiaryContainer = StoneLightAccent,
+            background = StoneLightCanvas,
+            onBackground = StoneLightInk,
+            surface = StoneLightSurface,
+            onSurface = StoneLightInk,
+            surfaceVariant = StoneLightSurfaceLow,
+            onSurfaceVariant = StoneLightMuted,
+            surfaceContainerLowest = StoneLightSurface,
+            surfaceContainerLow = StoneLightSurfaceLow,
+            surfaceContainer = StoneLightSurface,
+            surfaceContainerHigh = StoneLightSurfaceHigh,
+            outline = StoneLightOutline,
+            outlineVariant = StoneLightHairline,
+            error = StoneLightDanger
+        )
+    }
+
     ThemeProfile.COBALT_OBSIDIAN -> if (isDark) {
         darkColorScheme(
             primary = CobaltDarkPrimary,
@@ -492,7 +558,7 @@ fun resolveColorScheme(profile: ThemeProfile, isDark: Boolean): ColorScheme = wh
 @Composable
 fun AioMobileTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
-    themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
+    themeProfile: ThemeProfile = ThemeProfile.STONE_INDIGO,
     iconCostume: IconCostume = IconCostume.NEUMORPHIC_GLASS,
     moreVisualsEnabled: Boolean = true,
     dynamicColor: Boolean = false,

@@ -672,8 +672,6 @@ class GeminiFirebaseAdapter(
                 override in setOf("LOW", "MEDIUM", "HIGH") &&
                     (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> override
                 useHighThinking && (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> "HIGH"
-                request.taskIntent.equals("coding", ignoreCase = true) &&
-                    (lower.startsWith("gemini-4") || lower == "gemini-3.8-flash") -> "MEDIUM"
                 lower.startsWith("gemini-4") || lower == "gemini-3.8-flash" -> "LOW"
                 else -> ""
             }

@@ -85,7 +85,14 @@ data class HighDemandPauseState(
     val message: String = "The model powering AIO is under high demand right now — request paused.",
     val promptText: String,
     val attachments: List<ChatAttachment> = emptyList(),
-    val workspaceId: String = "ws_aio_dev"
+    val workspaceId: String = "ws_aio_dev",
+    val failedProviderId: String = "",
+    val failedModelId: String = "",
+    val failedModelName: String = "",
+    val errorCode: String = "",
+    val canSwitchWebAccount: Boolean = false,
+    val resetTimeHint: String = "",
+    val isEmptyResponse: Boolean = false
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, PublicPreviewAPI::class)
@@ -3307,139 +3314,59 @@ class ChatViewModel(
                 )
             }
 
-            // 4b. Resilient automatic failover across healthy models whenever a provider fails/rate-limits/stalls
+            // 4b. Non-negotiable policy (AIO v6): NEVER silently switch providers.
+            // Only surface explicit choices (Retry, Wait until reset, Switch account, Choose another model).
             val triedModelKeys = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}")
-            val excludedProviders = mutableSetOf<ProviderId>()
-            val tierCandidates = if (allowAutoFallback) {
-                com.example.ai.ModelRouter().candidatesForTier(
-                    tier = if (isPlanRun) com.example.data.local.AioTier.HIGH else currentAioTier,
-                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
-                    connectedProviderIds = latestConnectedProviders,
-                    needsVision = needsVisionInput,
-                    needsVideo = needsVideoInput,
-                    isCooldownActive = ::isModelInCooldown
-                )
-            } else {
-                emptyList()
-            }
-            val maxFailoverHops = 5
-            var failoverHops = 0
-            while (allowAutoFallback &&
-                finalContent.isBlank() &&
-                activeToolCalls.isEmpty() &&
-                streamError != null &&
-                failoverHops < maxFailoverHops
-            ) {
-                val errLower = streamError.lowercase()
-                val isRateLimitErr = lastPassResult.isRateLimit || lastPassResult.statusCode == 429 ||
-                    "429" in errLower || "rate limit" in errLower || "quota" in errLower ||
-                    "high demand" in errLower || "overloaded" in errLower || "resource exhausted" in errLower
-                val isAppCheckOrAuthErr = lastPassResult.statusCode == 401 || lastPassResult.statusCode == 403 ||
-                    "app check" in errLower || "appcheck" in errLower || "attestation" in errLower ||
-                    ("token" in errLower && ("firebase" in errLower || "403" in errLower || "invalid" in errLower || "error" in errLower)) ||
-                    "api key" in errLower || "unauthenticated" in errLower || "403" in errLower
-                val canFailover = !ProgressiveContextReader.looksLikeContextOverflow(streamError)
-                if (!canFailover) break
-
-                if (isAppCheckOrAuthErr) {
-                    excludedProviders.add(activeModel.providerId)
-                }
-
-                val nextModel = tierCandidates.firstOrNull { cand ->
-                    val key = "${cand.providerId.id}:${cand.id}"
-                    key !in triedModelKeys && cand.providerId !in excludedProviders
-                } ?: AioModelCapabilityRouter.selectFailoverCandidates(
-                    failedModel = activeModel,
-                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
-                    connectedProviderIds = latestConnectedProviders,
-                    needsVision = needsVisionInput,
-                    needsVideo = needsVideoInput,
-                    allowPaidFallback = false,
-                    excludeProviders = excludedProviders,
-                    excludeModelKeys = triedModelKeys,
-                    isCooldownActive = ::isModelInCooldown,
-                    limit = 1
-                ).firstOrNull() ?: break
-
-                val nextAdapter = container.providerRegistry.get(nextModel.providerId) ?: break
-                failoverHops++
-                triedModelKeys.add("${nextModel.providerId.id}:${nextModel.id}")
-                val reasonLabel = when {
-                    isAppCheckOrAuthErr -> "Auth/Attestation error"
-                    isRateLimitErr -> "Rate limit (429)"
-                    else -> "Provider unavailable"
-                }
-                modelSwitchNotice = "Switched to ${nextModel.displayName}: $reasonLabel"
-                activeModel = nextModel
-                activeAdapter = nextAdapter
-                actualModelUsedForMsg = nextModel.id
-                systemPrompt = buildStreamSystemPrompt(
-                    targetModel = nextModel,
-                    ctx = promptCtx,
-                    includeVerbatimSourceInPrompt = !hasCachedActiveTarget
-                )
-                _compactionNotice.value = modelSwitchNotice
-                _streamingContent.value = ""
-                reasoningAcc.clear()
-                _streamingReasoning.value = ""
-
-                val failoverCompacted = ConversationContextCompactor.compactForRequest(
-                    messages = rawHistory,
-                    systemPrompt = systemPrompt,
-                    model = nextModel,
-                    maxRecentTurns = if (ProgressiveContextReader.isLowContextModel(nextModel)) 4 else 8
-                )
-                val failoverTurns = appendSupplementalTurn(failoverCompacted.turns, if (hasCachedActiveTarget) null else activeCreation, webContextBlock)
-                val hopRes = runSingleStreamPass(
-                    turns = failoverTurns,
-                    passAttachments = attachments,
-                    targetModel = nextModel,
-                    targetAdapter = nextAdapter,
-                    targetSystemPrompt = systemPrompt,
-                    effectiveHighThinking = effectiveHighThinking,
-                    toolsSchemaString = toolsSchemaString,
-                    isCreationRequest = isCreationRequest,
-                    reasoningAcc = reasoningAcc,
-                    streamToUi = true,
-                    allowTools = true,
-                    allowAutoFallback = allowAutoFallback,
-                    convId = convId
-                )
-                lastPassResult = hopRes
-                if (hopRes.actualModelId.isNotBlank()) actualModelUsedForMsg = hopRes.actualModelId
-                if (hopRes.isRateLimit || hopRes.statusCode == 429) {
-                    markModelRateLimited(
-                        model = nextModel,
-                        errorMessage = hopRes.error,
-                        cooldownMs = hopRes.retryAfterMs,
-                        statusCode = hopRes.statusCode,
-                        sourceHeader = hopRes.sourceHeader
-                    )
-                }
-                finalContent = hopRes.text
-                if (hopRes.reasoning.isNotBlank()) passReasoning = hopRes.reasoning
-                citations = mergeCitations(citations, hopRes.citations)
-                streamError = hopRes.error
-                activeToolCalls = hopRes.toolCalls
-            }
-
             var finalReasoning = reasoningAcc.toString().ifBlank { passReasoning }.trim()
             val receivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
             if (receivedError) {
-                if (currentDeveloperMode) {
-                    _chatError.value = streamError
-                } else {
-                    _chatError.value = null
-                    val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
-                    _highDemandPause.value = HighDemandPauseState(
-                        tier = currentAioTier,
-                        message = streamError.takeIf { it.isNotBlank() }
-                            ?: "The model powering AIO is under high demand right now — request paused.",
-                        promptText = latestUserMsg,
-                        attachments = attachments,
-                        workspaceId = savedWs
-                    )
+                val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
+                val errText = streamError.orEmpty()
+                val errLower = errText.lowercase()
+                val isRateLimit = lastPassResult.isRateLimit || lastPassResult.statusCode == 429 ||
+                    "429" in errLower || "rate limit" in errLower || "quota" in errLower || "limit" in errLower
+                val isAuthErr = lastPassResult.statusCode == 401 || lastPassResult.statusCode == 403 ||
+                    "auth" in errLower || "expired" in errLower || "sign in" in errLower || "app check" in errLower
+                val codeLabel = when {
+                    isAuthErr -> "AUTH_EXPIRED"
+                    isRateLimit -> "RATE_LIMITED"
+                    "high demand" in errLower || "busy" in errLower || "overload" in errLower -> "BUSY"
+                    else -> "NETWORK"
                 }
+                val friendlyMessage = when {
+                    activeModel.providerId == ProviderId.GEMINI && isAuthErr ->
+                        "Your Gemini session needs to reconnect before continuing."
+                    activeModel.providerId == ProviderId.GEMINI && isRateLimit ->
+                        "${activeModel.displayName} reached its limit. Wait for reset, switch account, or choose another model."
+                    lastPassResult.statusCode == 402 ->
+                        "${activeModel.displayName} requires a paid key (HTTP 402). Add a key or choose another model."
+                    errText.isNotBlank() -> errText
+                    else -> "${activeModel.displayName} did not respond right now — request paused."
+                }
+                _chatError.value = if (currentDeveloperMode) errText.ifBlank { friendlyMessage } else null
+                _highDemandPause.value = HighDemandPauseState(
+                    tier = currentAioTier,
+                    message = friendlyMessage,
+                    promptText = latestUserMsg,
+                    attachments = attachments,
+                    workspaceId = savedWs,
+                    failedProviderId = activeModel.providerId.id,
+                    failedModelId = activeModel.id,
+                    failedModelName = activeModel.displayName,
+                    errorCode = codeLabel,
+                    canSwitchWebAccount = activeModel.providerId == ProviderId.GEMINI,
+                    resetTimeHint = (lastPassResult.retryAfterMs ?: 0L).let { retryMs ->
+                        if (retryMs > 0L) {
+                            val secs = (retryMs / 1000L).coerceAtLeast(1L)
+                            "Retry available in ~${secs}s"
+                        } else ""
+                    }
+                )
+                com.example.core.stability.AioDiagnosticsLogger.log(
+                    level = "WARN",
+                    tag = "ChatFailoverGuard",
+                    message = "Paused without silent provider switch: provider=${activeModel.providerId.id}, model=${activeModel.id}, code=$codeLabel, err=${errText.take(180)}"
+                )
             }
 
             // 4c. Automatic false-refusal recovery ONLY when opt-in autoFallbackEnabled is true
@@ -4695,17 +4622,15 @@ class ChatViewModel(
             val playablePath = patchedFilePaths.lastOrNull { p ->
                 p.endsWith(".aio", true) || p.endsWith(".html", true) || p.endsWith(".htm", true)
             }
-            val cachedPatched = if (playablePath != null) {
-                runCatching { container.projectFileCacheRepository.getCached(projectId, playablePath) }.getOrNull()
-            } else null
-            if (cachedPatched != null && cachedPatched.content.isNotBlank()) {
-                val fenceLang = if (cachedPatched.path.endsWith(".aio", true)) "aio" else "html"
-                val fencedSource = "```$fenceLang\n${cachedPatched.content.trim()}\n```"
-                finalContent = if (finalContent.isBlank()) {
-                    "Applied incremental patch to `${cachedPatched.path.substringAfterLast('/')}`.\n\n$fencedSource"
+            if (playablePath != null) {
+                val displayName = playablePath.substringAfterLast('/').ifBlank { projectId }
+                val projectRefTag = "[[AIO_ATTACH:aio://project/$projectId/project.aio|$displayName]]"
+                val summaryLine = if (finalContent.isBlank()) {
+                    "Updated `$displayName` in Dusk."
                 } else {
-                    "${finalContent.trim()}\n\n$fencedSource"
+                    com.example.engine.IntentAndSpeechRouter.stripMachineTags(finalContent.trim())
                 }
+                finalContent = "$summaryLine\n\n$projectRefTag"
                 _streamingContent.value = finalContent
             }
         }
@@ -4795,7 +4720,28 @@ class ChatViewModel(
                 _streamingContent.value = finalContent
             }
         }
-        if (finalContent.isBlank()) return
+        if (com.example.engine.IntentAndSpeechRouter.isEffectivelyEmptyResponse(finalContent)) {
+            val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
+            _highDemandPause.value = HighDemandPauseState(
+                tier = currentAioTier,
+                message = "No answer came back from ${activeModel.displayName}. Retry or choose another model.",
+                promptText = latestUserMsg,
+                attachments = emptyList(),
+                workspaceId = savedWs,
+                failedProviderId = activeModel.providerId.id,
+                failedModelId = activeModel.id,
+                failedModelName = activeModel.displayName,
+                errorCode = "EMPTY_RESPONSE",
+                canSwitchWebAccount = activeModel.providerId == ProviderId.GEMINI,
+                isEmptyResponse = true
+            )
+            com.example.core.stability.AioDiagnosticsLogger.log(
+                level = "WARN",
+                tag = "EmptyResponseGuard",
+                message = "Blocked degenerate/empty reply from ${activeModel.providerId.id}:${activeModel.id}"
+            )
+            return
+        }
 
         // 6. Local static lint check (extra LLM repair pass runs ONLY if user explicitly asked for review/fix)
         val initialCreations = withContext(Dispatchers.Default) {

@@ -776,6 +776,7 @@ class FloatingVoiceOverlayService : Service() {
             val discR = minDim * 0.41f
 
             val (profilePrimary, profileHighlight) = when (activeProfile) {
+                ThemeProfile.STONE_INDIGO -> Color.parseColor("#37426B") to Color.parseColor("#8FA2D6")
                 ThemeProfile.COBALT_OBSIDIAN -> Color.parseColor("#4D8EFF") to Color.parseColor("#DCEBFF")
                 ThemeProfile.CYBERPUNK_NEON -> Color.parseColor("#F43F9E") to Color.parseColor("#A7F3D0")
                 ThemeProfile.SUNSET_LUXE -> Color.parseColor("#F59E0B") to Color.parseColor("#FDE68A")
