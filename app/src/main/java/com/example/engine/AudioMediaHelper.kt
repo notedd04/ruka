@@ -102,22 +102,40 @@ class AudioMediaHelper(context: Context) {
         return wrapPcmAsWav(pcm, sampleRate = 16000, channels = 1, bitsPerSample = 16)
     }
 
-    suspend fun playAudioFile(file: File): Result<Unit> = withContext(Dispatchers.Main) {
+    suspend fun playAudioFile(file: File): Result<Unit> = playAudioSource(file.absolutePath)
+
+    suspend fun playAudioSource(source: String): Result<Unit> = withContext(Dispatchers.Main) {
         try {
-            if (!file.exists()) {
-                return@withContext Result.failure(IllegalStateException("Audio file not found."))
+            val cleanSource = source.trim()
+            val isHttpUrl = cleanSource.startsWith("http://", ignoreCase = true) ||
+                cleanSource.startsWith("https://", ignoreCase = true)
+            if (!isHttpUrl) {
+                val f = File(cleanSource)
+                if (!f.exists()) {
+                    return@withContext Result.failure(IllegalStateException("Audio file not found: $cleanSource"))
+                }
             }
             stopPlaybackInternal()
             val player = MediaPlayer()
             mediaPlayer = player
-            _playingFilePath.value = file.absolutePath
-            player.setAudioAttributes(speechAudioAttributes())
-            player.setDataSource(file.absolutePath)
+            _playingFilePath.value = cleanSource
+            val isMusic = cleanSource.contains("music", ignoreCase = true) ||
+                cleanSource.contains("song", ignoreCase = true) ||
+                cleanSource.contains("synth", ignoreCase = true) ||
+                cleanSource.endsWith(".mp3", ignoreCase = true) ||
+                cleanSource.endsWith(".wav", ignoreCase = true)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(if (isMusic) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                .setContentType(if (isMusic) AudioAttributes.CONTENT_TYPE_MUSIC else AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            player.setAudioAttributes(attrs)
+            player.setDataSource(cleanSource)
             player.setOnCompletionListener { mp ->
                 runCatching { mp.release() }
                 if (mediaPlayer === mp) {
                     mediaPlayer = null
                     _playingFilePath.value = null
+                    _playbackState.value = AudioPlaybackState()
                 }
             }
             player.setOnErrorListener { mp, _, _ ->
@@ -125,12 +143,13 @@ class AudioMediaHelper(context: Context) {
                 if (mediaPlayer === mp) {
                     mediaPlayer = null
                     _playingFilePath.value = null
+                    _playbackState.value = AudioPlaybackState()
                 }
                 true
             }
             player.prepare()
             player.start()
-            startProgressTicker(file.absolutePath, player)
+            startProgressTicker(cleanSource, player)
             Result.success(Unit)
         } catch (e: Exception) {
             _playingFilePath.value = null

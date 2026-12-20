@@ -90,16 +90,31 @@ class LocalMediaStreamingProxy(
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             targetDir.mkdirs()
-            val ext = guessExtension(item)
-            val safeName = item.title.replace(Regex("[^A-Za-z0-9._-]"), "_")
-                .ifBlank { "gemini_${item.id}" }
+            val token = if (item.url.contains("/stream/")) {
+                item.url.substringAfter("/stream/").substringBefore('?').substringBefore('#').trim()
+            } else ""
+            val reg = if (token.isNotBlank()) registry[token] else null
+            val effectiveItem = reg?.item ?: item
+            val effectiveAccountId = if (reg != null && reg.accountId.isNotBlank()) reg.accountId else accountId
+            val ext = guessExtension(effectiveItem)
+            val safeName = effectiveItem.title.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .ifBlank { "gemini_${effectiveItem.id}" }
             val outFile = File(targetDir, if (safeName.endsWith(".$ext")) safeName else "$safeName.$ext")
-            val cached = File(cacheDir, "${item.id}.bin")
+
+            if (effectiveItem.url.startsWith("data:", ignoreCase = true)) {
+                val b64Part = effectiveItem.url.substringAfter("base64,", "")
+                val decoded = android.util.Base64.decode(b64Part, android.util.Base64.DEFAULT)
+                outFile.writeBytes(decoded)
+                return@runCatching outFile
+            }
+
+            val cached = File(cacheDir, "${effectiveItem.id}.bin")
             if (cached.exists() && cached.length() > 0L) {
                 cached.copyTo(outFile, overwrite = true)
             } else {
-                val client = webClient.httpClientForAccount(accountId)
-                val req = Request.Builder().url(item.url).get().build()
+                val client = webClient.httpClientForAccount(effectiveAccountId)
+                val targetUrl = effectiveItem.url
+                val req = Request.Builder().url(targetUrl).get().build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
                     val body = resp.body ?: error("Empty media body")

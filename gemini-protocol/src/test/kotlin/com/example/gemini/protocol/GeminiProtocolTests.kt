@@ -141,6 +141,52 @@ class GeminiProtocolTests {
         assertNull(UsagePageParser.parseUsageHtmlOrJson("<html>no usage metrics here</html>"))
     }
 
+    @Test
+    fun usageParser_ignoresCssAndHtmlNoise_extractsStructuredUsage() {
+        val cssNoiseHtml = """
+            <html><head><style>.bar{width:100%;height:100%;} .pill{opacity:99%;}</style></head>
+            <body><div style="width:100%">Welcome to Gemini</div></body></html>
+        """.trimIndent()
+        assertNull(UsagePageParser.parseUsageHtmlOrJson(cssNoiseHtml))
+
+        val validHtml = """
+            <html><head><style>.bar{width:100%}</style></head>
+            <body><div>Current usage: 27% used</div><div>Resets in 2 hr</div><div>Weekly usage: 8% used · Resets Dec 24</div></body></html>
+        """.trimIndent()
+        val snap = UsagePageParser.parseUsageHtmlOrJson(validHtml, nowMillis = 10_000L)
+        assertNotNull(snap)
+        assertEquals(27, snap?.currentPercent)
+        assertEquals(8, snap?.weeklyPercent)
+        assertEquals("2 hr", snap?.currentResetAt)
+        assertNotNull(snap?.currentResetAtMillis)
+    }
+
+    @Test
+    fun framedStreamParser_extractsGgImagesAndLyriaMusicWithTitle() {
+        val parser = FramedStreamParser()
+        val frameInner = """[null,["c_m1","r_m1"],null,null,[["rc_01",["Here is your track."],null,null,null,null,null,null,null,null,null,null,[null,[[["https://lh3.googleusercontent.com/gg/cover_art_item","Sunrise Synthwave"]]]],[["https://example.google.com/lyria/music_track_1.mp3","Midnight Drive"]]]]]"""
+        val items = parser.feedChunk(")]}'\n" + wrapWrb(frameInner) + "\n") + parser.finish()
+        val media = items.filterIsInstance<ParsedStreamItem.MediaFound>().map { it.item }
+        assertTrue(media.any { it.kind == GeminiMediaKind.IMAGE && it.url.contains("/gg/cover_art_item") })
+        val music = media.firstOrNull { it.kind == GeminiMediaKind.MUSIC }
+        assertNotNull(music)
+        assertEquals("Midnight Drive", music?.title)
+    }
+
+    @Test
+    fun modelRegistryStore_preservesAlwaysAvailableAndLimitedFlagsOnMerge() {
+        val registry = ModelRegistryStore()
+        val discovered = listOf(
+            ModelInfo(id = "gemini-4-hydrogen", displayName = "Gemini 4"),
+            ModelInfo(id = "gemini-3.0-pro", displayName = "Gemini 3.0 Pro")
+        )
+        registry.mergeDiscovered(discovered)
+        assertTrue(registry.find("gemini-4-hydrogen")?.isAlwaysAvailable == true)
+        assertFalse(registry.find("gemini-4-hydrogen")?.isLimitedTier == true)
+        assertTrue(registry.find("gemini-3.0-pro")?.isLimitedTier == true)
+        assertFalse(registry.find("gemini-4-hydrogen")?.headerSpecJson == registry.find("gemini-3.0-pro")?.headerSpecJson)
+    }
+
     private fun wrapWrb(innerJson: String): String {
         val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
         return "[[\"wrb.fr\",null,\"$escaped\"]]"

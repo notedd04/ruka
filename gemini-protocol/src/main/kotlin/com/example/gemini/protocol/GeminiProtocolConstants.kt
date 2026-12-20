@@ -87,18 +87,22 @@ class ModelRegistryStore {
             modelsById[item.id] = if (existing == null) {
                 item
             } else {
+                val alwaysAvailable = existing.isAlwaysAvailable || item.isAlwaysAvailable
                 existing.copy(
                     displayName = item.displayName.ifBlank { existing.displayName },
                     shortName = item.shortName.ifBlank { existing.shortName },
                     headerSpecJson = item.headerSpecJson.ifBlank { existing.headerSpecJson },
                     capabilities = existing.capabilities + item.capabilities,
-                    isAlwaysAvailable = item.isAlwaysAvailable,
-                    isLimitedTier = item.isLimitedTier,
+                    isAlwaysAvailable = alwaysAvailable,
+                    isLimitedTier = if (alwaysAvailable) false else (existing.isLimitedTier || item.isLimitedTier),
                     discoveredAtMillis = maxOf(existing.discoveredAtMillis, item.discoveredAtMillis)
                 )
             }
         }
     }
+
+    @Synchronized
+    fun isAlwaysAvailable(modelId: String): Boolean = find(modelId)?.isAlwaysAvailable == true
 
     @Synchronized
     fun loadFromJson(rawJson: String): List<ModelInfo> {
@@ -134,7 +138,7 @@ class ModelRegistryStore {
                 "displayName": "Gemini 4",
                 "shortName": "Gemini 4",
                 "description": "Fast tier available alongside limited reasoning models.",
-                "headerSpecJson": "[1,null,null,null,\"9d8ca3786ebdfbea\",null,null,0,[4]]",
+                "headerSpecJson": "[1,null,null,null,\"56fdd199312815e2\",null,null,0,[4]]",
                 "capabilities": ["TEXT","STREAMING","VISION","IMAGE_GEN","IMAGE_EDIT","VOICEOVER","PODCAST","MUSIC"],
                 "isAlwaysAvailable": true,
                 "isLimitedTier": false
@@ -145,7 +149,7 @@ class ModelRegistryStore {
                 "shortName": "2.5 Flash",
                 "description": "Fast responsive Gemini model on web session.",
                 "headerSpecJson": "[1,null,null,null,\"71c2d248d3b102ff\",null,null,0,[4]]",
-                "capabilities": ["TEXT","STREAMING","VISION","IMAGE_GEN","IMAGE_EDIT"],
+                "capabilities": ["TEXT","STREAMING","VISION","IMAGE_GEN","IMAGE_EDIT","MUSIC"],
                 "isAlwaysAvailable": true,
                 "isLimitedTier": false
               },

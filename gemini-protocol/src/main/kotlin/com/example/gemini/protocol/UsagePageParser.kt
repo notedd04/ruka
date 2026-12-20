@@ -13,9 +13,15 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 object UsagePageParser {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val PERCENT_RE = Regex("""(\d{1,3})\s*%""")
+    private val STYLE_OR_SCRIPT_RE = Regex("""(?is)<(style|script|noscript|svg)[^>]*>.*?</\1>""")
+    private val HTML_TAG_RE = Regex("""(?is)<[^>]+>""")
+    private val CONTEXTUAL_PERCENT_RE = Regex(
+        """(?i)(?:current|daily|weekly|session|pro|usage|used|quota|limit|remaining)[^%\n]{0,48}?(\d{1,3})\s*%"""
+    )
+    private val USED_SUFFIX_PERCENT_RE = Regex("""(?i)(\d{1,3})\s*%\s*(?:used|of\s+(?:your\s+)?(?:limit|quota|usage))""")
+    private val WEEKLY_PERCENT_RE = Regex("""(?i)weekly[^%\n]{0,48}?(\d{1,3})\s*%""")
     private val RESET_TIME_RE = Regex(
-        """(?i)resets?\s+(?:at\s+|on\s+)?([A-Za-z]{3,9}\s+\d{1,2}|\d{1,2}:\d{2}\s*(?:AM|PM)?|\d+\s*(?:min|hr|hour|day)s?)"""
+        """(?i)resets?\s+(?:at\s+|on\s+|in\s+)?([A-Za-z]{3,9}\s+\d{1,2}|\d{1,2}:\d{2}\s*(?:AM|PM)?|\d+\s*(?:min|mins|minute|minutes|hr|hrs|hour|hours|day|days))"""
     )
 
     fun parseUsageHtmlOrJson(
@@ -24,25 +30,60 @@ object UsagePageParser {
     ): UsageSnapshot? {
         if (rawBody.isBlank()) return null
         val clean = ProtocolRedactor.redact(rawBody)
+        val visibleText = clean
+            .replace(STYLE_OR_SCRIPT_RE, " ")
+            .replace(HTML_TAG_RE, " ")
+            .replace("&nbsp;", " ")
+            .replace("&middot;", "·")
+            .replace(Regex("""[ \t\r]+"""), " ")
 
-        // Attempt structured extraction first if the captured endpoint returns JSON
-        val percents = PERCENT_RE.findAll(clean).mapNotNull { m ->
-            m.groupValues[1].toIntOrNull()?.takeIf { it in 0..100 }
-        }.toList()
-        if (percents.isEmpty()) return null
+        val weeklyPct = WEEKLY_PERCENT_RE.find(visibleText)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..100 }
 
-        val resets = RESET_TIME_RE.findAll(clean).map { it.groupValues[1].trim() }.toList()
-        val currentPct = percents.firstOrNull()
-        val weeklyPct = if (percents.size >= 2) percents[1] else null
+        val contextualMatches = buildList {
+            CONTEXTUAL_PERCENT_RE.findAll(visibleText).forEach { m ->
+                val pct = m.groupValues[1].toIntOrNull()?.takeIf { it in 0..100 } ?: return@forEach
+                add(m.range.first to pct)
+            }
+            USED_SUFFIX_PERCENT_RE.findAll(visibleText).forEach { m ->
+                val pct = m.groupValues[1].toIntOrNull()?.takeIf { it in 0..100 } ?: return@forEach
+                add(m.range.first to pct)
+            }
+        }.sortedBy { it.first }
+            .distinctBy { it.first / 12 }
+            .map { it.second }
+
+        val currentPct = contextualMatches.firstOrNull()
+        val resolvedWeeklyPct = weeklyPct ?: contextualMatches.getOrNull(1)
+        if (currentPct == null && resolvedWeeklyPct == null) return null
+
+        val resets = RESET_TIME_RE.findAll(visibleText).map { it.groupValues[1].trim() }.toList()
+        val currentResetLabel = resets.getOrNull(0)
 
         return UsageSnapshot(
             currentPercent = currentPct,
-            currentResetAt = resets.getOrNull(0),
-            weeklyPercent = weeklyPct,
+            currentResetAt = currentResetLabel,
+            currentResetAtMillis = estimateResetAtMillis(currentResetLabel, nowMillis),
+            weeklyPercent = resolvedWeeklyPct,
             weeklyResetAt = resets.getOrNull(1),
             readAtMillis = nowMillis,
             isEstimated = false
         )
+    }
+
+    private fun estimateResetAtMillis(label: String?, nowMillis: Long): Long? {
+        val text = label?.trim()?.lowercase() ?: return null
+        val relMatch = Regex("""^(\d+)\s*(min|mins|minute|minutes|hr|hrs|hour|hours|day|days)$""").find(text)
+        if (relMatch != null) {
+            val value = relMatch.groupValues[1].toLongOrNull() ?: return null
+            val unitMs = when {
+                relMatch.groupValues[2].startsWith("min") -> 60_000L
+                relMatch.groupValues[2].startsWith("h") -> 3_600_000L
+                else -> 86_400_000L
+            }
+            return nowMillis + (value * unitMs)
+        }
+        return null
     }
 
     /**

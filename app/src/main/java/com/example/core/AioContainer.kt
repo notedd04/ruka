@@ -100,6 +100,15 @@ class AioContainer(context: Context) {
         vault = webSessionVault,
         diagnostics = diagnosticsLogger
     )
+    val unifiedGeminiAdapter = com.example.gemini.android.UnifiedGeminiProviderAdapter(
+        webSessionClient = webSessionClient,
+        legacyGeminiAdapter = geminiAdapter,
+        webSessionVault = webSessionVault,
+        localMediaProxy = localMediaProxy,
+        preferencesStore = preferencesStore,
+        geminiClientFactory = geminiClientFactory,
+        syncCoordinator = geminiAccountSyncCoordinator
+    )
     val pollinationsAdapter = PollinationsAdapter(keyVault, httpClient)
     val openRouterAdapter = OpenRouterAdapter(
         keyVault = keyVault,
@@ -172,7 +181,7 @@ class AioContainer(context: Context) {
 
     val providerRegistry = ProviderRegistry(
         listOf(
-            geminiAdapter,
+            unifiedGeminiAdapter,
             pollinationsAdapter,
             openRouterAdapter,
             groqAdapter,

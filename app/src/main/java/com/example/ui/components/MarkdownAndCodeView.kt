@@ -1379,6 +1379,11 @@ private suspend fun saveImageToMediaStoreZeroPerm(
     runCatching {
         val bitmap: Bitmap = when {
             localFile != null && localFile.exists() -> BitmapFactory.decodeFile(localFile.absolutePath)
+            sourceUrl.startsWith("data:image/", ignoreCase = true) -> {
+                val b64 = sourceUrl.substringAfter("base64,", "")
+                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
             sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://") -> {
                 java.net.URL(sourceUrl).openStream().use { BitmapFactory.decodeStream(it) }
             }
@@ -1425,6 +1430,35 @@ private fun shareArtwork(context: Context, localFile: File?, sourceUrl: String) 
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, "Share Artwork"))
+        } else if (sourceUrl.startsWith("http://127.0.0.1") || sourceUrl.startsWith("http://localhost")) {
+            val app = context.applicationContext as? com.example.AioApplication
+            val proxy = app?.container?.localMediaProxy
+            val saved = kotlinx.coroutines.runBlocking {
+                proxy?.saveMediaToProjectOrDownloads(
+                    accountId = "",
+                    item = com.example.gemini.protocol.GeminiMediaItem(
+                        id = "art_${sourceUrl.hashCode().toUInt()}",
+                        kind = com.example.gemini.protocol.GeminiMediaKind.IMAGE,
+                        url = sourceUrl,
+                        mimeType = "image/png"
+                    )
+                )?.getOrNull()
+            }
+            if (saved != null && saved.exists()) {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", saved)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/png"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share Artwork"))
+            } else {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, sourceUrl)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share Artwork"))
+            }
         } else if (sourceUrl.startsWith("http")) {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"

@@ -1184,22 +1184,37 @@ class AioToolExecutor(
                     )
                 } else {
                     val aspectRatio = args.optString("aspectRatio", "1:1").ifBlank { "1:1" }
-                    val candidates: List<Pair<String, suspend () -> Result<Bitmap>>> = listOf(
-                        "aio-visual-primary" to {
-                            container.geminiAdapter.generateOrEditImage(
-                                prompt = prompt,
-                                modelName = "gemini-nano-banana-2.1",
-                                resolution = "1K",
-                                aspectRatioLabel = aspectRatio
-                            )
-                        },
-                        "aio-visual-flux" to {
-                            container.pollinationsAdapter.generateImage(prompt = prompt, model = "flux")
-                        },
-                        "aio-visual-turbo" to {
-                            container.pollinationsAdapter.generateImage(prompt = prompt, model = "turbo")
-                        }
-                    )
+                    val isWebSession = runCatching {
+                        container.preferencesStore.preferences.first().geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+                    }.getOrDefault(false)
+
+                    val candidates: List<Pair<String, suspend () -> Result<Bitmap>>> = if (isWebSession) {
+                        listOf(
+                            "aio-visual-flux" to {
+                                container.pollinationsAdapter.generateImage(prompt = prompt, model = "flux")
+                            },
+                            "aio-visual-turbo" to {
+                                container.pollinationsAdapter.generateImage(prompt = prompt, model = "turbo")
+                            }
+                        )
+                    } else {
+                        listOf(
+                            "aio-visual-primary" to {
+                                container.geminiAdapter.generateOrEditImage(
+                                    prompt = prompt,
+                                    modelName = "gemini-nano-banana-2.1",
+                                    resolution = "1K",
+                                    aspectRatioLabel = aspectRatio
+                                )
+                            },
+                            "aio-visual-flux" to {
+                                container.pollinationsAdapter.generateImage(prompt = prompt, model = "flux")
+                            },
+                            "aio-visual-turbo" to {
+                                container.pollinationsAdapter.generateImage(prompt = prompt, model = "turbo")
+                            }
+                        )
+                    }
                     var verifiedBitmap: Bitmap? = null
                     var usedLabel = ""
                     var lastErr: Throwable? = null
@@ -1271,9 +1286,16 @@ class AioToolExecutor(
                     val id = "voice_${UUID.randomUUID().toString().take(8)}"
                     val outFile = File(container.audioMediaHelper.assetDir, "$id.wav")
 
-                    val cloudBytes = runCatching {
-                        container.geminiAdapter.synthesizeSpeech(script, requestedVoice).getOrNull()
-                    }.getOrNull()
+                    val isWeb = runCatching {
+                        container.preferencesStore.preferences.first().geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+                    }.getOrDefault(false)
+                    val cloudBytes = if (isWeb && container.keyVault.getKey(com.example.core.security.SecretProviderKey.GEMINI).isBlank()) {
+                        null
+                    } else {
+                        runCatching {
+                            container.geminiAdapter.synthesizeSpeech(script, requestedVoice).getOrNull()
+                        }.getOrNull()
+                    }
 
                     val savedOk = withContext(Dispatchers.IO) {
                         if (cloudBytes != null && cloudBytes.size > 512) {

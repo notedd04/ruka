@@ -336,15 +336,25 @@ fun ModelPickerBottomSheet(
     selectedProviderId: ProviderId,
     onSelectModel: (CatalogModel) -> Unit,
     onDismiss: () -> Unit,
-    connectedProviderIds: Set<ProviderId> = setOf(ProviderId.GEMINI)
+    connectedProviderIds: Set<ProviderId> = setOf(ProviderId.GEMINI),
+    geminiConnectionMode: com.example.data.local.GeminiConnectionMode = com.example.data.local.GeminiConnectionMode.GOOGLE_ACCOUNT,
+    activeWebAccountLabel: String? = null
 ) {
     val tokens = LocalAioVisualTokens.current
     var query by remember { mutableStateOf("") }
     var freeOnly by remember { mutableStateOf(false) }
+    val isWebSession = geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+    val validWebSessionModelIds = remember {
+        setOf("gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.0-pro")
+    }
 
-    val filtered = remember(catalog, query, freeOnly, connectedProviderIds) {
+    val filtered = remember(catalog, query, freeOnly, connectedProviderIds, isWebSession) {
         catalog.filter { m ->
-            (!freeOnly || m.isFree) &&
+            val passesWebCheck = if (isWebSession && m.providerId == ProviderId.GEMINI) {
+                m.id in validWebSessionModelIds || m.providerBadge.contains("Web", ignoreCase = true)
+            } else true
+
+            passesWebCheck && (!freeOnly || m.isFree) &&
                 (query.isBlank() || m.displayName.contains(query, true) ||
                     m.id.contains(query, true) || m.providerId.displayName.contains(query, true))
         }.sortedWith(
@@ -395,11 +405,21 @@ fun ModelPickerBottomSheet(
                         isMonogram = true,
                         iconSize = 20.dp
                     )
-                    Text(
-                        text = "Choose Model",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Column {
+                        Text(
+                            text = "Choose Model",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (isWebSession) {
+                            Text(
+                                text = "Web Session${activeWebAccountLabel?.let { " · $it" } ?: ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                 }
                 FilterChip(
                     selected = freeOnly,
@@ -440,7 +460,7 @@ fun ModelPickerBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 val trimmedQuery = query.trim().removePrefix("models/")
-                val looksLikeCustomModelId = trimmedQuery.length >= 4 &&
+                val looksLikeCustomModelId = !isWebSession && trimmedQuery.length >= 4 &&
                     !trimmedQuery.contains(' ') &&
                     filtered.none { it.id.equals(trimmedQuery, ignoreCase = true) } &&
                     trimmedQuery.startsWith("gemini", ignoreCase = true)

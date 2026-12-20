@@ -19,6 +19,7 @@ import com.example.ai.ProviderId
 import com.example.ai.StructuredToolCall
 import com.example.ai.TextSection
 import com.example.core.AioContainer
+import com.example.data.local.AppPreferences
 import com.example.data.local.ConversationEntity
 import com.example.data.local.deleteConversationCascade
 import com.example.data.local.restoreTombstonedCreation
@@ -60,7 +61,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -188,31 +191,39 @@ class ChatViewModel(
     private val _highDemandPause = MutableStateFlow<HighDemandPauseState?>(null)
     val highDemandPause: StateFlow<HighDemandPauseState?> = _highDemandPause.asStateFlow()
 
+    val preferences: StateFlow<AppPreferences> = container.preferencesStore.preferences
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
+
     val webUsageSnapshot: StateFlow<com.example.gemini.protocol.UsageSnapshot?> =
-        container.preferencesStore.preferences
-            .map { it.activeWebAccountId }
-            .flatMapLatest { accId ->
-                if (accId.isBlank()) flowOf<com.example.gemini.protocol.UsageSnapshot?>(null)
-                else flow {
-                    emit(container.webSessionVault.findAccount(accId)?.usageSnapshot)
-                }
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+        combine(
+            container.preferencesStore.preferences,
+            container.webSessionVault.accounts
+        ) { prefs, accounts ->
+            val ref = container.geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+            accounts.firstOrNull { it.id == ref.id }?.usageSnapshot
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val activeAccountLabel: StateFlow<String?> =
-        container.preferencesStore.preferences
-            .map { it.activeWebAccountId }
-            .map { accId ->
-                if (accId.isBlank()) null
-                else container.webSessionVault.findAccount(accId)?.label
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+        combine(
+            container.preferencesStore.preferences,
+            container.webSessionVault.accounts
+        ) { prefs, accounts ->
+            val ref = container.geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+            accounts.firstOrNull { it.id == ref.id }?.label ?: ref.label.takeIf { it.isNotBlank() }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     private val _rateLimitAskPrompt = MutableStateFlow<com.example.ui.components.RateLimitAskPromptUi?>(null)
     val rateLimitAskPrompt: StateFlow<com.example.ui.components.RateLimitAskPromptUi?> = _rateLimitAskPrompt.asStateFlow()
 
     private val _emptyReplyPrompt = MutableStateFlow<com.example.ui.components.EmptyReplyPromptUi?>(null)
     val emptyReplyPrompt: StateFlow<com.example.ui.components.EmptyReplyPromptUi?> = _emptyReplyPrompt.asStateFlow()
+
+    private val _recoverableJournal = MutableStateFlow<com.example.gemini.android.RequestJournalEntry?>(null)
+    val recoverableJournal: StateFlow<com.example.gemini.android.RequestJournalEntry?> = _recoverableJournal.asStateFlow()
+
+    fun dismissRateLimitAsk() {
+        _rateLimitAskPrompt.value = null
+    }
 
     fun handleRateLimitAction(action: com.example.ui.components.RateLimitAskAction) {
         val prompt = _rateLimitAskPrompt.value ?: return
@@ -222,21 +233,112 @@ class ChatViewModel(
                 prompt.nextAccountId?.let { nextId ->
                     viewModelScope.launch {
                         container.preferencesStore.setActiveWebAccountId(nextId)
+                        regenerateLastResponse(
+                            workspaceSystemPrompt = "",
+                            knowledgeContextSummary = "",
+                            catalog = latestCatalogSnapshot
+                        )
                     }
                 }
             }
             com.example.ui.components.RateLimitAskAction.SWITCH_MODEL -> {
                 prompt.nextModelId?.let { nextModel ->
-                    _selectedModelId.value = nextModel
+                    viewModelScope.launch {
+                        container.preferencesStore.setSelectedModel(nextModel, ProviderId.GEMINI.id)
+                        _selectedModelId.value = nextModel
+                        regenerateLastResponse(
+                            workspaceSystemPrompt = "",
+                            knowledgeContextSummary = "",
+                            catalog = latestCatalogSnapshot
+                        )
+                    }
                 }
             }
-            com.example.ui.components.RateLimitAskAction.WAIT_FOR_RESET -> Unit
+            com.example.ui.components.RateLimitAskAction.WAIT_FOR_RESET -> {
+                val resetLabel = prompt.resetTimeFormatted?.ifBlank { "at reset time" } ?: "at reset time"
+                _highDemandPause.value = HighDemandPauseState(
+                    message = "Usage limit reached. Waiting until reset ($resetLabel).",
+                    promptText = prompt.limitedModelLabel,
+                    failedModelName = prompt.limitedModelLabel,
+                    tier = currentAioTier
+                )
+            }
             com.example.ui.components.RateLimitAskAction.DISMISS -> Unit
         }
     }
 
     fun dismissEmptyReplyPrompt() {
         _emptyReplyPrompt.value = null
+    }
+
+    fun retryEmptyReply(
+        workspaceSystemPrompt: String = "",
+        knowledgeContextSummary: String = "",
+        catalog: List<CatalogModel> = latestCatalogSnapshot
+    ) {
+        _emptyReplyPrompt.value = null
+        regenerateLastResponse(
+            workspaceSystemPrompt = workspaceSystemPrompt,
+            knowledgeContextSummary = knowledgeContextSummary,
+            catalog = catalog
+        )
+    }
+
+    fun refreshRecoverableJournal(convId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _recoverableJournal.value = container.requestJournalStore.listRecoverableForConversation(convId).firstOrNull()
+        }
+    }
+
+    fun dismissRecoveredJournal() {
+        val r = _recoverableJournal.value ?: return
+        container.requestJournalStore.delete(r.requestId)
+        _recoverableJournal.value = null
+    }
+
+    fun continueRecoveredJournal() {
+        val r = _recoverableJournal.value ?: return
+        _recoverableJournal.value = null
+        if (r.partialText.isNotBlank()) {
+            val convId = r.localConversationId.ifBlank { _activeConversationId.value.orEmpty() }
+            if (convId.isNotBlank()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val msgId = "msg_${java.util.UUID.randomUUID().toString().take(10)}"
+                    container.database.messageDao().upsert(
+                        MessageEntity(
+                            id = msgId,
+                            conversationId = convId,
+                            role = "assistant",
+                            content = r.partialText,
+                            modelId = r.modelId.ifBlank { "gemini-web" },
+                            providerId = ProviderId.GEMINI.id,
+                            createdAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                    container.requestJournalStore.delete(r.requestId)
+                }
+            }
+        }
+    }
+
+    fun retryRecoveredJournal(
+        workspaceSystemPrompt: String = "",
+        knowledgeContextSummary: String = "",
+        catalog: List<CatalogModel> = latestCatalogSnapshot
+    ) {
+        val r = _recoverableJournal.value ?: return
+        container.requestJournalStore.delete(r.requestId)
+        _recoverableJournal.value = null
+        if (r.prompt.isNotBlank()) {
+            val wsId = runCatching { preferences.value.activeWorkspaceId }.getOrDefault("ws_aio_dev")
+            sendMessage(
+                userText = r.prompt,
+                workspaceId = wsId,
+                workspaceSystemPrompt = workspaceSystemPrompt,
+                knowledgeContextSummary = knowledgeContextSummary,
+                catalog = catalog
+            )
+        }
     }
 
     fun syncRemoteChats() {
@@ -267,6 +369,7 @@ class ChatViewModel(
                 container.geminiAccountSyncCoordinator.refreshUsage(ref, client)
                 val convId = _activeConversationId.value
                 if (!convId.isNullOrBlank()) {
+                    refreshRecoverableJournal(convId)
                     container.geminiAccountSyncCoordinator.crossCheckOnOpen(convId, ref, client)
                 }
             }
@@ -308,7 +411,7 @@ class ChatViewModel(
             return
         }
         viewModelScope.launch {
-            container.audioMediaHelper.playAudioFile(java.io.File(filePath))
+            container.audioMediaHelper.playAudioSource(filePath)
         }
     }
 
@@ -440,13 +543,25 @@ class ChatViewModel(
         if (connectedProviderIds.isNotEmpty()) latestConnectedProviders = connectedProviderIds
     }
 
+    private val currentGeminiConnectionMode: com.example.data.local.GeminiConnectionMode
+        get() = preferences.value.geminiConnectionMode
+
+    private val currentActiveWebAccountId: String
+        get() = preferences.value.activeWebAccountId
+
     val activeCooldowns: StateFlow<List<com.example.data.local.ProviderCooldownEntity>> =
         container.cloudRuntimeSyncRepository.observeActiveCooldowns()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private fun providerAccountKeyHash(providerId: ProviderId): String {
         val secretKey = when (providerId) {
-            ProviderId.GEMINI -> return container.geminiAdapter.accountKeyHash()
+            ProviderId.GEMINI -> {
+                if (currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION) {
+                    val acctId = currentActiveWebAccountId.ifBlank { "default_web" }
+                    return com.example.ai.ProviderTelemetryUtils.hashAccountKey("web_session_$acctId")
+                }
+                return container.geminiAdapter.accountKeyHash()
+            }
             ProviderId.OPENROUTER -> com.example.core.security.SecretProviderKey.OPENROUTER
             ProviderId.GROQ -> com.example.core.security.SecretProviderKey.GROQ
             ProviderId.CEREBRAS -> com.example.core.security.SecretProviderKey.CEREBRAS
@@ -623,6 +738,7 @@ class ChatViewModel(
         _activeConversationId.value = conversation.id
         _chatError.value = null
         _compactionNotice.value = null
+        refreshRecoverableJournal(conversation.id)
     }
 
     fun openConversationById(id: String) {
@@ -630,10 +746,12 @@ class ChatViewModel(
         _activeConversationId.value = id
         _chatError.value = null
         _compactionNotice.value = null
+        refreshRecoverableJournal(id)
     }
 
     fun startNewConversation(workspaceId: String) {
         _activeConversationId.value = null
+        _recoverableJournal.value = null
         _pendingNewConvAutoFallback.value = true
         _chatError.value = null
         _compactionNotice.value = null
@@ -3439,6 +3557,71 @@ class ChatViewModel(
                     "429" in errLower || "rate limit" in errLower || "quota" in errLower || "limit" in errLower
                 val isAuthErr = lastPassResult.statusCode == 401 || lastPassResult.statusCode == 403 ||
                     "auth" in errLower || "expired" in errLower || "sign in" in errLower || "app check" in errLower
+
+                val isWeb = currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+                if (activeModel.providerId == ProviderId.GEMINI && isRateLimit && isWeb) {
+                    val prefs = container.preferencesStore.preferences.first()
+                    val accounts = container.webSessionVault.listAccounts()
+                    val currentAcctId = prefs.activeWebAccountId
+                    val otherHealthy = accounts.firstOrNull { it.id != currentAcctId && it.isHealthyForUse }
+                    val policy = prefs.webSessionLimitPolicy
+
+                    if (policy == com.example.data.local.WebSessionLimitPolicy.AUTO_SWITCH && otherHealthy != null) {
+                        container.preferencesStore.setActiveWebAccountId(otherHealthy.id)
+                        _compactionNotice.value = "Switched to ${otherHealthy.label} after limit on ${activeModel.displayName}. Retrying turn…"
+                        val switchRes = runSingleStreamPass(
+                            turns = requestTurns,
+                            passAttachments = requestAttachments,
+                            targetModel = activeModel,
+                            targetAdapter = activeAdapter,
+                            targetSystemPrompt = systemPrompt,
+                            effectiveHighThinking = effectiveHighThinking,
+                            toolsSchemaString = toolsSchemaString,
+                            isCreationRequest = isCreationRequest,
+                            reasoningAcc = reasoningAcc,
+                            streamToUi = true,
+                            allowTools = true,
+                            allowAutoFallback = allowAutoFallback,
+                            convId = convId
+                        )
+                        if (switchRes.text.isNotBlank() || switchRes.toolCalls.isNotEmpty()) {
+                            finalContent = switchRes.text
+                            passReasoning = switchRes.reasoning
+                            citations = mergeCitations(citations, switchRes.citations)
+                            streamError = null
+                            activeToolCalls = switchRes.toolCalls
+                            lastPassResult = switchRes
+                        }
+                    } else if (policy == com.example.data.local.WebSessionLimitPolicy.ASK_ME) {
+                        val resetLabel = (lastPassResult.retryAfterMs ?: 0L).let {
+                            if (it > 0L) "in ${it / 1000L}s" else "at reset"
+                        }
+                        val currentAcctLabel = accounts.firstOrNull { it.id == currentAcctId }?.label ?: "Account"
+                        val fallbackModel = if (activeModel.id != "gemini-4-hydrogen") "gemini-4-hydrogen" else "gemini-2.5-flash"
+                        val fallbackModelName = if (activeModel.id != "gemini-4-hydrogen") "Gemini 4" else "Gemini 2.5 Flash"
+                        _rateLimitAskPrompt.value = com.example.ui.components.RateLimitAskPromptUi(
+                            limitedModelLabel = activeModel.displayName,
+                            fallbackModelLabel = fallbackModelName,
+                            nextHealthyAccountLabel = otherHealthy?.label,
+                            resetTimeFormatted = resetLabel,
+                            accountLabel = currentAcctLabel,
+                            nextAccountId = otherHealthy?.id,
+                            nextModelId = fallbackModel
+                        )
+                    }
+                }
+
+                if (streamError != null && streamError.contains("empty or incomplete reply", ignoreCase = true) && isWeb) {
+                    val fallbackMsgId = "msg_${System.currentTimeMillis()}"
+                    _emptyReplyPrompt.value = com.example.ui.components.EmptyReplyPromptUi(
+                        messageId = fallbackMsgId,
+                        userPrompt = latestUserMsg.take(120),
+                        modelLabel = activeModel.displayName,
+                        attemptCount = 2,
+                        canContinueOnSite = true
+                    )
+                }
+
                 val codeLabel = when {
                     isAuthErr -> "AUTH_EXPIRED"
                     isRateLimit -> "RATE_LIMITED"
@@ -3857,7 +4040,7 @@ class ChatViewModel(
                                 enableHighThinking = effectiveHighThinking,
                                 allowPaidFallback = false,
                                 allowAutoFallback = allowAutoFallback,
-                                taskIntent = if (isCreationRequest) "coding" else "chat",
+                                taskIntent = convId.ifBlank { if (isCreationRequest) "coding" else "chat" },
                                 toolsSchemaJson = if (allowTools) toolsSchemaString else null
                             )
                         ).collect { event ->
@@ -5783,11 +5966,27 @@ class ChatViewModel(
     ): Pair<CatalogModel, String?> {
         val needsVideo = attachments.any { it.bytes != null && it.mimeType.startsWith("video/") }
         val needsVision = !needsVideo && attachments.any { it.bitmap != null }
+        val isWeb = currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+        val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
+
         if (!currentDeveloperMode) {
             val effectiveTier = if (isPlanningPass) com.example.data.local.AioTier.HIGH else currentAioTier
+            // If in Web Session mode with Gemini connected, map directly to verified web models
+            if (isWeb && ProviderId.GEMINI in latestConnectedProviders) {
+                val preferredWebIds = when (effectiveTier) {
+                    com.example.data.local.AioTier.HIGH -> listOf("gemini-3.0-pro", "gemini-2.5-pro", "gemini-4-hydrogen", "gemini-2.5-flash")
+                    com.example.data.local.AioTier.MEDIUM -> listOf("gemini-4-hydrogen", "gemini-2.5-flash", "gemini-3.0-pro")
+                    com.example.data.local.AioTier.LOW -> listOf("gemini-2.5-flash", "gemini-4-hydrogen")
+                }
+                for (webId in preferredWebIds) {
+                    val candidate = effectiveCatalog.firstOrNull { it.id == webId && it.providerId == ProviderId.GEMINI && !isModelInCooldown(it) }
+                    if (candidate != null) return candidate to null
+                }
+            }
+
             val tierModel = com.example.ai.ModelRouter().candidatesForTier(
                 tier = effectiveTier,
-                catalog = catalog.ifEmpty { latestCatalogSnapshot },
+                catalog = effectiveCatalog,
                 connectedProviderIds = latestConnectedProviders,
                 needsVision = needsVision,
                 needsVideo = needsVideo,
@@ -5798,11 +5997,14 @@ class ChatViewModel(
 
         val rawProvider = _selectedProviderId.value
         val normalizedId = if (rawProvider == ProviderId.GEMINI) {
-            com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(_selectedModelId.value)
+            if (isWeb) {
+                container.unifiedGeminiAdapter.normalizeWebModelId(_selectedModelId.value)
+            } else {
+                com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(_selectedModelId.value)
+            }
         } else {
             _selectedModelId.value
         }
-        val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
         val current = effectiveCatalog.firstOrNull {
             it.id == normalizedId && it.providerId == rawProvider
         } ?: if (normalizedId.isNotBlank()) {
@@ -5836,7 +6038,7 @@ class ChatViewModel(
             )
         } else {
             effectiveCatalog.firstOrNull {
-                it.id == "gemini-4-hydrogen" || it.id == "gemini-3.8-flash"
+                it.id == "gemini-4-hydrogen" || it.id == "gemini-2.5-flash" || (!isWeb && it.id == "gemini-3.8-flash")
             } ?: CatalogModel(
                 id = "gemini-4-hydrogen",
                 providerId = ProviderId.GEMINI,

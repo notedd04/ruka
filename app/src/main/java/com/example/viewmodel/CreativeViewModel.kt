@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.AioContainer
+import com.example.data.local.AppPreferences
 import com.example.data.local.CreativeAssetEntity
 import com.example.data.local.deleteCreativeAssetRow
 import com.example.engine.AudioPlaybackState
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -47,6 +49,9 @@ class CreativeViewModel(
     val assets: StateFlow<List<CreativeAssetEntity>> = container.database.creativeAssetDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val preferences: StateFlow<AppPreferences> = container.preferencesStore.preferences
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
+
     private val _opState = MutableStateFlow<CreativeOpState>(CreativeOpState.Idle)
     val opState: StateFlow<CreativeOpState> = _opState.asStateFlow()
 
@@ -78,6 +83,29 @@ class CreativeViewModel(
                     onFailure = { pollErr ->
                         _opState.value = CreativeOpState.Error(
                             message = pollErr.localizedMessage ?: "Pollinations Flux synthesis failed. Try Gemini Fast or check network."
+                        )
+                    }
+                )
+            }
+            return
+        }
+
+        val isWeb = runCatching {
+            preferences.value.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+        }.getOrDefault(false)
+        val hasKey = container.keyVault.getKey(com.example.core.security.SecretProviderKey.GEMINI).isNotBlank()
+
+        if (isWeb && !hasKey) {
+            viewModelScope.launch {
+                _opState.value = CreativeOpState.Loading("Web session active: synthesizing via keyless Flux...")
+                val pollRes = container.pollinationsAdapter.generateImage(prompt = cleanPrompt, model = "flux")
+                pollRes.fold(
+                    onSuccess = { bmp ->
+                        saveGeneratedBitmap(workspaceId, cleanPrompt, "pollinations-flux", bmp, resolution, aspectRatio)
+                    },
+                    onFailure = { pollErr ->
+                        _opState.value = CreativeOpState.Error(
+                            message = pollErr.localizedMessage ?: "Image synthesis failed."
                         )
                     }
                 )
@@ -143,6 +171,20 @@ class CreativeViewModel(
         if (voiceEngine == CreativeVoiceEngine.DEVICE_NEURAL) {
             viewModelScope.launch {
                 _opState.value = CreativeOpState.Loading("Speaking via Device HD Neural voice...")
+                container.universalVoiceEngine.auditionVoice(cleanText)
+                _opState.value = CreativeOpState.Idle
+            }
+            return
+        }
+
+        val isWeb = runCatching {
+            preferences.value.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+        }.getOrDefault(false)
+        val hasKey = container.keyVault.getKey(com.example.core.security.SecretProviderKey.GEMINI).isNotBlank()
+
+        if (isWeb && !hasKey) {
+            viewModelScope.launch {
+                _opState.value = CreativeOpState.Loading("Speaking via Device HD voice...")
                 container.universalVoiceEngine.auditionVoice(cleanText)
                 _opState.value = CreativeOpState.Idle
             }

@@ -226,6 +226,7 @@ class MainWorkspaceViewModel(
     init {
         refreshCatalog(forceRefresh = false)
         observeGoogleProfileAndAvatar()
+        observeGeminiConnectionModeAndAccounts()
         refreshWorkspaceStatus()
         refreshRemoteComputeState()
         observeOffloadedTasksAndWorkspace()
@@ -307,6 +308,29 @@ class MainWorkspaceViewModel(
         }
     }
 
+    private fun observeGeminiConnectionModeAndAccounts() {
+        viewModelScope.launch {
+            container.preferencesStore.preferences
+                .map { Triple(it.geminiConnectionMode, it.activeWebAccountId, it.selectedModelId) }
+                .distinctUntilChanged()
+                .collect { (mode, _, currentModelId) ->
+                    refreshCatalog(forceRefresh = false)
+                    if (mode == com.example.data.local.GeminiConnectionMode.WEB_SESSION) {
+                        val validWebModels = setOf("gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.0-pro")
+                        if (currentModelId.isNotBlank() && currentModelId.startsWith("gemini") && currentModelId !in validWebModels) {
+                            val normalized = container.unifiedGeminiAdapter.normalizeWebModelId(currentModelId)
+                            container.preferencesStore.setSelectedModel(normalized, ProviderId.GEMINI.id)
+                        }
+                    }
+                }
+        }
+        viewModelScope.launch {
+            container.webSessionVault.accounts.collect {
+                refreshCatalog(forceRefresh = false)
+            }
+        }
+    }
+
     fun refreshCatalog(forceRefresh: Boolean = true) {
         viewModelScope.launch {
             _isRefreshingCatalog.value = true
@@ -330,7 +354,7 @@ class MainWorkspaceViewModel(
                     .filter { it.configured }
                     .map { it.providerId }
                     .toSet()
-                    .ifEmpty { setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS) }
+                    .ifEmpty { setOf(ProviderId.POLLINATIONS) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

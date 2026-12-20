@@ -205,6 +205,7 @@ fun AioAppShell(
             if (event == Lifecycle.Event.ON_RESUME) {
                 canDrawOverlay = voiceCoordinator.canDrawSystemOverlay()
                 voiceCoordinator.syncOverlayService(preferences.systemOverlayEnabled)
+                chatViewModel.onAppResumeSync()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

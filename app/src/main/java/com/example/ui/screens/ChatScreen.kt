@@ -802,7 +802,10 @@ fun ChatScreen(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                                 shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("chat_header_usage_chip")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clickable { onSyncRemoteChats?.invoke() }
+                                    .testTag("chat_header_usage_chip")
                             ) {
                                 val chipText = if (curPct != null) {
                                     buildString {
@@ -3095,7 +3098,9 @@ fun ChatScreen(
             selectedProviderId = selectedProviderId,
             connectedProviderIds = connectedProviderIds,
             onSelectModel = onSelectModel,
-            onDismiss = { showModelPicker = false }
+            onDismiss = { showModelPicker = false },
+            geminiConnectionMode = geminiConnectionMode,
+            activeWebAccountLabel = activeAccountLabel
         )
     }
 
