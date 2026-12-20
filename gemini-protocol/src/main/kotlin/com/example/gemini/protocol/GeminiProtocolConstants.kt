@@ -172,6 +172,16 @@ class ModelRegistryStore {
                 "capabilities": ["TEXT","STREAMING","THINKING","VISION","IMAGE_GEN","IMAGE_EDIT","VOICEOVER","PODCAST","MUSIC"],
                 "isAlwaysAvailable": false,
                 "isLimitedTier": true
+              },
+              {
+                "id": "gemini-deep-research",
+                "displayName": "Deep Research",
+                "shortName": "Deep Research",
+                "description": "Multi-step research synthesis on your Gemini web session.",
+                "headerSpecJson": "[1,null,null,null,\"9d8ca3786ebdfbea\",null,null,0,[4]]",
+                "capabilities": ["TEXT","STREAMING","THINKING","EXTENSIONS"],
+                "isAlwaysAvailable": false,
+                "isLimitedTier": true
               }
             ]
         """.trimIndent()

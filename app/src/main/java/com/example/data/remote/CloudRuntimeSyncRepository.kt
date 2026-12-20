@@ -527,6 +527,8 @@ class CloudRuntimeSyncRepository(
         return appliedCount
     }
 
+    private val buildProgressMutex = kotlinx.coroutines.sync.Mutex()
+
     /**
      * Records an authoritative build phase transition + checkpoint + event in cloud & Room mirror.
      */
@@ -542,40 +544,58 @@ class CloudRuntimeSyncRepository(
     ) {
         val cleanProjectId = sanitizeId(projectId)
         val cleanJobId = sanitizeId(jobId)
-        val normalizedPct = if (status == "VERIFY_FAILED" || issueCount > 0) progressPercent.coerceAtMost(95) else progressPercent.coerceIn(0, 100)
-        val normalizedFocus = if (status == "VERIFY_FAILED" && issueCount > 0) {
+        val canonicalStatus = normalizeBuildJobStatus(status)
+        val normalizedPct = if (canonicalStatus == "VERIFY_FAILED" || issueCount > 0) progressPercent.coerceAtMost(95) else progressPercent.coerceIn(0, 100)
+        val normalizedFocus = if (canonicalStatus == "VERIFY_FAILED" && issueCount > 0) {
             "Verify Failed — $issueCount ${if (issueCount == 1) "issue" else "issues"}"
         } else {
             focusingOn.take(240)
         }
 
-        val currentSeq = (localDb.syncCursorDao().get(cleanProjectId)?.lastAppliedSeq ?: 0L) + 1L
+        val currentSeq = buildProgressMutex.lock().let {
+            try {
+                val seq = (localDb.syncCursorDao().get(cleanProjectId)?.lastAppliedSeq ?: 0L) + 1L
+                val payload = JSONObject().apply {
+                    put("jobId", cleanJobId)
+                    put("status", canonicalStatus)
+                    put("phase", currentPhase)
+                    put("focusingOn", normalizedFocus)
+                    put("progressPercent", normalizedPct)
+                    put("issueCount", issueCount)
+                    if (activeVersionHash.isNotBlank()) put("versionHash", activeVersionHash)
+                }.toString()
+
+                applyEventsLocally(
+                    projectId = cleanProjectId,
+                    events = listOf(
+                        EventCacheEntity(
+                            id = "${cleanProjectId}_ev_${seq}",
+                            projectId = cleanProjectId,
+                            seq = seq,
+                            type = "BUILD_PHASE",
+                            payloadJson = payload,
+                            idempotencyKey = "${cleanJobId}_${canonicalStatus}_${seq}",
+                            actor = "cloud",
+                            applied = true,
+                            createdAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                )
+                seq
+            } finally {
+                buildProgressMutex.unlock()
+            }
+        }
+
         val payload = JSONObject().apply {
             put("jobId", cleanJobId)
-            put("status", status)
+            put("status", canonicalStatus)
             put("phase", currentPhase)
             put("focusingOn", normalizedFocus)
             put("progressPercent", normalizedPct)
             put("issueCount", issueCount)
             if (activeVersionHash.isNotBlank()) put("versionHash", activeVersionHash)
         }.toString()
-
-        applyEventsLocally(
-            projectId = cleanProjectId,
-            events = listOf(
-                EventCacheEntity(
-                    id = "${cleanProjectId}_ev_${currentSeq}",
-                    projectId = cleanProjectId,
-                    seq = currentSeq,
-                    type = "BUILD_PHASE",
-                    payloadJson = payload,
-                    idempotencyKey = "${cleanJobId}_${status}_${currentSeq}",
-                    actor = "cloud",
-                    applied = true,
-                    createdAtMillis = System.currentTimeMillis()
-                )
-            )
-        )
 
         val db = resolveDb() ?: return
         val uid = resolveAuth()?.currentUser?.uid ?: return
@@ -611,7 +631,7 @@ class CloudRuntimeSyncRepository(
                     FsBuildJob(
                         userId = uid,
                         projectId = cleanProjectId,
-                        status = status,
+                        status = canonicalStatus,
                         currentPhase = currentPhase,
                         focusingOn = normalizedFocus,
                         progressPercent = normalizedPct.toLong(),
@@ -623,7 +643,7 @@ class CloudRuntimeSyncRepository(
             } else {
                 jobRef.update(
                     buildMap<String, Any> {
-                        put("status", status)
+                        put("status", canonicalStatus)
                         put("currentPhase", currentPhase)
                         put("focusingOn", normalizedFocus)
                         put("progressPercent", normalizedPct.toLong())
@@ -642,7 +662,7 @@ class CloudRuntimeSyncRepository(
                     seq = currentSeq,
                     type = "BUILD_PHASE",
                     payloadJson = payload,
-                    idempotencyKey = "${cleanJobId}_${status}_${currentSeq}",
+                    idempotencyKey = "${cleanJobId}_${canonicalStatus}_${currentSeq}",
                     actor = "cloud"
                 ).toCreateMap(uid)
             ).await()
@@ -650,6 +670,14 @@ class CloudRuntimeSyncRepository(
         }.onFailure { e ->
             handleFirestoreError(e, OperationType.WRITE, "users/$uid/projects/$cleanProjectId")
         }
+    }
+
+    internal fun normalizeBuildJobStatus(rawStatus: String): String = when (rawStatus.trim().uppercase()) {
+        "RUNNING", "BUILDING" -> "BUILD"
+        "VERIFIED", "DONE", "SUCCESS" -> "COMPLETED"
+        "SCOPE", "VISUAL", "ROADMAP", "BUILD", "VERIFY", "COMPLETED", "VERIFY_FAILED", "CANCELLED" ->
+            rawStatus.trim().uppercase()
+        else -> "BUILD"
     }
 
     suspend fun saveProviderCooldown(

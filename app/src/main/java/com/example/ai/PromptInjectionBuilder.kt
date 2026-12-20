@@ -163,9 +163,9 @@ object PromptInjectionBuilder {
                 append("PLAN MODE IS ACTIVE (STRICT READ-ONLY ARCHITECT PHASE):\n")
                 append("1. Inspect existing project files/memory using read-only tools (`get_repo_map`, `read_file`, `search_index`, `plan.show`, `shell` read commands, `web_search`) if any exist.\n")
                 append("2. DO NOT call mutation tools (`write_file`, `write_files_batch`, `dusk_scaffold`, `apply_patch`, `dusk_sync`, `dusk_build_apk`) until the user approves the plan.\n")
-                append("3. Call `plan.create` with AT LEAST 4 unticked points (`[ ]`) and a real `plan_markdown` (>80 chars) written to `docs/PLAN.md` + `docs/ROADMAP.md`. NEVER pre-tick any point as `[x]` or `[/]`.\n")
-                append("4. Also summarize your blueprint inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag covering packages/modules, `/projects/<slug>/` file map, checks, and any 1 open question.\n")
-                append("5. Stop cleanly and let the user tap Proceed or Revise.")
+                append("3. Call `plan.create` with clear unticked points (`[ ]`, typically 3–6 milestones) and a real `plan_markdown` written to `docs/PLAN.md` + `docs/ROADMAP.md`. NEVER pre-tick any point as `[x]` or `[/]`.\n")
+                append("4. Summarize your blueprint inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag covering packages/modules, `/projects/<slug>/` file map, checks, and any 1 open question.\n")
+                append("5. Stop cleanly and let the user tap Approve or Revise.")
             }
         } else {
             buildString {
@@ -343,7 +343,9 @@ object PromptInjectionBuilder {
         if (markdown.isBlank()) return emptyList()
         val pStepRegex = Regex("""^\s*(?:[-*]\s*(?:\[[ /~xX!\-]]\s*)?|#{1,4}\s*)?(?:\*\*)?(P\d{1,2})\s*[:\-–—.]\s*(?:\*\*)?\s*(.+?)\s*$""", RegexOption.IGNORE_CASE)
         val phaseRegex = Regex("""^\s*#{2,4}\s*(?:Phase|Step|Milestone)\s*\d{1,2}\s*[:\-–—.]\s*(.+?)\s*$""", RegexOption.IGNORE_CASE)
-        val numberedRegex = Regex("""^\s*\d{1,2}[.)]\s+(?:\*\*([^*]{3,80})\*\*|([^\n:]{4,90}))""")
+        val numberedRegex = Regex("""^\s*\d{1,2}[.)]\s+(?:\*\*([^*]{3,90})\*\*|([^\n:]{4,95}))""")
+        val boldBulletRegex = Regex("""^\s*[-*]\s+(?:\[[ /~xX!\-]]\s*)?\*\*([^*]{4,80})\*\*""")
+        val headingRegex = Regex("""^\s*#{2,3}\s+(?!#)(.+?)\s*$""")
 
         val lines = markdown.lines()
         val pMatches = lines.mapNotNull { line ->
@@ -373,6 +375,28 @@ object PromptInjectionBuilder {
             raw.takeIf { it.length in 5..95 && !it.startsWith("http", ignoreCase = true) }
         }.distinct()
         if (numMatches.size >= 2) return numMatches.take(maxSteps)
+
+        val boldBullets = lines.mapNotNull { line ->
+            boldBulletRegex.find(line)?.groupValues?.getOrNull(1)
+                ?.replace("`", "")
+                ?.trim()
+                ?.trimEnd(':', '.', '-')
+                ?.takeIf { it.length in 4..80 }
+        }.distinct()
+        if (boldBullets.size >= 2) return boldBullets.take(maxSteps)
+
+        val headings = lines.mapNotNull { line ->
+            headingRegex.matchEntire(line)?.groupValues?.getOrNull(1)
+                ?.replace("**", "")
+                ?.trim()
+                ?.takeIf {
+                    it.length in 4..70 &&
+                        !it.equals("Implementation Plan", ignoreCase = true) &&
+                        !it.equals("Open Questions", ignoreCase = true) &&
+                        !it.equals("Overview", ignoreCase = true)
+                }
+        }.distinct()
+        if (headings.size >= 2) return headings.take(maxSteps)
 
         return emptyList()
     }

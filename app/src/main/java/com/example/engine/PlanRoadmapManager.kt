@@ -358,7 +358,7 @@ class PlanRoadmapManager(
             )
         }
 
-        // PS3: Plan mode requires >= 4 points and substantive PLAN.md
+        // PS3: Plan mode requires at least 4 roadmap points and substantive PLAN.md
         if (isPlanMode && pointsInput.size < 4) {
             val rejected = current.copy(bookkeepingCalls = nextBookkeeping)
             saveStateSync(rejected)
@@ -373,7 +373,7 @@ class PlanRoadmapManager(
             saveStateSync(rejected)
             return@withContext PlanOperationResult(
                 ok = false,
-                message = "Rejected (PS3): docs/PLAN.md requires substantive architectural content (>80 chars).",
+                message = "Rejected (PS3): docs/PLAN.md requires meaningful plan content (>=80 chars).",
                 state = rejected
             )
         }

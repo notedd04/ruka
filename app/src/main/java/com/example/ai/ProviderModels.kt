@@ -51,13 +51,19 @@ data class CatalogModel(
     val isAvailable: Boolean = true,
     val capabilities: Set<ModelCapability>,
     val providerBadge: String = providerId.displayName,
-    val notes: String = ""
+    val notes: String = "",
+    val supportsTools: Boolean = true,
+    val maxCompletionTokens: Int? = null
 ) {
     val pricingSummary: String
         get() = when {
             isFree -> "FREE ($0.00)"
-            promptPricePerMillion == null -> "Usage-billed"
-            else -> String.format("$%.3f / $%.3f per 1M", promptPricePerMillion, completionPricePerMillion ?: 0.0)
+            promptPricePerMillion == null || promptPricePerMillion < 0.0 -> "Usage-billed"
+            else -> String.format(
+                "$%.3f / $%.3f per 1M",
+                promptPricePerMillion,
+                (completionPricePerMillion ?: 0.0).coerceAtLeast(0.0)
+            )
         }
 }
 

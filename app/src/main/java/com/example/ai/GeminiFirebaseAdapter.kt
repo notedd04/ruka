@@ -87,6 +87,11 @@ class GeminiFirebaseAdapter(
     @Volatile
     private var lastAppCheckActive: Boolean = false
 
+    fun invalidateCatalogCache() {
+        discoveredCatalog = null
+        lastVerifiedCount = 0
+    }
+
     private fun resolveAi(): com.google.firebase.ai.FirebaseAI? = runCatching {
         com.google.firebase.FirebaseApp.getInstance()
         Firebase.ai(backend = GenerativeBackend.googleAI())
@@ -324,7 +329,11 @@ class GeminiFirebaseAdapter(
         }
 
         val isConfigured = firebaseReady || hasByok
-        val availableCount = activeCatalog.count { it.isAvailable }.coerceAtLeast(if (hasByok) restByokFallbackCatalog().size else 0)
+        val availableCount = if (!isConfigured) {
+            0
+        } else {
+            activeCatalog.count { it.isAvailable }.coerceAtLeast(if (hasByok) restByokFallbackCatalog().size else 0)
+        }
         val keyKind = if (isVertexExpressKey(byokKey)) "Vertex AI Express key" else "Personal Gemini API key"
         val status = when {
             firebaseReady && hasByok ->
@@ -546,9 +555,9 @@ class GeminiFirebaseAdapter(
                 return@withContext Result.success(
                     geminiCatalog.map {
                         it.copy(
-                            isAvailable = true,
+                            isAvailable = false,
                             providerBadge = "Setup Key",
-                            notes = "Add a personal Gemini API key (AQ.… or AIza…) in Settings > Providers."
+                            notes = "Add a personal Gemini API key (AQ.… or AIza…) or connect Gemini Web Session."
                         )
                     }
                 )
@@ -1222,7 +1231,10 @@ class GeminiFirebaseAdapter(
                                         "Gemini API HTTP ${resp.code} ($targetModel): $readable"
                                     }
                                     if (resp.code != 404) sawNotFoundOnAll = false
-                                    if (resp.code in listOf(400, 401, 403, 404)) {
+                                    val shouldTryAlternateEndpoint = resp.code == 400 ||
+                                        resp.code == 404 ||
+                                        (isAq && resp.code in listOf(401, 403))
+                                    if (shouldTryAlternateEndpoint) {
                                         retryNextEndpoint = true
                                         return@use
                                     }
@@ -1247,6 +1259,7 @@ class GeminiFirebaseAdapter(
                                     return@use
                                 }
                                 val nonSseBuffer = StringBuilder()
+                                var streamErrorMsg: String? = null
                                 BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
                                     while (true) {
                                         currentCoroutineContext().ensureActive()
@@ -1254,31 +1267,44 @@ class GeminiFirebaseAdapter(
                                         if (line.startsWith("data:")) {
                                             val data = line.removePrefix("data:").trim()
                                             if (data.isBlank() || data == "[DONE]") continue
-                                            parseGeminiChunkJson(data, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
+                                            val err = parseGeminiChunkJson(data, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
                                                 emitDelta(d, r)
+                                            }
+                                            if (err != null) {
+                                                streamErrorMsg = err
+                                                break
                                             }
                                         } else if (fullText.isEmpty() && fullReasoning.isEmpty() && line.isNotBlank()) {
                                             nonSseBuffer.append(line)
                                         }
                                     }
                                 }
-                                if (fullText.isEmpty() && fullReasoning.isEmpty() && toolCalls.isEmpty() && nonSseBuffer.isNotEmpty()) {
+                                if (streamErrorMsg == null && fullText.isEmpty() && fullReasoning.isEmpty() && toolCalls.isEmpty() && nonSseBuffer.isNotEmpty()) {
                                     val raw = nonSseBuffer.toString().trim()
                                     runCatching {
                                         if (raw.startsWith("[")) {
                                             val arr = JSONArray(raw)
                                             for (i in 0 until arr.length()) {
                                                 val obj = arr.optJSONObject(i) ?: continue
-                                                parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
+                                                val err = parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
                                                     emitDelta(d, r)
+                                                }
+                                                if (err != null) {
+                                                    streamErrorMsg = err
+                                                    break
                                                 }
                                             }
                                         } else if (raw.startsWith("{")) {
-                                            parseGeminiChunkJson(raw, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
+                                            streamErrorMsg = parseGeminiChunkJson(raw, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
                                                 emitDelta(d, r)
                                             }
                                         }
                                     }
+                                }
+                                if (streamErrorMsg != null && fullText.isEmpty() && toolCalls.isEmpty()) {
+                                    lastErrorMsg = "Gemini API ($targetModel): $streamErrorMsg"
+                                    sawNotFoundOnAll = false
+                                    retryNextEndpoint = false
                                 }
                             }
                         } catch (io: IOException) {
@@ -1322,7 +1348,7 @@ class GeminiFirebaseAdapter(
                         )
                         return
                     }
-                    if (!retryNextEndpoint) {
+                    if (!retryNextEndpoint && lastErrorMsg == "Gemini API request failed.") {
                         lastErrorMsg = "$targetModel returned an empty visible response."
                         sawNotFoundOnAll = false
                     }
@@ -1383,8 +1409,9 @@ class GeminiFirebaseAdapter(
         toolCalls: MutableList<StructuredToolCall>,
         usageCounters: IntArray,
         emitDelta: suspend (String, String) -> Unit
-    ) {
-        val json = runCatching { JSONObject(data) }.getOrNull() ?: return
+    ): String? {
+        val json = runCatching { JSONObject(data) }.getOrNull() ?: return null
+        extractInlineGeminiStreamError(json)?.let { return it }
         json.optJSONObject("usageMetadata")?.let { um ->
             val pTok = um.optInt("promptTokenCount", 0)
             val cTok = um.optInt("cachedContentTokenCount", 0)
@@ -1395,8 +1422,8 @@ class GeminiFirebaseAdapter(
             if (oTok > 0) usageCounters[2] = oTok
             if (tTok > 0) usageCounters[3] = tTok
         }
-        val candidates = json.optJSONArray("candidates") ?: return
-        val c0 = candidates.optJSONObject(0) ?: return
+        val candidates = json.optJSONArray("candidates") ?: return null
+        val c0 = candidates.optJSONObject(0) ?: return null
         val parts = c0.optJSONObject("content")?.optJSONArray("parts")
         if (parts != null) {
             for (i in 0 until parts.length()) {
@@ -1431,6 +1458,12 @@ class GeminiFirebaseAdapter(
                 }
             }
         }
+        val finishReason = c0.optString("finishReason", "").trim().uppercase()
+        if (finishReason in setOf("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "SPII", "BLOCKLIST", "MALFORMED_FUNCTION_CALL") &&
+            fullText.isEmpty() && toolCalls.isEmpty()
+        ) {
+            return "Generation stopped by Gemini ($finishReason)."
+        }
         val gChunks = c0.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
         if (gChunks != null) {
             for (i in 0 until gChunks.length()) {
@@ -1443,6 +1476,7 @@ class GeminiFirebaseAdapter(
                 }
             }
         }
+        return null
     }
 
     private fun rememberFunctionDeclarations(toolsSchemaJson: String?): List<FunctionDeclaration> {
@@ -2105,6 +2139,23 @@ class GeminiFirebaseAdapter(
                 startsWithUser.add(ChatTurn(role = "user", content = if (hasAttachments) "" else "Continue."))
             }
             return startsWithUser
+        }
+
+        internal fun extractInlineGeminiStreamError(json: JSONObject): String? {
+            json.optJSONObject("error")?.let { errObj ->
+                val msg = errObj.optString("message", "").trim()
+                val status = errObj.optString("status", "").trim()
+                return when {
+                    msg.isNotBlank() -> msg
+                    status.isNotBlank() -> "Upstream error: $status"
+                    else -> "Gemini stream returned an error payload."
+                }
+            }
+            val blockReason = json.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty().trim()
+            if (blockReason.isNotBlank() && blockReason != "null") {
+                return "Prompt blocked by Gemini safety filter ($blockReason)."
+            }
+            return null
         }
     }
 }

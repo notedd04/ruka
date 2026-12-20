@@ -611,7 +611,12 @@ class PollinationsAdapter(
                                 toolCallNames.getOrPut(idx) { StringBuilder() }.append(tc.name)
                                 toolCallArgs.getOrPut(idx) { StringBuilder() }.append(tc.argumentsJson)
                             }
-                            if (parsedNonStream.text.isNotBlank()) {
+                            if (parsedNonStream.errorMessage.isNotBlank()) {
+                                lastError = parsedNonStream.errorMessage
+                                if (parsedNonStream.errorCode > 0) lastStatusCode = parsedNonStream.errorCode
+                                if (parsedNonStream.errorCode == 429) sawRateLimit = true
+                                if (parsedNonStream.errorCode >= 500) transientFailure = true
+                            } else if (parsedNonStream.text.isNotBlank()) {
                                 val (vis, thk) = thinkState.push(parsedNonStream.text)
                                 val (visF, thkF) = thinkState.flush()
                                 val allThk = thk + thkF
@@ -630,6 +635,7 @@ class PollinationsAdapter(
                             }
                         } else {
                             val nonSseBuffer = StringBuilder()
+                            var sseFatalError = false
                             BufferedReader(InputStreamReader(respBody.byteStream())).use { reader ->
                                 while (true) {
                                     currentCoroutineContext().ensureActive()
@@ -637,51 +643,63 @@ class PollinationsAdapter(
                                     if (line.startsWith("data:")) {
                                         val data = line.removePrefix("data:").trim()
                                         if (data == "[DONE]" || data.isBlank()) continue
-                                        runCatching {
-                                            val json = JSONObject(data)
-                                            val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return@runCatching
-                                            val delta = choice.optJSONObject("delta")
-                                            val msg = choice.optJSONObject("message")
-                                            val reasonChunk = listOf(
-                                                delta?.optString("reasoning_content", "").orEmpty(),
-                                                delta?.optString("reasoning", "").orEmpty(),
-                                                msg?.optString("reasoning_content", "").orEmpty()
-                                            ).firstOrNull { it.isNotEmpty() && it != "null" }.orEmpty()
-                                            if (reasonChunk.isNotEmpty()) {
-                                                reasoningAcc.append(reasonChunk)
-                                                emit(NormalizedStreamEvent.Delta(reasoningDelta = reasonChunk))
-                                            }
-                                            val tcArr = delta?.optJSONArray("tool_calls") ?: msg?.optJSONArray("tool_calls")
-                                            if (tcArr != null) {
-                                                for (i in 0 until tcArr.length()) {
-                                                    val tc = tcArr.optJSONObject(i) ?: continue
-                                                    val idx = tc.optInt("index", i)
-                                                    val id = tc.optString("id", "").takeIf { it.isNotBlank() && it != "null" }
-                                                    if (id != null) toolCallIds[idx] = id
-                                                    val fn = tc.optJSONObject("function")
-                                                    val fnName = fn?.optString("name", "")?.takeIf { it.isNotBlank() && it != "null" }
-                                                    if (fnName != null) toolCallNames.getOrPut(idx) { StringBuilder() }.append(fnName)
-                                                    val fnArgs = fn?.optString("arguments", "")?.takeIf { it.isNotBlank() && it != "null" }
-                                                    if (fnArgs != null) toolCallArgs.getOrPut(idx) { StringBuilder() }.append(fnArgs)
+                                        val parsedSseJson = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                                        val inlineErr = extractPollinationsJsonError(parsedSseJson)
+                                        if (inlineErr != null) {
+                                            lastError = inlineErr.first
+                                            if (inlineErr.second > 0) lastStatusCode = inlineErr.second
+                                            if (inlineErr.second == 429) sawRateLimit = true
+                                            if (inlineErr.second == 400 || inlineErr.second == 413 || inlineErr.second == 422) {
+                                                if (ProgressiveContextReader.looksLikeContextOverflow(inlineErr.first.lowercase())) {
+                                                    sawContextLimit = true
                                                 }
                                             }
-                                            val deltaText = delta?.optString("content", "").orEmpty()
-                                            val msgText = msg?.optString("content", "").orEmpty()
-                                            val chunk = when {
-                                                deltaText.isNotEmpty() && deltaText != "null" -> deltaText
-                                                msgText.isNotEmpty() && msgText != "null" -> msgText
-                                                else -> ""
+                                            if (inlineErr.second >= 500 || inlineErr.second == 0) transientFailure = true
+                                            sseFatalError = true
+                                            break
+                                        }
+                                        val choice = parsedSseJson.optJSONArray("choices")?.optJSONObject(0) ?: continue
+                                        val delta = choice.optJSONObject("delta")
+                                        val msg = choice.optJSONObject("message")
+                                        val reasonChunk = listOf(
+                                            delta?.optString("reasoning_content", "").orEmpty(),
+                                            delta?.optString("reasoning", "").orEmpty(),
+                                            msg?.optString("reasoning_content", "").orEmpty()
+                                        ).firstOrNull { it.isNotEmpty() && it != "null" }.orEmpty()
+                                        if (reasonChunk.isNotEmpty()) {
+                                            reasoningAcc.append(reasonChunk)
+                                            emit(NormalizedStreamEvent.Delta(reasoningDelta = reasonChunk))
+                                        }
+                                        val tcArr = delta?.optJSONArray("tool_calls") ?: msg?.optJSONArray("tool_calls")
+                                        if (tcArr != null) {
+                                            for (i in 0 until tcArr.length()) {
+                                                val tc = tcArr.optJSONObject(i) ?: continue
+                                                val idx = tc.optInt("index", i)
+                                                val id = tc.optString("id", "").takeIf { it.isNotBlank() && it != "null" }
+                                                if (id != null) toolCallIds[idx] = id
+                                                val fn = tc.optJSONObject("function")
+                                                val fnName = fn?.optString("name", "")?.takeIf { it.isNotBlank() && it != "null" }
+                                                if (fnName != null) toolCallNames.getOrPut(idx) { StringBuilder() }.append(fnName)
+                                                val fnArgs = fn?.optString("arguments", "")?.takeIf { it.isNotBlank() && it != "null" }
+                                                if (fnArgs != null) toolCallArgs.getOrPut(idx) { StringBuilder() }.append(fnArgs)
                                             }
-                                            if (chunk.isNotEmpty()) {
-                                                val (vis, thk) = thinkState.push(chunk)
-                                                if (thk.isNotEmpty()) {
-                                                    reasoningAcc.append(thk)
-                                                    emit(NormalizedStreamEvent.Delta(reasoningDelta = thk))
-                                                }
-                                                if (vis.isNotEmpty()) {
-                                                    textAcc.append(vis)
-                                                    emit(NormalizedStreamEvent.Delta(textDelta = vis))
-                                                }
+                                        }
+                                        val deltaText = delta?.optString("content", "").orEmpty()
+                                        val msgText = msg?.optString("content", "").orEmpty()
+                                        val chunk = when {
+                                            deltaText.isNotEmpty() && deltaText != "null" -> deltaText
+                                            msgText.isNotEmpty() && msgText != "null" -> msgText
+                                            else -> ""
+                                        }
+                                        if (chunk.isNotEmpty()) {
+                                            val (vis, thk) = thinkState.push(chunk)
+                                            if (thk.isNotEmpty()) {
+                                                reasoningAcc.append(thk)
+                                                emit(NormalizedStreamEvent.Delta(reasoningDelta = thk))
+                                            }
+                                            if (vis.isNotEmpty()) {
+                                                textAcc.append(vis)
+                                                emit(NormalizedStreamEvent.Delta(textDelta = vis))
                                             }
                                         }
                                     } else if (line.isNotBlank() && !line.startsWith(":") && !line.startsWith("event:")) {
@@ -689,29 +707,38 @@ class PollinationsAdapter(
                                     }
                                 }
                             }
-                            val (visFlush, thkFlush) = thinkState.flush()
-                            if (thkFlush.isNotEmpty()) {
-                                reasoningAcc.append(thkFlush)
-                                emit(NormalizedStreamEvent.Delta(reasoningDelta = thkFlush))
+                            if (!sseFatalError) {
+                                val (visFlush, thkFlush) = thinkState.flush()
+                                if (thkFlush.isNotEmpty()) {
+                                    reasoningAcc.append(thkFlush)
+                                    emit(NormalizedStreamEvent.Delta(reasoningDelta = thkFlush))
+                                }
+                                if (visFlush.isNotEmpty()) {
+                                    textAcc.append(visFlush)
+                                    emit(NormalizedStreamEvent.Delta(textDelta = visFlush))
+                                }
                             }
-                            if (visFlush.isNotEmpty()) {
-                                textAcc.append(visFlush)
-                                emit(NormalizedStreamEvent.Delta(textDelta = visFlush))
-                            }
-                            if (textAcc.isEmpty() && toolCallNames.isEmpty() && nonSseBuffer.isNotBlank()) {
+                            if (!sseFatalError && textAcc.isEmpty() && toolCallNames.isEmpty() && nonSseBuffer.isNotBlank()) {
                                 val fallbackParsed = extractNonStreamingResponse(nonSseBuffer.toString().trim())
-                                if (fallbackParsed.reasoning.isNotBlank()) {
-                                    reasoningAcc.append(fallbackParsed.reasoning)
-                                    emit(NormalizedStreamEvent.Delta(reasoningDelta = fallbackParsed.reasoning))
-                                }
-                                fallbackParsed.toolCalls.forEachIndexed { idx, tc ->
-                                    toolCallIds[idx] = tc.id
-                                    toolCallNames.getOrPut(idx) { StringBuilder() }.append(tc.name)
-                                    toolCallArgs.getOrPut(idx) { StringBuilder() }.append(tc.argumentsJson)
-                                }
-                                if (fallbackParsed.text.isNotBlank()) {
-                                    textAcc.append(fallbackParsed.text)
-                                    emit(NormalizedStreamEvent.Delta(textDelta = fallbackParsed.text))
+                                if (fallbackParsed.errorMessage.isNotBlank()) {
+                                    lastError = fallbackParsed.errorMessage
+                                    if (fallbackParsed.errorCode > 0) lastStatusCode = fallbackParsed.errorCode
+                                    if (fallbackParsed.errorCode == 429) sawRateLimit = true
+                                    if (fallbackParsed.errorCode >= 500) transientFailure = true
+                                } else {
+                                    if (fallbackParsed.reasoning.isNotBlank()) {
+                                        reasoningAcc.append(fallbackParsed.reasoning)
+                                        emit(NormalizedStreamEvent.Delta(reasoningDelta = fallbackParsed.reasoning))
+                                    }
+                                    fallbackParsed.toolCalls.forEachIndexed { idx, tc ->
+                                        toolCallIds[idx] = tc.id
+                                        toolCallNames.getOrPut(idx) { StringBuilder() }.append(tc.name)
+                                        toolCallArgs.getOrPut(idx) { StringBuilder() }.append(tc.argumentsJson)
+                                    }
+                                    if (fallbackParsed.text.isNotBlank()) {
+                                        textAcc.append(fallbackParsed.text)
+                                        emit(NormalizedStreamEvent.Delta(textDelta = fallbackParsed.text))
+                                    }
                                 }
                             }
                         }
@@ -781,11 +808,12 @@ class PollinationsAdapter(
                 NormalizedStreamEvent.Error(
                     message = "$lastError$hint",
                     isRateLimit = sawRateLimit,
-                    isUnavailable = lastStatusCode == 404 || lastStatusCode == 503,
+                    isUnavailable = lastStatusCode in listOf(404, 500, 502, 503, 504),
                     statusCode = lastStatusCode,
                     retryAfterMs = maxWaitMs.takeIf { it > 0L },
                     sourceHeader = lastSourceHeader,
-                    routePath = lastRouteLabel
+                    routePath = lastRouteLabel,
+                    isTimeout = lastStatusCode == 504
                 )
             )
         }
@@ -806,16 +834,44 @@ class PollinationsAdapter(
             }
     }
 
-    private data class NonStreamingParsed(
+    internal data class NonStreamingParsed(
         val text: String,
         val reasoning: String,
-        val toolCalls: List<StructuredToolCall> = emptyList()
+        val toolCalls: List<StructuredToolCall> = emptyList(),
+        val errorMessage: String = "",
+        val errorCode: Int = 0
     )
 
-    private fun extractNonStreamingResponse(raw: String): NonStreamingParsed {
+    internal fun extractPollinationsJsonError(json: JSONObject): Pair<String, Int>? {
+        val errObj = json.optJSONObject("error")
+        if (errObj != null) {
+            val code = errObj.opt("code")?.toString()?.toIntOrNull()
+                ?: json.opt("status")?.toString()?.toIntOrNull()
+                ?: 0
+            val msg = errObj.optString("message", "").trim()
+                .ifBlank { errObj.optString("detail", "").trim() }
+                .ifBlank { json.optString("message", "").trim() }
+                .ifBlank { "Pollinations upstream error." }
+            return msg to code
+        }
+        if (json.has("error") && !json.isNull("error")) {
+            val rawErr = json.opt("error")?.toString()?.trim().orEmpty()
+            if (rawErr.isNotBlank() && rawErr != "null" && rawErr != "false") {
+                val code = json.opt("status")?.toString()?.toIntOrNull() ?: 0
+                return rawErr to code
+            }
+        }
+        return null
+    }
+
+    internal fun extractNonStreamingResponse(raw: String): NonStreamingParsed {
         if (raw.isBlank()) return NonStreamingParsed("", "")
         return runCatching {
             val json = JSONObject(raw)
+            val errPair = extractPollinationsJsonError(json)
+            if (errPair != null) {
+                return NonStreamingParsed("", "", errorMessage = errPair.first, errorCode = errPair.second)
+            }
             val choice = json.optJSONArray("choices")?.optJSONObject(0)
             val msgObj = choice?.optJSONObject("message")
             val msg = msgObj?.optString("content", "").orEmpty()

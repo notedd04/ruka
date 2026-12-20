@@ -119,4 +119,28 @@ class GeminiReliabilityUpgradeTest {
         clearWorkspaceAuthCaches()
         assertFalse(hasCachedWorkspaceConsent(GoogleWorkspaceScopes.DRIVE_SCOPES, "user@example.com"))
     }
+
+    @Test
+    fun `prompt injection builder extracts plan steps from bold bullets headings and strips plan tags`() {
+        val rawPlan = """
+            <aio_plan title="Voice & Chat Refinement">
+            ### Architecture & Layout
+            - **Unified State Management**: Keep state cleanly scoped in ViewModel.
+            - **Calm Typography**: Apply crisp Material 3 surface hierarchy.
+            - **Web Session Filtering**: Narrow model picker strictly to web models.
+            - **Verification Pass**: Test offline and streaming recovery flows.
+            </aio_plan>
+        """.trimIndent()
+        val extracted = com.example.ai.PromptInjectionBuilder.extractAioPlanBlock(rawPlan)
+        assertTrue(extracted != null && extracted.first == "Voice & Chat Refinement")
+
+        val stripped = com.example.ai.PromptInjectionBuilder.stripPlanBlocks(rawPlan)
+        assertFalse(stripped.contains("<aio_plan"))
+        assertFalse(stripped.contains("</aio_plan>"))
+        assertTrue(stripped.contains("### Voice & Chat Refinement"))
+
+        val steps = com.example.ai.PromptInjectionBuilder.extractStructuredPlanSteps(stripped)
+        assertEquals(4, steps.size)
+        assertTrue(steps.first().contains("Unified State Management"))
+    }
 }

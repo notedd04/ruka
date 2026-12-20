@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -647,39 +648,59 @@ fun GeminiConnectionSubScreen(
                                 CalmRowDivider()
                                 val usage = activeAcct.usageSnapshot
                                 val readAt = usage.readAtMillis
-                                val readTag = if (readAt == null || usage.isEstimated) {
-                                    "estimated"
-                                } else {
-                                    "read at ${timeFmt.format(Date(readAt))}"
+                                val readTag = when {
+                                    readAt == null -> "not read yet"
+                                    usage.isEstimated -> "estimated · ${timeFmt.format(Date(readAt))}"
+                                    else -> "read at ${timeFmt.format(Date(readAt))}"
                                 }
                                 val curText = if (usage.currentPercent != null) {
                                     "${usage.currentPercent}% used${usage.currentResetAt?.let { ", resets $it" }.orEmpty()} · $readTag"
                                 } else {
-                                    "Not read yet · $readTag"
+                                    "Not read yet · Tap Refresh to check"
                                 }
                                 val wkText = if (usage.weeklyPercent != null) {
                                     "Weekly ${usage.weeklyPercent}%${usage.weeklyResetAt?.let { ", resets $it" }.orEmpty()} · $readTag"
                                 } else null
+                                var refreshingUsage by remember(activeAcct.id) { mutableStateOf(false) }
                                 CalmSettingsRow(
                                     title = "Usage",
                                     subtitle = listOfNotNull(curText, wkText).joinToString("\n"),
                                     trailing = {
                                         TextButton(
+                                            enabled = !refreshingUsage,
                                             onClick = {
+                                                refreshingUsage = true
                                                 scope.launch {
-                                                    val ref = AccountRef(id = activeAcct.id, label = activeAcct.label)
-                                                    container.webSessionClient.setActiveAccount(ref)
-                                                    val refreshed = container.geminiAccountSyncCoordinator.refreshUsage(ref, container.webSessionClient)
-                                                    Toast.makeText(
-                                                        context,
-                                                        if (refreshed?.currentPercent != null) "Usage: ${refreshed.currentPercent}%" else "Usage read finished",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                    try {
+                                                        val ref = AccountRef(id = activeAcct.id, label = activeAcct.label)
+                                                        container.webSessionClient.setActiveAccount(ref)
+                                                        val refreshed = container.geminiAccountSyncCoordinator.refreshUsage(ref, container.webSessionClient)
+                                                        Toast.makeText(
+                                                            context,
+                                                            if (refreshed?.currentPercent != null) "Usage: ${refreshed.currentPercent}%" else "Usage read finished",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    } catch (t: Throwable) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            t.message ?: "Could not refresh usage.",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    } finally {
+                                                        refreshingUsage = false
+                                                    }
                                                 }
                                             },
                                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                         ) {
-                                            Text("Refresh")
+                                            if (refreshingUsage) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Text("Refresh")
+                                            }
                                         }
                                     }
                                 )
@@ -711,6 +732,7 @@ fun GeminiConnectionSubScreen(
                                         scope.launch {
                                             container.preferencesStore.setActiveWebAccountId(acct.id)
                                             runCatching { container.webSessionClient.init(AccountRef(id = acct.id, label = acct.label)) }
+                                            Toast.makeText(context, "Switched to ${acct.label}", Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 )

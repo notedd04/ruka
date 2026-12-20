@@ -16,12 +16,17 @@ object UsagePageParser {
     private val STYLE_OR_SCRIPT_RE = Regex("""(?is)<(style|script|noscript|svg)[^>]*>.*?</\1>""")
     private val HTML_TAG_RE = Regex("""(?is)<[^>]+>""")
     private val CONTEXTUAL_PERCENT_RE = Regex(
-        """(?i)(?:current|daily|weekly|session|pro|usage|used|quota|limit|remaining)[^%\n]{0,48}?(\d{1,3})\s*%"""
+        """(?i)(?:current|daily|weekly|session|pro|ultra|usage|used|quota|limit|remaining|you(?:'ve| have)\s+used)[^%\n]{0,56}?(\d{1,3})\s*%"""
     )
-    private val USED_SUFFIX_PERCENT_RE = Regex("""(?i)(\d{1,3})\s*%\s*(?:used|of\s+(?:your\s+)?(?:limit|quota|usage))""")
-    private val WEEKLY_PERCENT_RE = Regex("""(?i)weekly[^%\n]{0,48}?(\d{1,3})\s*%""")
+    private val USED_SUFFIX_PERCENT_RE = Regex(
+        """(?i)(\d{1,3})\s*%\s*(?:used|of\s+(?:your\s+)?(?:limit|quota|usage|allowance))"""
+    )
+    private val JSON_PERCENT_RE = Regex(
+        """(?i)["'](?:usagePercent|usedPercent|quotaPercent|percentUsed)["']\s*:\s*(\d{1,3})"""
+    )
+    private val WEEKLY_PERCENT_RE = Regex("""(?i)weekly[^%\n]{0,56}?(\d{1,3})\s*%""")
     private val RESET_TIME_RE = Regex(
-        """(?i)resets?\s+(?:at\s+|on\s+|in\s+)?([A-Za-z]{3,9}\s+\d{1,2}|\d{1,2}:\d{2}\s*(?:AM|PM)?|\d+\s*(?:min|mins|minute|minutes|hr|hrs|hour|hours|day|days))"""
+        """(?i)resets?\s+(?:at\s+|on\s+|in\s+)?((?:tomorrow|today)\s+at\s+\d{1,2}:\d{2}\s*(?:AM|PM)?|[A-Za-z]{3,9}\s+\d{1,2}(?:,\s*\d{1,2}:\d{2}\s*(?:AM|PM)?)?|\d{1,2}:\d{2}\s*(?:AM|PM)?|\d+\s*(?:hr|hrs|hour|hours)\s*\d+\s*(?:min|mins|minute|minutes)|\d+\s*(?:min|mins|minute|minutes|hr|hrs|hour|hours|day|days))"""
     )
 
     fun parseUsageHtmlOrJson(
@@ -49,6 +54,10 @@ object UsagePageParser {
                 val pct = m.groupValues[1].toIntOrNull()?.takeIf { it in 0..100 } ?: return@forEach
                 add(m.range.first to pct)
             }
+            JSON_PERCENT_RE.findAll(clean).forEach { m ->
+                val pct = m.groupValues[1].toIntOrNull()?.takeIf { it in 0..100 } ?: return@forEach
+                add(m.range.first to pct)
+            }
         }.sortedBy { it.first }
             .distinctBy { it.first / 12 }
             .map { it.second }
@@ -73,6 +82,12 @@ object UsagePageParser {
 
     private fun estimateResetAtMillis(label: String?, nowMillis: Long): Long? {
         val text = label?.trim()?.lowercase() ?: return null
+        val compoundMatch = Regex("""^(\d+)\s*(?:hr|hrs|hour|hours)\s*(\d+)\s*(?:min|mins|minute|minutes)$""").find(text)
+        if (compoundMatch != null) {
+            val hrs = compoundMatch.groupValues[1].toLongOrNull() ?: 0L
+            val mins = compoundMatch.groupValues[2].toLongOrNull() ?: 0L
+            return nowMillis + (hrs * 3_600_000L) + (mins * 60_000L)
+        }
         val relMatch = Regex("""^(\d+)\s*(min|mins|minute|minutes|hr|hrs|hour|hours|day|days)$""").find(text)
         if (relMatch != null) {
             val value = relMatch.groupValues[1].toLongOrNull() ?: return null

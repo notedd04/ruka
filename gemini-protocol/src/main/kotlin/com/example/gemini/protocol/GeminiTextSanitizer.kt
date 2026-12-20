@@ -7,15 +7,21 @@ import java.net.URLDecoder
  * from streamed and finalized assistant text so raw Google plumbing never appears in chat.
  */
 object GeminiTextSanitizer {
-    // Markdown images or links wrapping internal googleusercontent placeholder endpoints
+    // Markdown images or links wrapping internal Google plumbing/search/grounding URLs
     private val INTERNAL_MARKDOWN_MEDIA_REGEX = Regex(
-        """!?\s*\[[^\]]*]\(\s*https?://(?:www\.)?googleusercontent\.com/(?:image_generation_content|youtube_content|map_content|action_card_content|immersive_entry_chip|card_content|google_search_content|music_generation_content|audio_generation_content|video_generation_content|file_content|lens_content|profile/picture|citation_content|entity_content|browse_content|web_content|weather_content|flight_content|hotel_content|shopping_content|local_content|product_content|search_content|news_content|stock_content|sport_content)[^\s)]*\s*\)""",
+        """!?\s*\[[^\]]*]\(\s*https?://(?:(?:www|lh\d+|encrypted-tbn\d*|fonts|accounts|support|policies|myaccount|play|maps|consent)\.)?(?:googleusercontent\.com/(?:[a-z0-9_]+_content|immersive_entry_chip|profile/picture|gg-dl|gg|aida|a/)[^\s)]*|google\.[a-z.]+/(?:search|maps|imgres|aclk)[^\s)]*|vertexaisearch\.cloud\.google\.com/[^\s)]*|gstatic\.com/[^\s)]*|maps\.app\.goo\.gl/[^\s)]*)\s*\)""",
         RegexOption.IGNORE_CASE
     )
 
-    // Any bare internal googleusercontent.com placeholder URL
+    // Markdown links wrapping google.com/url?q=... redirect tracking links -> unwrap or strip
+    private val GOOGLE_REDIRECT_MARKDOWN_REGEX = Regex(
+        """\[([^\]]*)]\(\s*https?://(?:www\.)?google\.[a-z.]+/url\?([^\s)]+)\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Any bare internal googleusercontent.com placeholder, Google search, vertexaisearch, or gstatic URL
     private val INTERNAL_BARE_PLACEHOLDER_REGEX = Regex(
-        """https?://(?:www\.)?googleusercontent\.com/(?:[a-z0-9_]+_content|immersive_entry_chip|profile/picture)(?:/[^\s\)\]>,"']*)?""",
+        """https?://(?:(?:www|lh\d+|encrypted-tbn\d*|fonts|accounts|support|policies|consent)\.)?(?:googleusercontent\.com/(?:[a-z0-9_]+_content|immersive_entry_chip|profile/picture|gg-dl|gg/|aida|a/)[^\s\)\]>,"']*|google\.[a-z.]+/(?:search\?|maps\?|imgres\?|aclk\?)[^\s\)\]>,"']*|vertexaisearch\.cloud\.google\.com/[^\s\)\]>,"']*|encrypted-tbn\d*\.gstatic\.com/[^\s\)\]>,"']*|gstatic\.com/images/[^\s\)\]>,"']*)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -34,7 +40,25 @@ object GeminiTextSanitizer {
     // Simple trailing [cite: ... marker check while streaming
     private val PARTIAL_CITE_TAIL_REGEX = Regex("""\s*\[cite:\s*[\d,\s\-–]*$""", RegexOption.IGNORE_CASE)
 
-    private const val INTERNAL_HOST_PREFIX = "googleusercontent.com"
+    private val INTERNAL_STREAM_HOST_PREFIXES = listOf(
+        "googleusercontent.com",
+        "lh3.googleusercontent.com",
+        "lh4.googleusercontent.com",
+        "lh5.googleusercontent.com",
+        "lh6.googleusercontent.com",
+        "google.com/search",
+        "google.com/url",
+        "google.com/maps",
+        "google.com/imgres",
+        "vertexaisearch.cloud.google.com",
+        "encrypted-tbn0.gstatic.com",
+        "encrypted-tbn1.gstatic.com",
+        "encrypted-tbn2.gstatic.com",
+        "encrypted-tbn3.gstatic.com",
+        "gstatic.com",
+        "consent.google.com",
+        "accounts.google.com"
+    )
 
     // Known non-content Google utility/placeholder hosts that should never be extracted as media cards
     private val IGNORED_MEDIA_HOST_FRAGMENTS = listOf(
@@ -53,20 +77,28 @@ object GeminiTextSanitizer {
         "googleusercontent.com/citation_content",
         "googleusercontent.com/entity_content",
         "googleusercontent.com/profile/picture",
+        "vertexaisearch.cloud.google.com",
         "gstatic.com/images/branding",
         "gstatic.com/images/icons",
         "encrypted-tbn0.gstatic.com",
+        "encrypted-tbn1.gstatic.com",
+        "encrypted-tbn2.gstatic.com",
+        "encrypted-tbn3.gstatic.com",
         "fonts.googleapis.com",
         "fonts.gstatic.com",
         "accounts.google.com",
+        "consent.google.com",
         "support.google.com",
         "policies.google.com",
         "myaccount.google.com",
         "play.google.com",
         "maps.google.com",
+        "maps.app.goo.gl",
         "www.google.com/search",
         "www.google.com/url",
         "www.google.com/maps",
+        "google.com/search",
+        "google.com/url",
         "schema.org",
         "/a/acg8",
         "favicon",
@@ -76,6 +108,7 @@ object GeminiTextSanitizer {
     fun isIgnoredMediaUrl(rawUrl: String): Boolean {
         val lower = rawUrl.trim().lowercase()
         if (lower.isEmpty()) return true
+        if (lower.startsWith("http://127.0.0.1") || lower.startsWith("http://localhost")) return false
         return IGNORED_MEDIA_HOST_FRAGMENTS.any { lower.contains(it) } ||
             (lower.contains("googleusercontent.com/") && lower.contains("_content/")) ||
             (lower.contains("googleusercontent.com/a/"))
@@ -91,7 +124,7 @@ object GeminiTextSanitizer {
     }
 
     private fun stripPartialTrailingPlaceholder(text: String): String {
-        val tailStart = (text.length - 180).coerceAtLeast(0)
+        val tailStart = (text.length - 260).coerceAtLeast(0)
         val tail = text.substring(tailStart)
         val httpIdx = tail.lastIndexOf("http://", ignoreCase = true)
             .let { h -> maxOf(h, tail.lastIndexOf("https://", ignoreCase = true)) }
@@ -103,32 +136,37 @@ object GeminiTextSanitizer {
 
         val schemeEnd = urlTail.indexOf("://") + 3
         val afterScheme = urlTail.substring(schemeEnd).lowercase().removePrefix("www.")
-        val isPartialInternalHost = afterScheme.isNotEmpty() && (
-            INTERNAL_HOST_PREFIX.startsWith(afterScheme) && afterScheme.length >= 6 ||
-                (afterScheme.startsWith("googleusercontent.com") && (
-                    !afterScheme.contains("/") ||
-                        afterScheme.contains("_content") ||
-                        afterScheme.contains("image_") ||
-                        afterScheme.contains("music_") ||
-                        afterScheme.contains("audio_") ||
-                        afterScheme.contains("video_") ||
-                        afterScheme.contains("immersive_") ||
-                        afterScheme.contains("profile/") ||
-                        afterScheme.substringAfter("googleusercontent.com/").let { path ->
-                            path.length <= 24 && !path.contains('.')
-                        }
-                    ))
-            )
+        // Never suppress our local media proxy URLs
+        if (afterScheme.startsWith("127.0.0.1") || afterScheme.startsWith("localhost")) return text
+
+        val cutIndexCandidate = tailStart + httpIdx
+        val beforeUrl = text.substring(0, cutIndexCandidate)
+        val insideIncompleteMarkdownLink = beforeUrl.endsWith("](") ||
+            beforeUrl.substringAfterLast('\n').let { line ->
+                val lb = line.lastIndexOf('[')
+                val rb = line.lastIndexOf("](")
+                lb >= 0 && rb > lb
+            }
+
+        val matchesInternalPrefix = INTERNAL_STREAM_HOST_PREFIXES.any { prefix ->
+            prefix.startsWith(afterScheme) || afterScheme.startsWith(prefix)
+        }
+        val isShortAmbiguousHost = afterScheme.length < 22 && !afterScheme.contains('/')
+        val isPartialInternalHost = matchesInternalPrefix ||
+            (insideIncompleteMarkdownLink && isShortAmbiguousHost) ||
+            (afterScheme.startsWith("google") && (!afterScheme.contains('/') ||
+                afterScheme.startsWith("google.com/url") ||
+                afterScheme.startsWith("google.com/search") ||
+                afterScheme.startsWith("google.com/maps") ||
+                afterScheme.startsWith("googleusercontent.com")))
         if (!isPartialInternalHost) return text
 
-        var cutIndex = tailStart + httpIdx
-        // If wrapped in an incomplete markdown link/image like `![alt](http://googleuser`
-        val beforeUrl = text.substring(0, cutIndex)
-        if (beforeUrl.endsWith("](")) {
-            val openBracket = beforeUrl.lastIndexOf('[')
-            if (openBracket >= 0 && cutIndex - openBracket <= 64) {
-                cutIndex = if (openBracket > 0 && text[openBracket - 1] == '!') openBracket - 1 else openBracket
-            }
+        var cutIndex = cutIndexCandidate
+        // If wrapped in an incomplete markdown link/image like `![alt](https://www.google...`
+        val lineStart = text.lastIndexOf('\n', (cutIndex - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+        val openBracket = beforeUrl.lastIndexOf('[', startIndex = (beforeUrl.length - 1).coerceAtLeast(0))
+        if (openBracket >= lineStart && cutIndex - openBracket <= 96 && beforeUrl.substring(openBracket).contains("](")) {
+            cutIndex = if (openBracket > 0 && text[openBracket - 1] == '!') openBracket - 1 else openBracket
         }
         return text.substring(0, cutIndex).trimEnd(' ', '\t')
     }
@@ -149,15 +187,22 @@ object GeminiTextSanitizer {
         parts.forEachIndexed { idx, segment ->
             if (idx > 0) sb.append("```")
             if (idx % 2 == 1) {
-                // Keep code fences untouched except exact internal placeholder tokens
+                // Keep code fences untouched
                 sb.append(segment)
             } else {
                 var seg = segment
+                seg = GOOGLE_REDIRECT_MARKDOWN_REGEX.replace(seg) { m ->
+                    val label = m.groupValues[1].trim()
+                    val dest = unwrapGoogleRedirect(m.groupValues[2], "")
+                    if (dest.isNotBlank() && label.isNotBlank()) "[$label]($dest)" else ""
+                }
                 seg = INTERNAL_MARKDOWN_MEDIA_REGEX.replace(seg, "")
                 seg = INTERNAL_BARE_PLACEHOLDER_REGEX.replace(seg, "")
                 seg = GOOGLE_REDIRECT_URL_REGEX.replace(seg) { m -> unwrapGoogleRedirect(m.groupValues[1], m.value) }
                 seg = CITE_TAG_REGEX.replace(seg, "")
                 seg = EMPTY_MARKDOWN_LINK_REGEX.replace(seg, "")
+                // Clean orphan punctuation left when trailing links are stripped (e.g., "() " or ", .")
+                seg = seg.replace(Regex("""\(\s*\)"""), "")
                 // Clean doubled spaces left in the middle of sentences while preserving list indentation
                 seg = seg.replace(Regex("""(?<=\S)[ \t]{2,}"""), " ")
                 sb.append(seg)

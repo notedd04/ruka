@@ -73,25 +73,33 @@ class UnifiedGeminiProviderAdapter(
 
         if (isWeb) {
             val accounts = webSessionVault.listAccounts()
-            val hasHealthy = accounts.any {
-                it.isHealthyForUse || it.state == WebAccountState.ACTIVE || webSessionVault.hasCookies(it.id)
+            val healthyAccounts = accounts.filter {
+                it.isHealthyForUse && webSessionVault.hasCookies(it.id)
             }
-            if (hasHealthy) {
+            if (healthyAccounts.isNotEmpty()) {
                 val active = geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
-                webSessionClient.setActiveAccount(active)
+                val targetActive = if (healthyAccounts.any { it.id == active.id }) active else healthyAccounts.first().let {
+                    AccountRef(id = it.id, label = it.label)
+                }
+                webSessionClient.setActiveAccount(targetActive)
                 val modelCount = webSessionClient.models().size.coerceAtLeast(4)
                 return ProviderHealth(
                     providerId = ProviderId.GEMINI,
                     configured = true,
                     availableModelCount = modelCount,
-                    statusMessage = "Web session · ${active.label} ready ($modelCount models)"
+                    statusMessage = "Web session · ${targetActive.label} ready ($modelCount models)"
                 )
             } else {
+                val msg = if (accounts.any { it.state == WebAccountState.EXPIRED || it.state == WebAccountState.DISABLED }) {
+                    "Session expired — reconnect account in Settings -> Gemini connection"
+                } else {
+                    "Connect a Google account in Settings -> Gemini connection"
+                }
                 return ProviderHealth(
                     providerId = ProviderId.GEMINI,
                     configured = false,
                     availableModelCount = 0,
-                    statusMessage = "Connect a Google account in Settings -> Gemini connection"
+                    statusMessage = msg
                 )
             }
         }
@@ -157,6 +165,8 @@ class UnifiedGeminiProviderAdapter(
             clean == "gemini-2.5-flash" || clean == "2.5-flash" -> "gemini-2.5-flash"
             clean == "gemini-2.5-pro" || clean == "2.5-pro" -> "gemini-2.5-pro"
             clean == "gemini-3.0-pro" || clean == "3.0-pro" || clean == "gemini-3-pro" -> "gemini-3.0-pro"
+            clean == "gemini-deep-research" || clean == "deep-research" -> "gemini-deep-research"
+            clean.contains("deep") && clean.contains("research") -> "gemini-deep-research"
             clean.contains("flash") || clean.contains("lite") || clean.contains("neon") -> "gemini-2.5-flash"
             clean.contains("pro") || clean.contains("argon") || clean.contains("carbon") || clean.contains("thinking") -> "gemini-3.0-pro"
             else -> "gemini-4-hydrogen"
@@ -172,11 +182,28 @@ class UnifiedGeminiProviderAdapter(
             return@channelFlow
         }
 
-        val activeAcct = geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
-        if (activeAcct.id.isBlank() || !webSessionVault.hasCookies(activeAcct.id)) {
+        val allAccounts = webSessionVault.listAccounts()
+        val healthyAccount = allAccounts.firstOrNull { it.id == prefs.activeWebAccountId && it.isHealthyForUse && webSessionVault.hasCookies(it.id) }
+            ?: allAccounts.firstOrNull { it.isHealthyForUse && webSessionVault.hasCookies(it.id) }
+        val activeAcct = if (healthyAccount != null) {
+            AccountRef(id = healthyAccount.id, label = healthyAccount.label)
+        } else {
+            geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+        }
+        val activeRecord = allAccounts.firstOrNull { it.id == activeAcct.id }
+        if (activeAcct.id.isBlank() ||
+            !webSessionVault.hasCookies(activeAcct.id) ||
+            activeRecord?.state == WebAccountState.EXPIRED ||
+            activeRecord?.state == WebAccountState.DISABLED
+        ) {
+            val errMsg = if (allAccounts.any { it.state == WebAccountState.EXPIRED || it.state == WebAccountState.DISABLED }) {
+                "Gemini Web session expired. Reconnect your Google account in Settings -> Gemini connection."
+            } else {
+                "No connected Gemini account in web session mode. Connect an account in Settings -> Gemini connection."
+            }
             send(
                 NormalizedStreamEvent.Error(
-                    message = "No connected Gemini account in web session mode. Connect an account in Settings -> Gemini connection.",
+                    message = errMsg,
                     statusCode = 401
                 )
             )
@@ -218,6 +245,7 @@ class UnifiedGeminiProviderAdapter(
         // consumer web Gemini to stall, refuse, or emit empty/interrupted replies during planning.
         fun buildPrompt(useBinding: Boolean): String = buildString {
             val lastMsg = request.messages.lastOrNull()?.content.orEmpty().trim()
+            val isPlanPrompt = request.systemPrompt.contains("PLAN MODE", ignoreCase = true)
             if (!useBinding) {
                 val adaptedSystem = adaptSystemPromptForWebSession(request.systemPrompt)
                 if (adaptedSystem.isNotBlank()) {
@@ -228,12 +256,14 @@ class UnifiedGeminiProviderAdapter(
                     append("Recent conversation context:\n")
                     previousTurns.takeLast(8).forEach { turn ->
                         val roleLabel = if (turn.role == "assistant") "Assistant" else "User"
-                        append(roleLabel).append(": ").append(turn.content.trim().take(1200)).append("\n")
+                        append(roleLabel).append(": ").append(turn.content.trim().take(1600)).append("\n")
                     }
                     append("\n")
                 }
-            } else if (request.systemPrompt.contains("PLAN MODE", ignoreCase = true)) {
-                append("Please respond with a clear, structured implementation plan wrapped in <aio_plan title=\"Short Title\">...</aio_plan> containing numbered steps (P1, P2, ...), architecture/file map, verification checks, and any key open question. Do not emit raw tool-call XML.\n\n")
+            } else if (isPlanPrompt) {
+                append("PLAN MODE: Respond with a clear, structured implementation blueprint wrapped in <aio_plan title=\"Short Title\">...</aio_plan> containing numbered milestones (P1, P2, P3, ...), architecture/file structure, verification steps, and one concise question if needed. Do not write code blocks or XML tool calls yet, and do not include raw Google search URLs or [cite:] markers.\n\n")
+            } else {
+                append("Follow-up note: Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls, raw [cite:] tags, or googleusercontent/google.com/search links.\n\n")
             }
             append(lastMsg)
         }
@@ -403,22 +433,31 @@ class UnifiedGeminiProviderAdapter(
         val isPlanMode = rawSystemPrompt.contains("PLAN MODE", ignoreCase = true)
         val hasWorkspaceCtx = rawSystemPrompt.contains("Workspace Context:", ignoreCase = true)
         val workspaceBlock = if (hasWorkspaceCtx) {
-            rawSystemPrompt.substringAfter("Workspace Context:").substringBefore("</context>").substringBefore("<task>").trim().take(600)
+            rawSystemPrompt.substringAfter("Workspace Context:")
+                .substringBefore("</context>")
+                .substringBefore("<task>")
+                .substringBefore("User Instructions:")
+                .trim()
+                .take(1_600)
         } else ""
         val userInstructions = if (rawSystemPrompt.contains("User Instructions:", ignoreCase = true)) {
-            rawSystemPrompt.substringAfter("User Instructions:").substringBefore("Pinned Workspace Knowledge:").substringBefore("</context>").trim().take(500)
+            rawSystemPrompt.substringAfter("User Instructions:")
+                .substringBefore("Pinned Workspace Knowledge:")
+                .substringBefore("</context>")
+                .trim()
+                .take(1_000)
         } else ""
 
         return buildString {
             if (isPlanMode) {
                 append("You are AIO, a senior software architect. Create a clear, concise, actionable implementation plan before any code is written.\n")
                 append("Format your plan inside ONE <aio_plan title=\"Concise Plan Title\">...</aio_plan> block with:\n")
-                append("- Numbered milestones (P1, P2, P3, P4, ...) describing real modules, files, and deliverables\n")
-                append("- Brief architecture notes and key verification checks\n")
-                append("- One focused open question if anything needs clarification\n")
-                append("Do NOT emit JSON tool calls or raw XML tool markup.")
+                append("- Numbered milestones (P1, P2, P3, ...) describing real modules, files, and deliverables\n")
+                append("- Brief architecture notes and verification checks\n")
+                append("- One focused open question only if a requirement is genuinely ambiguous\n")
+                append("Do NOT write full application code yet, do NOT emit JSON/XML tool calls, and do NOT emit raw Google search URLs or [cite:] markers.")
             } else {
-                append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or code. Do NOT emit XML tool calls (<tool_call>, <invoke>, etc.).")
+                append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls (<tool_call>, <invoke>, etc.), raw [cite:] markers, or google.com/search / googleusercontent.com placeholder links.")
             }
             if (workspaceBlock.isNotBlank()) {
                 append("\nContext: ").append(workspaceBlock)

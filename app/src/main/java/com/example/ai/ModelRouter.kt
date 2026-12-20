@@ -23,9 +23,7 @@ class ModelRouter {
         val accessibleCatalog = catalog.filter { it.isAvailable }.ifEmpty { catalog }
 
         val connectedPool = accessibleCatalog.filter {
-            it.providerId in connectedProviderIds ||
-                it.providerId == ProviderId.GEMINI ||
-                it.providerId == ProviderId.POLLINATIONS
+            it.providerId in connectedProviderIds
         }.ifEmpty { accessibleCatalog }
 
         val pool = if (preferFreeOnly || intent == TaskRoutingIntent.FREE_ONLY) {
@@ -134,10 +132,9 @@ class ModelRouter {
                 needsVision = needsVision,
                 needsVideo = needsVideo
             )
-            val reachable = m.providerId == ProviderId.GEMINI ||
-                (m.providerId == ProviderId.POLLINATIONS &&
-                    m.providerId in connectedProviderIds &&
-                    !PollinationsRequestCoordinator.isPaymentBlocked()) ||
+            val reachable = (m.providerId == ProviderId.POLLINATIONS &&
+                m.providerId in connectedProviderIds &&
+                !PollinationsRequestCoordinator.isPaymentBlocked()) ||
                 (m.providerId != ProviderId.POLLINATIONS && m.providerId in connectedProviderIds)
             val allowedCost = m.isFree || (m.providerId == ProviderId.GEMINI && !m.id.contains("pro-preview-paid", ignoreCase = true))
             m.isAvailable &&
@@ -200,7 +197,11 @@ class ModelRouter {
                 .thenByDescending { it.providerId in connectedProviderIds }
                 .thenByDescending { it.contextLength }
         )
-        return ordered.ifEmpty { defaultTierSeedModels() }
+        return ordered.ifEmpty {
+            defaultTierSeedModels()
+                .filter { it.providerId in connectedProviderIds }
+                .ifEmpty { defaultTierSeedModels() }
+        }
     }
 
     private fun defaultTierSeedModels(): List<CatalogModel> = listOf(

@@ -204,9 +204,9 @@ class FirestoreSyncRepository(
 
             // 2. Conversations & Messages (Bidirectional LWW + incremental message merge)
             run {
-                var pushed = 0
+                val pushedAtomic = java.util.concurrent.atomic.AtomicInteger(0)
                 var pulled = 0
-                var merged = 0
+                val mergedAtomic = java.util.concurrent.atomic.AtomicInteger(0)
                 val localConvos = localDb.conversationDao().observeAll().first()
                 val localById = localConvos.associateBy { sanitizeId(it.id) }
                 currentPath = "${userRef.path}/conversations"
@@ -235,12 +235,12 @@ class FirestoreSyncRepository(
                                 )
                                 if (remote == null) {
                                     convRef.set(fsModel.toCreateMap(uid)).await()
-                                    pushed++
+                                    pushedAtomic.incrementAndGet()
                                 } else {
                                     val remoteMs = remote.updatedAt?.toDate()?.time ?: 0L
                                     if (conv.updatedAtMillis > remoteMs + skewToleranceMs) {
                                         convRef.update(fsModel.toUpdateMap()).await()
-                                        merged++
+                                        mergedAtomic.incrementAndGet()
                                     } else if (remoteMs > conv.updatedAtMillis + skewToleranceMs) {
                                         localDb.conversationDao().upsert(
                                             conv.copy(
@@ -255,7 +255,7 @@ class FirestoreSyncRepository(
                                                 updatedAtMillis = remoteMs
                                             )
                                         )
-                                        merged++
+                                        mergedAtomic.incrementAndGet()
                                     }
                                 }
 
@@ -316,8 +316,9 @@ class FirestoreSyncRepository(
                         }.awaitAll()
                     }
                 }
-                pushed += msgCounts.get(0)
+                var pushed = pushedAtomic.get() + msgCounts.get(0)
                 pulled += msgCounts.get(1)
+                val merged = mergedAtomic.get()
 
                 remoteConvos.forEach { fs ->
                     if (fs.id.isNotBlank() && fs.id !in localById) {

@@ -323,29 +323,20 @@ fun MarkdownMessageContent(
                     )
                 }
                 is MarkdownBlock.Paragraph -> {
-                    if (block.isStreamingUnclosed) {
-                        Text(
+                    Text(
+                        text = buildInlineAnnotated(
                             text = block.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = itemModifier
-                        )
-                    } else {
-                        Text(
-                            text = buildInlineAnnotated(
-                                text = block.text,
-                                primaryColor = primaryColor,
-                                codeBg = codeChipBg,
-                                onOpenDuskPath = { path -> onOpenDuskFile("", path) },
-                                onOpenExternalUrl = { url ->
-                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                                }
-                            ),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = itemModifier
-                        )
-                    }
+                            primaryColor = primaryColor,
+                            codeBg = codeChipBg,
+                            onOpenDuskPath = { path -> onOpenDuskFile("", path) },
+                            onOpenExternalUrl = { url ->
+                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = itemModifier
+                    )
                 }
                 is MarkdownBlock.Bullet -> {
                     Row(

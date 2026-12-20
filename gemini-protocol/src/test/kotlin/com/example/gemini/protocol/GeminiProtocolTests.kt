@@ -226,6 +226,46 @@ class GeminiProtocolTests {
         assertEquals("Check this done.", parser.currentText())
     }
 
+    @Test
+    fun textSanitizer_stripsGoogleSearchVertexGstaticAndStreamingPartialLinksPreservingLocalProxy() {
+        val noisy = """
+            Check [Google Search](https://www.google.com/search?q=android+compose) and [Android Docs](https://www.google.com/url?q=https%3A%2F%2Fdeveloper.android.com%2Fcompose&sa=D).
+            Also strip https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQE123 and https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcAbc
+            Play local track: [Ocean Breeze](http://127.0.0.1:4123/stream/track_1.mp3)
+        """.trimIndent()
+        val finalClean = GeminiTextSanitizer.sanitizeFinalText(noisy)
+        assertFalse(finalClean.contains("google.com/search"))
+        assertFalse(finalClean.contains("vertexaisearch.cloud.google.com"))
+        assertFalse(finalClean.contains("gstatic.com"))
+        assertFalse(finalClean.contains("google.com/url?"))
+        assertTrue(finalClean.contains("https://developer.android.com/compose"))
+        assertTrue(finalClean.contains("http://127.0.0.1:4123/stream/track_1.mp3"))
+
+        val midStream = "Reviewing docs [Search Result](https://www.google.com/se"
+        val streamSafe = GeminiTextSanitizer.sanitizeStreamingText(midStream)
+        assertEquals("Reviewing docs", streamSafe)
+    }
+
+    @Test
+    fun usageParserAndModelRegistry_handleModernFormatsAndDeepResearch() {
+        val snap = UsagePageParser.parseUsageHtmlOrJson(
+            "You've used 42% of your allowance · Resets tomorrow at 9:00 AM",
+            nowMillis = 20_000L
+        )
+        assertNotNull(snap)
+        assertEquals(42, snap?.currentPercent)
+        assertTrue(snap?.currentResetAt?.contains("9:00 AM") == true)
+
+        val jsonSnap = UsagePageParser.parseUsageHtmlOrJson("""{"usagePercent":64,"resetAt":"in 2 hr 15 min"}""", nowMillis = 20_000L)
+        assertNotNull(jsonSnap)
+        assertEquals(64, jsonSnap?.currentPercent)
+
+        val registry = ModelRegistryStore()
+        val deep = registry.find("gemini-deep-research")
+        assertNotNull(deep)
+        assertTrue(deep?.isLimitedTier == true)
+    }
+
     private fun wrapWrb(innerJson: String): String {
         val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
         return "[[\"wrb.fr\",null,\"$escaped\"]]"

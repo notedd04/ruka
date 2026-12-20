@@ -12,13 +12,16 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -469,7 +472,8 @@ fun SettingsScreen(
             selectedProviderId = selectedProviderId,
             connectedProviderIds = connectedProviderIds,
             onSelectModel = onSelectModel,
-            onDismiss = { showModelPicker = false }
+            onDismiss = { showModelPicker = false },
+            geminiConnectionMode = preferences.geminiConnectionMode
         )
     }
 
@@ -480,7 +484,13 @@ fun SettingsScreen(
             onDismissRequest = { showWorkspacesDialog = false },
             title = { Text("Projects & Workspaces") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
                     workspaces.forEach { ws ->
                         val isActive = ws.id == preferences.activeWorkspaceId
                         Surface(

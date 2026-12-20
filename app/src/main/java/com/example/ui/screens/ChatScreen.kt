@@ -549,12 +549,19 @@ fun ChatScreen(
         }
     }
 
-    val currentModel = remember(catalog, selectedModelId, selectedProviderId) {
+    val currentModel = remember(catalog, selectedModelId, selectedProviderId, geminiConnectionMode) {
+        val isWebMode = geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
         catalog.firstOrNull { it.id == selectedModelId && it.providerId == selectedProviderId }
             ?: if (selectedModelId.isNotBlank()) null
-            else catalog.firstOrNull { it.id == "gemini-4-hydrogen" }
-                ?: catalog.firstOrNull { it.id == "gemini-3.8-flash" }
-                ?: catalog.firstOrNull()
+            else if (isWebMode) {
+                catalog.firstOrNull { it.id == "gemini-4-hydrogen" }
+                    ?: catalog.firstOrNull { it.id == "gemini-2.5-flash" }
+                    ?: catalog.firstOrNull { it.providerId == ProviderId.GEMINI }
+            } else {
+                catalog.firstOrNull { it.id == "gemini-4-hydrogen" }
+                    ?: catalog.firstOrNull { it.id == "gemini-3.8-flash" }
+                    ?: catalog.firstOrNull()
+            }
     }
 
     val plusRotation by animateFloatAsState(
@@ -913,6 +920,19 @@ fun ChatScreen(
                                 )
                             }
                         }
+                    }
+                    IconButton(
+                        onClick = onNewConversation,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("chat_top_new_chat_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = "New chat",
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
                     Box {
                         IconButton(
@@ -1528,9 +1548,20 @@ fun ChatScreen(
                                 }
 
                                 val messageTools = toolConfirmations[msg.id].orEmpty()
+                                val isPlanMessage = remember(msg.content) {
+                                    msg.content.contains("<aio_plan", ignoreCase = true) ||
+                                        (msg.content.contains("Implementation Plan", ignoreCase = true) &&
+                                            (msg.content.contains("P1") || msg.content.contains("### ")))
+                                }
+                                val displayContent = remember(msg.content) {
+                                    com.example.gemini.protocol.GeminiTextSanitizer.sanitizeFinalText(
+                                        com.example.ai.PromptInjectionBuilder.stripPlanBlocks(msg.content)
+                                    )
+                                }
                                 MarkdownMessageContent(
-                                    markdown = msg.content,
+                                    markdown = displayContent,
                                     isStreaming = false,
+                                    foldLongReplies = !isPlanMessage,
                                     starredCreationIds = starredCreationIds,
                                     onToggleStarCreation = onToggleStarCreation,
                                     onOpenArkInStudio = onOpenArkInStudio,
@@ -1838,21 +1869,29 @@ fun ChatScreen(
                                         streamingReasoning.contains("Auto-fixing code issues", ignoreCase = true) &&
                                             !streamingReasoning.contains("Verified creation ready", ignoreCase = true)
                                     }
-                                    MarkdownMessageContent(
-                                        markdown = streamingContent,
-                                        isStreaming = true,
-                                        isVerifying = isAutoVerifying,
-                                        suppressStreamingDraftCard = showUnifiedDraftCard,
-                                        starredCreationIds = starredCreationIds,
-                                        onToggleStarCreation = onToggleStarCreation,
-                                        onOpenArkInStudio = onOpenArkInStudio,
-                                        onOpenDuskFile = onOpenDuskFile,
-                                        onSendFollowUp = onSendMessage,
-                                        hideInlineDeviceActionCards = liveConfirmations.isNotEmpty(),
-                                        audioPlaybackState = audioPlaybackState,
-                                        onTogglePlayAudio = onTogglePlayAudio,
-                                        onSeekAudio = onSeekAudio
-                                    )
+                                    val displayStreaming = remember(streamingContent) {
+                                        com.example.gemini.protocol.GeminiTextSanitizer.sanitizeStreamingText(
+                                            com.example.ai.PromptInjectionBuilder.stripPlanBlocks(streamingContent)
+                                        )
+                                    }
+                                    if (displayStreaming.isNotBlank()) {
+                                        MarkdownMessageContent(
+                                            markdown = displayStreaming,
+                                            isStreaming = true,
+                                            isVerifying = isAutoVerifying,
+                                            foldLongReplies = false,
+                                            suppressStreamingDraftCard = showUnifiedDraftCard,
+                                            starredCreationIds = starredCreationIds,
+                                            onToggleStarCreation = onToggleStarCreation,
+                                            onOpenArkInStudio = onOpenArkInStudio,
+                                            onOpenDuskFile = onOpenDuskFile,
+                                            onSendFollowUp = onSendMessage,
+                                            hideInlineDeviceActionCards = liveConfirmations.isNotEmpty(),
+                                            audioPlaybackState = audioPlaybackState,
+                                            onTogglePlayAudio = onTogglePlayAudio,
+                                            onSeekAudio = onSeekAudio
+                                        )
+                                    }
                                 }
                             }
                         }

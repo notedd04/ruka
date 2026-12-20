@@ -316,7 +316,13 @@ class MainWorkspaceViewModel(
                 .collect { (mode, _, currentModelId) ->
                     refreshCatalog(forceRefresh = false)
                     if (mode == com.example.data.local.GeminiConnectionMode.WEB_SESSION) {
-                        val validWebModels = setOf("gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.0-pro")
+                        val validWebModels = setOf(
+                            "gemini-4-hydrogen",
+                            "gemini-2.5-flash",
+                            "gemini-2.5-pro",
+                            "gemini-3.0-pro",
+                            "gemini-deep-research"
+                        )
                         if (currentModelId.isNotBlank() && currentModelId.startsWith("gemini") && currentModelId !in validWebModels) {
                             val normalized = container.unifiedGeminiAdapter.normalizeWebModelId(currentModelId)
                             container.preferencesStore.setSelectedModel(normalized, ProviderId.GEMINI.id)
@@ -646,13 +652,29 @@ class MainWorkspaceViewModel(
         }
     }
 
+    private fun invalidateProviderCatalog(providerKey: SecretProviderKey) {
+        when (providerKey) {
+            SecretProviderKey.GEMINI -> container.geminiAdapter.invalidateCatalogCache()
+            SecretProviderKey.OPENROUTER -> container.openRouterAdapter.invalidateCatalogCache()
+            SecretProviderKey.GROQ -> container.groqAdapter.invalidateCatalogCache()
+            SecretProviderKey.CEREBRAS -> container.cerebrasAdapter.invalidateCatalogCache()
+            SecretProviderKey.CLOUDFLARE -> container.cloudflareAdapter.invalidateCatalogCache()
+            SecretProviderKey.DEEPSEEK -> container.deepSeekAdapter.invalidateCatalogCache()
+            SecretProviderKey.XAI -> container.xaiAdapter.invalidateCatalogCache()
+            SecretProviderKey.OPENAI -> container.openAiAdapter.invalidateCatalogCache()
+            else -> Unit
+        }
+    }
+
     fun saveApiKey(providerKey: SecretProviderKey, key: String) {
         container.keyVault.saveVaultKey(providerKey, key)
+        invalidateProviderCatalog(providerKey)
         refreshCatalog(forceRefresh = true)
     }
 
     fun clearApiKey(providerKey: SecretProviderKey) {
         container.keyVault.clearVaultKey(providerKey)
+        invalidateProviderCatalog(providerKey)
         refreshCatalog(forceRefresh = true)
     }
 

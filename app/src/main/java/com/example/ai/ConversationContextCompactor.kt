@@ -160,7 +160,9 @@ object ConversationContextCompactor {
             model.providerId == ProviderId.OPENROUTER && model.isFree -> 16_384
             else -> 16_384
         }
-        return minOf(rawCeiling, tierCap).coerceAtLeast(1_024)
+        val providerCap = model.maxCompletionTokens?.takeIf { it > 0 } ?: Int.MAX_VALUE
+        val targetCap = minOf(rawCeiling, tierCap, providerCap)
+        return targetCap.coerceAtLeast(minOf(1_024, providerCap))
     }
 
     private fun buildRollingSummary(earlier: List<ChatTurn>, maxChars: Int): String {

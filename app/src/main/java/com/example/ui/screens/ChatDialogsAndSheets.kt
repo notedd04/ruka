@@ -323,12 +323,12 @@ fun HistoryAndCompareSheet(
                             onDismiss()
                         },
                         shape = RoundedCornerShape(999.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("sheet_new_thread_btn")
                     ) {
-                        Icon(Icons.Outlined.Add, null, Modifier.size(17.dp))
+                        Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = "New Chat",
@@ -1311,18 +1311,20 @@ fun UniversalVoiceCallOverlay(
                             .clip(CircleShape)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (state.phase == VoiceCallPhase.SPEAKING || state.phase == VoiceCallPhase.THINKING) {
-                                    onInterruptOrSpeakTap()
-                                } else if (state.isFallbackCaptureActive ||
-                                    state.pipelineMode == VoicePipelineMode.MANUAL_HOLD ||
-                                    state.voiceInputEngine == VoiceInputEngine.MANUAL_TAP ||
-                                    state.liveUserPartial.contains("Tap", ignoreCase = true)
-                                ) {
-                                    onToggleFallbackRecording(state.isFallbackCaptureActive)
-                                } else if (state.phase == VoiceCallPhase.LISTENING && state.liveUserPartial.isNotBlank()) {
-                                    onCommitSpeechTurn()
-                                } else {
-                                    onToggleFallbackRecording(state.isFallbackCaptureActive)
+                                when {
+                                    state.phase == VoiceCallPhase.IDLE || isError -> onStartOrRetry()
+                                    state.phase == VoiceCallPhase.SPEAKING || state.phase == VoiceCallPhase.THINKING -> onInterruptOrSpeakTap()
+                                    state.isFallbackCaptureActive ||
+                                        state.pipelineMode == VoicePipelineMode.MANUAL_HOLD ||
+                                        state.voiceInputEngine == VoiceInputEngine.MANUAL_TAP ||
+                                        state.liveUserPartial.contains("Tap", ignoreCase = true) -> {
+                                        onToggleFallbackRecording(state.isFallbackCaptureActive)
+                                    }
+                                    state.phase == VoiceCallPhase.LISTENING && state.liveUserPartial.isNotBlank() -> {
+                                        onCommitSpeechTurn()
+                                    }
+                                    // Hands-free CONTINUOUS_VAD listening with no captured speech yet: stay hands-free rather than launching fallback capture
+                                    else -> Unit
                                 }
                             }
                             .testTag("vc_center_orb"),
@@ -1577,23 +1579,42 @@ fun UniversalVoiceCallOverlay(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Button(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onStartOrRetry()
-                                },
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier
-                                    .widthIn(min = 180.dp, max = 260.dp)
-                                    .height(52.dp)
-                                    .testTag("start_live_voice_confirm")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.Mic, null, modifier = Modifier.size(19.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = if (isError) "Retry" else "Start",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onEndCall()
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .height(52.dp)
+                                        .testTag("vc_idle_end_btn")
+                                ) {
+                                    Icon(Icons.Outlined.CallEnd, null, tint = colorScheme.error, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("End", color = colorScheme.error, style = MaterialTheme.typography.titleSmall)
+                                }
+                                Button(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onStartOrRetry()
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .widthIn(min = 148.dp, max = 220.dp)
+                                        .height(52.dp)
+                                        .testTag("start_live_voice_confirm")
+                                ) {
+                                    Icon(Icons.Outlined.Mic, null, modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (isError) "Retry" else "Start",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                }
                             }
                             if (isError && state.mode == VoiceCallMode.GEMINI_LIVE) {
                                 TextButton(
@@ -1876,9 +1897,8 @@ fun UniversalVoiceCallOverlay(
                             }
 
                             Text(
-                                text = "VOICE PIPELINE",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
+                                text = if (developerMode) "VOICE PIPELINE" else "Conversation mode",
+                                style = if (developerMode) MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp) else MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = colorScheme.onSurfaceVariant
                             )
                             FlowRow(
@@ -1891,7 +1911,7 @@ fun UniversalVoiceCallOverlay(
                                         FilterChip(
                                             selected = state.pipelineMode == pipeline,
                                             onClick = { onSelectPipeline(pipeline) },
-                                            label = { Text(pipeline.title, fontSize = 11.sp) },
+                                            label = { Text(pipeline.title, fontSize = 12.sp) },
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
                                                 .testTag("vc_sheet_pipeline_${pipeline.name.lowercase()}")
@@ -1919,8 +1939,8 @@ fun UniversalVoiceCallOverlay(
                                             color = colorScheme.onSurface
                                         )
                                         Text(
-                                            text = if (state.isUsingGeminiNaturalVoice) "Streaming lifelike synthesis" else "Low-latency device voice",
-                                            fontSize = 11.sp,
+                                            text = if (state.isUsingGeminiNaturalVoice) "Expressive natural voice synthesis" else "Low-latency on-device voice",
+                                            fontSize = 11.5.sp,
                                             color = colorScheme.onSurfaceVariant
                                         )
                                     }
@@ -1933,9 +1953,8 @@ fun UniversalVoiceCallOverlay(
                             }
 
                             Text(
-                                text = "VOICE ENGINE",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
+                                text = if (developerMode) "VOICE ENGINE" else "Voice style",
+                                style = if (developerMode) MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp) else MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = colorScheme.primary
                             )
                             FlowRow(
@@ -1948,7 +1967,7 @@ fun UniversalVoiceCallOverlay(
                                         FilterChip(
                                             selected = state.voiceNaturalnessMode == mode,
                                             onClick = { onSelectVoiceMode(mode) },
-                                            label = { Text(VoiceCallUiState.displayModeLabel(mode, developerMode), fontSize = 11.sp) },
+                                            label = { Text(VoiceCallUiState.displayModeLabel(mode, developerMode), fontSize = 12.sp) },
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
                                                 .testTag("vc_sheet_mode_${mode.name.lowercase()}")
@@ -1958,9 +1977,8 @@ fun UniversalVoiceCallOverlay(
 
                             if (state.voiceNaturalnessMode == VoiceNaturalnessMode.GEMINI_NATURAL) {
                                 Text(
-                                    text = "AIO PERSONA",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
+                                    text = if (developerMode) "AIO PERSONA" else "Voice character",
+                                    style = if (developerMode) MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp) else MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = colorScheme.onSurfaceVariant
                                 )
                                 FlowRow(
@@ -1971,7 +1989,7 @@ fun UniversalVoiceCallOverlay(
                                         FilterChip(
                                             selected = state.geminiVoiceName.equals(persona.id, ignoreCase = true),
                                             onClick = { onSelectGeminiVoice(persona.id) },
-                                            label = { Text("${persona.label} · ${persona.tone}", fontSize = 11.sp) },
+                                            label = { Text("${persona.label} · ${persona.tone}", fontSize = 12.sp) },
                                             modifier = Modifier
                                                 .minimumInteractiveComponentSize()
                                                 .testTag("vc_sheet_persona_${persona.id.lowercase()}")
@@ -1981,9 +1999,8 @@ fun UniversalVoiceCallOverlay(
                             } else if (state.voiceNaturalnessMode == VoiceNaturalnessMode.AUTO_NEURAL_DEVICE) {
                                 if (availableDeviceVoices.isNotEmpty()) {
                                     Text(
-                                        text = "DEVICE VOICES",
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 10.sp,
+                                        text = if (developerMode) "DEVICE VOICES" else "Device voices",
+                                        style = if (developerMode) MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp) else MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                         color = colorScheme.onSurfaceVariant
                                     )
                                     FlowRow(
@@ -1994,7 +2011,7 @@ fun UniversalVoiceCallOverlay(
                                             FilterChip(
                                                 selected = state.activeVoiceLabel.contains(voice.label, ignoreCase = true),
                                                 onClick = { onSelectDeviceVoice(voice.name) },
-                                                label = { Text(voice.label, fontSize = 11.sp) },
+                                                label = { Text(voice.label, fontSize = 12.sp) },
                                                 modifier = Modifier.minimumInteractiveComponentSize()
                                             )
                                         }
@@ -2009,9 +2026,12 @@ fun UniversalVoiceCallOverlay(
                             }
 
                             Text(
-                                text = "SPEECH SPEED · ${String.format(java.util.Locale.US, "%.2fx", state.voiceSpeechRate)}",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
+                                text = if (developerMode) {
+                                    "SPEECH SPEED · ${String.format(java.util.Locale.US, "%.2fx", state.voiceSpeechRate)}"
+                                } else {
+                                    "Speaking speed · ${String.format(java.util.Locale.US, "%.2fx", state.voiceSpeechRate)}"
+                                },
+                                style = if (developerMode) MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp) else MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = colorScheme.onSurfaceVariant
                             )
                             Slider(
@@ -2024,9 +2044,8 @@ fun UniversalVoiceCallOverlay(
                             )
 
                             Text(
-                                text = "SPEECH INPUT",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.sp,
+                                text = if (developerMode) "SPEECH INPUT" else "Mic detection",
+                                style = if (developerMode) MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontSize = 10.sp) else MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                 color = colorScheme.onSurfaceVariant
                             )
                             FlowRow(
@@ -2037,7 +2056,7 @@ fun UniversalVoiceCallOverlay(
                                     FilterChip(
                                         selected = state.voiceInputEngine == engine,
                                         onClick = { onSelectVoiceInputEngine(engine) },
-                                        label = { Text(engine.label, fontSize = 11.sp) },
+                                        label = { Text(engine.label, fontSize = 12.sp) },
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
                                             .testTag("vc_sheet_input_${engine.name.lowercase()}")

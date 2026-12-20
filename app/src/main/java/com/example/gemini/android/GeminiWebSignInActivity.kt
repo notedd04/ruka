@@ -153,8 +153,11 @@ object GeminiWebAuthUrlPolicy {
             "/signin/v2/identifier",
             "/v3/signin/identifier",
             "/v3/signin/confirmidentifier",
+            "/signin/rejected",
             "/challenge/",
+            "/passkey",
             "/addsession",
+            "rotatecookies",
             "servicelogin"
         )
         if (activeInteractiveHints.any { fullLower.contains(it) }) return false
@@ -202,16 +205,18 @@ class GeminiWebSignInActivity : ComponentActivity() {
     private var lastNudgeAtMs = 0L
     private var psidSeenTicksOffGemini = 0
     private var transientVerifyFailures = 0
+    private var lastAutoVerifyCookieHash = 0
+    private var lastAutoVerifyAtMs = 0L
 
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed || captured) return
-            if (!verifying && cookiesCleared) {
+            if (!verifying && cookiesCleared && !blockedOrErrored) {
                 checkCookieJarAndCapture(webViewRef?.url.orEmpty())
             }
-            // Always keep polling until session capture succeeds or Activity finishes
+            // Keep polling gently until session capture succeeds or Activity finishes
             if (!captured && !isFinishing && !isDestroyed) {
-                pollHandler.postDelayed(this, 1_100L)
+                pollHandler.postDelayed(this, 1_400L)
             }
         }
     }
@@ -320,6 +325,8 @@ class GeminiWebSignInActivity : ComponentActivity() {
                                         Button(
                                             onClick = {
                                                 blockedOrErrored = false
+                                                transientVerifyFailures = 0
+                                                lastAutoVerifyCookieHash = 0
                                                 checkCookieJarAndCapture(
                                                     currentUrl = webViewRef?.url.orEmpty(),
                                                     forceAttempt = true
@@ -335,6 +342,7 @@ class GeminiWebSignInActivity : ComponentActivity() {
                                             onClick = {
                                                 blockedOrErrored = false
                                                 nudgeToGeminiCount = 0
+                                                transientVerifyFailures = 0
                                                 statusText = "Opening Gemini…"
                                                 webViewRef?.loadUrl(GeminiProtocolConstants.ENDPOINT_APP)
                                             },
@@ -371,6 +379,8 @@ class GeminiWebSignInActivity : ComponentActivity() {
                                         OutlinedButton(
                                             onClick = {
                                                 blockedOrErrored = false
+                                                transientVerifyFailures = 0
+                                                lastAutoVerifyCookieHash = 0
                                                 statusText = "Retrying Gemini sign-in…"
                                                 webViewRef?.loadUrl(GeminiProtocolConstants.ENDPOINT_APP)
                                             },
@@ -544,6 +554,18 @@ class GeminiWebSignInActivity : ComponentActivity() {
             }
             if (psidSeenTicksOffGemini < 4) return
         }
+
+        val combinedHash = (combinedHeader + "|" + currentUrl.substringBefore('?')).hashCode()
+        val nowMs = System.currentTimeMillis()
+        if (!forceAttempt && transientVerifyFailures > 0) {
+            val cookieOrHostChanged = combinedHash != lastAutoVerifyCookieHash
+            val cooldownMs = (transientVerifyFailures.coerceAtMost(4) * 3_500L)
+            if (!cookieOrHostChanged && (nowMs - lastAutoVerifyAtMs < cooldownMs || transientVerifyFailures >= 3)) {
+                return
+            }
+        }
+        lastAutoVerifyCookieHash = combinedHash
+        lastAutoVerifyAtMs = nowMs
 
         captured = true
         verifying = true

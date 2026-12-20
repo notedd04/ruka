@@ -41,6 +41,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -343,18 +344,34 @@ fun ModelPickerBottomSheet(
     val tokens = LocalAioVisualTokens.current
     var query by remember { mutableStateOf("") }
     var freeOnly by remember { mutableStateOf(false) }
+    var readyOnly by remember { mutableStateOf(false) }
     val isWebSession = geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+    var webSessionOnly by remember(isWebSession) { mutableStateOf(isWebSession) }
     val validWebSessionModelIds = remember {
-        setOf("gemini-4-hydrogen", "gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.0-pro")
+        setOf(
+            "gemini-4-hydrogen",
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-3.0-pro",
+            "gemini-deep-research"
+        )
     }
 
-    val filtered = remember(catalog, query, freeOnly, connectedProviderIds, isWebSession) {
+    val filtered = remember(catalog, query, freeOnly, readyOnly, connectedProviderIds, isWebSession, webSessionOnly) {
         catalog.filter { m ->
-            val passesWebCheck = if (isWebSession && m.providerId == ProviderId.GEMINI) {
-                m.id in validWebSessionModelIds || m.providerBadge.contains("Web", ignoreCase = true)
-            } else true
+            val passesGeminiWebCheck = if (isWebSession && m.providerId == ProviderId.GEMINI) {
+                m.id in validWebSessionModelIds
+            } else {
+                true
+            }
+            val passesProviderScope = if (isWebSession && webSessionOnly) {
+                m.providerId == ProviderId.GEMINI && m.id in validWebSessionModelIds
+            } else {
+                true
+            }
+            val passesReadyCheck = !readyOnly || (m.providerId in connectedProviderIds)
 
-            passesWebCheck && (!freeOnly || m.isFree) &&
+            passesGeminiWebCheck && passesProviderScope && passesReadyCheck && (!freeOnly || m.isFree) &&
                 (query.isBlank() || m.displayName.contains(query, true) ||
                     m.id.contains(query, true) || m.providerId.displayName.contains(query, true))
         }.sortedWith(
@@ -362,10 +379,11 @@ fun ModelPickerBottomSheet(
                 .thenByDescending { it.providerId == ProviderId.GEMINI }
                 .thenByDescending {
                     when {
-                        it.id == "gemini-4-hydrogen" -> 4
-                        it.id.startsWith("gemini-4") -> 3
-                        it.id.startsWith("gemini-3") -> 2
-                        it.id.startsWith("gemini-2.5") -> 1
+                        it.id == "gemini-4-hydrogen" -> 5
+                        it.id.startsWith("gemini-4") -> 4
+                        it.id.startsWith("gemini-3") -> 3
+                        it.id.startsWith("gemini-2.5") -> 2
+                        it.id == "gemini-deep-research" -> 1
                         else -> 0
                     }
                 }
@@ -396,7 +414,8 @@ fun ModelPickerBottomSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     NeumorphicGlassIconBadge(
                         size = 36.dp,
@@ -409,25 +428,54 @@ fun ModelPickerBottomSheet(
                         Text(
                             text = "Choose Model",
                             style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (isWebSession) {
                             Text(
                                 text = "Web Session${activeWebAccountLabel?.let { " · $it" } ?: ""}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
-                FilterChip(
-                    selected = freeOnly,
-                    onClick = { freeOnly = !freeOnly },
-                    label = { Text("Free Only") },
-                    leadingIcon = { Icon(Icons.Outlined.Shield, null, Modifier.size(16.dp)) },
-                    modifier = Modifier.testTag("picker_free_only_chip")
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (isWebSession) {
+                        FilterChip(
+                            selected = webSessionOnly,
+                            onClick = { webSessionOnly = !webSessionOnly },
+                            label = { Text("Web Only") },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("picker_web_only_chip")
+                        )
+                    }
+                    FilterChip(
+                        selected = readyOnly,
+                        onClick = { readyOnly = !readyOnly },
+                        label = { Text("Ready") },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("picker_ready_only_chip")
+                    )
+                    FilterChip(
+                        selected = freeOnly,
+                        onClick = { freeOnly = !freeOnly },
+                        label = { Text("Free") },
+                        leadingIcon = { Icon(Icons.Outlined.Shield, null, Modifier.size(16.dp)) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("picker_free_only_chip")
+                    )
+                }
             }
             OutlinedTextField(
                 value = query,
@@ -442,7 +490,10 @@ fun ModelPickerBottomSheet(
                 leadingIcon = { Icon(Icons.Outlined.Search, null) },
                 trailingIcon = if (query.isNotEmpty()) {
                     {
-                        androidx.compose.material3.IconButton(onClick = { query = "" }) {
+                        androidx.compose.material3.IconButton(
+                            onClick = { query = "" },
+                            modifier = Modifier.size(48.dp)
+                        ) {
                             Icon(Icons.Outlined.Close, contentDescription = "Clear search")
                         }
                     }
@@ -561,6 +612,19 @@ fun ModelPickerBottomSheet(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Key needed",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = FontWeight.Medium,
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }

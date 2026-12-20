@@ -40,6 +40,10 @@ class OpenAiCompatibleAdapter(
     @Volatile
     private var cachedModels: List<CatalogModel> = seedModels
 
+    fun invalidateCatalogCache() {
+        cachedModels = seedModels
+    }
+
     private fun resolveApiKey(): String {
         if (customBearerOverride != null) return customBearerOverride.invoke().trim()
         return secretKey?.let { keyVault.getKey(it) }.orEmpty()
@@ -72,6 +76,10 @@ class OpenAiCompatibleAdapter(
             val apiKey = resolveApiKey()
             val resolvedUrl = resolveBaseUrl()
             if (apiKey.isBlank() || resolvedUrl.isBlank() || resolvedUrl.contains("{account_id}") || !providerId.supportsDynamicDiscovery) {
+                cachedModels = seedModels
+                return@withContext Result.success(cachedModels)
+            }
+            if (!forceRefresh && cachedModels.size > seedModels.size) {
                 return@withContext Result.success(cachedModels)
             }
             try {
@@ -183,19 +191,32 @@ class OpenAiCompatibleAdapter(
             ModelCapability.REASONING in request.model.capabilities &&
             providerId != ProviderId.DEEPSEEK &&
             !request.model.id.contains("deepseek", ignoreCase = true)
+        val isOpenAiReasoning = providerId == ProviderId.OPENAI && isOpenAiReasoningModel(request.model.id)
+        val maxOutputTokens = ConversationContextCompactor.recommendedMaxOutputTokens(request.model, compacted.estimatedInputTokens)
 
-        fun buildPayload(includeReasoningEffort: Boolean, includeTools: Boolean): JSONObject = JSONObject().apply {
+        fun buildPayload(
+            includeReasoningEffort: Boolean,
+            includeTools: Boolean,
+            useMaxCompletionTokens: Boolean,
+            includeTemperature: Boolean
+        ): JSONObject = JSONObject().apply {
             put("model", request.model.id)
             put("messages", messagesJson)
             put("stream", true)
-            put("max_tokens", ConversationContextCompactor.recommendedMaxOutputTokens(request.model, compacted.estimatedInputTokens))
+            if (useMaxCompletionTokens) {
+                put("max_completion_tokens", maxOutputTokens)
+            } else {
+                put("max_tokens", maxOutputTokens)
+            }
             if (includeReasoningEffort) {
                 put("reasoning_effort", "high")
             }
             if (includeTools && parsedToolsArray != null) {
                 put("tools", parsedToolsArray)
             }
-            request.temperature?.let { put("temperature", it.toDouble()) }
+            if (includeTemperature) {
+                request.temperature?.let { put("temperature", it.toDouble()) }
+            }
         }
 
         val resolvedUrl = resolveBaseUrl()
@@ -213,8 +234,14 @@ class OpenAiCompatibleAdapter(
         val toolCallIds = mutableMapOf<Int, String>()
         val toolCallNames = mutableMapOf<Int, StringBuilder>()
         val toolCallArgs = mutableMapOf<Int, StringBuilder>()
+        var promptTokens = 0
+        var cachedTokens = 0
+        var outputTokens = 0
         var includeReasoningEffort = supportsReasoningEffort
-        var includeTools = parsedToolsArray != null
+        var includeTools = parsedToolsArray != null && request.model.supportsTools
+        var useMaxCompletionTokens = isOpenAiReasoning
+        var includeTemperature = !isOpenAiReasoning
+        val startMs = System.currentTimeMillis()
 
         try {
             for (attemptIdx in 0..2) {
@@ -222,7 +249,14 @@ class OpenAiCompatibleAdapter(
                     .url("$resolvedUrl/chat/completions")
                     .header("Authorization", "Bearer $apiKey")
                     .header("Content-Type", "application/json")
-                    .post(buildPayload(includeReasoningEffort, includeTools).toString().toRequestBody("application/json".toMediaType()))
+                    .post(
+                        buildPayload(
+                            includeReasoningEffort = includeReasoningEffort,
+                            includeTools = includeTools,
+                            useMaxCompletionTokens = useMaxCompletionTokens,
+                            includeTemperature = includeTemperature
+                        ).toString().toRequestBody("application/json".toMediaType())
+                    )
                     .build()
 
                 var retryWithoutOptionalField = false
@@ -230,6 +264,16 @@ class OpenAiCompatibleAdapter(
                     if (!resp.isSuccessful) {
                         val err = resp.body?.string().orEmpty()
                         if (attemptIdx < 2 && (resp.code == 400 || resp.code == 422)) {
+                            if (!useMaxCompletionTokens && err.contains("max_completion_tokens", ignoreCase = true)) {
+                                useMaxCompletionTokens = true
+                                retryWithoutOptionalField = true
+                                return@use
+                            }
+                            if (includeTemperature && err.contains("temperature", ignoreCase = true)) {
+                                includeTemperature = false
+                                retryWithoutOptionalField = true
+                                return@use
+                            }
                             if (includeTools && (err.contains("tool", ignoreCase = true) || err.contains("function", ignoreCase = true))) {
                                 includeTools = false
                                 retryWithoutOptionalField = true
@@ -252,11 +296,12 @@ class OpenAiCompatibleAdapter(
                             NormalizedStreamEvent.Error(
                                 message = ProviderTelemetryUtils.sanitizeHttpErrorBody(resp.code, err, providerId.displayName, request.model.displayName),
                                 isRateLimit = resp.code == 429,
-                                isUnavailable = resp.code == 404 || resp.code == 503,
+                                isUnavailable = resp.code in listOf(404, 500, 502, 503, 504),
                                 statusCode = resp.code,
                                 retryAfterMs = retryMs,
                                 sourceHeader = if (retryHdr.isNotBlank()) "Retry-After: $retryHdr" else "",
-                                routePath = "${providerId.id}_sse"
+                                routePath = "${providerId.id}_sse",
+                                isTimeout = resp.code == 504
                             )
                         )
                         return@flow
@@ -273,33 +318,58 @@ class OpenAiCompatibleAdapter(
                             if (!line.startsWith("data:")) continue
                             val data = line.removePrefix("data:").trim()
                             if (data == "[DONE]" || data.isBlank()) continue
-                            try {
-                                val json = JSONObject(data)
-                                val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
-                                    ?: continue
-                                val textDelta = optStringNonNull(delta, "content")
-                                val reasonDelta = optStringNonNull(delta, "reasoning_content")
-                                    .ifEmpty { optStringNonNull(delta, "reasoning") }
-                                val tcArr = delta.optJSONArray("tool_calls")
-                                if (tcArr != null) {
-                                    for (i in 0 until tcArr.length()) {
-                                        val tc = tcArr.optJSONObject(i) ?: continue
-                                        val idx = tc.optInt("index", i)
-                                        val id = optStringNonNull(tc, "id")
-                                        if (id.isNotBlank()) toolCallIds[idx] = id
-                                        val fn = tc.optJSONObject("function") ?: continue
-                                        val fnName = optStringNonNull(fn, "name")
-                                        if (fnName.isNotEmpty()) toolCallNames.getOrPut(idx) { StringBuilder() }.append(fnName)
-                                        val fnArgs = optStringNonNull(fn, "arguments")
-                                        if (fnArgs.isNotEmpty()) toolCallArgs.getOrPut(idx) { StringBuilder() }.append(fnArgs)
-                                    }
-                                }
-                                if (textDelta.isNotEmpty() || reasonDelta.isNotEmpty()) {
-                                    textAcc.append(textDelta)
-                                    reasonAcc.append(reasonDelta)
-                                    emit(NormalizedStreamEvent.Delta(textDelta, reasonDelta))
-                                }
+                            val json = try {
+                                JSONObject(data)
                             } catch (_: Exception) {
+                                continue
+                            }
+                            val errorObj = json.optJSONObject("error")
+                            if (errorObj != null) {
+                                val errCode = errorObj.opt("code")?.toString()?.toIntOrNull() ?: 0
+                                val rawMsg = optStringNonNull(errorObj, "message").ifBlank { "${providerId.displayName} stream error." }
+                                emit(
+                                    NormalizedStreamEvent.Error(
+                                        message = rawMsg,
+                                        isRateLimit = errCode == 429 || rawMsg.contains("rate limit", ignoreCase = true),
+                                        isUnavailable = errCode in listOf(404, 500, 502, 503, 504),
+                                        statusCode = errCode.takeIf { it in 400..599 } ?: 0,
+                                        routePath = "${providerId.id}_sse",
+                                        isTimeout = errCode == 504
+                                    )
+                                )
+                                return@flow
+                            }
+                            json.optJSONObject("usage")?.let { usage ->
+                                val p = usage.optInt("prompt_tokens", 0)
+                                val c = usage.optInt("completion_tokens", 0)
+                                val cached = usage.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0) ?: 0
+                                if (p > 0) promptTokens = p
+                                if (c > 0) outputTokens = c
+                                if (cached > 0) cachedTokens = cached
+                            }
+                            val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+                                ?: continue
+                            val textDelta = optStringNonNull(delta, "content")
+                            val reasonDelta = optStringNonNull(delta, "reasoning_content")
+                                .ifEmpty { optStringNonNull(delta, "reasoning") }
+                            val tcArr = delta.optJSONArray("tool_calls")
+                            if (tcArr != null) {
+                                for (i in 0 until tcArr.length()) {
+                                    val tc = tcArr.optJSONObject(i) ?: continue
+                                    val idx = tc.optInt("index", i)
+                                    val id = optStringNonNull(tc, "id")
+                                    if (id.isNotBlank()) toolCallIds[idx] = id
+                                    val fn = tc.optJSONObject("function") ?: continue
+                                    val fnName = optStringNonNull(fn, "name")
+                                    if (fnName.isNotEmpty()) toolCallNames.getOrPut(idx) { StringBuilder() }.append(fnName)
+                                    val fnArgs = optStringNonNull(fn, "arguments")
+                                    if (fnArgs.isNotEmpty()) toolCallArgs.getOrPut(idx) { StringBuilder() }.append(fnArgs)
+                                }
+                            }
+                            if (textDelta.isNotEmpty() || reasonDelta.isNotEmpty()) {
+                                textAcc.append(textDelta)
+                                reasonAcc.append(reasonDelta)
+                                emit(NormalizedStreamEvent.Delta(textDelta, reasonDelta))
                             }
                         }
                     }
@@ -329,12 +399,16 @@ class OpenAiCompatibleAdapter(
                     NormalizedStreamEvent.Completed(
                         fullText = finalText,
                         reasoningTrace = reasonAcc.toString(),
-                        estimatedTokens = (finalText.length / 4).coerceAtLeast(1),
+                        estimatedTokens = outputTokens.takeIf { it > 0 } ?: (finalText.length / 4).coerceAtLeast(1),
                         toolCalls = parsedCalls,
                         actualModelId = request.model.id,
                         providerId = providerId.id,
                         routePath = "${providerId.id}_sse",
-                        statusCode = 200
+                        statusCode = 200,
+                        promptTokens = promptTokens,
+                        cachedTokens = cachedTokens,
+                        outputTokens = outputTokens,
+                        latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                     )
                 )
             }
@@ -376,7 +450,7 @@ class OpenAiCompatibleAdapter(
                 .addFormDataPart("model", "whisper-1")
                 .build()
             val req = Request.Builder()
-                .url("${baseUrl.trimEnd('/')}/audio/transcriptions")
+                .url("${resolveBaseUrl()}/audio/transcriptions")
                 .header("Authorization", "Bearer $apiKey")
                 .post(body)
                 .build()
@@ -410,7 +484,7 @@ class OpenAiCompatibleAdapter(
                     put("response_format", "mp3")
                 }
                 val req = Request.Builder()
-                    .url("${baseUrl.trimEnd('/')}/audio/speech")
+                    .url("${resolveBaseUrl()}/audio/speech")
                     .header("Authorization", "Bearer $apiKey")
                     .header("Content-Type", "application/json")
                     .post(payload.toString().toRequestBody("application/json".toMediaType()))
@@ -435,6 +509,17 @@ class OpenAiCompatibleAdapter(
         if (obj.isNull(key)) return ""
         val v = obj.optString(key, "")
         return if (v == "null") "" else v
+    }
+
+    companion object {
+        internal fun isOpenAiReasoningModel(modelId: String): Boolean {
+            val lower = modelId.trim().lowercase()
+            return lower == "o1" ||
+                lower.startsWith("o1-") ||
+                lower.startsWith("o3") ||
+                lower.startsWith("o4") ||
+                lower.startsWith("gpt-5")
+        }
     }
 }
 
@@ -509,9 +594,10 @@ class AnthropicAdapter(
         val msgs = JSONArray()
         val imageAtts = request.attachments.filter { it.bitmap != null }
         val textAtts = request.attachments.filter { !it.textSnippet.isNullOrBlank() }
-        val lastUserIdx = request.messages.indexOfLast { it.role != "assistant" }
-        request.messages.forEachIndexed { idx, turn ->
-            val isLastUser = idx == lastUserIdx && turn.role != "assistant"
+        val sanitizedTurns = sanitizeTurnsForAnthropic(request.messages, hasImages = imageAtts.isNotEmpty())
+        val lastUserIdx = sanitizedTurns.indexOfLast { it.role == "user" }
+        sanitizedTurns.forEachIndexed { idx, turn ->
+            val isLastUser = idx == lastUserIdx && turn.role == "user"
             val fullText = if (isLastUser && textAtts.isNotEmpty()) {
                 buildString {
                     append(turn.content)
@@ -519,7 +605,7 @@ class AnthropicAdapter(
                 }
             } else turn.content
             msgs.put(JSONObject().apply {
-                put("role", if (turn.role == "assistant") "assistant" else "user")
+                put("role", turn.role)
                 if (isLastUser && imageAtts.isNotEmpty()) {
                     val contentArr = JSONArray()
                     imageAtts.forEach { att ->
@@ -588,6 +674,10 @@ class AnthropicAdapter(
         val toolCallIds = mutableMapOf<Int, String>()
         val toolCallNames = mutableMapOf<Int, String>()
         val toolCallArgs = mutableMapOf<Int, StringBuilder>()
+        var inputTokens = 0
+        var cachedTokens = 0
+        var outputTokens = 0
+        val startMs = System.currentTimeMillis()
         try {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
@@ -597,13 +687,14 @@ class AnthropicAdapter(
                         NormalizedStreamEvent.Error(
                             message = ProviderTelemetryUtils.sanitizeHttpErrorBody(resp.code, err, "Anthropic", request.model.displayName),
                             isRateLimit = resp.code == 429,
-                            isUnavailable = resp.code == 404 || resp.code == 503,
+                            isUnavailable = resp.code in listOf(404, 500, 502, 503, 504, 529),
                             statusCode = resp.code,
                             retryAfterMs = if (resp.code == 429) {
                                 com.example.engine.CrashRecoveryCoordinator.parseRetryAfterMillis(retryHdr.ifBlank { null }, err)
                             } else null,
                             sourceHeader = if (retryHdr.isNotBlank()) "Retry-After: $retryHdr" else "",
-                            routePath = "anthropic_sse"
+                            routePath = "anthropic_sse",
+                            isTimeout = resp.code == 504
                         )
                     )
                     return@flow
@@ -619,57 +710,93 @@ class AnthropicAdapter(
                         if (!line.startsWith("data:")) continue
                         val data = line.removePrefix("data:").trim()
                         if (data.isBlank()) continue
-                        try {
-                            val obj = JSONObject(data)
-                            when (obj.optString("type")) {
-                                "content_block_start" -> {
-                                    val idx = obj.optInt("index", -1)
-                                    val block = obj.optJSONObject("content_block")
-                                    if (idx >= 0 && block?.optString("type") == "tool_use") {
-                                        val tcId = block.optString("id")
-                                        val tcName = block.optString("name")
-                                        if (tcName.isNotBlank()) {
-                                            toolCallIds[idx] = tcId
-                                            toolCallNames[idx] = tcName
-                                            val initialInput = block.optJSONObject("input")?.takeIf { it.length() > 0 }?.toString().orEmpty()
-                                            toolCallArgs[idx] = StringBuilder(initialInput)
-                                        }
-                                    }
-                                }
-                                "content_block_delta" -> {
-                                    val idx = obj.optInt("index", -1)
-                                    val delta = obj.optJSONObject("delta")
-                                    when (delta?.optString("type")) {
-                                        "thinking_delta" -> {
-                                            val thinkingText = delta.optString("thinking", "")
-                                            if (thinkingText.isNotEmpty()) {
-                                                reasonAcc.append(thinkingText)
-                                                emit(NormalizedStreamEvent.Delta("", thinkingText))
-                                            }
-                                        }
-                                        "input_json_delta" -> {
-                                            val partial = delta.optString("partial_json", "")
-                                            if (partial.isNotEmpty() && idx >= 0) {
-                                                toolCallArgs.getOrPut(idx) { StringBuilder() }.append(partial)
-                                            }
-                                        }
-                                        else -> {
-                                            val deltaText = delta?.optString("text", "").orEmpty()
-                                            if (deltaText.isNotEmpty()) {
-                                                textAcc.append(deltaText)
-                                                emit(NormalizedStreamEvent.Delta(deltaText))
-                                            }
-                                        }
-                                    }
-                                }
-                                "error" -> {
-                                    val errMsg = obj.optJSONObject("error")?.optString("message").orEmpty()
-                                        .ifBlank { "Anthropic stream error." }
-                                    emit(NormalizedStreamEvent.Error(errMsg))
-                                    return@flow
+                        val obj = try {
+                            JSONObject(data)
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        when (obj.optString("type")) {
+                            "message_start" -> {
+                                obj.optJSONObject("message")?.optJSONObject("usage")?.let { u ->
+                                    val iTok = u.optInt("input_tokens", 0)
+                                    val cTok = u.optInt("cache_read_input_tokens", 0)
+                                    val oTok = u.optInt("output_tokens", 0)
+                                    if (iTok > 0) inputTokens = iTok
+                                    if (cTok > 0) cachedTokens = cTok
+                                    if (oTok > 0) outputTokens = oTok
                                 }
                             }
-                        } catch (_: Exception) {
+                            "message_delta" -> {
+                                obj.optJSONObject("usage")?.let { u ->
+                                    val oTok = u.optInt("output_tokens", 0)
+                                    if (oTok > 0) outputTokens = oTok
+                                }
+                            }
+                            "content_block_start" -> {
+                                val idx = obj.optInt("index", -1)
+                                val block = obj.optJSONObject("content_block")
+                                if (idx >= 0 && block?.optString("type") == "tool_use") {
+                                    val tcId = block.optString("id")
+                                    val tcName = block.optString("name")
+                                    if (tcName.isNotBlank()) {
+                                        toolCallIds[idx] = tcId
+                                        toolCallNames[idx] = tcName
+                                        val initialInput = block.optJSONObject("input")?.takeIf { it.length() > 0 }?.toString().orEmpty()
+                                        toolCallArgs[idx] = StringBuilder(initialInput)
+                                    }
+                                }
+                            }
+                            "content_block_delta" -> {
+                                val idx = obj.optInt("index", -1)
+                                val delta = obj.optJSONObject("delta")
+                                when (delta?.optString("type")) {
+                                    "thinking_delta" -> {
+                                        val thinkingText = delta.optString("thinking", "")
+                                        if (thinkingText.isNotEmpty()) {
+                                            reasonAcc.append(thinkingText)
+                                            emit(NormalizedStreamEvent.Delta("", thinkingText))
+                                        }
+                                    }
+                                    "input_json_delta" -> {
+                                        val partial = delta.optString("partial_json", "")
+                                        if (partial.isNotEmpty() && idx >= 0) {
+                                            toolCallArgs.getOrPut(idx) { StringBuilder() }.append(partial)
+                                        }
+                                    }
+                                    else -> {
+                                        val deltaText = delta?.optString("text", "").orEmpty()
+                                        if (deltaText.isNotEmpty()) {
+                                            textAcc.append(deltaText)
+                                            emit(NormalizedStreamEvent.Delta(deltaText))
+                                        }
+                                    }
+                                }
+                            }
+                            "error" -> {
+                                val errObj = obj.optJSONObject("error")
+                                val errType = errObj?.optString("type").orEmpty().lowercase()
+                                val errMsg = errObj?.optString("message").orEmpty()
+                                    .ifBlank { "Anthropic stream error." }
+                                val code = when (errType) {
+                                    "rate_limit_error" -> 429
+                                    "overloaded_error" -> 529
+                                    "authentication_error" -> 401
+                                    "permission_error" -> 403
+                                    "invalid_request_error" -> 400
+                                    "api_error" -> 500
+                                    else -> 0
+                                }
+                                emit(
+                                    NormalizedStreamEvent.Error(
+                                        message = errMsg,
+                                        isRateLimit = code == 429,
+                                        isUnavailable = code in listOf(500, 529),
+                                        statusCode = code,
+                                        routePath = "anthropic_sse"
+                                    )
+                                )
+                                return@flow
+                            }
                         }
                     }
                 }
@@ -690,8 +817,16 @@ class AnthropicAdapter(
                     NormalizedStreamEvent.Completed(
                         fullText = textAcc.toString(),
                         reasoningTrace = reasonAcc.toString(),
-                        estimatedTokens = (textAcc.length / 4).coerceAtLeast(1),
-                        toolCalls = parsedCalls
+                        estimatedTokens = outputTokens.takeIf { it > 0 } ?: (textAcc.length / 4).coerceAtLeast(1),
+                        toolCalls = parsedCalls,
+                        actualModelId = request.model.id,
+                        providerId = ProviderId.ANTHROPIC.id,
+                        routePath = "anthropic_sse",
+                        statusCode = 200,
+                        promptTokens = inputTokens,
+                        cachedTokens = cachedTokens,
+                        outputTokens = outputTokens,
+                        latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                     )
                 )
             }
@@ -701,6 +836,31 @@ class AnthropicAdapter(
             emit(NormalizedStreamEvent.Error(e.localizedMessage ?: "Anthropic request failed"))
         }
     }.flowOn(Dispatchers.IO)
+
+    companion object {
+        internal fun sanitizeTurnsForAnthropic(
+            messages: List<ChatTurn>,
+            hasImages: Boolean = false
+        ): List<ChatTurn> {
+            val cleaned = mutableListOf<ChatTurn>()
+            val lastUserInputIdx = messages.indexOfLast { it.role != "assistant" }
+            messages.forEachIndexed { idx, turn ->
+                val role = if (turn.role == "assistant") "assistant" else "user"
+                val content = turn.content.trim()
+                val keepEmptyForImage = hasImages && idx == lastUserInputIdx && role == "user"
+                if (content.isBlank() && !keepEmptyForImage) return@forEachIndexed
+                if (cleaned.isEmpty() && role == "assistant") return@forEachIndexed
+                if (cleaned.isNotEmpty() && cleaned.last().role == role) {
+                    val prev = cleaned.removeAt(cleaned.lastIndex)
+                    val merged = listOf(prev.content, content).filter { it.isNotBlank() }.joinToString("\n\n")
+                    cleaned.add(ChatTurn(role, merged))
+                } else {
+                    cleaned.add(ChatTurn(role, if (content.isBlank() && keepEmptyForImage) "Analyze attached image(s)." else content))
+                }
+            }
+            return cleaned
+        }
+    }
 }
 
 object DefaultSeedCatalogs {
