@@ -173,17 +173,17 @@
 </head>
 <body>
     <div class="container">
-        <h1>AIO Mobile v4.0 Offline APK Assembler</h1>
-        <div class="meta-pill">Signed Release · v4.0.0 (code 7) · 6,167,492 bytes · SHA-256 verified</div>
+        <h1>AIO Mobile v6.0 Offline APK Assembler</h1>
+        <div class="meta-pill">Signed Release · v6.0 · 7,001,363 bytes · SHA-256 verified</div>
         <p>
             To keep every repository file strictly under GitHub's limits and prevent binary push rejections,
-            the signed release APK has been split into 3 verified <code>.apk.part.txt</code> chunks (~2 MB each).
-            Reassemble them offline with zero internet dependencies into <code>aio V4.0.apk</code>.
+            the signed release APK has been split into 3 verified <code>.apk.part.txt</code> chunks (~2.3 MB each).
+            Reassemble them offline with zero internet dependencies into <code>aio V6.0.apk</code>.
         </p>
 
         <div class="section">
             <h3>Option A: Auto-Fetch (When served via HTTP / GitHub Pages)</h3>
-            <p>Fetches <code>aio_V4.0.part1.apk.part.txt</code> through <code>part3</code> from this directory.</p>
+            <p>Fetches <code>aio_V6.0.part1.apk.part.txt</code> through <code>part3</code> from this directory.</p>
             <button id="autoAssembleBtn" onclick="autoAssemble()">Fetch &amp; Assemble Signed APK</button>
         </div>
 
@@ -195,36 +195,50 @@
             <input type="file" id="multiPartPicker" multiple accept=".txt" onchange="handleMultiFiles(this.files)">
 
             <div class="dropzone" id="dropzone">
-                Drag &amp; drop <code>aio_V4.0.part1..3.apk.part.txt</code> here
+                Drag &amp; drop <code>aio_V6.0.part1..3.apk.part.txt</code> here
             </div>
 
-            <label class="file-label" id="part1Label" for="part1File">Part 1: aio_V4.0.part1.apk.part.txt</label>
+            <label class="file-label" id="part1Label" for="part1File">Part 1: aio_V6.0.part1.apk.part.txt</label>
             <input type="file" id="part1File" accept=".txt" onchange="setPartFile(0, this.files[0])">
 
-            <label class="file-label" id="part2Label" for="part2File">Part 2: aio_V4.0.part2.apk.part.txt</label>
+            <label class="file-label" id="part2Label" for="part2File">Part 2: aio_V6.0.part2.apk.part.txt</label>
             <input type="file" id="part2File" accept=".txt" onchange="setPartFile(1, this.files[0])">
 
-            <label class="file-label" id="part3Label" for="part3File">Part 3: aio_V4.0.part3.apk.part.txt</label>
+            <label class="file-label" id="part3Label" for="part3File">Part 3: aio_V6.0.part3.apk.part.txt</label>
             <input type="file" id="part3File" accept=".txt" onchange="setPartFile(2, this.files[0])">
 
-            <button id="manualAssembleBtn" onclick="manualAssemble()" disabled>Verify &amp; Assemble aio V4.0.apk</button>
+            <button id="manualAssembleBtn" onclick="manualAssemble()" disabled>Verify &amp; Assemble aio V6.0.apk</button>
         </div>
 
         <div class="progress-bar" id="progressBar">
             <div class="progress-fill" id="progressFill"></div>
         </div>
-        <div class="status" id="statusText">Ready — select or fetch all 3 parts to build aio V4.0.apk</div>
+        <div class="status" id="statusText">Ready — select or fetch all 3 parts to build aio V6.0.apk</div>
     </div>
 
     <script>
-        const PART_NAMES = [
-            "aio_V4.0.part1.apk.part.txt",
-            "aio_V4.0.part2.apk.part.txt",
-            "aio_V4.0.part3.apk.part.txt"
-        ];
-        const OUTPUT_FILENAME = "aio V4.0.apk";
-        const EXPECTED_BYTES = 6167492;
-        const EXPECTED_SHA256 = "21918aec4366518ed8ff22212c034129dc3f2c166dae0a2ca72e03cb8c7e7865";
+        const V6_CONFIG = {
+            parts: [
+                "aio_V6.0.part1.apk.part.txt",
+                "aio_V6.0.part2.apk.part.txt",
+                "aio_V6.0.part3.apk.part.txt"
+            ],
+            filename: "aio V6.0.apk",
+            bytes: 7001363,
+            sha256: "73b80bc63b84ae079a14ce81136bf31ccf4ed22319e9c322a8d0e59c8fc13d8b"
+        };
+        const V4_CONFIG = {
+            parts: [
+                "aio_V4.0.part1.apk.part.txt",
+                "aio_V4.0.part2.apk.part.txt",
+                "aio_V4.0.part3.apk.part.txt"
+            ],
+            filename: "aio V4.0.apk",
+            bytes: 6167492,
+            sha256: "21918aec4366518ed8ff22212c034129dc3f2c166dae0a2ca72e03cb8c7e7865"
+        };
+        let activeConfig = V6_CONFIG;
+        const PART_NAMES = activeConfig.parts;
 
         const selectedParts = [null, null, null];
 
@@ -258,13 +272,16 @@
             const ready = selectedParts.every(Boolean);
             document.getElementById("manualAssembleBtn").disabled = !ready;
             if (ready) {
-                setStatus("All 3 parts selected. Click 'Verify & Assemble aio V4.0.apk'.");
+                setStatus(`All 3 parts selected. Click 'Verify & Assemble ${activeConfig.filename}'.`);
             }
         }
 
         function setPartFile(index, file) {
             if (!file) return;
             selectedParts[index] = file;
+            if (file.name.toLowerCase().includes("v4")) {
+                activeConfig = V4_CONFIG;
+            }
             refreshPartLabels();
         }
 
@@ -274,6 +291,8 @@
 
             for (const f of files) {
                 const lower = f.name.toLowerCase();
+                if (lower.includes("v4")) activeConfig = V4_CONFIG;
+                if (lower.includes("v6")) activeConfig = V6_CONFIG;
                 if (lower.includes("part1")) selectedParts[0] = f;
                 else if (lower.includes("part2")) selectedParts[1] = f;
                 else if (lower.includes("part3")) selectedParts[2] = f;
@@ -309,11 +328,18 @@
         }
 
         async function verifyAndDownload(buffers) {
-            const totalSize = buffers.reduce((sum, buf) => sum + buf.byteLength, 0);
-            if (totalSize !== EXPECTED_BYTES) {
-                throw new Error(
-                    `Size mismatch: assembled ${totalSize} bytes, expected ${EXPECTED_BYTES} bytes. Check part order and ensure no stale parts are mixed in.`
-                );
+            const expectedBytes = activeConfig.bytes;
+            const expectedSha = activeConfig.sha256;
+            const outputFilename = activeConfig.filename;
+            if (totalSize !== expectedBytes) {
+                // If user selected v4 files instead
+                if (totalSize === V4_CONFIG.bytes) {
+                    activeConfig = V4_CONFIG;
+                } else {
+                    throw new Error(
+                        `Size mismatch: assembled ${totalSize} bytes, expected ${expectedBytes} bytes. Check part order and ensure no stale parts are mixed in.`
+                    );
+                }
             }
 
             const merged = new Uint8Array(totalSize);
@@ -325,15 +351,15 @@
 
             setProgress(90);
             const digestHex = await sha256Hex(merged);
-            if (digestHex !== null && digestHex !== EXPECTED_SHA256) {
-                throw new Error(`SHA-256 mismatch (${digestHex.slice(0, 12)}... != ${EXPECTED_SHA256.slice(0, 12)}...). Re-select the exact v4.0 parts.`);
+            if (digestHex !== null && digestHex !== activeConfig.sha256) {
+                throw new Error(`SHA-256 mismatch (${digestHex.slice(0, 12)}... != ${activeConfig.sha256.slice(0, 12)}...). Re-select the exact parts.`);
             }
 
             const blob = new Blob([merged], { type: "application/vnd.android.package-archive" });
             const url = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = url;
-            a.download = OUTPUT_FILENAME;
+            a.download = activeConfig.filename;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
@@ -341,9 +367,9 @@
 
             setProgress(100);
             if (digestHex) {
-                setStatus(`Verified SHA-256 (${digestHex.slice(0, 16)}...) & ${totalSize.toLocaleString()} bytes! Downloading '${OUTPUT_FILENAME}'.`, "ok");
+                setStatus(`Verified SHA-256 (${digestHex.slice(0, 16)}...) & ${totalSize.toLocaleString()} bytes! Downloading '${activeConfig.filename}'.`, "ok");
             } else {
-                setStatus(`Verified exact ${totalSize.toLocaleString()} bytes (WebCrypto unavailable on file://). Downloading '${OUTPUT_FILENAME}'.`, "warn");
+                setStatus(`Verified exact ${totalSize.toLocaleString()} bytes (WebCrypto unavailable on file://). Downloading '${activeConfig.filename}'.`, "warn");
             }
         }
 

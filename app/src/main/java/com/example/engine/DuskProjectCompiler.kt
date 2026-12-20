@@ -210,11 +210,31 @@ object DuskProjectCompiler {
                     )
                 }
             }
-            // HTML structural check
+            // JSON syntax validation
+            if (lowerPath.endsWith(".json")) {
+                val trimmed = content.trim()
+                val jsonErr = validateJsonSyntax(trimmed)
+                if (jsonErr != null) {
+                    findings.add(
+                        DuskCheckFinding(
+                            file = path,
+                            line = 1,
+                            message = "Invalid JSON: $jsonErr",
+                            severity = FindingSeverity.ERROR
+                        )
+                    )
+                }
+            }
+            // Relative ES module import verification for JS/MJS
+            if (lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs")) {
+                checkRelativeEsImports(path, content, codeFiles.keys).forEach { findings.add(it) }
+            }
+            // HTML structural check + inline <script type="module"> relative import check
             if (lowerPath.endsWith(".html") || lowerPath.endsWith(".htm")) {
                 if (!content.contains("<body", ignoreCase = true)) {
                     findings.add(DuskCheckFinding(path, 1, "Missing <body> tag.", FindingSeverity.WARNING))
                 }
+                checkInlineModuleImports(path, content, codeFiles.keys).forEach { findings.add(it) }
             }
             // Basic XML well-formedness check for AndroidManifest / resource XML
             if (lowerPath.endsWith(".xml") && !content.trimStart().startsWith("<")) {
@@ -353,7 +373,142 @@ object DuskProjectCompiler {
             ?: files.keys.firstOrNull { it.replace('\\', '/').endsWith(cleanRef.removePrefix("./"), ignoreCase = true) }
     }
 
+    private val ES_RELATIVE_IMPORT_LINE_REGEX = Regex(
+        """^\s*import\s+(?:.+?\s+from\s+)?["'](\.{1,2}/[^"']+)["']"""
+    )
+    private val ES_MODULE_SYNTAX_REGEX = Regex(
+        """^\s*(?:import\s+.+\s+from\s+["']|import\s+["']|export\s+(?:default|const|let|var|function|class|async|\{))""",
+        RegexOption.MULTILINE
+    )
+    private val INLINE_MODULE_TAG_REGEX = Regex(
+        """<script\b[^>]*\btype\s*=\s*["']module["'][^>]*>([\s\S]*?)</script>""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun validateJsonSyntax(trimmed: String): String? {
+        if (trimmed.isEmpty()) return "Empty JSON document."
+        return try {
+            when {
+                trimmed.startsWith("{") -> {
+                    org.json.JSONObject(trimmed)
+                    null
+                }
+                trimmed.startsWith("[") -> {
+                    org.json.JSONArray(trimmed)
+                    null
+                }
+                else -> "JSON must start with '{' or '['."
+            }
+        } catch (e: Throwable) {
+            (e.message ?: "Malformed JSON syntax").take(140)
+        }
+    }
+
+    private fun checkRelativeEsImports(
+        filePath: String,
+        source: String,
+        allKeys: Set<String>
+    ): List<DuskCheckFinding> {
+        val findings = mutableListOf<DuskCheckFinding>()
+        source.lines().forEachIndexed { idx, line ->
+            val match = ES_RELATIVE_IMPORT_LINE_REGEX.find(line) ?: return@forEachIndexed
+            val ref = match.groupValues[1].trim()
+            if (resolveRelativeModuleKey(filePath, ref, allKeys) == null) {
+                findings.add(
+                    DuskCheckFinding(
+                        file = filePath,
+                        line = idx + 1,
+                        message = "Unresolved relative ES import \"$ref\".",
+                        severity = FindingSeverity.ERROR
+                    )
+                )
+            }
+        }
+        return findings
+    }
+
+    private fun checkInlineModuleImports(
+        htmlPath: String,
+        html: String,
+        allKeys: Set<String>
+    ): List<DuskCheckFinding> {
+        val findings = mutableListOf<DuskCheckFinding>()
+        INLINE_MODULE_TAG_REGEX.findAll(html).forEach { m ->
+            val openTag = m.value.substringBefore('>')
+            if (openTag.contains("src=", ignoreCase = true)) return@forEach
+            val bodyStartLine = html.substring(0, m.range.first).count { it == '\n' } + 1
+            m.groupValues[1].lines().forEachIndexed { offset, line ->
+                val imp = ES_RELATIVE_IMPORT_LINE_REGEX.find(line) ?: return@forEachIndexed
+                val ref = imp.groupValues[1].trim()
+                if (resolveRelativeModuleKey(htmlPath, ref, allKeys) == null) {
+                    findings.add(
+                        DuskCheckFinding(
+                            file = htmlPath,
+                            line = bodyStartLine + offset,
+                            message = "Unresolved inline module import \"$ref\".",
+                            severity = FindingSeverity.ERROR
+                        )
+                    )
+                }
+            }
+        }
+        return findings
+    }
+
+    private fun resolveRelativeModuleKey(fromPath: String, rawRef: String, allKeys: Set<String>): String? {
+        val clean = rawRef.substringBefore('?').substringBefore('#').trim()
+        val baseDir = fromPath.replace('\\', '/').substringBeforeLast('/', "")
+        val parts = if (baseDir.isBlank()) mutableListOf() else baseDir.split('/').filter { it.isNotEmpty() }.toMutableList()
+        clean.replace('\\', '/').split('/').forEach { seg ->
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts.add(seg)
+            }
+        }
+        val joined = parts.joinToString("/")
+        val candidates = listOf(
+            joined,
+            "$joined.js",
+            "$joined.mjs",
+            "$joined.ts",
+            "$joined.json",
+            "$joined/index.js",
+            "$joined/index.ts"
+        )
+        return candidates.firstNotNullOfOrNull { cand ->
+            allKeys.firstOrNull { it.replace('\\', '/').equals(cand, ignoreCase = true) }
+        }
+    }
+
     private fun inlineLocalAssets(entryPath: String, html: String, files: Map<String, String>): String {
+        val hasEsModules = files.entries.any { (k, v) ->
+            val l = k.lowercase()
+            (l.endsWith(".ts") && ES_MODULE_SYNTAX_REGEX.containsMatchIn(v)) ||
+                ((l.endsWith(".js") || l.endsWith(".mjs")) && ES_RELATIVE_IMPORT_LINE_REGEX.containsMatchIn(v))
+        } || INLINE_MODULE_TAG_REGEX.findAll(html).any { m ->
+            !m.value.substringBefore('>').contains("src=", ignoreCase = true) &&
+                ES_RELATIVE_IMPORT_LINE_REGEX.containsMatchIn(m.groupValues[1])
+        }
+        if (hasEsModules) {
+            val specs = files.entries
+                .filter { (k, _) ->
+                    val l = k.lowercase()
+                    l.endsWith(".html") || l.endsWith(".htm") || l.endsWith(".css") ||
+                        l.endsWith(".js") || l.endsWith(".mjs") || l.endsWith(".ts") || l.endsWith(".json")
+                }
+                .map { (k, v) ->
+                    BundledFileSpec(
+                        path = k.replace('\\', '/'),
+                        language = ArkProjectBundler.inferLanguage(k),
+                        content = v
+                    )
+                }
+            val title = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
+                .find(html)?.groupValues?.get(1)?.trim().orEmpty().ifBlank { "Dusk Project" }
+            return ArkProjectBundler.bundleSpecs(specs, title).project.htmlContent
+        }
+
         var out = html
         val cssRef = Regex("""<link[^>]+href=["']([^"']+\.css(?:\?[^"']*)?)["'][^>]*>""", RegexOption.IGNORE_CASE)
         out = cssRef.replace(out) { m ->

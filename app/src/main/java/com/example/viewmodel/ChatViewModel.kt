@@ -3342,7 +3342,23 @@ class ChatViewModel(
                 _roadmapState.value = null
             }
 
+            val isWebGeminiTurn = activeModel.providerId == ProviderId.GEMINI &&
+                currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
             val toolCaps = toolExecutor.currentCapabilities()
+            val matchedSkills = if (isCreationRequest && !isPlanRun) {
+                com.example.engine.AioSkillRegistry.matchSkills(latestUserMsg, maxSkills = 2)
+            } else emptyList()
+            val domainSkillsBlock = com.example.engine.AioSkillRegistry.formatSkillsBlock(
+                skills = matchedSkills,
+                compactForWebSession = isWebGeminiTurn
+            )
+            val explicitMultiFileReq = latestUserMsg.contains("multi-file", true) ||
+                latestUserMsg.contains("android project", true) ||
+                latestUserMsg.contains("kotlin", true) ||
+                latestUserMsg.contains("gradle", true) ||
+                latestUserMsg.contains("dusk", true)
+            val preferSingleRunnableOutput = isCreationRequest && !isPlanRun &&
+                (isWebGeminiTurn || (!hasCachedActiveTarget && !explicitMultiFileReq))
             val promptCtx = StreamPromptContext(
                 projectId = projectId,
                 attachments = attachments,
@@ -3359,7 +3375,10 @@ class ChatViewModel(
                 isDeviceOrDiagTurn = promptIntent == PromptIntent.DEVICE_ACTION || liveDiagLine != null,
                 liveDiagLine = liveDiagLine,
                 activeMemorySliceXml = activeMemorySliceXml,
-                hasCachedActiveTarget = hasCachedActiveTarget
+                hasCachedActiveTarget = hasCachedActiveTarget,
+                domainSkillsBlock = domainSkillsBlock,
+                preferSingleRunnableOutput = preferSingleRunnableOutput,
+                compactForWebSession = isWebGeminiTurn
             )
 
             val contentAcc = StringBuilder()
@@ -3533,8 +3552,6 @@ class ChatViewModel(
 
             // PS4: Append tail recitation on API/tool-capable turns; keep Web Session prompts clean
             // so consumer Gemini Web never chokes on verbose plan-state XML or repeats it every turn.
-            val isWebGeminiTurn = activeModel.providerId == ProviderId.GEMINI &&
-                currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
             val initialRecitation = if (isWebGeminiTurn) {
                 val activePt = existingPlanState?.activePoint
                 if (!isPlanRun && activePt != null && existingPlanState.phase == com.example.engine.PlanPhase.EXECUTE) {
@@ -3967,7 +3984,10 @@ class ChatViewModel(
         val isDeviceOrDiagTurn: Boolean,
         val liveDiagLine: String?,
         val activeMemorySliceXml: String = "",
-        val hasCachedActiveTarget: Boolean = false
+        val hasCachedActiveTarget: Boolean = false,
+        val domainSkillsBlock: String = "",
+        val preferSingleRunnableOutput: Boolean = false,
+        val compactForWebSession: Boolean = false
     )
 
     private data class StreamPassResult(
@@ -4046,7 +4066,10 @@ class ChatViewModel(
                 activeMemorySliceXml = ctx.activeMemorySliceXml,
                 hasCachedActiveTarget = ctx.hasCachedActiveTarget,
                 planModeEnabled = ctx.isPlanRun,
-                defaultStorageBackendLabel = currentDefaultStorageBackend.label
+                defaultStorageBackendLabel = currentDefaultStorageBackend.label,
+                domainSkillsBlock = ctx.domainSkillsBlock,
+                preferSingleRunnableOutput = ctx.preferSingleRunnableOutput,
+                compactForWebSession = ctx.compactForWebSession
             )
         }
 
@@ -5261,19 +5284,24 @@ class ChatViewModel(
             }
         }
 
-        // 7. Offscreen WebView render & LLM visual review ONLY when explicitly requested by the user
+        // 7. Automatic offscreen WebView verification & thumbnail capture for newly generated creations;
+        //    LLM visual auto-repair triggers on user review requests or concrete runtime defects (non-Web-Session).
         val postLintCreations = withContext(Dispatchers.Default) {
             com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
         }
         val primaryCreation = postLintCreations.firstOrNull()
-        if (userAskedForReview && primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
+        val isWebGeminiPostTurn = activeModel.providerId == ProviderId.GEMINI &&
+            currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+        if (primaryCreation != null && primaryCreation.project.htmlContent.length >= 120) {
             val curRm = _roadmapState.value ?: com.example.ai.AgenticRoadmapState()
             _roadmapState.value = curRm.copy(
                 phase = com.example.ai.AgenticPhase.CHECK,
                 progressPercent = 96,
-                focusingOnStep = "Reviewing layout & WebView render"
+                focusingOnStep = if (userAskedForReview) "Reviewing layout & WebView render" else "Verifying render & runtime"
             )
-            _compactionNotice.value = "Reviewing \"${primaryCreation.project.title}\" in WebView…"
+            if (userAskedForReview) {
+                _compactionNotice.value = "Reviewing \"${primaryCreation.project.title}\" in WebView…"
+            }
             val report = runCatching {
                 OffscreenCreationInspector.inspectAndCapture(
                     context = container.appContext,
@@ -5281,6 +5309,13 @@ class ChatViewModel(
                     contentHash = primaryCreation.contentHash
                 )
             }.getOrNull()
+
+            if (!userAskedForReview && report != null && report.hasIssues) {
+                appendTimelineStep(
+                    reasoningAcc,
+                    "Offscreen verify flagged: ${report.diagnosticSummary().lineSequence().firstOrNull().orEmpty().take(120)}"
+                )
+            }
 
             val studioReport = runCatching {
                 withContext(Dispatchers.Default) {
@@ -5294,14 +5329,16 @@ class ChatViewModel(
             val mustQualityGaps = studioReport?.gaps
                 ?.filter { it.severity == com.example.engine.GapSeverity.MUST }
                 .orEmpty()
-            val failsQualityGate = studioReport != null &&
+            val failsQualityGate = userAskedForReview && studioReport != null &&
                 !studioReport.rubric.meetsReleaseGate &&
                 (studioReport.tier == com.example.engine.StudioTier.PROTOTYPE || mustQualityGaps.isNotEmpty())
 
             val canAffordVisualRepair = !ProgressiveContextReader.isLowContextModel(activeModel) ||
                 primaryCreation.rawSource.length <= (ProgressiveContextReader.effectiveSafeInputChars(activeModel) * 1.35).toInt()
+            val shouldAttemptRepair = (userAskedForReview && ((report != null && report.hasIssues) || failsQualityGate)) ||
+                (!userAskedForReview && !isWebGeminiPostTurn && report != null && (report.runtimeErrors.isNotEmpty() || report.isBlankScreen || report.hasCollapsedCanvas))
 
-            if (((report != null && report.hasIssues) || failsQualityGate) && canAffordVisualRepair) {
+            if (shouldAttemptRepair && canAffordVisualRepair) {
                 val combinedDiag = buildString {
                     val renderDiag = report?.diagnosticSummary().orEmpty()
                     if (renderDiag.isNotBlank()) append(renderDiag).append("\n")
@@ -5805,15 +5842,17 @@ class ChatViewModel(
                         }.getOrNull()
                     } else null
 
-                    val thumbFile = bundleResult?.project?.htmlContent?.takeIf { it.length >= 120 }?.let { compiledHtml ->
+                    val inspectReport = bundleResult?.project?.htmlContent?.takeIf { it.length >= 120 }?.let { compiledHtml ->
                         runCatching {
                             OffscreenCreationInspector.inspectAndCapture(
                                 context = container.appContext,
                                 compiledHtml = compiledHtml,
-                                contentHash = sourceHash
-                            )?.thumbFile
+                                contentHash = sourceHash,
+                                projectIdOrSlug = projectId
+                            )
                         }.getOrNull()
                     }
+                    val thumbFile = inspectReport?.thumbFile
 
                     val fileTreeArr = JSONArray().apply {
                         compileFiles.entries.sortedBy { it.key }.forEach { (p, txt) ->
@@ -5862,6 +5901,14 @@ class ChatViewModel(
                             append("- Modular Files: ").append(compileFiles.size).append("\n")
                             append("- Entry Point: `").append(entryPath).append("`\n")
                             append("- Compiler Summary: ").append(duskCompileReport.toCompactSummary()).append("\n")
+                            if (inspectReport != null) {
+                                val diag = inspectReport.diagnosticSummary()
+                                if (diag.isNotBlank()) {
+                                    append("\n## Runtime WebView Check\n").append(diag).append("\n")
+                                } else {
+                                    append("\n## Runtime WebView Check\nClean — zero JS errors, non-blank frame, responsive layout.\n")
+                                }
+                            }
                         }
                     )
 

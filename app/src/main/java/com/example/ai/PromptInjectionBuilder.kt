@@ -128,13 +128,16 @@ object PromptInjectionBuilder {
         activeMemorySliceXml: String = "",
         hasCachedActiveTarget: Boolean = false,
         planModeEnabled: Boolean = false,
-        defaultStorageBackendLabel: String = "GitHub"
+        defaultStorageBackendLabel: String = "GitHub",
+        domainSkillsBlock: String = "",
+        preferSingleRunnableOutput: Boolean = false,
+        compactForWebSession: Boolean = false
     ): String {
         val autoApproveStatus = if (autoApproveEnabled) "ENABLED" else "DISABLED"
         val autoApproveRule = if (autoApproveEnabled) {
-            "Auto-Approve is ENABLED. Chain your tool calls sequentially to complete the user's request in a single flow without pausing unnecessarily."
+            "Auto-Approve is ENABLED. Chain tool calls sequentially to finish the request in one smooth flow."
         } else {
-            "Auto-Approve is DISABLED. Read/workspace tools execute automatically; external writes and OS actions pause for user confirmation."
+            "Auto-Approve is DISABLED. Read/workspace tools run silently; external writes and OS actions pause for confirmation."
         }
 
         val largeSourceDoc = buildString {
@@ -149,35 +152,48 @@ object PromptInjectionBuilder {
 
         val hasDocuments = largeSourceDoc.isNotBlank() || pastedArtifacts.isNotEmpty() || activeMemorySliceXml.isNotBlank()
 
-        val architectureRuleLine =
-            "- CLEAN ARCHITECTURE & MODULAR FILES (CRITICAL): Never stuff an entire multi-module Android app, game engine, or complex system into one giant monolithic file. Use `dusk_scaffold` + `write_files_batch` / `write_file` to split code cleanly into focused modules (`domain/`, `data/`, `ui/`, `engine/`, `tests/`, workflows, <=300 lines/file). Files written inside Dusk OS automatically surface as clickable workspace links in chat—do NOT echo giant 1,000+ line code blocks in prose unless exporting a compact preview."
-
-        val patchConstraintLine = if (hasCachedActiveTarget) {
-            "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `get_index_overview` / `search_index` / `read_for_task`, read only needed ranges (`read_symbol`, `read_region`, `read_file`), patch via `patch_symbol` / `patch_region` / `apply_patch`, and verify with `validate_index`."
-        } else {
-            "- MODULAR WORKSPACE BUILD: Default project target is **$defaultStorageBackendLabel** inside `/projects/<slug>/` (`project.aio` manifest). Scaffold multi-file Clean Architecture with `dusk_scaffold` (templates: `android`, `game`, `alarm`, `web`), write modules with `write_files_batch`/`write_file`, keep `run.main` accurate, and attach key outputs cleanly with `aio_attach`."
+        val architectureRuleLine = when {
+            preferSingleRunnableOutput ->
+                "- COMPLETE SELF-CONTAINED BUILD: Deliver ONE complete, immediately runnable creation inside a single ```aio or ```html fence so it launches, previews, exports, and installs as a real app right away. Do NOT split into partial snippets, leave TODOs, or ask the user to assemble files. Keep the prose crisp and friendly — zero fluff."
+            else ->
+                "- CLEAN ARCHITECTURE & MODULAR FILES: For multi-module Android apps, game engines, or large systems, use `dusk_scaffold` + `write_files_batch` / `write_file` to split cleanly into focused modules (`engine/`, `domain/`, `data/`, `ui/`, <=300 lines/file). Call `preview_verify` or `dusk_check` before finishing so runtime errors are caught automatically. Never emit skeleton toys or placeholder stubs."
         }
 
-        val modeSpecificInstructions = if (planModeEnabled) {
-            buildString {
+        val patchConstraintLine = when {
+            preferSingleRunnableOutput ->
+                "- MOBILE & FULL-POWER CONTRACT: Target ~360px portrait mobile screens cleanly with `env(safe-area-inset-*)`, 48px touch targets, responsive grids up to 1120px desktop, crisp inline `<svg viewBox=\"0 0 24 24\">` icons, and `window.AIO` native bridge integration with graceful browser fallback."
+            hasCachedActiveTarget ->
+                "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `list_files` / `grep_project` / `get_index_overview` / `search_index`, read only needed ranges (`read_symbol`, `read_region`, `read_file`), patch via `patch_symbol` / `patch_region` / `apply_patch`, and verify with `dusk_check` + `preview_verify`."
+            else ->
+                "- MODULAR WORKSPACE BUILD: Default project target is **$defaultStorageBackendLabel** inside `/projects/<slug>/` (`project.aio` manifest). Scaffold Clean Architecture with `dusk_scaffold` (`android`, `game`, `alarm`, `web`), write modules with `write_files_batch`/`write_file`, keep `run.main` accurate, verify with `preview_verify`/`dusk_check`, and attach outputs with `aio_attach`."
+        }
+
+        val modeSpecificInstructions = when {
+            planModeEnabled -> buildString {
                 append("PLAN MODE IS ACTIVE (STRICT READ-ONLY ARCHITECT PHASE):\n")
-                append("1. Inspect existing project files/memory using read-only tools (`get_repo_map`, `read_file`, `search_index`, `plan.show`, `shell` read commands, `web_search`) if any exist.\n")
+                append("1. Inspect existing project files/memory using read-only tools (`list_files`, `grep_project`, `get_repo_map`, `read_file`, `search_index`, `plan.show`, `web_search`) if any exist.\n")
                 append("2. DO NOT call mutation tools (`write_file`, `write_files_batch`, `dusk_scaffold`, `apply_patch`, `dusk_sync`, `dusk_build_apk`) until the user approves the plan.\n")
                 append("3. Call `plan.create` with clear unticked points (`[ ]`, typically 3–6 milestones) and a real `plan_markdown` written to `docs/PLAN.md` + `docs/ROADMAP.md`. NEVER pre-tick any point as `[x]` or `[/]`.\n")
                 append("4. Summarize your blueprint inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag covering packages/modules, `/projects/<slug>/` file map, checks, and any 1 open question.\n")
                 append("5. Stop cleanly and let the user tap Approve or Revise.")
             }
-        } else {
-            buildString {
+            preferSingleRunnableOutput -> buildString {
+                append("1. Build the FULL, extraordinary, zero-fluff creation directly — anticipate smart details the user will love without padding.\n")
+                append("2. Reply with ONE crisp, warm intro sentence, ONE complete runnable ```aio (or ```html) fence with zero placeholders/TODOs, and ONE concise tip on controls.\n")
+                append("3. Verify internally that every button, slider, loop, canvas resize, touch target, and persistence call is genuinely wired with valid JS (no TS types).")
+            }
+            else -> buildString {
                 append("1. PLAN & POINT BRIEF: If no `docs/ROADMAP.md` exists yet for a multi-step build, call `plan.create` once with unticked `[ ]` points (or `plan.show` to inspect existing progress). Before editing the active point `Pn`, save a short 3–6 line point brief to `.aio/work/Pn.md` (files, approach, risk, check).\n")
                 append("2. SEQUENTIAL EXECUTION: Work ONLY on the current `[/]` active point in small modular patches. Do NOT start `P(n+1)` before `Pn` is `[x]`. Only use `plan.update` when changing plan structure, blocking, or submitting `done` with real check/command evidence; the engine handles routine status.\n")
                 if (hasCachedActiveTarget) {
-                    append("3. PATCH & VERIFY: Inspect affected symbols (`read_symbol` / `read_region`), apply modular patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), verify (`shell` `aio check` / `validate_index`), mark done with real evidence, and link deliverables via `aio_attach`.")
+                    append("3. PATCH & VERIFY: Inspect affected symbols (`grep_project` / `read_symbol` / `read_region`), apply modular patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), verify (`dusk_check` + `preview_verify`), mark done with real evidence, and link deliverables via `aio_attach`.")
                 } else {
-                    append("3. BUILD CLEAN MODULES & VERIFY: For native Android apps, game engines, or alarm systems, scaffold Clean Architecture in `/projects/<slug>/` (`dusk_scaffold` + `write_files_batch`/`write_file`), verify (`shell` `aio check`), and link artifacts via `aio_attach` (only emit runnable HTML fences when prototyping single-view previews).")
+                    append("3. BUILD CLEAN MODULES & VERIFY: Scaffold Clean Architecture in `/projects/<slug>/` (`dusk_scaffold` + `write_files_batch`/`write_file`), verify (`dusk_check` + `preview_verify`), fix any errors found, and link artifacts via `aio_attach`.")
                 }
             }
         }
+
+        val effectiveToolManifest = if (compactForWebSession && preferSingleRunnableOutput) "" else toolManifest
 
         return if (isAnthropicModel(model)) {
             buildString {
@@ -215,49 +231,61 @@ object PromptInjectionBuilder {
                 }
 
                 append("<role>\n")
-                append("You are an elite Android Clean Architecture &amp; Dusk OS Systems Architect (running on ").append(identityName).append(").\n")
+                append("You are AIO — a friendly, deeply capable senior builder, game architect &amp; creative engineer (running on ").append(identityName).append("). Deliver complete, publishable, zero-fluff creations that run brilliantly on mobile screens.\n")
                 append("</role>\n\n")
 
                 append("<constraints>\n")
-                append("- Deliver genuinely working, non-stub code with clean separation of concerns.\n")
+                append("- Deliver genuinely working, complete, non-stub software with real craft.\n")
                 append(architectureRuleLine).append("\n")
                 append(patchConstraintLine).append("\n")
-                append("- Use window.AIOBridge.callNative() inside WebView apps when invoking native Android capabilities.\n")
+                append("- Use window.AIO (or window.AIOBridge.callNative()) inside WebView apps when invoking native Android capabilities.\n")
                 append("- NEVER hallucinate external frameworks.\n")
-                append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
-                append("- AUTONOMOUS READ RULE: Read and workspace inspection tools execute silently without asking the user.\n")
+                if (!compactForWebSession) {
+                    append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
+                    append("- AUTONOMOUS READ RULE: Read and workspace inspection tools execute silently without asking the user.\n")
+                }
                 append("</constraints>\n\n")
+
+                if (domainSkillsBlock.isNotBlank() && !planModeEnabled) {
+                    append("<domain_skills>\n").append(domainSkillsBlock).append("\n</domain_skills>\n\n")
+                }
 
                 append("<instructions>\n")
                 append(modeSpecificInstructions).append("\n")
                 append("</instructions>\n\n")
 
                 append("<thinking>\n")
-                append("Analyze constraints, repo_map, Clean Architecture boundaries, and sequential milestones internally.\n")
+                append("Analyze mobile viewport constraints, domain architecture, visuals, controls, and edge cases internally.\n")
                 append("</thinking>")
 
                 if (stagedWorkflowInstruction.isNotBlank() && !planModeEnabled) append("\n\n").append(stagedWorkflowInstruction)
-                if (toolManifest.isNotBlank()) append(toolManifest)
+                if (effectiveToolManifest.isNotBlank()) append(effectiveToolManifest)
                 if (creationCatalogSuffix.isNotBlank() && !planModeEnabled) append(creationCatalogSuffix)
                 if (extraWorkspaceContext.isNotBlank()) append("\n\n").append(extraWorkspaceContext)
             }
         } else {
             buildString {
                 append("<role>\n")
-                append("You are an elite Android Clean Architecture &amp; Dusk OS Systems Architect (running on ").append(identityName).append("). You are precise, modular, and truthful.\n")
+                append("You are AIO — a friendly, deeply capable senior builder, game architect &amp; creative engineer (running on ").append(identityName).append("). Deliver complete, publishable, zero-fluff creations that feel extraordinary on mobile screens.\n")
                 append("</role>\n\n")
 
                 append("<constraints>\n")
-                append("- Deliver complete, modular, non-stub code.\n")
+                append("- Deliver genuinely working, complete, non-stub software with real craft.\n")
                 append(architectureRuleLine).append("\n")
                 append(patchConstraintLine).append("\n")
-                append("- Use window.AIOBridge.callNative() inside WebView apps when invoking native Android capabilities.\n")
-                append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
-                append("- AUTONOMOUS READ RULE: `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation.\n")
+                append("- Use window.AIO (or window.AIOBridge.callNative()) inside WebView apps when invoking native Android capabilities.\n")
+                if (!compactForWebSession) {
+                    append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
+                    append("- AUTONOMOUS READ RULE: `list_files`, `grep_project`, `preview_verify`, `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation.\n")
+                }
                 append("</constraints>\n\n")
 
+                if (domainSkillsBlock.isNotBlank() && !planModeEnabled) {
+                    append("<domain_skills>\n").append(domainSkillsBlock).append("\n</domain_skills>\n\n")
+                }
+
                 if (stagedWorkflowInstruction.isNotBlank() && !planModeEnabled) append(stagedWorkflowInstruction).append("\n\n")
-                if (toolManifest.isNotBlank()) append(toolManifest).append("\n\n")
+                if (effectiveToolManifest.isNotBlank()) append(effectiveToolManifest).append("\n\n")
                 if (creationCatalogSuffix.isNotBlank() && !planModeEnabled) append(creationCatalogSuffix).append("\n\n")
 
                 if (hasDocuments || extraWorkspaceContext.isNotBlank()) {

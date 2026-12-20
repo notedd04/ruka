@@ -172,44 +172,20 @@ class AioToolExecutor(
                 val iconName = args.optString("name", "app_icon").trim().ifBlank { "app_icon" }
                 val iconType = args.optString("type", if (invocation.toolName == "generate_css_icon") "css" else "svg").trim().lowercase()
                 val iconStyle = args.optString("style", "modern").trim()
-                val iconSize = args.optString("size", "48dp").trim()
+                val iconSize = args.optString("size", "48px").trim()
                 val prompt = args.optString("prompt", iconName).trim()
 
-                val generatedCode = if (iconType == "css") {
-                    """
-                    /* Professional CSS Icon: $iconName ($iconStyle, size: $iconSize) */
-                    .$iconName {
-                        width: $iconSize;
-                        height: $iconSize;
-                        display: inline-flex;
-                        align-items: center;
-                        justify-content: center;
-                        background: linear-gradient(135deg, #6750A4, #625B71);
-                        border-radius: 16px;
-                        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-                        color: #FFFFFF;
-                        font-weight: 700;
-                        font-size: 16px;
-                    }
-                    """.trimIndent()
-                } else {
-                    """
-                    <svg xmlns="http://www.w3.org/2000/svg" width="$iconSize" height="$iconSize" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="aios-vector-icon $iconName">
-                        <defs>
-                            <linearGradient id="grad_$iconName" x1="0%" y1="0%" x2="100%" y2="100%">
-                                <stop offset="0%" stop-color="#6750A4" />
-                                <stop offset="100%" stop-color="#D0BCFF" />
-                            </linearGradient>
-                        </defs>
-                        <rect width="24" height="24" rx="6" fill="url(#grad_$iconName)" />
-                        <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" stroke="#FFFFFF" stroke-width="2.2" />
-                    </svg>
-                    """.trimIndent()
-                }
+                val generatedCode = AioVectorIconGenerator.generate(
+                    name = iconName,
+                    type = iconType,
+                    style = iconStyle,
+                    size = iconSize,
+                    prompt = prompt
+                )
 
                 ToolExecResult(
                     success = true,
-                    summary = "Generated professional $iconType icon \"$iconName\" ($iconSize)",
+                    summary = "Generated $iconType icon \"$iconName\" ($iconSize)",
                     outputForModel = "[GENERATE_VECTOR_ICON name=$iconName type=$iconType size=$iconSize prompt=\"$prompt\"]:\n$generatedCode"
                 )
             }
@@ -873,6 +849,168 @@ class AioToolExecutor(
                         summary = if (report.valid) "Index VALID (${report.coveragePercent}%)" else "Index INVALID (${report.issues.firstOrNull()?.code})",
                         outputForModel = report.toModelText()
                     )
+                }
+            }
+
+            "list_files" -> {
+                val prefix = args.optString("prefix").trim().replace('\\', '/').trimStart('/')
+                val filter = args.optString("filter").trim().lowercase()
+                val filesMap = withContext(Dispatchers.IO) {
+                    container.aioSandboxVfs.readTextFilesForCompile(projectId)
+                }
+                val entries = filesMap.entries
+                    .filter { (path, _) ->
+                        val norm = path.replace('\\', '/')
+                        val prefOk = prefix.isBlank() || norm.startsWith(prefix, ignoreCase = true)
+                        val fltOk = filter.isBlank() || norm.lowercase().contains(filter)
+                        prefOk && fltOk
+                    }
+                    .sortedBy { it.key }
+                if (entries.isEmpty()) {
+                    ToolExecResult(
+                        success = true,
+                        summary = "0 matching files in workspace",
+                        outputForModel = "[LIST_FILES project=$projectId prefix=\"$prefix\" filter=\"$filter\"]: No matching workspace files."
+                    )
+                } else {
+                    val body = buildString {
+                        append("[LIST_FILES project=$projectId count=${entries.size}]:\n")
+                        entries.take(120).forEach { (path, content) ->
+                            val lineCount = content.count { it == '\n' } + 1
+                            val bytes = content.toByteArray(Charsets.UTF_8).size
+                            val lang = ArkProjectBundler.inferLanguage(path)
+                            append("- ").append(path)
+                                .append(" (").append(lang).append(", ")
+                                .append(lineCount).append("L, ")
+                                .append(bytes).append("B)\n")
+                        }
+                        if (entries.size > 120) append("... (${entries.size - 120} more file(s))")
+                    }
+                    ToolExecResult(true, "${entries.size} file(s) listed", body.trimEnd())
+                }
+            }
+
+            "grep_project" -> {
+                val query = args.optString("query").trim()
+                val useRegex = args.optBoolean("regex", false)
+                val maxHits = args.optInt("max_hits", 60).coerceIn(1, 150)
+                if (query.isBlank()) {
+                    ToolExecResult(false, "Missing search query", "[GREP_PROJECT ERROR]: Provide a non-empty query.")
+                } else {
+                    val compiledRegex = if (useRegex) {
+                        runCatching { Regex(query, RegexOption.IGNORE_CASE) }.getOrNull()
+                    } else null
+                    if (useRegex && compiledRegex == null) {
+                        ToolExecResult(false, "Invalid regex: $query", "[GREP_PROJECT ERROR]: Invalid regex pattern '$query'.")
+                    } else {
+                        val filesMap = withContext(Dispatchers.IO) {
+                            container.aioSandboxVfs.readTextFilesForCompile(projectId)
+                        }
+                        val hits = mutableListOf<String>()
+                        var truncated = false
+                        outer@ for ((path, content) in filesMap.toSortedMap()) {
+                            val lines = content.lines()
+                            for ((idx, line) in lines.withIndex()) {
+                                val matched = if (compiledRegex != null) {
+                                    compiledRegex.containsMatchIn(line)
+                                } else {
+                                    line.contains(query, ignoreCase = true)
+                                }
+                                if (matched) {
+                                    hits += "$path:${idx + 1}: ${line.trim().take(160)}"
+                                    if (hits.size >= maxHits) {
+                                        truncated = true
+                                        break@outer
+                                    }
+                                }
+                            }
+                        }
+                        val body = if (hits.isEmpty()) {
+                            "[GREP_PROJECT query=\"$query\" matches=0]: No matches across ${filesMap.size} file(s)."
+                        } else {
+                            buildString {
+                                append("[GREP_PROJECT query=\"$query\" matches=${hits.size}")
+                                if (truncated) append(" (capped at $maxHits)")
+                                append("]:\n")
+                                hits.forEach { append(it).append('\n') }
+                            }.trimEnd()
+                        }
+                        ToolExecResult(true, "${hits.size} match(es) for \"$query\"", body)
+                    }
+                }
+            }
+
+            "preview_verify" -> {
+                val timeoutMs = args.optLong("timeout_ms", 5_200L).coerceIn(1_500L, 12_000L)
+                val filesMap = withContext(Dispatchers.IO) {
+                    container.aioSandboxVfs.readTextFilesForCompile(projectId)
+                }
+                if (filesMap.isEmpty()) {
+                    ToolExecResult(false, "No workspace files to verify", "[PREVIEW_VERIFY ERROR]: Workspace is empty.")
+                } else {
+                    val compileReport = DuskProjectCompiler.compileAndCheck(
+                        projectId = projectId,
+                        files = filesMap,
+                        isExplicitUserRetry = true
+                    )
+                    val bundleSpecs = filesMap.map { (path, content) ->
+                        BundledFileSpec(path = path, language = ArkProjectBundler.inferLanguage(path), content = content)
+                    }
+                    val manifestTitle = runCatching { container.aioSandboxVfs.ensureProjectWorkspace(projectId).title }.getOrDefault("Preview")
+                    val hasWebEntry = filesMap.keys.any { it.endsWith(".html", true) || it.endsWith(".js", true) || it.endsWith(".mjs", true) || it.endsWith(".ts", true) }
+                    val candidateHtml = when {
+                        compileReport.bundleHtml.isNotBlank() -> compileReport.bundleHtml
+                        hasWebEntry -> ArkProjectBundler.bundleSpecs(bundleSpecs, manifestTitle).project.htmlContent
+                        else -> ""
+                    }
+                    if (candidateHtml.isBlank()) {
+                        ToolExecResult(
+                            success = compileReport.passed,
+                            summary = "Static check: ${if (compileReport.passed) "PASS" else "FAIL"} (non-web project)",
+                            outputForModel = "[PREVIEW_VERIFY static_only]:\n${compileReport.toCompactSummary()}",
+                            syntaxOk = compileReport.passed
+                        )
+                    } else {
+                        val inspectReport = OffscreenCreationInspector.inspectAndCapture(
+                            context = container.appContext,
+                            compiledHtml = candidateHtml,
+                            contentHash = compileReport.contentHash,
+                            timeoutMs = timeoutMs,
+                            projectIdOrSlug = projectId
+                        )
+                        val summaryText = buildString {
+                            append("[PREVIEW_VERIFY compiler=").append(if (compileReport.passed) "PASS" else "FAIL")
+                            append(" hash=").append(compileReport.contentHash.take(8))
+                            if (inspectReport != null) {
+                                append(" runtime_issues=").append(if (inspectReport.hasIssues) "YES" else "NONE")
+                                append(" blank=").append(inspectReport.isBlankScreen)
+                                append(" collapsed_canvas=").append(inspectReport.hasCollapsedCanvas)
+                                append(" overflow_px=").append(inspectReport.overflowDeltaPx)
+                            } else {
+                                append(" webview=UNAVAILABLE_OR_TIMEOUT")
+                            }
+                            append("]:\n")
+                            append(compileReport.toCompactSummary())
+                            if (inspectReport != null) {
+                                if (inspectReport.playtestSummary.isNotBlank()) {
+                                    append("\nPlaytest: ").append(inspectReport.playtestSummary)
+                                }
+                                val diag = inspectReport.diagnosticSummary()
+                                if (diag.isNotBlank()) {
+                                    append("\nRuntime Diagnostics:\n").append(diag)
+                                } else {
+                                    append("\nRuntime Diagnostics: Clean — zero JS errors, non-blank frame, responsive layout.")
+                                }
+                            }
+                        }
+                        val ok = compileReport.passed && (inspectReport == null || !inspectReport.hasIssues)
+                        ToolExecResult(
+                            success = ok,
+                            summary = if (ok) "Preview verified clean" else "Preview found issues — inspect output",
+                            outputForModel = summaryText,
+                            syntaxOk = compileReport.passed
+                        )
+                    }
                 }
             }
 

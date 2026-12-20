@@ -78,18 +78,36 @@ object AioStagedCreationEngine {
      * Returns the exact 4 ordered creation stages for [category], matching `AIO — Creations`.
      */
     fun stagesFor(category: ArtifactCategory, promptHint: String = ""): List<String> = when (category) {
-        ArtifactCategory.GAME -> listOf(
-            "Sketching the world",
-            "Painting layers",
-            "Lighting the scene",
-            "Adding the HUD"
-        )
-        ArtifactCategory.THREE_D_MODEL -> listOf(
-            "Sketching the world",
-            "Building voxel geometry",
-            "Lighting & shaders",
-            "Adding controls & HUD"
-        )
+        ArtifactCategory.GAME -> if (AioSkillRegistry.isGameEnginePrompt(promptHint)) {
+            listOf(
+                "Designing engine loop",
+                "Scene & physics ECS",
+                "Mobile touch studio",
+                "Playtest & export"
+            )
+        } else {
+            listOf(
+                "Sketching the world",
+                "Painting layers",
+                "Lighting the scene",
+                "Adding the HUD"
+            )
+        }
+        ArtifactCategory.THREE_D_MODEL -> if (AioSkillRegistry.isCosmicPrompt(promptHint)) {
+            listOf(
+                "Mapping the cosmos",
+                "Sculpting celestial bodies",
+                "Lighting & shaders",
+                "Adding orbit HUD"
+            )
+        } else {
+            listOf(
+                "Sketching the world",
+                "Building 3D geometry",
+                "Lighting & shaders",
+                "Adding controls & HUD"
+            )
+        }
         ArtifactCategory.ART_IMAGE -> if (CAMERA_PHOTO_HINTS.containsMatchIn(promptHint)) {
             listOf(
                 "Framing shot",
@@ -183,7 +201,7 @@ object AioStagedCreationEngine {
             "\\b(?:make|build|create|design|generate|code|write|craft|develop|turn|upgrade|redesign|animate|compose|draw|paint|draft|remake|recreate|rebuild|clone|prototype|scaffold)\\b"
         )
         val mediumNouns = Regex(
-            "\\b(?:game|platformer|shooter|rpg|arcade|voxel|3d|three\\.?js|minecraft|gta|world|simulation|app|tool|calculator|tracker|timer|dashboard|website|webpage|landing|portfolio|site|document|report|resume|cv|proposal|essay|handbook|invoice|letter|music|synth|beat|sequencer|daw|drum|quiz|flashcard|study|course|comic|manga|storyboard|video|trailer|animation|motion|diagram|flowchart|mindmap|architecture|poster|artwork|painting|camera|polaroid|slides|deck|pitch)\\b"
+            "\\b(?:game|game\\s*engine|engine|platformer|shooter|rpg|arcade|voxel|3d|three\\.?js|minecraft|gta|world|universe|cosmos|solar\\s*system|galaxy|planet|nebula|black\\s*hole|orbit|simulation|sim|ecosystem|app|tool|calculator|tracker|timer|dashboard|website|webpage|landing|portfolio|site|document|report|resume|cv|proposal|essay|handbook|invoice|letter|music|music\\s*player|audio\\s*player|player|spotify|playlist|synth|beat|sequencer|daw|drum|quiz|flashcard|study|course|comic|manga|storyboard|video|trailer|animation|motion|diagram|flowchart|mindmap|architecture|poster|artwork|painting|camera|polaroid|slides|deck|pitch|editor|studio|operating\\s*system|os)\\b"
         )
         val conversationalQuestionOnly = Regex(
             "^\\s*(?:what|why|how|who|when|where|which|explain|tell\\s+me|describe|recommend|suggest|do\\s+you|can\\s+we|is\\s+(?:this|that|it)|did\\s+you|why\\s+is)\\b"
@@ -197,13 +215,19 @@ object AioStagedCreationEngine {
         }
 
         return when {
+            AioSkillRegistry.isCosmicPrompt(lower) ->
+                ArtifactCategory.THREE_D_MODEL
             Regex("\\b(?:3d|voxel|minecraft|blender|three\\.?js|webgl|open\\s*world|gta|sandbox)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.THREE_D_MODEL
-            Regex("\\b(?:game|arcade|platformer|shooter|racer|puzzle|snake|tetris|mario|flappy|roguelike|rpg|boss|chess|pong|genshin|p\\.t\\.)\\b").containsMatchIn(lower) ->
+            AioSkillRegistry.isGameEnginePrompt(lower) ->
+                ArtifactCategory.GAME
+            Regex("\\b(?:game|arcade|platformer|shooter|racer|puzzle|snake|tetris|mario|flappy|roguelike|rpg|boss|chess|pong|genshin|p\\.t\\.|survivor|runner|tower\\s*defense)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.GAME
             Regex("\\b(?:comic|manga|graphic novel|speech bubble|panel strip)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.COMIC
-            Regex("\\b(?:music|synth|sequencer|drum\\s*machine|beat\\s*maker|daw|audio player|piano|sampler|chords|turntable)\\b").containsMatchIn(lower) ->
+            AioSkillRegistry.isMusicStudioPrompt(lower) ->
+                ArtifactCategory.MUSIC_AUDIO
+            Regex("\\b(?:music|synth|sequencer|drum\\s*machine|beat\\s*maker|daw|audio\\s*player|music\\s*player|piano|sampler|chords|turntable|equalizer|mixer)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.MUSIC_AUDIO
             Regex("\\b(?:study|flashcard|quiz|trivia|exam|curriculum|worksheet|spaced repetition)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.STUDY_MATERIAL
@@ -219,7 +243,7 @@ object AioStagedCreationEngine {
                 ArtifactCategory.ART_IMAGE
             Regex("\\b(?:website|landing page|portfolio|web page|homepage|storefront|menu page|invitation)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.WEBSITE
-            Regex("\\b(?:app|dashboard|tracker|calculator|timer|planner|notes|todo|kanban|calendar|editor|utility)\\b").containsMatchIn(lower) ->
+            Regex("\\b(?:app|dashboard|tracker|calculator|timer|planner|notes|todo|kanban|calendar|editor|utility|operating\\s*system|browser|file\\s*manager|finance|budget|habit|workout|weather|alarm|clock|studio|simulation|sim)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.APP_SOFTWARE
             else -> ArtifactCategory.GENERAL_AIO
         }

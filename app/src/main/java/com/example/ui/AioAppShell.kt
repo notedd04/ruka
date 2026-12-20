@@ -1002,6 +1002,7 @@ fun AioAppShell(
                                 onToggleFavoriteManifest = { studiosViewModel.toggleManifestFavorite(it) },
                                 onExportProjectAiop = { pid -> studiosViewModel.exportProjectAiopBytes(pid) },
                                 onExportProjectZip = { pid -> mainViewModel.exportDuskProjectZip(pid) },
+                                onResolveBundledHtml = { pid, title -> mainViewModel.resolveDuskBundledHtml(pid, title) },
                                 onImportProjectAiopBytes = { bytes ->
                                     studiosViewModel.importProjectAiopBytes(bytes)
                                     mainViewModel.refreshDuskWorkspace()

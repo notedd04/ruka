@@ -340,6 +340,7 @@ fun CreationsScreen(
     onToggleFavoriteManifest: (String) -> Unit = {},
     onExportProjectAiop: (suspend (String) -> Pair<String, ByteArray>?)? = null,
     onExportProjectZip: (suspend (String) -> Pair<String, ByteArray>?)? = null,
+    onResolveBundledHtml: (suspend (projectId: String, title: String) -> String?)? = null,
     onImportProjectAiopBytes: ((ByteArray) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -1101,8 +1102,35 @@ fun CreationsScreen(
                                         )
                                     },
                                     onShowHistory = { historyItem = item },
-                                    onInstallApp = { installWizardItem = item },
-                                    onShare = { shareText("${item.title}.html", item.htmlContent) },
+                                    onInstallApp = {
+                                        if (item.htmlContent.isNotBlank()) {
+                                            installWizardItem = item
+                                        } else if (item.projectId.isNotBlank() && onResolveBundledHtml != null) {
+                                            scope.launch {
+                                                val bundled = onResolveBundledHtml(item.projectId, item.title)
+                                                if (!bundled.isNullOrBlank()) {
+                                                    installWizardItem = item.copy(htmlContent = bundled)
+                                                } else {
+                                                    Toast.makeText(context, "Could not bundle project HTML for APK install.", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onShare = {
+                                        if (item.htmlContent.isNotBlank()) {
+                                            shareText("${item.title}.html", item.htmlContent)
+                                        } else if (item.projectId.isNotBlank() && onResolveBundledHtml != null) {
+                                            scope.launch {
+                                                val bundled = onResolveBundledHtml(item.projectId, item.title)
+                                                if (!bundled.isNullOrBlank()) {
+                                                    shareText("${item.title}.html", bundled)
+                                                } else {
+                                                    Toast.makeText(context, "Could not bundle project HTML to share.", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    },
+                                    canInstallOrShareHtml = item.htmlContent.isNotBlank() || (item.projectId.isNotBlank() && onResolveBundledHtml != null),
                                     onExportAiop = item.projectId.takeIf { it.isNotBlank() && onExportProjectAiop != null }?.let { pid ->
                                         { shareArchive(pid, onExportProjectAiop, "application/octet-stream", "Could not export .aiop archive.") }
                                     },
@@ -1858,6 +1886,7 @@ private fun InteractiveCreationCard(
     onEditCode: () -> Unit,
     onShowHistory: () -> Unit,
     onInstallApp: () -> Unit,
+    canInstallOrShareHtml: Boolean = !item.isManifestOnly && item.htmlContent.isNotBlank(),
     onShare: () -> Unit,
     onExportAiop: (() -> Unit)? = null,
     onExportZip: (() -> Unit)? = null,
@@ -1935,9 +1964,8 @@ private fun InteractiveCreationCard(
                 )
             }
 
-            // Quick action button (top-start): Install APK for standalone HTML/AIO apps, or Open in Dusk for multi-file projects
-            val hasStandaloneHtml = !item.isManifestOnly && item.htmlContent.isNotBlank()
-            if (hasStandaloneHtml) {
+            // Quick action button (top-start): Install APK for standalone or bundleable multi-file apps
+            if (canInstallOrShareHtml) {
                 IconButton(
                     onClick = onInstallApp,
                     modifier = Modifier
@@ -2140,7 +2168,7 @@ private fun InteractiveCreationCard(
                             onToggleStar()
                         }
                     )
-                    if (!item.isManifestOnly && item.htmlContent.isNotBlank()) {
+                    if (canInstallOrShareHtml) {
                         DropdownMenuItem(
                             text = { Text("Install App · Sign APK") },
                             leadingIcon = { Icon(Icons.Outlined.InstallMobile, null) },
@@ -2226,7 +2254,7 @@ private fun InteractiveCreationCard(
                             }
                         )
                     }
-                    if (item.htmlContent.isNotBlank()) {
+                    if (canInstallOrShareHtml) {
                         DropdownMenuItem(
                             text = { Text("Share HTML") },
                             leadingIcon = { Icon(Icons.Outlined.Share, null) },

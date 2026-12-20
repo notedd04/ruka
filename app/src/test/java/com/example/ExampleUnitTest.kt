@@ -129,14 +129,25 @@ class ExampleUnitTest {
     fun `ark engine builder produces playable html bundle for categories`() {
         assertEquals(ArkCategory.GAME, ArkEngineBuilder.parseCategory("arcade_game"))
         assertEquals(ArkCategory.VISUAL_NOVEL, ArkEngineBuilder.parseCategory("visual_novel"))
-        val project = ArkEngineBuilder.buildHtmlBundle(
+        val emptyProject = ArkEngineBuilder.buildHtmlBundle(
             kindRaw = "game",
             title = "Cobalt Dodge",
             subtitle = "Interactive wave arena",
             rawCode = ""
         )
+        assertTrue(emptyProject.htmlContent.contains("Cobalt Dodge"))
+        assertTrue(emptyProject.htmlContent.contains("No runnable code was generated yet"))
+        assertFalse(emptyProject.htmlContent.contains("<canvas"))
+
+        val project = ArkEngineBuilder.buildHtmlBundle(
+            kindRaw = "game",
+            title = "Cobalt Dodge",
+            subtitle = "Interactive wave arena",
+            rawCode = "<!doctype html><html><head><title>Cobalt Dodge</title></head><body><canvas id=\"c\"></canvas></body></html>"
+        )
         assertTrue(project.htmlContent.contains("<canvas"))
         assertTrue(project.htmlContent.contains("Cobalt Dodge"))
+        assertEquals("Cobalt Dodge", project.title)
     }
 
     @Test

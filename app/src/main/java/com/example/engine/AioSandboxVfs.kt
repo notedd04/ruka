@@ -1935,105 +1935,77 @@ class AioSandboxVfs(
 
     private fun buildGameEngineTemplate(title: String): Map<String, String> = linkedMapOf(
         "src/styles/main.css" to """
-            * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
-            html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0d1117; color: #e6edf3; font-family: system-ui, sans-serif; }
-            #game-canvas { display: block; width: 100%; height: 100%; touch-action: none; }
-            #hud { position: fixed; top: max(12px, env(safe-area-inset-top)); left: 12px; right: 12px; display: flex; justify-content: space-between; pointer-events: none; font-size: 14px; font-weight: 600; }
-            .pill { background: rgba(17,20,26,.78); border: 1px solid rgba(255,255,255,.12); padding: 6px 12px; border-radius: 999px; pointer-events: auto; }
+            :root {
+              --bg: #0a0d14;
+              --ink: #eef2ff;
+              --muted: #94a3b8;
+            }
+            * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+            html, body {
+              margin: 0; width: 100%; height: 100%; overflow: hidden;
+              background: var(--bg); color: var(--ink);
+              font-family: system-ui, -apple-system, sans-serif;
+            }
+            #stage {
+              display: block; width: 100%; height: 100%;
+              touch-action: none;
+            }
+            #hud-root {
+              position: fixed; inset: 0; pointer-events: none;
+              padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+            }
         """.trimIndent(),
-        "src/engine/physics.js" to """
-            export class PhysicsWorld {
-              constructor() { this.gravity = 920; this.bodies = []; }
-              step(dt) {
-                const clamped = Math.min(dt, 0.05);
-                for (const b of this.bodies) {
-                  b.vy += (b.gravityScale ?? 1) * this.gravity * clamped;
-                  b.x += b.vx * clamped;
-                  b.y += b.vy * clamped;
+        "src/engine/loop.js" to """
+            export function createFrameLoop(onFrame) {
+              let running = false;
+              let rafId = 0;
+              let last = 0;
+              const tick = (now) => {
+                if (!running) return;
+                const dt = Math.min((now - last) / 1000, 0.05);
+                last = now;
+                onFrame(dt, now);
+                rafId = requestAnimationFrame(tick);
+              };
+              return {
+                start() {
+                  if (running) return;
+                  running = true;
+                  last = performance.now();
+                  rafId = requestAnimationFrame(tick);
+                },
+                stop() {
+                  running = false;
+                  if (rafId) cancelAnimationFrame(rafId);
                 }
-              }
-            }
-        """.trimIndent(),
-        "src/engine/renderer.js" to """
-            export class CanvasRenderer {
-              constructor(canvas) { this.canvas = canvas; this.ctx = canvas.getContext('2d'); this.resize(); }
-              resize() {
-                const dpr = Math.min(window.devicePixelRatio || 1, 2);
-                this.canvas.width = Math.floor(window.innerWidth * dpr);
-                this.canvas.height = Math.floor(window.innerHeight * dpr);
-                this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-              }
-              clear() {
-                this.ctx.fillStyle = '#0d1117';
-                this.ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
-              }
-            }
-        """.trimIndent(),
-        "src/engine/input.js" to """
-            export class InputController {
-              constructor(target) {
-                this.pointer = { down: false, x: 0, y: 0 };
-                this.keys = new Set();
-                target.addEventListener('pointerdown', (e) => { this.pointer.down = true; this.pointer.x = e.clientX; this.pointer.y = e.clientY; });
-                target.addEventListener('pointermove', (e) => { this.pointer.x = e.clientX; this.pointer.y = e.clientY; });
-                window.addEventListener('pointerup', () => { this.pointer.down = false; });
-                window.addEventListener('keydown', (e) => this.keys.add(e.code));
-                window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-              }
-            }
-        """.trimIndent(),
-        "src/engine/audio.js" to """
-            export class SynthAudio {
-              constructor() { this.ctx = null; }
-              ping(freq = 440, dur = 0.09) {
-                const Ctx = window.AudioContext || window.webkitAudioContext;
-                if (!Ctx) return;
-                if (!this.ctx) this.ctx = new Ctx();
-                const osc = this.ctx.createOscillator();
-                const gain = this.ctx.createGain();
-                osc.frequency.value = freq;
-                gain.gain.setValueAtTime(0.08, this.ctx.currentTime);
-                gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + dur);
-                osc.connect(gain); gain.connect(this.ctx.destination);
-                osc.start(); osc.stop(this.ctx.currentTime + dur);
-              }
+              };
             }
         """.trimIndent(),
         "src/game/world.js" to """
-            import { CanvasRenderer } from '../engine/renderer.js';
-            import { PhysicsWorld } from '../engine/physics.js';
-            import { InputController } from '../engine/input.js';
-            import { SynthAudio } from '../engine/audio.js';
+            import { createFrameLoop } from '../engine/loop.js';
 
-            const canvas = document.getElementById('game-canvas');
-            const renderer = new CanvasRenderer(canvas);
-            const physics = new PhysicsWorld();
-            const input = new InputController(canvas);
-            const audio = new SynthAudio();
-            const hudScore = document.getElementById('hud-score');
-            let score = 0;
+            const canvas = document.getElementById('stage');
+            const ctx = canvas ? canvas.getContext('2d') : null;
 
-            const player = { x: window.innerWidth * 0.5, y: window.innerHeight * 0.4, vx: 0, vy: 0, gravityScale: 0.45 };
-            physics.bodies.push(player);
-            window.addEventListener('resize', () => renderer.resize());
-            canvas.addEventListener('pointerdown', () => { player.vy = -320; score += 1; hudScore.textContent = 'Score: ' + score; audio.ping(520); });
-
-            let last = performance.now();
-            function frame(now) {
-              const dt = (now - last) / 1000;
-              last = now;
-              physics.step(dt);
-              if (player.y > window.innerHeight - 28) { player.y = window.innerHeight - 28; player.vy = -Math.abs(player.vy) * 0.65; }
-              if (input.pointer.down) { player.x += (input.pointer.x - player.x) * 0.14; }
-              renderer.clear();
-              const ctx = renderer.ctx;
-              ctx.fillStyle = '#8ab4f8';
-              ctx.beginPath();
-              ctx.arc(player.x, player.y, 18, 0, Math.PI * 2);
-              ctx.fill();
-              requestAnimationFrame(frame);
+            function resize() {
+              if (!canvas || !ctx) return;
+              const dpr = Math.min(window.devicePixelRatio || 1, 2);
+              const w = Math.max(1, window.innerWidth);
+              const h = Math.max(1, window.innerHeight);
+              canvas.width = Math.floor(w * dpr);
+              canvas.height = Math.floor(h * dpr);
+              ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
             }
-            requestAnimationFrame(frame);
+
+            window.addEventListener('resize', resize);
+            resize();
+
+            const loop = createFrameLoop(() => {
+              if (!ctx) return;
+              ctx.fillStyle = '#0a0d14';
+              ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+            });
+            loop.start();
         """.trimIndent(),
         "src/index.html" to """
             <!doctype html>
@@ -2045,146 +2017,66 @@ class AioSandboxVfs(
               <link rel="stylesheet" href="./styles/main.css" />
             </head>
             <body>
-              <div id="hud">
-                <div class="pill">$title</div>
-                <div class="pill" id="hud-score">Score: 0</div>
-              </div>
-              <canvas id="game-canvas"></canvas>
+              <canvas id="stage"></canvas>
+              <div id="hud-root"></div>
               <script type="module" src="./game/world.js"></script>
             </body>
             </html>
         """.trimIndent()
     )
 
-    private fun buildAlarmSystemTemplate(title: String): Map<String, String> = linkedMapOf(
-        "src/domain/alarmStore.js" to """
-            export class AlarmStore {
-              constructor(key = 'dusk_alarms_v1') { this.key = key; }
-              list() { try { return JSON.parse(localStorage.getItem(this.key) || '[]'); } catch { return []; } }
-              save(alarms) { localStorage.setItem(this.key, JSON.stringify(alarms)); }
-            }
-        """.trimIndent(),
-        "src/ui/alarmView.js" to """
-            export function renderAlarms(container, alarms, onToggle, onDelete) {
-              container.innerHTML = alarms.length ? '' : '<p style="opacity:.65">No alarms scheduled yet.</p>';
-              for (const a of alarms) {
-                const row = document.createElement('div');
-                row.className = 'alarm-row';
-                row.innerHTML = '<div><strong>' + a.time + '</strong><div style="font-size:12px;opacity:.75">' + a.label + '</div></div>';
-                const actions = document.createElement('div');
-                const tog = document.createElement('button');
-                tog.textContent = a.enabled ? 'On' : 'Off';
-                tog.onclick = () => onToggle(a.id);
-                const del = document.createElement('button');
-                del.textContent = 'Delete';
-                del.onclick = () => onDelete(a.id);
-                actions.append(tog, del);
-                row.append(actions);
-                container.append(row);
-              }
-            }
-        """.trimIndent(),
-        "src/index.html" to """
-            <!doctype html>
-            <html lang="en">
-            <head>
-              <meta charset="utf-8" />
-              <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-              <title>$title</title>
-              <style>
-                :root { color-scheme: dark; font-family: system-ui, sans-serif; }
-                body { margin: 0; background: #111315; color: #e3e3e3; padding: max(16px, env(safe-area-inset-top)) 16px 24px; max-width: 560px; margin-inline: auto; }
-                .card { background: #191c20; border: 1px solid #2b3036; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
-                .alarm-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #252a30; }
-                button { min-height: 40px; border-radius: 10px; border: 1px solid #353b42; background: #23282e; color: #fff; padding: 0 12px; margin-left: 6px; }
-                input { min-height: 40px; border-radius: 10px; border: 1px solid #353b42; background: #111315; color: #fff; padding: 0 10px; }
-              </style>
-            </head>
-            <body>
-              <div class="card">
-                <h2 style="margin:0 0 10px 0;">$title</h2>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <input id="alarm-time" type="time" value="07:00" />
-                  <input id="alarm-label" type="text" placeholder="Wake up / Reminder" style="flex:1" />
-                  <button id="alarm-add">Add</button>
-                </div>
-              </div>
-              <div class="card" id="alarm-list"></div>
-              <script type="module">
-                import { AlarmStore } from './domain/alarmStore.js';
-                import { renderAlarms } from './ui/alarmView.js';
-                const store = new AlarmStore();
-                const listEl = document.getElementById('alarm-list');
-                const refresh = () => renderAlarms(listEl, store.list(), (id) => {
-                  store.save(store.list().map(a => a.id === id ? { ...a, enabled: !a.enabled } : a));
-                  refresh();
-                }, (id) => {
-                  store.save(store.list().filter(a => a.id !== id));
-                  refresh();
-                });
-                document.getElementById('alarm-add').onclick = () => {
-                  const t = document.getElementById('alarm-time').value || '07:00';
-                  const l = document.getElementById('alarm-label').value.trim() || 'Alarm';
-                  store.save([{ id: String(Date.now()), time: t, label: l, enabled: true }, ...store.list()]);
-                  document.getElementById('alarm-label').value = '';
-                  refresh();
-                };
-                refresh();
-              </script>
-            </body>
-            </html>
-        """.trimIndent()
-    )
+    private fun buildAlarmSystemTemplate(title: String): Map<String, String> =
+        buildModularWebAppTemplate(title)
 
     private fun buildModularWebAppTemplate(title: String): Map<String, String> = linkedMapOf(
         "src/styles/app.css" to """
             :root {
-              --bg: #f7f6f3;
+              --bg: #f6f7f9;
               --surface: #ffffff;
-              --hairline: #e6e3dc;
-              --ink: #18181b;
-              --muted: #64646b;
-              --accent: #37426b;
-              --accent-soft: #eceff6;
+              --hairline: #e4e7ec;
+              --ink: #101828;
+              --muted: #667085;
               color-scheme: light dark;
               font-family: system-ui, -apple-system, sans-serif;
             }
             @media (prefers-color-scheme: dark) {
               :root {
-                --bg: #111214;
-                --surface: #191b1f;
-                --hairline: #2a2d34;
-                --ink: #f2f2f4;
-                --muted: #9ca3af;
-                --accent: #8fa2d6;
-                --accent-soft: #242b3d;
+                --bg: #0f1117;
+                --surface: #171a23;
+                --hairline: #272c3a;
+                --ink: #f1f5f9;
+                --muted: #94a3b8;
               }
             }
             * { box-sizing: border-box; }
-            body { margin: 0; background: var(--bg); color: var(--ink); padding: max(16px, env(safe-area-inset-top)) 16px 88px; }
-            .shell { max-width: 680px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-            .header { display: flex; justify-content: space-between; align-items: center; }
-            .header h1 { font-size: 20px; margin: 0; font-weight: 600; }
-            .badge { background: var(--accent-soft); color: var(--accent); padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500; }
-            .card { background: var(--surface); border: 1px solid var(--hairline); border-radius: 16px; padding: 14px; }
-            .row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--hairline); }
-            .row:last-child { border-bottom: none; }
-            input[type="text"] { width: 100%; background: var(--surface); color: var(--ink); border: 1px solid var(--hairline); border-radius: 12px; padding: 11px 12px; font-size: 15px; }
-            button.primary { background: var(--accent); color: #fff; border: none; border-radius: 10px; padding: 10px 14px; font-size: 14px; font-weight: 500; cursor: pointer; }
-            button.tab { flex: 1; background: transparent; color: var(--muted); border: none; padding: 10px; font-size: 13px; border-radius: 10px; cursor: pointer; }
-            button.tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-            .tabs { display: flex; gap: 6px; background: var(--surface); border: 1px solid var(--hairline); padding: 4px; border-radius: 14px; }
+            html, body { margin: 0; width: 100%; min-height: 100%; background: var(--bg); color: var(--ink); }
+            #app-root {
+              max-width: 720px; margin: 0 auto;
+              padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+            }
         """.trimIndent(),
         "src/state/store.js" to """
-            export const createStore = (initial) => {
-              let state = { ...initial };
+            export function createStore(initialState = {}) {
+              let state = { ...initialState };
               const listeners = new Set();
               return {
                 get: () => state,
-                set: (patch) => { state = { ...state, ...patch }; listeners.forEach((fn) => fn(state)); },
-                subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); }
+                set(patch) {
+                  state = { ...state, ...patch };
+                  listeners.forEach((fn) => fn(state));
+                },
+                subscribe(fn) {
+                  listeners.add(fn);
+                  return () => listeners.delete(fn);
+                }
               };
-            };
+            }
+        """.trimIndent(),
+        "src/app.js" to """
+            import { createStore } from './state/store.js';
+
+            export const store = createStore({ ready: true });
+            export const root = document.getElementById('app-root');
         """.trimIndent(),
         "src/index.html" to """
             <!doctype html>
@@ -2196,70 +2088,8 @@ class AioSandboxVfs(
               <link rel="stylesheet" href="./styles/app.css" />
             </head>
             <body>
-              <main class="shell" id="app-root">
-                <div class="header">
-                  <h1>$title</h1>
-                  <span class="badge" id="item-count">0 items</span>
-                </div>
-                <div class="tabs" role="tablist">
-                  <button class="tab active" data-tab="overview">Overview</button>
-                  <button class="tab" data-tab="items">Items</button>
-                </div>
-                <section class="card" id="composer">
-                  <div style="display:flex;gap:8px">
-                    <input type="text" id="entry-input" placeholder="Add a new item…" />
-                    <button class="primary" id="add-btn">Add</button>
-                  </div>
-                </section>
-                <section class="card" id="list-card"></section>
-              </main>
-              <script>
-                const state = { tab: 'overview', items: ['Welcome note', 'Quick task'] };
-                const listEl = document.getElementById('list-card');
-                const countEl = document.getElementById('item-count');
-                const inputEl = document.getElementById('entry-input');
-                function render() {
-                  countEl.textContent = state.items.length + (state.items.length === 1 ? ' item' : ' items');
-                  listEl.innerHTML = '';
-                  if (!state.items.length) {
-                    const p = document.createElement('p');
-                    p.style.color = 'var(--muted)';
-                    p.textContent = 'No items yet. Add one above.';
-                    listEl.appendChild(p);
-                    return;
-                  }
-                  state.items.forEach((label, idx) => {
-                    const row = document.createElement('div');
-                    row.className = 'row';
-                    const txt = document.createElement('span');
-                    txt.style.flex = '1';
-                    txt.textContent = label;
-                    const del = document.createElement('button');
-                    del.className = 'tab';
-                    del.style.flex = '0';
-                    del.textContent = 'Remove';
-                    del.onclick = () => { state.items.splice(idx, 1); render(); };
-                    row.appendChild(txt);
-                    row.appendChild(del);
-                    listEl.appendChild(row);
-                  });
-                }
-                document.getElementById('add-btn').onclick = () => {
-                  const val = inputEl.value.trim();
-                  if (!val) return;
-                  state.items.unshift(val);
-                  inputEl.value = '';
-                  render();
-                };
-                document.querySelectorAll('.tab[data-tab]').forEach((btn) => {
-                  btn.onclick = () => {
-                    state.tab = btn.dataset.tab;
-                    document.querySelectorAll('.tab[data-tab]').forEach((b) => b.classList.toggle('active', b === btn));
-                    render();
-                  };
-                });
-                render();
-              </script>
+              <main id="app-root" data-project="$title"></main>
+              <script type="module" src="./app.js"></script>
             </body>
             </html>
         """.trimIndent()

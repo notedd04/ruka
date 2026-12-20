@@ -36,8 +36,9 @@ object IntentClassifier {
     )
 
     private val BUILD_PATTERNS = listOf(
-        Regex("""\b(build|create|code|implement|scaffold|make|generate|fix|patch|add|update|refactor|debug|compile|test|check)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(build|create|code|implement|scaffold|make|generate|fix|patch|add|update|refactor|debug|compile|test|check|design|craft|develop|simulate|compose|redesign|upgrade|prototype)\b""", RegexOption.IGNORE_CASE),
         Regex("""\b(new\s+screen|new\s+component|add\s+button|fix\s+bug|write\s+code|html|javascript|css|kotlin)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(universe|solar\s*system|cosmos|galaxy|game\s*engine|music\s*player|operating\s*system|level\s*editor|shader\s*studio|synth|sequencer|daw)\b""", RegexOption.IGNORE_CASE),
         Regex("""\b(dusk|aio\s+check|roadmap|plan)\b""", RegexOption.IGNORE_CASE)
     )
 

@@ -494,7 +494,7 @@ object ArkEngineBuilder {
             )
         }
         val html = when {
-            trimmedCode.isBlank() -> generateDefaultProject(category, cleanTitle).htmlContent
+            trimmedCode.isBlank() -> buildHonestEmptyShell(cleanTitle)
             trimmedCode.contains("<html", ignoreCase = true) ||
                 trimmedCode.contains("<!doctype", ignoreCase = true) -> {
                 ensureRuntimeInstrumented(trimmedCode, category)
@@ -512,6 +512,7 @@ object ArkEngineBuilder {
             emptyList()
         }
         val repairPrompt = when {
+            trimmedCode.isBlank() -> "The generated creation block was empty. Output the complete, runnable HTML/CSS/JS implementation for \"$cleanTitle\" from scratch with zero placeholders."
             aio != null -> aio.lint
                 .takeIf { findings -> findings.any { it.severity == LintSeverity.ERROR } }
                 ?.let { AioRepair.prompt(unwrappedCode, it) }
@@ -916,6 +917,31 @@ object ArkEngineBuilder {
             }
         }
         return candidate
+    }
+
+    private fun buildHonestEmptyShell(title: String): String {
+        val safeTitle = title
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+        return """
+            <!doctype html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+              <title>$safeTitle</title>
+              <style>
+                html, body { margin: 0; width: 100%; height: 100%; background: #0a0d14; color: #e2e8f0; font-family: system-ui, sans-serif; display: grid; place-items: center; padding: 24px; box-sizing: border-box; text-align: center; }
+                .msg { max-width: 320px; opacity: 0.82; line-height: 1.5; font-size: 14px; }
+              </style>
+            </head>
+            <body>
+              <div class="msg"><strong>$safeTitle</strong><br />No runnable code was generated yet. Retry or refine your prompt to build this project.</div>
+            </body>
+            </html>
+        """.trimIndent()
     }
 
     fun generateDefaultProject(category: ArkCategory, title: String): ArkProject {

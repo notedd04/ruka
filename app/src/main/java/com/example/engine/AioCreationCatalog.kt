@@ -37,10 +37,10 @@ object AioCreationCatalog {
             interactive = true
         ),
         CreationKind(
-            ArkCategory.OPEN_WORLD, "open_world", "3D or 2.5D worlds with missions",
-            "Grand Metro",
-            setOf("open_world", "openworld", "sandbox", "gta", "rpg", "3d", "world"),
-            "explorable world, minimap, objectives, save slots, controls help, day/night, audio, pause and settings",
+            ArkCategory.OPEN_WORLD, "open_world", "3D worlds, universes, solar systems & missions",
+            "Helios Atlas",
+            setOf("open_world", "openworld", "sandbox", "gta", "rpg", "3d", "world", "universe", "cosmos", "solar_system", "galaxy", "nebula", "planet", "space", "black_hole", "astrodynamics"),
+            "explorable 3D world with procedural CanvasTexture surfaces, atmospheric lighting/shaders, smooth orbit/pinch zoom + tap-to-inspect telemetry, time-warp or mission controls, minimap/jump selector, controls help, audio, pause and settings",
             interactive = true
         ),
         CreationKind(
@@ -128,10 +128,11 @@ object AioCreationCatalog {
             "progress indicator, validation with helpful messages, instant feedback, results screen with a shareable summary, retry, answers stored on-device"
         ),
         CreationKind(
-            ArkCategory.SIMULATION, "simulation", "Simulations and sandboxes you can poke",
+            ArkCategory.SIMULATION, "simulation", "Simulations, engines & sandboxes you can poke",
             "Flocking Lab",
-            setOf("simulation", "sim", "sandbox_sim", "physics", "boids", "particles", "ecosystem", "cellular_automata"),
-            "sliders for the key parameters, pause/step/reset, live stats, presets, stable frame rate with a capped body count"
+            setOf("simulation", "sim", "sandbox_sim", "physics", "boids", "particles", "ecosystem", "cellular_automata", "game_engine", "engine", "level_editor", "scene_editor", "shader_lab"),
+            "sliders or inspector for key parameters, mobile-safe collapsible drawers, pause/play/step/reset, live stats, presets, stable frame rate with capped body count, save/export",
+            interactive = true
         )
     )
 

@@ -102,16 +102,32 @@ object ArkProjectBundler {
         preferredEntryPath: String? = null
     ): ArkBundleResult {
         if (specs.isEmpty()) {
-            val fallback = ArkEngineBuilder.buildTypeScriptBundle(
-                kindRaw = "game",
-                title = projectTitle.ifBlank { "Ark Project" },
-                tsCode = ArkSdkCatalog.DEFAULT_TS_ARCADE_SOURCE
+            val safeEmptyTitle = escapeHtml(projectTitle.ifBlank { "AIO Project" })
+            val emptyHtml = """
+                <!doctype html>
+                <html lang="en">
+                <head>
+                  <meta charset="utf-8" />
+                  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+                  <title>$safeEmptyTitle</title>
+                  <style>
+                    html, body { margin: 0; width: 100%; height: 100%; background: #0a0d14; color: #e2e8f0; font-family: system-ui, sans-serif; display: grid; place-items: center; text-align: center; padding: 24px; box-sizing: border-box; }
+                  </style>
+                </head>
+                <body><div><strong>$safeEmptyTitle</strong><br />Empty workspace — ready to build.</div></body>
+                </html>
+            """.trimIndent()
+            val emptyProj = ArkProject(
+                title = projectTitle.ifBlank { "AIO Project" },
+                description = "Empty workspace — no files yet.",
+                category = ArkCategory.MINI_APP,
+                htmlContent = emptyHtml
             )
             return ArkBundleResult(
-                project = fallback,
+                project = emptyProj,
                 bundledCount = 0,
-                entryPath = "src/main.ts",
-                auditReport = ArkAuditReport(true, emptyList(), "No workspace files; loaded default stage.")
+                entryPath = "src/index.html",
+                auditReport = ArkAuditReport(true, emptyList(), "No workspace files yet.")
             )
         }
 
@@ -152,7 +168,23 @@ object ArkProjectBundler {
             )
         }
 
-        val entry = selectEntryModule(codeFiles, preferredEntryPath)
+        val customHtml = htmlFiles.firstOrNull { it.path.endsWith("index.html", true) }
+            ?: htmlFiles.firstOrNull()
+        val inlineModuleEntries = if (customHtml != null) {
+            extractInlineModulesWithRelativeImports(customHtml.path, customHtml.content)
+        } else emptyList()
+        val htmlModuleEntryPath = if (preferredEntryPath.isNullOrBlank() && customHtml != null) {
+            extractHtmlEntryModulePath(customHtml.path, customHtml.content, codeFiles.map { it.path }.toSet())
+        } else null
+
+        val allCodeFiles = codeFiles + inlineModuleEntries.map { it.spec }
+        val entry = when {
+            !preferredEntryPath.isNullOrBlank() -> selectEntryModule(allCodeFiles, preferredEntryPath)
+            htmlModuleEntryPath != null -> allCodeFiles.firstOrNull { it.path.equals(htmlModuleEntryPath, true) }
+                ?: selectEntryModule(allCodeFiles, null)
+            inlineModuleEntries.isNotEmpty() -> inlineModuleEntries.first().spec
+            else -> selectEntryModule(allCodeFiles, null)
+        }
         val allIssues = mutableListOf<ArkAuditIssue>()
         val moduleRegistrations = StringBuilder()
 
@@ -165,9 +197,9 @@ object ArkProjectBundler {
             moduleRegistrations.append("});\n")
         }
 
-        // Transpile & register TS/JS modules
-        val pathIndex = (codeFiles.map { it.path } + jsonFiles.map { it.path }).toSet()
-        for (cf in codeFiles) {
+        // Transpile & register TS/JS modules (including inline <script type="module"> blocks)
+        val pathIndex = (allCodeFiles.map { it.path } + jsonFiles.map { it.path }).toSet()
+        for (cf in allCodeFiles) {
             if (cf.path.endsWith(".ts", true)) {
                 val report = ArkAuditEngine.auditTypeScript(cf.content, workspacePaths)
                 report.issues.forEach { issue ->
@@ -180,6 +212,9 @@ object ArkProjectBundler {
             moduleRegistrations.append("});\n")
         }
 
+        val extraEntryRequires = inlineModuleEntries
+            .filter { !it.spec.path.equals(entry.path, true) }
+            .joinToString("\n  ") { "require(${jsString(it.spec.path)});" }
         val loaderScript = """
 (function() {
   var factories = Object.create(null);
@@ -198,25 +233,33 @@ object ArkProjectBundler {
   window.__aioProjectModules = { define: define, require: require, cache: cache };
   $moduleRegistrations
   require(${jsString(entry.path)});
+  $extraEntryRequires
 })();
         """.trimIndent()
 
         val cssBlock = cssFiles.joinToString("\n") { "/* ${it.path} */\n${it.content}" }
         val safeTitle = escapeHtml(projectTitle.ifBlank { "Ark Multi-File Game" })
-        val customHtml = htmlFiles.firstOrNull { it.path.endsWith("index.html", true) }
         val finalHtml = if (customHtml != null && customHtml.content.contains("</body>", true)) {
-            val withCss = if (cssBlock.isNotBlank() && customHtml.content.contains("</head>", true)) {
-                customHtml.content.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "<style>\n$cssBlock\n</style>\n</head>")
-            } else customHtml.content
+            val cleanedHtml = stripLocalAssetTagsAndInlineModules(
+                html = customHtml.content,
+                hasCssFiles = cssFiles.isNotEmpty(),
+                inlineModules = inlineModuleEntries
+            )
+            val withCss = if (cssBlock.isNotBlank() && cleanedHtml.contains("</head>", true)) {
+                cleanedHtml.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "<style>\n$cssBlock\n</style>\n</head>")
+            } else if (cssBlock.isNotBlank()) {
+                "<style>\n$cssBlock\n</style>\n$cleanedHtml"
+            } else cleanedHtml
             val injected = withCss.replaceFirst(
                 Regex("</body>", RegexOption.IGNORE_CASE),
                 "<script>\n$loaderScript\n</script>\n</body>"
             )
+            val portableInjected = injectSafeAreaCssIfMissing(rewriteBareModuleImportsToLocalVendor(injected))
             ArkEngineBuilder.buildHtmlBundle(
                 kindRaw = "open_world",
                 title = safeTitle,
                 subtitle = "Bundled · ${codeFiles.size + cssFiles.size + jsonFiles.size + 1} files",
-                rawCode = injected,
+                rawCode = portableInjected,
                 langHint = "html"
             ).htmlContent
         } else {
@@ -294,6 +337,87 @@ $loaderScript
         }
         codeFiles.firstOrNull { it.content.contains("createStage(") || it.content.contains("loop(") }?.let { return it }
         return codeFiles.first()
+    }
+
+    private data class InlineModuleEntry(
+        val spec: BundledFileSpec,
+        val rawTag: String
+    )
+
+    private val LOCAL_CSS_LINK_REGEX = Regex(
+        """<link\b[^>]*\bhref\s*=\s*["']((?!https?://|//|data:)[^"']+\.css(?:\?[^"']*)?)["'][^>]*>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val LOCAL_SCRIPT_SRC_REGEX = Regex(
+        """<script\b[^>]*\bsrc\s*=\s*["']((?!https?://|//|data:)[^"']+\.(?:m?js|ts)(?:\?[^"']*)?)["'][^>]*>\s*</script>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val INLINE_MODULE_SCRIPT_REGEX = Regex(
+        """<script\b[^>]*\btype\s*=\s*["']module["'][^>]*>([\s\S]*?)</script>""",
+        RegexOption.IGNORE_CASE
+    )
+    private val RELATIVE_ES_IMPORT_REGEX = Regex(
+        """\bimport\s+(?:[\s\S]*?\s+from\s+)?["'](\.{1,2}/[^"']+)["']"""
+    )
+
+    private fun isExternalUrl(ref: String): Boolean {
+        val clean = ref.trim()
+        return clean.startsWith("http://", true) ||
+            clean.startsWith("https://", true) ||
+            clean.startsWith("//") ||
+            clean.startsWith("data:", true)
+    }
+
+    private fun extractHtmlEntryModulePath(htmlPath: String, html: String, codePaths: Set<String>): String? {
+        LOCAL_SCRIPT_SRC_REGEX.findAll(html).forEach { m ->
+            val src = m.groupValues[1].substringBefore('?').substringBefore('#').trim()
+            if (!isExternalUrl(src)) {
+                resolveRelativeImport(htmlPath, src, codePaths)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun extractInlineModulesWithRelativeImports(htmlPath: String, html: String): List<InlineModuleEntry> {
+        val baseDir = htmlPath.substringBeforeLast('/', "")
+        val results = mutableListOf<InlineModuleEntry>()
+        var idx = 0
+        INLINE_MODULE_SCRIPT_REGEX.findAll(html).forEach { m ->
+            val openTag = m.value.substringBefore('>')
+            if (openTag.contains("src=", ignoreCase = true)) return@forEach
+            val body = m.groupValues[1].trim()
+            if (body.isNotEmpty() && RELATIVE_ES_IMPORT_REGEX.containsMatchIn(body)) {
+                val syntheticPath = if (baseDir.isBlank()) "__inline_entry_$idx.js" else "$baseDir/__inline_entry_$idx.js"
+                results += InlineModuleEntry(
+                    spec = BundledFileSpec(path = syntheticPath, language = "javascript", content = body),
+                    rawTag = m.value
+                )
+                idx++
+            }
+        }
+        return results
+    }
+
+    private fun stripLocalAssetTagsAndInlineModules(
+        html: String,
+        hasCssFiles: Boolean,
+        inlineModules: List<InlineModuleEntry>
+    ): String {
+        var out = html
+        if (hasCssFiles) {
+            out = LOCAL_CSS_LINK_REGEX.replace(out) { m ->
+                val href = m.groupValues[1]
+                if (isExternalUrl(href)) m.value else ""
+            }
+        }
+        out = LOCAL_SCRIPT_SRC_REGEX.replace(out) { m ->
+            val src = m.groupValues[1]
+            if (isExternalUrl(src)) m.value else ""
+        }
+        inlineModules.forEach { entry ->
+            out = out.replace(entry.rawTag, "")
+        }
+        return out
     }
 
     private fun compileModuleToCommonJs(

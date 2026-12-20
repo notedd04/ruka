@@ -1504,6 +1504,40 @@ class MainWorkspaceViewModel(
         }
     }
 
+    suspend fun resolveDuskBundledHtml(projectId: String, title: String): String? {
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val manifest = container.aioSandboxVfs.readManifest(projectId)
+                val files = container.aioSandboxVfs.readTextFilesForCompile(projectId)
+                if (files.isEmpty()) return@runCatching null
+                val hasWebEntry = files.keys.any {
+                    it.endsWith(".html", true) || it.endsWith(".htm", true) ||
+                        it.endsWith(".js", true) || it.endsWith(".mjs", true) || it.endsWith(".ts", true)
+                }
+                if (!hasWebEntry) return@runCatching null
+                val specs = files.entries
+                    .filter { (k, _) ->
+                        val l = k.lowercase()
+                        l.endsWith(".html") || l.endsWith(".htm") || l.endsWith(".css") ||
+                            l.endsWith(".js") || l.endsWith(".mjs") || l.endsWith(".ts") || l.endsWith(".json")
+                    }
+                    .map { (k, v) ->
+                        com.example.engine.BundledFileSpec(
+                            path = k.replace('\\', '/'),
+                            language = com.example.engine.ArkProjectBundler.inferLanguage(k),
+                            content = v
+                        )
+                    }
+                val bundled = com.example.engine.ArkProjectBundler.bundleSpecs(
+                    specs = specs,
+                    projectTitle = title.ifBlank { manifest?.title.orEmpty().ifBlank { "AIO App" } },
+                    preferredEntryPath = manifest?.entryPath?.takeIf { it.isNotBlank() }
+                )
+                bundled.project.htmlContent.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+    }
+
     fun runDuskProjectCheck(projectId: String) {
         viewModelScope.launch {
             val pid = projectId.trim().ifBlank { preferences.value.activeWorkspaceId.ifBlank { "ws_aio_dev" } }

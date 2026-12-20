@@ -56,6 +56,9 @@ object AioToolRegistry {
         "read_url",
         "read_local_source",
         "read_file",
+        "list_files",
+        "grep_project",
+        "preview_verify",
         "write_file",
         "write_files_batch",
         "dusk_scaffold",
@@ -225,7 +228,10 @@ object AioToolRegistry {
         append("\n  - plan_update: {\"id\":\"P1\",\"action\":\"status|reword|add|remove|reorder\",\"status\":\"done|blocked|skipped|in_progress\",\"title\":\"optional\",\"reason\":\"required for skip/remove/reorder\",\"evidence\":\"passing check output\"} — Mutates roadmap with engine validation.")
         append("\n  - plan_show: {} — Reads current phase, docs/ROADMAP.md, active point brief (.aio/work/Pn.md), and findings.")
         append("\n  - aio_attach: {\"path\":\"src/index.html\",\"note\":\"optional summary\"} — Emits a rich clickable aio://project/<id>/<path>@r<n> card in chat.")
-        append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|game|alarm|web\",\"storage\":\"github|google_drive|dusk_local\"} — Scaffolds a Clean Architecture multi-file project tree in /projects/<slug>/ so modules stay small and clean.")
+        append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|game|web\",\"storage\":\"github|google_drive|dusk_local\"} — Creates an empty modular Clean Architecture project skeleton in /projects/<slug>/ (zero premade app features) so you can author the real implementation via write_files_batch / write_file.")
+        append("\n  - list_files: {\"prefix\":\"optional src/\",\"filter\":\"optional .js\"} — Lists project workspace files with line counts, sizes, and languages.")
+        append("\n  - grep_project: {\"query\":\"symbol or regex\",\"regex\":false,\"max_hits\":60} — Searches all workspace files and returns exact path:line excerpts.")
+        append("\n  - preview_verify: {\"timeout_ms\":5200} — Compiles, bundles, and renders the app in an offscreen mobile WebView returning runtime JS errors, blank-frame, collapsed-canvas, and overflow diagnostics.")
         append("\n  - dusk_check: {\"retry\":false} — Runs the structured Dusk project compiler & verifier (HTML/CSS/JS or Android/Kotlin), returning exact file:line findings, hash, and bundle readiness.")
         append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
         append("\n  - write_file: {\"path\":\"src/index.html\",\"content\":\"...\",\"expected_hash\":\"optional\",\"rewrite_reason\":\"required when replacing >45% of existing file\"} — Transactional atomic file writer with automatic .history/ snapshot & pre-commit syntax gate.")
@@ -386,12 +392,34 @@ object AioToolRegistry {
         )
         addTool(
             "dusk_scaffold",
-            "Scaffold a Clean Architecture multi-file project tree (android, game, alarm, or web) inside the Dusk 4 GB Virtual OS so modules stay modular and easy to edit.",
+            "Create a clean, empty modular project skeleton (android, game, or web) inside the Dusk 4 GB Virtual OS with zero premade app features, ready for you to author the complete application via write_files_batch / write_file.",
             JSONObject()
                 .put("title", strProp("Project title"))
-                .put("template", strProp("One of: android, game, alarm, web"))
+                .put("template", strProp("One of: android, game, web"))
                 .put("storage", strProp("Optional: github, google_drive, or dusk_local")),
             listOf("title", "template")
+        )
+        addTool(
+            "list_files",
+            "List workspace files inside /projects/<slug>/ with line count, byte size, and language. Optionally filter by prefix or extension/substring.",
+            JSONObject()
+                .put("prefix", strProp("Optional folder prefix like src/"))
+                .put("filter", strProp("Optional filename substring or extension like .js or .css"))
+        )
+        addTool(
+            "grep_project",
+            "Fast case-insensitive text or regex search across workspace files, returning path:line excerpts (capped cleanly).",
+            JSONObject()
+                .put("query", strProp("Search substring or regex pattern"))
+                .put("regex", JSONObject().put("type", "boolean").put("description", "Treat query as regex (default false)"))
+                .put("max_hits", JSONObject().put("type", "integer").put("description", "Maximum matches to return (default 60)")),
+            listOf("query")
+        )
+        addTool(
+            "preview_verify",
+            "Compile, bundle, and run an offscreen mobile WebView playtest/inspection on the active workspace to catch JS runtime errors, blank frames, collapsed canvases, and horizontal overflow.",
+            JSONObject()
+                .put("timeout_ms", JSONObject().put("type", "integer").put("description", "Inspection timeout in ms (default 5200)"))
         )
         addTool(
             "dusk_check",
@@ -1260,6 +1288,22 @@ object AioToolRegistry {
                     val ttl = obj.optString("title", "Workspace").trim().ifBlank { "Workspace" }
                     Triple("Scaffold Clean Architecture", "$ttl ($t)".take(64), false)
                 }
+                "list_files" -> {
+                    val pref = obj.optString("prefix").trim()
+                    val flt = obj.optString("filter").trim()
+                    val sub = listOf(pref, flt).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Workspace tree" }
+                    Triple("List Project Files", sub.take(64), false)
+                }
+                "grep_project" -> Triple(
+                    "Search Project Code",
+                    obj.optString("query").ifBlank { "pattern" }.take(64),
+                    false
+                )
+                "preview_verify" -> Triple(
+                    "Verify Live Preview",
+                    "Compile, bundle & offscreen mobile playtest",
+                    false
+                )
                 "dusk_check" -> Triple("Run Dusk Project Check", "Compile & verify workspace files", false)
                 "write_file" -> {
                     val p = obj.optString("path").ifBlank { obj.optString("file_path") }.trim().ifBlank { "file" }
@@ -1746,6 +1790,9 @@ object AioToolRegistry {
                     rawText.contains("apply_patch", ignoreCase = true) -> "Applying incremental patch..."
                     rawText.contains("read_symbol", ignoreCase = true) || rawText.contains("read_region", ignoreCase = true) || rawText.contains("read_for_task", ignoreCase = true) -> "Reading indexed symbol slice..."
                     rawText.contains("bootstrap_index", ignoreCase = true) || rawText.contains("update_index", ignoreCase = true) || rawText.contains("validate_index", ignoreCase = true) -> "Updating AIO_INDEX v2..."
+                    rawText.contains("list_files", ignoreCase = true) -> "Listing workspace files..."
+                    rawText.contains("grep_project", ignoreCase = true) -> "Searching workspace code..."
+                    rawText.contains("preview_verify", ignoreCase = true) -> "Running offscreen preview verification..."
                     rawText.contains("read_file", ignoreCase = true) -> "Reading cached source slice..."
                     rawText.contains("save_memory", ignoreCase = true) || rawText.contains("search_memory", ignoreCase = true) -> "Updating project memory..."
                     rawText.contains("get_repo_map", ignoreCase = true) -> "Mapping project symbols..."
