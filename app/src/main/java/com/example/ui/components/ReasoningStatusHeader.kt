@@ -45,6 +45,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -52,14 +53,17 @@ import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Verified
 import com.example.ai.MilestoneStatus
 import com.example.ai.RoadmapMilestone
 import com.example.engine.PlanActivityEntry
 import com.example.engine.PlanPoint
+import com.example.engine.PlanPointStatus
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -806,6 +810,8 @@ fun SummaryTimelineSheet(
     roadmapMilestones: List<RoadmapMilestone> = emptyList(),
     planPoints: List<PlanPoint> = emptyList(),
     activityByPoint: Map<String, List<PlanActivityEntry>> = emptyMap(),
+    planPhaseLabel: String = "",
+    isCurrentProjectPlan: Boolean = false,
     developerMode: Boolean = false,
     onStop: (() -> Unit)? = null,
     onDismiss: () -> Unit
@@ -822,21 +828,35 @@ fun SummaryTimelineSheet(
     val copyLogToast = stringResource(R.string.summary_copied_toast)
 
     val fileNodes = remember(nodes) { nodes.filter { it.style == TimelineNodeStyle.FILE_CREATE } }
-    val checkNodes = remember(nodes, activityByPoint) {
-        val fromNodes = nodes.filter {
+    val checkNodes = remember(nodes) {
+        nodes.filter {
             it.style == TimelineNodeStyle.TERMINAL ||
                 it.label.contains("check", ignoreCase = true) ||
                 it.label.contains("verify", ignoreCase = true) ||
                 it.label.contains("lint", ignoreCase = true)
         }
-        fromNodes
     }
-    val tabLabels = remember(developerMode, fileNodes.size, checkNodes.size) {
+    val passingEvidencePoints = remember(planPoints) {
+        planPoints.filter { it.evidence.isNotBlank() }
+    }
+    val failedActivities = remember(activityByPoint) {
+        activityByPoint.values.flatten().filter { !it.ok }
+    }
+    val checkTotalCount = remember(checkNodes.size, passingEvidencePoints.size, failedActivities.size) {
+        checkNodes.size + passingEvidencePoints.size + failedActivities.size
+    }
+    val tabLabels = remember(developerMode, fileNodes.size, checkTotalCount) {
         buildList {
             add("Steps")
             add(if (fileNodes.isNotEmpty()) "Files (${fileNodes.size})" else "Files")
-            add(if (checkNodes.isNotEmpty()) "Checks (${checkNodes.size})" else "Checks")
+            add(if (checkTotalCount > 0) "Checks ($checkTotalCount)" else "Checks")
             if (developerMode) add("Thinking")
+        }
+    }
+    val safeSelectedTab = selectedTab.coerceIn(0, tabLabels.lastIndex)
+    LaunchedEffect(tabLabels.size) {
+        if (selectedTab > tabLabels.lastIndex) {
+            selectedTab = tabLabels.lastIndex
         }
     }
 
@@ -850,7 +870,7 @@ fun SummaryTimelineSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.85f)
+                .fillMaxHeight(0.86f)
                 .navigationBarsPadding()
                 .padding(bottom = 18.dp)
                 .testTag("summary_timeline_sheet")
@@ -888,8 +908,14 @@ fun SummaryTimelineSheet(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     val summaryMeta = when {
-                        isActive -> "Running · ${nodes.size} step(s)"
-                        nodes.isEmpty() -> "No steps recorded"
+                        isActive -> "Running · ${nodes.size} ${if (nodes.size == 1) "step" else "steps"}"
+                        nodes.isEmpty() && planPoints.isEmpty() -> "No activity recorded"
+                        planPoints.isNotEmpty() -> {
+                            val doneCount = planPoints.count {
+                                it.status == PlanPointStatus.DONE || it.status == PlanPointStatus.SKIPPED
+                            }
+                            "$doneCount/${planPoints.size} plan steps · ${fileNodes.size} files"
+                        }
                         else -> "${nodes.size} steps · ${fileNodes.size} files"
                     }
                     Text(
@@ -904,11 +930,28 @@ fun SummaryTimelineSheet(
                         val copyText = buildString {
                             append("# $title\n")
                             if (isActive) append("Status: Running\n")
-                            append("Steps: ${nodes.size} · Files: ${fileNodes.size} · Checks: ${checkNodes.size}\n")
-                            if (roadmapMilestones.isNotEmpty()) {
+                            if (planPhaseLabel.isNotBlank()) append("Phase: $planPhaseLabel\n")
+                            append("Steps: ${nodes.size} · Files: ${fileNodes.size} · Checks: $checkTotalCount\n")
+                            if (planPoints.isNotEmpty()) {
+                                append("\n## Plan points\n")
+                                planPoints.forEach { pt ->
+                                    append("- ${pt.status.checkbox} ${pt.id} ${pt.title} (${pt.status.label})")
+                                    if (pt.evidence.isNotBlank()) append(" | proof: ${pt.evidence}")
+                                    if (pt.reason.isNotBlank()) append(" | note: ${pt.reason}")
+                                    append('\n')
+                                }
+                            } else if (roadmapMilestones.isNotEmpty()) {
                                 append("\n## Milestones\n")
                                 roadmapMilestones.forEachIndexed { idx, m ->
                                     append("${idx + 1}. [${m.status.name}] ${m.label}\n")
+                                }
+                            }
+                            if (failedActivities.isNotEmpty()) {
+                                append("\n## Failures & guards\n")
+                                failedActivities.forEach { f ->
+                                    append("- [FAIL] ${f.title}")
+                                    if (f.detail.isNotBlank()) append(" — ${f.detail}")
+                                    append('\n')
                                 }
                             }
                             if (nodes.isNotEmpty()) {
@@ -939,39 +982,44 @@ fun SummaryTimelineSheet(
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "Copy report",
+                        text = "Copy",
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
             }
 
-            // Segmented tab bar (Steps | Files | Checks | Thinking[Dev])
+            // Segmented tab bar with 48dp minimum touch targets
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 8.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     tabLabels.forEachIndexed { idx, label ->
-                        val active = selectedTab == idx
+                        val active = safeSelectedTab == idx
                         Surface(
                             color = if (active) MaterialTheme.colorScheme.surface else Color.Transparent,
                             border = if (active) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-                            shape = RoundedCornerShape(9.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 40.dp)
-                                .clip(RoundedCornerShape(9.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { selectedTab = idx }
                                 .testTag("summary_tab_$idx")
                         ) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                            ) {
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelMedium.copy(
@@ -992,16 +1040,216 @@ fun SummaryTimelineSheet(
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 10.dp)
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                when (selectedTab) {
+                when (safeSelectedTab) {
                     0 -> {
-                        if (roadmapMilestones.isNotEmpty()) {
+                        val doneTotal = if (planPoints.isNotEmpty()) {
+                            planPoints.count { it.status == PlanPointStatus.DONE || it.status == PlanPointStatus.SKIPPED }
+                        } else {
+                            roadmapMilestones.count { it.status == MilestoneStatus.COMPLETED }
+                        }
+                        val grandTotal = if (planPoints.isNotEmpty()) planPoints.size else roadmapMilestones.size
+                        val blockedPt = planPoints.firstOrNull { it.status == PlanPointStatus.BLOCKED }
+
+                        if (grandTotal > 0) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column {
+                                            Text(
+                                                text = if (isCurrentProjectPlan) "Current project plan" else "Plan progress",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "$doneTotal of $grandTotal steps finished",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        val phaseBadge = planPhaseLabel.ifBlank {
+                                            when {
+                                                blockedPt != null -> "Blocked"
+                                                doneTotal >= grandTotal -> "Done"
+                                                isActive -> "Running"
+                                                else -> "Active"
+                                            }
+                                        }
+                                        Surface(
+                                            color = if (blockedPt != null) MaterialTheme.colorScheme.errorContainer
+                                            else MaterialTheme.colorScheme.primaryContainer,
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                text = phaseBadge,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (blockedPt != null) MaterialTheme.colorScheme.onErrorContainer
+                                                else MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { (doneTotal.toFloat() / grandTotal.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                                        color = if (blockedPt != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                    )
+                                    if (blockedPt != null && blockedPt.reason.isNotBlank()) {
+                                        Text(
+                                            text = "Blocked at ${blockedPt.id}: ${blockedPt.reason}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (planPoints.isNotEmpty()) {
                             Column(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 12.dp)
+                                    .testTag("summary_roadmap_milestones")
+                            ) {
+                                planPoints.forEach { pt ->
+                                    val entries = activityByPoint[pt.id].orEmpty()
+                                    val borderColor = when (pt.status) {
+                                        PlanPointStatus.BLOCKED -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                                        PlanPointStatus.IN_PROGRESS, PlanPointStatus.VERIFYING -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                    }
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, borderColor),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                when (pt.status) {
+                                                    PlanPointStatus.DONE -> Icon(
+                                                        imageVector = Icons.Outlined.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    PlanPointStatus.BLOCKED -> Icon(
+                                                        imageVector = Icons.Outlined.ErrorOutline,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    PlanPointStatus.IN_PROGRESS, PlanPointStatus.VERIFYING -> PulsingTimelineDot(accent = activeAccent)
+                                                    else -> Box(
+                                                        modifier = Modifier
+                                                            .size(8.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.outlineVariant)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = pt.id,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                Text(
+                                                    text = pt.title,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontFamily = SpaceGroteskFamily,
+                                                        fontWeight = if (pt.status == PlanPointStatus.IN_PROGRESS || pt.status == PlanPointStatus.VERIFYING) FontWeight.SemiBold else FontWeight.Medium
+                                                    ),
+                                                    color = if (pt.status == PlanPointStatus.BLOCKED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    text = pt.status.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = when (pt.status) {
+                                                        PlanPointStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                                                        PlanPointStatus.DONE -> MaterialTheme.colorScheme.primary
+                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                    }
+                                                )
+                                            }
+                                            if (pt.evidence.isNotBlank()) {
+                                                Text(
+                                                    text = "Verified: ${pt.evidence}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            } else if (pt.reason.isNotBlank()) {
+                                                Text(
+                                                    text = pt.reason,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (pt.status == PlanPointStatus.BLOCKED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (entries.isNotEmpty()) {
+                                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                                entries.takeLast(6).forEach { act ->
+                                                    Row(
+                                                        verticalAlignment = Alignment.Top,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Text(
+                                                            text = if (act.ok) "✓" else "!",
+                                                            fontFamily = JetBrainsMonoFamily,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (act.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                                        )
+                                                        Text(
+                                                            text = "${act.title}${if (act.detail.isNotBlank()) " — ${act.detail}" else ""}",
+                                                            fontFamily = JetBrainsMonoFamily,
+                                                            fontSize = 11.sp,
+                                                            lineHeight = 15.sp,
+                                                            color = if (act.ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (roadmapMilestones.isNotEmpty()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
                                     .testTag("summary_roadmap_milestones")
                             ) {
                                 roadmapMilestones.forEach { m ->
@@ -1012,16 +1260,16 @@ fun SummaryTimelineSheet(
                                     ) {
                                         when (m.status) {
                                             MilestoneStatus.COMPLETED -> Icon(
-                                                imageVector = Icons.Outlined.Check,
+                                                imageVector = Icons.Outlined.CheckCircle,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(16.dp)
                                             )
                                             MilestoneStatus.FAILED -> Icon(
                                                 imageVector = Icons.Outlined.ErrorOutline,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(15.dp)
+                                                modifier = Modifier.size(16.dp)
                                             )
                                             MilestoneStatus.IN_PROGRESS -> PulsingTimelineDot(accent = activeAccent)
                                             MilestoneStatus.PENDING -> Box(
@@ -1046,44 +1294,28 @@ fun SummaryTimelineSheet(
                                         )
                                     }
                                 }
-                                if (nodes.isNotEmpty() || activityByPoint.isNotEmpty()) {
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                        modifier = Modifier.padding(top = 6.dp)
-                                    )
-                                }
                             }
                         }
 
-                        if (activityByPoint.isNotEmpty()) {
+                        val generalEntries = activityByPoint.entries
+                            .filter { (key, list) -> list.isNotEmpty() && planPoints.none { it.id == key } }
+                        if (generalEntries.isNotEmpty()) {
                             Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 12.dp)
                                     .testTag("summary_point_activity_groups")
                             ) {
-                                val orderedKeys = if (planPoints.isNotEmpty()) {
-                                    planPoints.map { it.id }.filter { activityByPoint[it]?.isNotEmpty() == true } +
-                                        activityByPoint.keys.filter { key -> planPoints.none { it.id == key } }
-                                } else {
-                                    activityByPoint.keys.toList()
-                                }
-                                orderedKeys.forEach { pointId ->
-                                    val entries = activityByPoint[pointId].orEmpty()
-                                    if (entries.isEmpty()) return@forEach
-                                    val pt = planPoints.firstOrNull { it.id == pointId }
-                                    Text(
-                                        text = if (pt != null) "${pt.id} ${pt.title} · ${pt.status.label}" else pointId,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    entries.takeLast(12).forEach { act ->
+                                Text(
+                                    text = "Other activity",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                generalEntries.forEach { (_, list) ->
+                                    list.takeLast(8).forEach { act ->
                                         Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier.padding(start = 10.dp)
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Text(
                                                 text = if (act.ok) "✓" else "!",
@@ -1094,8 +1326,8 @@ fun SummaryTimelineSheet(
                                             Text(
                                                 text = "${act.title}${if (act.detail.isNotBlank()) " — ${act.detail}" else ""}",
                                                 fontFamily = JetBrainsMonoFamily,
-                                                fontSize = 12.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 11.sp,
+                                                color = if (act.ok) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
@@ -1106,47 +1338,75 @@ fun SummaryTimelineSheet(
                             }
                         }
 
-                        if (nodes.isEmpty()) {
+                        if (nodes.isNotEmpty()) {
                             Text(
-                                text = "No steps in this reply.",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "Turn timeline",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 24.dp)
+                                modifier = Modifier.padding(top = 4.dp)
                             )
-                        } else {
-                            nodes.forEachIndexed { index, node ->
-                                TimelineNodeRow(
-                                    node = node,
-                                    showTopLine = index > 0,
-                                    showBottomLine = index < nodes.lastIndex,
-                                    activeAccent = activeAccent,
-                                    isStreamActive = isActive
-                                )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                nodes.forEachIndexed { index, node ->
+                                    TimelineNodeRow(
+                                        node = node,
+                                        showTopLine = index > 0,
+                                        showBottomLine = index < nodes.lastIndex,
+                                        activeAccent = activeAccent,
+                                        isStreamActive = isActive
+                                    )
+                                }
                             }
+                        } else if (planPoints.isEmpty() && roadmapMilestones.isEmpty() && generalEntries.isEmpty()) {
+                            SummaryEmptyState(
+                                icon = Icons.Outlined.Schedule,
+                                title = "No steps yet",
+                                subtitle = "Actions and plan milestones will appear here as AIO works."
+                            )
                         }
                     }
 
                     1 -> {
                         if (fileNodes.isEmpty()) {
-                            Text(
-                                text = "No file edits recorded in this turn.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 24.dp)
+                            SummaryEmptyState(
+                                icon = Icons.Outlined.NoteAdd,
+                                title = "No file edits recorded",
+                                subtitle = "Files created or patched during this turn will be listed here."
                             )
                         } else {
-                            fileNodes.forEachIndexed { idx, fn ->
-                                if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            fileNodes.forEach { fn ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Outlined.NoteAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(fn.label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                                        if (fn.detail.isNotBlank()) {
-                                            Text(fn.detail, fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.NoteAdd,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = fn.label,
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            if (fn.detail.isNotBlank()) {
+                                                Text(
+                                                    text = fn.detail,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1155,42 +1415,142 @@ fun SummaryTimelineSheet(
                     }
 
                     2 -> {
-                        if (checkNodes.isEmpty() && activityByPoint.isEmpty()) {
-                            Text(
-                                text = "No verification checks ran in this turn.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 24.dp)
+                        if (checkTotalCount == 0) {
+                            SummaryEmptyState(
+                                icon = Icons.Outlined.Verified,
+                                title = "No verification checks yet",
+                                subtitle = "Passing evidence, compiler checks, and guard alerts appear here."
                             )
                         } else {
-                            checkNodes.forEachIndexed { idx, cn ->
-                                if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(cn.label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                                        if (cn.detail.isNotBlank()) {
-                                            Text(cn.detail, fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (passingEvidencePoints.isNotEmpty()) {
+                                Text(
+                                    text = "Verified plan evidence",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                passingEvidencePoints.forEach { pt ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = "${pt.id} · ${pt.title}",
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = pt.evidence,
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                            activityByPoint.values.flatten().filter { !it.ok }.forEach { finding ->
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(finding.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                                        if (finding.detail.isNotBlank()) {
-                                            Text(finding.detail, fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (failedActivities.isNotEmpty()) {
+                                Text(
+                                    text = "Failed checks & guards",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                failedActivities.forEach { finding ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.ErrorOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = finding.title,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                                if (finding.detail.isNotBlank()) {
+                                                    Text(
+                                                        text = finding.detail,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (checkNodes.isNotEmpty()) {
+                                Text(
+                                    text = "Checks & commands",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                checkNodes.forEach { cn ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Terminal,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = cn.label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                if (cn.detail.isNotBlank()) {
+                                                    Text(
+                                                        text = cn.detail,
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1200,24 +1560,24 @@ fun SummaryTimelineSheet(
 
                     3 -> {
                         if (!developerMode || sanitizedTrace.isBlank()) {
-                            Text(
-                                text = "Model reasoning is hidden outside Developer Mode or empty for this turn.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 24.dp)
+                            SummaryEmptyState(
+                                icon = Icons.Outlined.AutoAwesome,
+                                title = "No reasoning trace",
+                                subtitle = "Enable Developer Mode to inspect raw model reasoning."
                             )
                         } else {
                             Text(
                                 text = "Model reasoning (may be wrong)",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 8.dp)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Surface(
                                 color = if (tokens.isDark) Color(0xFF0E121B) else MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth().testTag("reasoning_trace_panel")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("reasoning_trace_panel")
                             ) {
                                 Text(
                                     text = formatReasoningBody(sanitizedTrace, MaterialTheme.colorScheme.onSurface),
@@ -1236,19 +1596,64 @@ fun SummaryTimelineSheet(
             if (isActive && onStop != null) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.End
                 ) {
                     androidx.compose.material3.OutlinedButton(
                         onClick = onStop,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("summary_stop_btn")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("summary_stop_btn")
                     ) {
                         Text("Stop run", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SummaryEmptyState(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 32.dp, horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shape = CircleShape,
+            modifier = Modifier.size(48.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
     }
 }
 

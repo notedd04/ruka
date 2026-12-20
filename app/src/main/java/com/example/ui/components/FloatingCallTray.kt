@@ -80,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.voice.VoiceAudioRoute
 import com.example.voice.VoiceCallPhase
 import com.example.voice.VoiceCallUiState
 import kotlinx.coroutines.delay
@@ -89,12 +90,6 @@ enum class CallTrayForm {
     DOT,
     PILL,
     PEEK
-}
-
-enum class VoiceAudioRoute(val label: String) {
-    SPEAKER("Speaker"),
-    EARPIECE("Earpiece"),
-    BLUETOOTH("Bluetooth")
 }
 
 /**
@@ -118,6 +113,7 @@ fun FloatingCallTray(
     onExpandToFullCall: () -> Unit,
     onToggleMute: () -> Unit,
     onEndCall: () -> Unit,
+    onCycleAudioRoute: () -> Unit = {},
     onInterruptSpeaking: () -> Unit = {},
     onSendTypedMessage: (String) -> Unit = {},
     onJumpToChat: () -> Unit = {},
@@ -127,7 +123,6 @@ fun FloatingCallTray(
     val haptic = LocalHapticFeedback.current
     var form by remember { mutableStateOf(initialForm) }
     var captionsEnabled by remember { mutableStateOf(true) }
-    var audioRoute by remember { mutableStateOf(VoiceAudioRoute.SPEAKER) }
     var typedText by remember { mutableStateOf("") }
 
     var elapsedSeconds by remember { mutableLongStateOf(0L) }
@@ -159,7 +154,7 @@ fun FloatingCallTray(
             state.phase == VoiceCallPhase.LISTENING -> "Listening"
             state.phase == VoiceCallPhase.THINKING -> "Thinking"
             state.phase == VoiceCallPhase.SPEAKING -> "Speaking"
-            state.phase == VoiceCallPhase.ERROR -> "Waiting"
+            state.phase == VoiceCallPhase.ERROR -> "Paused · Issue"
             else -> "Ready"
         }
     }
@@ -533,24 +528,32 @@ fun FloatingCallTray(
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                            // Last 3 transcript lines
-                            val recentTurns = state.transcriptTurns.takeLast(3)
-                            if (recentTurns.isEmpty()) {
+                            // Last 3 transcript lines (respects captions toggle)
+                            if (captionsEnabled) {
+                                val recentTurns = state.transcriptTurns.takeLast(3)
+                                if (recentTurns.isEmpty()) {
+                                    Text(
+                                        text = "Live transcript appears here as you speak.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    recentTurns.forEach { turn ->
+                                        Text(
+                                            text = "${if (turn.isUser) "You" else "AIO"}: ${turn.text}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (turn.isUser) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            } else {
                                 Text(
-                                    text = "Live transcript appears here as you speak.",
+                                    text = "Captions hidden · Audio continues normally.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            } else {
-                                recentTurns.forEach { turn ->
-                                    Text(
-                                        text = "${if (turn.isUser) "You" else "AIO"}: ${turn.text}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (turn.isUser) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                             }
 
                             // Type while talking
@@ -597,23 +600,23 @@ fun FloatingCallTray(
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                     IconButton(
                                         onClick = {
-                                            val next = when (audioRoute) {
-                                                VoiceAudioRoute.SPEAKER -> VoiceAudioRoute.EARPIECE
-                                                VoiceAudioRoute.EARPIECE -> VoiceAudioRoute.BLUETOOTH
-                                                VoiceAudioRoute.BLUETOOTH -> VoiceAudioRoute.SPEAKER
-                                            }
-                                            audioRoute = next
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onCycleAudioRoute()
                                         },
                                         modifier = Modifier.testTag("call_tray_audio_route")
                                     ) {
                                         Icon(
-                                            imageVector = when (audioRoute) {
+                                            imageVector = when (state.audioRoute) {
                                                 VoiceAudioRoute.SPEAKER -> Icons.Outlined.VolumeUp
                                                 VoiceAudioRoute.EARPIECE -> Icons.Outlined.PhoneInTalk
                                                 VoiceAudioRoute.BLUETOOTH -> Icons.Outlined.BluetoothAudio
                                             },
-                                            contentDescription = "Audio route: ${audioRoute.label}",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            contentDescription = "Audio route: ${state.audioRoute.label}",
+                                            tint = if (state.audioRoute == VoiceAudioRoute.SPEAKER) {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            }
                                         )
                                     }
                                     IconButton(

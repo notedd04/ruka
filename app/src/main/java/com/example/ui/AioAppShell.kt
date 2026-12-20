@@ -817,7 +817,7 @@ fun AioAppShell(
                                 },
                                 onOpenDuskFile = { pid, rel ->
                                     duskInitialProjectId = pid
-                                    duskInitialFilePath = rel
+                                    duskInitialFilePath = rel.takeIf { it.isNotBlank() }
                                     duskInitialTab = 0
                                     showDuskSheet = true
                                 },
@@ -932,6 +932,7 @@ fun AioAppShell(
                                 onDeleteCreativeAsset = { creativeViewModel.deleteAsset(it) },
                                 activeTombstones = activeTombstones,
                                 duskManifestsByProjectId = (duskProjects.associateBy { it.projectId } + duskProjectManifests),
+                                duskBuildStatus = duskBuildStatus,
                                 onDeleteHistoricalCreation = { title, hash, pid, cid ->
                                     studiosViewModel.deleteHistoricalCreation(title, hash, pid, cid)
                                     mainViewModel.refreshDuskWorkspace()
@@ -942,6 +943,7 @@ fun AioAppShell(
                                     duskInitialTab = 0
                                     showDuskSheet = true
                                 },
+                                onRunDuskCheck = { pid -> mainViewModel.runDuskProjectCheck(pid) },
                                 onBuildApkInCi = { pid, _ ->
                                     mainViewModel.triggerDuskAndroidApkBuild(pid)
                                     duskInitialProjectId = pid
@@ -955,6 +957,7 @@ fun AioAppShell(
                                 onDismissModularMigrationNotice = { studiosViewModel.dismissModularMigrationNotice() },
                                 onToggleFavoriteManifest = { studiosViewModel.toggleManifestFavorite(it) },
                                 onExportProjectAiop = { pid -> studiosViewModel.exportProjectAiopBytes(pid) },
+                                onExportProjectZip = { pid -> mainViewModel.exportDuskProjectZip(pid) },
                                 onImportProjectAiopBytes = { bytes ->
                                     studiosViewModel.importProjectAiopBytes(bytes)
                                     mainViewModel.refreshDuskWorkspace()
@@ -1220,6 +1223,7 @@ fun AioAppShell(
                     onExpandToFullCall = { chatViewModel.setVoiceCallMinimized(false) },
                     onToggleMute = { chatViewModel.toggleMuteVoice() },
                     onEndCall = { chatViewModel.stopVoiceCall() },
+                    onCycleAudioRoute = { chatViewModel.cycleVoiceAudioRoute() },
                     onInterruptSpeaking = { chatViewModel.interruptVoiceAndListen() },
                     onSendTypedMessage = { text ->
                         chatViewModel.sendTypedMessageInActiveVoiceCall(text)
@@ -1241,6 +1245,7 @@ fun AioAppShell(
                 onMinimize = { handleMinimizeVoiceCall() },
                 onInterruptOrSpeakTap = { chatViewModel.interruptVoiceAndListen() },
                 onToggleMute = { chatViewModel.toggleMuteVoice() },
+                onCycleAudioRoute = { chatViewModel.cycleVoiceAudioRoute() },
                 onSelectPipeline = { chatViewModel.selectVoicePipeline(it) },
                 onToggleFallbackRecording = { finish -> chatViewModel.triggerFallbackVoiceRecording(finish) },
                 onToggleNaturalVoice = { chatViewModel.toggleVoiceNaturalnessMode() },

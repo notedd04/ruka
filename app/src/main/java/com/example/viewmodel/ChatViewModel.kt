@@ -1434,6 +1434,7 @@ class ChatViewModel(
         if (_isGenerating.value) return
         val proposal = _pendingPlanProposal.value
         _pendingPlanProposal.value = null
+        _planModeEnabled.value = false
         planApprovedForNextRun = true
         val projId = proposal?.projectId?.takeIf { it.isNotBlank() }
             ?: _roadmapState.value?.projectId.orEmpty()
@@ -2008,6 +2009,8 @@ class ChatViewModel(
             )
         }
 
+        container.universalVoiceEngine.applyVoiceAudioRoute(voiceCallState.value.audioRoute)
+
         viewModelScope.launch {
             val prefs = container.preferencesStore.preferences.first()
             container.voiceSessionCoordinator.syncOverlayService(prefs.systemOverlayEnabled)
@@ -2220,6 +2223,17 @@ class ChatViewModel(
         }
     }
 
+    fun cycleVoiceAudioRoute() {
+        val current = voiceCallState.value.audioRoute
+        val next = when (current) {
+            com.example.voice.VoiceAudioRoute.SPEAKER -> com.example.voice.VoiceAudioRoute.EARPIECE
+            com.example.voice.VoiceAudioRoute.EARPIECE -> com.example.voice.VoiceAudioRoute.BLUETOOTH
+            com.example.voice.VoiceAudioRoute.BLUETOOTH -> com.example.voice.VoiceAudioRoute.SPEAKER
+        }
+        container.universalVoiceEngine.applyVoiceAudioRoute(next)
+        container.voiceSessionCoordinator.updateState { it.copy(audioRoute = next) }
+    }
+
     fun stopVoiceCall() {
         activeVoiceTurnJob?.cancel()
         activeVoiceTurnJob = null
@@ -2229,6 +2243,7 @@ class ChatViewModel(
         container.audioMediaHelper.stopPlayback()
         container.universalVoiceEngine.stopListening()
         container.universalVoiceEngine.stopSpeaking()
+        container.universalVoiceEngine.resetAudioRouting()
         viewModelScope.launch {
             runCatching { activeLiveSession?.close() }
             activeLiveSession = null
@@ -4326,6 +4341,19 @@ class ChatViewModel(
                     val granted = kotlinx.coroutines.withTimeoutOrNull(120_000L) { consentDeferred.await() } ?: false
                     if (granted) {
                         val retryRes = toolExecutor.executeReadTool(call, conversationId = convId, projectId = projectId, isPlanMode = isPlanRun)
+                        val retryPaths = (listOfNotNull(retryRes.patchedFilePath) + retryRes.patchedFilePaths)
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                        if (retryPaths.isNotEmpty()) {
+                            retryPaths.forEach { path ->
+                                if (path !in patchedFilePaths) patchedFilePaths += path
+                                val patchedLower = path.lowercase()
+                                readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
+                            }
+                            executedToolSignatures.removeAll { it.startsWith("read_file:") }
+                        }
+                        if (!retryRes.syntaxOk) roundHasSyntaxError = true
                         if (retryRes.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(retryRes.mediaPaths)
                         if (retryRes.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(retryRes.audioPaths)
                         duskFileMarkerRegex.findAll(retryRes.outputForModel).forEach { duskFileMarkers += it.value }
@@ -4336,10 +4364,16 @@ class ChatViewModel(
                         toolOutputs += result.outputForModel
                     }
                 } else {
-                    if (result.patchedFilePath != null) {
-                        patchedFilePaths += result.patchedFilePath
-                        val patchedLower = result.patchedFilePath.lowercase()
-                        readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
+                    val resultPaths = (listOfNotNull(result.patchedFilePath) + result.patchedFilePaths)
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    if (resultPaths.isNotEmpty()) {
+                        resultPaths.forEach { path ->
+                            if (path !in patchedFilePaths) patchedFilePaths += path
+                            val patchedLower = path.lowercase()
+                            readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
+                        }
                         executedToolSignatures.removeAll { it.startsWith("read_file:") }
                         if (!result.syntaxOk) roundHasSyntaxError = true
                     }
@@ -4430,6 +4464,19 @@ class ChatViewModel(
                         )
                     }
                     val wDur = (System.currentTimeMillis() - wStart).coerceAtLeast(1L)
+                    val writePaths = (listOfNotNull(writeRes.patchedFilePath) + writeRes.patchedFilePaths)
+                        .map { it.trim() }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                    if (writePaths.isNotEmpty()) {
+                        writePaths.forEach { path ->
+                            if (path !in patchedFilePaths) patchedFilePaths += path
+                            val patchedLower = path.lowercase()
+                            readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
+                        }
+                        executedToolSignatures.removeAll { it.startsWith("read_file:") }
+                        if (!writeRes.syntaxOk) roundHasSyntaxError = true
+                    }
                     val st = container.planRoadmapManager.recordToolOutcome(
                         projectId = projectId,
                         toolName = call.toolName,
@@ -4709,20 +4756,23 @@ class ChatViewModel(
         var finalReasoning = initialFinalReasoning
         var citations = initialCitations
 
-        // 5b-patch. If incremental patches updated a playable creation file without re-emitting
-        // the full code fence in chat text, attach the verified patched creation fence locally so
-        // WebView playtesting, thumbnail capture, and the playable chat card stay in sync.
-        if (patchedFilePaths.isNotEmpty() &&
-            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent).isEmpty()
+        // 5b-patch. If incremental patches or Dusk project scaffolding updated files without
+        // re-emitting a monolithic code fence in chat text, attach the unified Dusk project card.
+        if ((patchedFilePaths.isNotEmpty() || duskFileMarkers.isNotEmpty()) &&
+            com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent).isEmpty() &&
+            !finalContent.contains("[[AIO_ATTACH:")
         ) {
+            val vfsManifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
             val playablePath = patchedFilePaths.lastOrNull { p ->
                 p.endsWith(".aio", true) || p.endsWith(".html", true) || p.endsWith(".htm", true)
-            }
-            if (playablePath != null) {
-                val displayName = playablePath.substringAfterLast('/').ifBlank { projectId }
+            } ?: vfsManifest?.entryPath?.takeIf { it.isNotBlank() }
+            if (playablePath != null || (vfsManifest != null && patchedFilePaths.isNotEmpty())) {
+                val displayName = vfsManifest?.title?.takeIf { it.isNotBlank() }
+                    ?: playablePath?.substringAfterLast('/')?.ifBlank { projectId }
+                    ?: projectId
                 val projectRefTag = "[[AIO_ATTACH:aio://project/$projectId/project.aio|$displayName]]"
                 val summaryLine = if (finalContent.isBlank()) {
-                    "Updated `$displayName` in Dusk."
+                    "Updated `$displayName` in Dusk (${patchedFilePaths.size.coerceAtLeast(1)} file(s))."
                 } else {
                     com.example.engine.IntentAndSpeechRouter.stripMachineTags(finalContent.trim())
                 }
@@ -4742,13 +4792,14 @@ class ChatViewModel(
             }
         }
 
-        // 5c. Staged reasoning enforcement ONLY if no playable creation was produced yet OR user asked to review/audit
+        // 5c. Staged reasoning enforcement ONLY if no playable creation or Dusk multi-file project was produced yet
         val combinedReasoningForDrafts = reasoningAcc.toString().ifBlank { finalReasoning }
         val preEnforcementCreations = withContext(Dispatchers.Default) {
             com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(finalContent)
         }
         if (detectedCategory != null && finalContent.isNotBlank() &&
             patchedFilePaths.isEmpty() &&
+            duskFileMarkers.isEmpty() &&
             !finalContent.contains("Autonomous Cloud Workspace Active") &&
             (preEnforcementCreations.isEmpty() || userAskedForReview)
         ) {
@@ -5039,9 +5090,14 @@ class ChatViewModel(
         val extractedPlan = com.example.ai.PromptInjectionBuilder.extractAioPlanBlock(finalContent)
         if (isPlanRun || extractedPlan != null || (existingDiskPlan != null && existingDiskPlan.awaitingApproval)) {
             val planTitle = extractedPlan?.first ?: existingDiskPlan?.planTitle ?: "Implementation Plan"
-            val planBody = extractedPlan?.second
+            val rawPlanBody = extractedPlan?.second
                 ?: existingDiskPlan?.planMarkdown?.takeIf { it.isNotBlank() }
-                ?: com.example.ai.PromptInjectionBuilder.stripRoadmapJsonBlocks(finalContent)
+                ?: com.example.ai.PromptInjectionBuilder.stripPlanBlocks(
+                    com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
+                )
+            val planBody = com.example.ai.PromptInjectionBuilder.stripPlanBlocks(
+                com.example.ai.PromptInjectionBuilder.stripRoadmapJsonBlocks(rawPlanBody)
+            ).trim()
             if (existingDiskPlan == null || existingDiskPlan.points.isEmpty()) {
                 val fallbackSteps = com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(finalContent).ifEmpty {
                     listOf(
@@ -5067,11 +5123,14 @@ class ChatViewModel(
             val latestPlan = runCatching { container.planRoadmapManager.loadOrRehydrate(projectId) }.getOrNull()
             if (latestPlan != null && (isPlanRun || extractedPlan != null || latestPlan.awaitingApproval)) {
                 syncRoadmapUiFromPlanState(latestPlan)
+                val cleanMarkdown = com.example.ai.PromptInjectionBuilder.stripPlanBlocks(
+                    latestPlan.planMarkdown.ifBlank { planBody }
+                ).trim()
                 _pendingPlanProposal.value = PlanProposalUi(
                     conversationId = convId,
                     projectId = projectId,
                     title = latestPlan.planTitle.ifBlank { planTitle },
-                    markdown = latestPlan.planMarkdown.ifBlank { planBody },
+                    markdown = cleanMarkdown,
                     milestones = planPointsToMilestones(latestPlan.points)
                 )
             }
@@ -5347,6 +5406,165 @@ class ChatViewModel(
                             updatedAtMillis = savedNow
                         )
                     )
+                }
+            }
+
+            // Multi-file Dusk workspace sync when agent wrote/scaffolded modular files without a fenced HTML block
+            if (extractedCreationsToSave.isEmpty() &&
+                projectId.isNotBlank() &&
+                (patchedFilePaths.isNotEmpty() || duskFileMarkers.isNotEmpty())
+            ) {
+                val compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
+                if (compileFiles.isNotEmpty()) {
+                    val vfsManifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
+                    val duskCompileReport = withContext(Dispatchers.Default) {
+                        com.example.engine.DuskProjectCompiler.compileAndCheck(projectId, compileFiles)
+                    }
+                    val duskErrorCount = duskCompileReport.findings.count { it.severity == com.example.engine.FindingSeverity.ERROR }
+                    val duskFailed = !duskCompileReport.passed
+                    val entryPath = vfsManifest?.entryPath?.takeIf { it.isNotBlank() && compileFiles.containsKey(it) }
+                        ?: compileFiles.keys.firstOrNull { p ->
+                            p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".aio", true)
+                        }
+                        ?: compileFiles.keys.firstOrNull().orEmpty()
+                    val entryText = compileFiles[entryPath].orEmpty()
+                    val projectTitle = vfsManifest?.title?.takeIf { it.isNotBlank() }
+                        ?: conv?.title?.takeIf { it.isNotBlank() && it != "New Chat" }
+                        ?: entryPath.substringAfterLast('/').ifBlank { projectId }
+                    val targetId = allExistingDev.firstOrNull { it.projectId == projectId }?.id
+                        ?: "creation_${com.example.engine.CreationLibraryHelper.sha256Short(projectId)}"
+                    val sourceHash = com.example.engine.CreationLibraryHelper.sha256Short(
+                        compileFiles.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}:${it.value}" }
+                    )
+
+                    val isWebBundle = compileFiles.keys.any { p ->
+                        p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".ts", true) || p.endsWith(".js", true)
+                    }
+                    val bundleResult = if (isWebBundle) {
+                        runCatching {
+                            val specs = compileFiles.entries.map { (p, txt) ->
+                                com.example.engine.BundledFileSpec(
+                                    path = p,
+                                    language = com.example.engine.RepoMapBuilder.inferLanguage(p, txt),
+                                    content = txt
+                                )
+                            }
+                            com.example.engine.ArkProjectBundler.bundleSpecs(
+                                specs = specs,
+                                projectTitle = projectTitle,
+                                preferredEntryPath = entryPath
+                            )
+                        }.getOrNull()
+                    } else null
+
+                    val thumbFile = bundleResult?.project?.htmlContent?.takeIf { it.length >= 120 }?.let { compiledHtml ->
+                        runCatching {
+                            OffscreenCreationInspector.inspectAndCapture(
+                                context = container.appContext,
+                                compiledHtml = compiledHtml,
+                                contentHash = sourceHash
+                            )?.thumbFile
+                        }.getOrNull()
+                    }
+
+                    val fileTreeArr = JSONArray().apply {
+                        compileFiles.entries.sortedBy { it.key }.forEach { (p, txt) ->
+                            put(
+                                JSONObject().apply {
+                                    put("path", p)
+                                    put("lang", com.example.engine.RepoMapBuilder.inferLanguage(p, txt))
+                                    put("lines", txt.lines().size)
+                                    put("hash", com.example.engine.CreationLibraryHelper.sha256Short(txt))
+                                }
+                            )
+                        }
+                    }
+
+                    val existingDuskDev = allExistingDev.firstOrNull { it.projectId == projectId }
+                    val effectiveSourceForDev = bundleResult?.project?.htmlContent?.takeIf { it.isNotBlank() } ?: entryText
+                    val effectiveLang = com.example.engine.RepoMapBuilder.inferLanguage(entryPath, effectiveSourceForDev)
+                    val nextVer = (cpDao.latestVersion(targetId) + 1).coerceAtLeast(existingDuskDev?.versionNumber ?: 1)
+
+                    devDao.upsert(
+                        com.example.data.local.DevFileEntity(
+                            id = targetId,
+                            workspaceId = existingDuskDev?.workspaceId ?: targetWorkspaceId,
+                            path = entryPath.ifBlank { "$projectTitle.aio" },
+                            language = effectiveLang,
+                            content = effectiveSourceForDev,
+                            updatedAtMillis = savedNow,
+                            isStarred = existingDuskDev?.isStarred ?: false,
+                            isPinned = existingDuskDev?.isPinned ?: false,
+                            approvalState = if (duskFailed && existingDuskDev?.isStarred != true) "VERIFY_FAILED" else (existingDuskDev?.approvalState ?: "APPROVED"),
+                            thumbnailPath = thumbFile?.absolutePath ?: existingDuskDev?.thumbnailPath.orEmpty(),
+                            identityHash = sourceHash,
+                            projectId = projectId,
+                            versionNumber = nextVer,
+                            fileTreeJson = fileTreeArr.toString()
+                        )
+                    )
+
+                    container.aioSandboxVfs.writeDocFile(
+                        projectId,
+                        "WALKTHROUGH.md",
+                        buildString {
+                            append("# Verification Walkthrough — ").append(projectTitle).append("\n\n")
+                            append("## Build Verification Status: ").append(if (duskFailed) "FAILED" else "PASSED").append("\n\n")
+                            append("- Project Kind: ").append(duskCompileReport.projectKind).append("\n")
+                            append("- Modular Files: ").append(compileFiles.size).append("\n")
+                            append("- Entry Point: `").append(entryPath).append("`\n")
+                            append("- Compiler Summary: ").append(duskCompileReport.toCompactSummary()).append("\n")
+                        }
+                    )
+
+                    container.database.draftBuildDao().upsert(
+                        com.example.data.local.DraftBuildEntity(
+                            id = "draft_$targetId",
+                            workspaceId = targetWorkspaceId,
+                            projectId = projectId,
+                            title = projectTitle,
+                            creationType = duskCompileReport.projectKind,
+                            status = if (duskFailed) "VERIFY_FAILED" else "READY_UNAPPROVED",
+                            entryPath = entryPath,
+                            rawSource = effectiveSourceForDev,
+                            versionHash = sourceHash,
+                            issueCount = duskErrorCount,
+                            linkedCreationId = targetId
+                        )
+                    )
+                    container.database.creationRegistryDao().upsert(
+                        com.example.data.local.CreationRegistryEntity(
+                            creationId = targetId,
+                            projectId = projectId,
+                            title = projectTitle,
+                            relativeFilePath = entryPath,
+                            entryPath = entryPath,
+                            sourceHash = sourceHash,
+                            updatedAtMillis = savedNow
+                        )
+                    )
+                    container.database.chatTaskRecordDao().upsert(
+                        com.example.data.local.ChatTaskRecordEntity(
+                            conversationId = convId,
+                            currentRequest = projectTitle,
+                            lastGoodSnapshotHash = sourceHash,
+                            status = if (duskFailed) "BLOCKED" else "COMPLETED",
+                            activeCreationId = targetId,
+                            updatedAtMillis = savedNow
+                        )
+                    )
+                    if (buildJobId.isNotBlank()) {
+                        container.cloudRuntimeSyncRepository.recordBuildProgress(
+                            projectId = projectId,
+                            jobId = buildJobId,
+                            status = if (duskFailed) "VERIFY_FAILED" else "VERIFIED",
+                            currentPhase = "CHECK",
+                            focusingOn = if (duskFailed) "Verify Failed — $duskErrorCount issue(s)" else "Verified (${compileFiles.size} files)",
+                            progressPercent = if (duskFailed) 95 else 100,
+                            issueCount = duskErrorCount,
+                            activeVersionHash = sourceHash
+                        )
+                    }
                 }
             }
         }

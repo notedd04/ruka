@@ -257,4 +257,32 @@ class PlanRoadmapManagerUpdate5ConformanceTest {
         assertTrue(tail.contains("PLAN GOAL & STATE"))
         assertTrue(tail.contains("P1"))
     }
+
+    @Test
+    fun `aio_plan extraction and stripping cleanly removes plan XML and tool call leakage`() {
+        val raw = """
+            <aio_plan title="Dusk Notes App">
+            # Architecture Plan
+            - P1 Setup domain & storage
+            - P2 Build Compose screen
+            </aio_plan>
+            ```tool_call
+            {"tool":"plan_create","args":{"title":"Dusk Notes App"}}
+            ```
+            Ready to review.
+        """.trimIndent()
+
+        val extracted = com.example.ai.PromptInjectionBuilder.extractAioPlanBlock(raw)
+        assertNotNull(extracted)
+        assertEquals("Dusk Notes App", extracted?.first)
+        assertTrue(extracted?.second?.contains("Architecture Plan") == true)
+
+        val cleanedProposal = com.example.ai.PromptInjectionBuilder.stripPlanBlocks(
+            com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(raw)
+        ).trim()
+        assertFalse(cleanedProposal.contains("<aio_plan"))
+        assertFalse(cleanedProposal.contains("</aio_plan>"))
+        assertFalse(cleanedProposal.contains("tool_call"))
+        assertTrue(cleanedProposal.contains("Ready to review."))
+    }
 }

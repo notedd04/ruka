@@ -4,6 +4,7 @@ import com.example.engine.DuskProjectCompiler
 import com.example.engine.FindingSeverity
 import com.example.engine.IntentClassifier
 import com.example.engine.UserIntent
+import com.example.gemini.android.GeminiWebAuthUrlPolicy
 import com.example.gemini.protocol.BootstrapParseResult
 import com.example.gemini.protocol.BootstrapParser
 import com.example.gemini.protocol.DeltaDiffer
@@ -13,9 +14,11 @@ import com.example.gemini.protocol.GeminiProtocolConstants
 import com.example.gemini.protocol.ParsedStreamItem
 import com.example.gemini.protocol.ProtocolRedactor
 import com.example.gemini.protocol.UsagePageParser
+import com.example.voice.VoiceAudioRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -208,5 +211,98 @@ class WebSessionAndDuskOverhaulTest {
         val finding = report.findings.firstOrNull { it.file == "src/app.js" }
         assertNotNull(finding)
         assertEquals(2, finding?.line)
+    }
+
+    @Test
+    fun testGeminiWebAuthUrlPolicy_allowsRegionalGoogleAndBlocksExternal() {
+        assertTrue(GeminiWebAuthUrlPolicy.isAllowedNavigation("https://accounts.google.co.uk/v3/signin", true))
+        assertTrue(GeminiWebAuthUrlPolicy.isAllowedNavigation("https://myaccount.google.com/device-verify", true))
+        assertTrue(GeminiWebAuthUrlPolicy.isAllowedNavigation("https://consent.google.com/m", true))
+        assertTrue(GeminiWebAuthUrlPolicy.isAllowedNavigation("https://accounts.youtube.com/accounts/CheckCookie", true))
+        assertTrue(GeminiWebAuthUrlPolicy.isAllowedNavigation("https://gemini.google.com/app", true))
+        assertTrue(GeminiWebAuthUrlPolicy.isAllowedNavigation("https://example-captcha.cdn.net/frame", false))
+        assertFalse(GeminiWebAuthUrlPolicy.isAllowedNavigation("https://evil.example.com/phish", true))
+    }
+
+    @Test
+    fun testGeminiWebAuthUrlPolicy_extractsSafeIntentFallback() {
+        val goodIntent =
+            "intent://accounts.google.com/v3/signin#Intent;scheme=https;S.browser_fallback_url=https%3A%2F%2Fgemini.google.com%2Fapp;end"
+        assertEquals("https://gemini.google.com/app", GeminiWebAuthUrlPolicy.extractAllowedFallbackUrl(goodIntent))
+
+        val badIntent =
+            "intent://foo#Intent;scheme=https;S.browser_fallback_url=https%3A%2F%2Fevil.example.com%2F;end"
+        assertNull(GeminiWebAuthUrlPolicy.extractAllowedFallbackUrl(badIntent))
+    }
+
+    @Test
+    fun testGeminiWebAuthUrlPolicy_nudgeToGeminiAppSafety() {
+        assertFalse(GeminiWebAuthUrlPolicy.shouldNudgeToGeminiApp("https://accounts.google.com/CheckCookie", false))
+        assertFalse(GeminiWebAuthUrlPolicy.shouldNudgeToGeminiApp("https://gemini.google.com/app", true))
+        assertFalse(
+            GeminiWebAuthUrlPolicy.shouldNudgeToGeminiApp(
+                "https://accounts.google.com/v3/signin/challenge/pwd?continue=https%3A%2F%2Fgemini.google.com%2Fapp",
+                true
+            )
+        )
+        assertFalse(
+            GeminiWebAuthUrlPolicy.shouldNudgeToGeminiApp(
+                "https://accounts.google.com/v3/signin/challenge/dp?TL=abc",
+                true
+            )
+        )
+        assertFalse(
+            GeminiWebAuthUrlPolicy.shouldNudgeToGeminiApp(
+                "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fgemini.google.com%2Fapp",
+                true
+            )
+        )
+        assertTrue(
+            GeminiWebAuthUrlPolicy.shouldNudgeToGeminiApp(
+                "https://accounts.google.com/CheckCookie?continue=https%3A%2F%2Fgemini.google.com%2Fapp",
+                true
+            )
+        )
+        assertTrue(
+            GeminiWebAuthUrlPolicy.shouldNudgeToGeminiApp(
+                "https://accounts.google.com/InteractiveLogin",
+                true
+            )
+        )
+        assertTrue(
+            GeminiWebAuthUrlPolicy.shouldNudgeToGeminiApp(
+                "https://myaccount.google.com/?pli=1",
+                true
+            )
+        )
+    }
+
+    @Test
+    fun testVoiceAudioRoute_valuesCoverSpeakerEarpieceBluetooth() {
+        val routes = VoiceAudioRoute.entries.toList()
+        assertEquals(listOf(VoiceAudioRoute.SPEAKER, VoiceAudioRoute.EARPIECE, VoiceAudioRoute.BLUETOOTH), routes)
+    }
+
+    @Test
+    fun testToolExecResult_tracksMultiFilePatchedPaths() {
+        val single = com.example.engine.ToolExecResult(
+            success = true,
+            summary = "Patched file",
+            patchedFilePath = "src/index.html"
+        )
+        assertEquals("src/index.html", single.patchedFilePath)
+        assertTrue(single.patchedFilePaths.isEmpty())
+
+        val batch = com.example.engine.ToolExecResult(
+            success = true,
+            summary = "Committed 3 files",
+            patchedFilePath = "src/ui/hud.js",
+            patchedFilePaths = listOf("index.html", "src/game.js", "src/ui/hud.js")
+        )
+        val merged = (listOfNotNull(batch.patchedFilePath) + batch.patchedFilePaths).distinct()
+        assertEquals(3, merged.size)
+        assertTrue("index.html" in merged)
+        assertTrue("src/game.js" in merged)
+        assertTrue("src/ui/hud.js" in merged)
     }
 }

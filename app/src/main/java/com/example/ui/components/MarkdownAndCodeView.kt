@@ -136,10 +136,14 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.rememberCoroutineScope
@@ -152,6 +156,8 @@ import com.example.GameWindowActivity
 import com.example.core.AioContainer
 import com.example.engine.AioSandboxVfs
 import com.example.engine.AioToolRegistry
+import com.example.engine.DuskProjectCompiler
+import com.example.engine.FindingSeverity
 import com.example.engine.VfsManifest
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -539,18 +545,38 @@ fun MarkdownMessageContent(
                     }
                 }
                 is MarkdownBlock.DuskFileLink -> {
-                    DuskFileLinkCard(
-                        link = block,
-                        onOpen = { onOpenDuskFile(block.projectId, block.relativePath) }
-                    )
+                    val prevIsDuskLink = idx > 0 && visibleBlocks[idx - 1] is MarkdownBlock.DuskFileLink
+                    if (!prevIsDuskLink) {
+                        val run = visibleBlocks.drop(idx)
+                            .takeWhile { it is MarkdownBlock.DuskFileLink }
+                            .filterIsInstance<MarkdownBlock.DuskFileLink>()
+                        if (run.size <= 1) {
+                            DuskFileLinkCard(
+                                link = block,
+                                onOpen = { onOpenDuskFile(block.projectId, block.relativePath) }
+                            )
+                        } else {
+                            DuskFilesBundleCard(
+                                links = run,
+                                onOpenFile = onOpenDuskFile
+                            )
+                        }
+                    }
                 }
                 is MarkdownBlock.AioAttachment -> {
+                    val isManifestAttach = block.relativePath.equals(AioSandboxVfs.MANIFEST_FILENAME, ignoreCase = true) ||
+                        block.relativePath.endsWith("/${AioSandboxVfs.MANIFEST_FILENAME}", ignoreCase = true)
                     AioAttachmentCard(
                         attachment = block,
                         audioPlaybackState = audioPlaybackState,
                         onTogglePlayAudio = onTogglePlayAudio,
                         onSeekAudio = onSeekAudio,
-                        onOpenFile = { onOpenDuskFile(block.projectId, block.relativePath) }
+                        onOpenFile = {
+                            onOpenDuskFile(
+                                block.projectId,
+                                if (isManifestAttach) "" else block.relativePath
+                            )
+                        }
                     )
                 }
             }
@@ -567,6 +593,161 @@ fun MarkdownMessageContent(
                     text = if (showFullLongReply) "Show less" else "Show more",
                     style = MaterialTheme.typography.labelLarge
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuskFilesBundleCard(
+    links: List<MarkdownBlock.DuskFileLink>,
+    onOpenFile: (projectId: String, relativePath: String) -> Unit
+) {
+    var expanded by remember(links) { mutableStateOf(false) }
+    val primaryProjectId = links.firstOrNull()?.projectId.orEmpty()
+    val visibleLinks = if (expanded || links.size <= 3) links else links.take(3)
+    val hiddenCount = (links.size - visibleLinks.size).coerceAtLeast(0)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dusk_files_bundle_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = "${links.size} Dusk workspace files",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = links.sumOf { it.lineCount.coerceAtLeast(0) }.let { totalLines ->
+                                if (totalLines > 0) "$totalLines total lines · Tap any file to inspect"
+                                else "Tap any file to inspect in Dusk"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { onOpenFile(primaryProjectId, "") },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Browse")
+                }
+            }
+
+            visibleLinks.forEach { link ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenFile(link.projectId, link.relativePath) }
+                        .testTag("dusk_file_link_${link.relativePath}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (link.language in setOf("markdown", "text", "md")) {
+                                Icons.Outlined.Description
+                            } else {
+                                Icons.Outlined.Code
+                            },
+                            contentDescription = link.relativePath,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = link.label.ifBlank { link.relativePath },
+                            fontFamily = JetBrainsMonoFamily,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val badgeText = buildList {
+                            if (link.lineCount > 0) add("${link.lineCount}L")
+                            if (link.language.isNotBlank()) add(link.language)
+                        }.joinToString(" · ")
+                        if (badgeText.isNotBlank()) {
+                            Text(
+                                text = badgeText,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
+
+            if (links.size > 3) {
+                TextButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("dusk_files_bundle_toggle")
+                ) {
+                    Text(
+                        text = if (expanded) "Show fewer files" else "Show $hiddenCount more files",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
     }
@@ -668,6 +849,8 @@ private fun AioAttachmentCard(
     var physicalFile by remember(attachment.projectId, attachment.relativePath) { mutableStateOf<File?>(null) }
     var previewText by remember(attachment.projectId, attachment.relativePath) { mutableStateOf<String?>(null) }
     var showCodeModal by remember { mutableStateOf(false) }
+    var projectFileCount by remember(attachment.projectId) { mutableIntStateOf(0) }
+    var compilePassed by remember(attachment.projectId) { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(attachment.projectId, attachment.relativePath) {
         val vfs = container?.aioSandboxVfs ?: return@LaunchedEffect
@@ -675,6 +858,15 @@ private fun AioAttachmentCard(
             manifest = vfs.readManifest(attachment.projectId)
             val resolved = vfs.resolveFileForServing(attachment.projectId, attachment.relativePath)?.first
             physicalFile = resolved
+            if (attachment.relativePath.equals(AioSandboxVfs.MANIFEST_FILENAME, ignoreCase = true) ||
+                attachment.relativePath.endsWith("/${AioSandboxVfs.MANIFEST_FILENAME}", ignoreCase = true)
+            ) {
+                val compileFiles = vfs.readTextFilesForCompile(attachment.projectId)
+                projectFileCount = compileFiles.size
+                if (compileFiles.isNotEmpty()) {
+                    compilePassed = DuskProjectCompiler.compileAndCheck(attachment.projectId, compileFiles).passed
+                }
+            }
         }
     }
 
@@ -685,6 +877,11 @@ private fun AioAttachmentCard(
             val title = manifest?.title?.ifBlank { null } ?: attachment.note.ifBlank { "AIO Project" }
             val rev = manifest?.currentRevision ?: attachment.revision.coerceAtLeast(1)
             val isMoved = manifest?.status == "moved-on" || !manifest?.movedToProjectId.isNullOrBlank()
+            val entryPath = manifest?.entryPath.orEmpty()
+            val isRunnableWeb = entryPath.isBlank() ||
+                entryPath.endsWith(".html", true) ||
+                entryPath.endsWith(".htm", true) ||
+                entryPath.endsWith(".aio", true)
             val initials = title.split(" ").filter { it.isNotBlank() }.take(2)
                 .joinToString("") { it.first().uppercaseChar().toString() }.ifBlank { "AI" }
             val hashHue = kotlin.math.abs(attachment.projectId.hashCode()) % 360
@@ -737,7 +934,7 @@ private fun AioAttachmentCard(
                                 )
                             }
                         }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -762,14 +959,33 @@ private fun AioAttachmentCard(
                                     )
                                 }
                             }
-                            Text(
-                                text = "/projects/${manifest?.slug ?: attachment.projectId}/ · ${manifest?.category ?: "app"}",
-                                fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            val metaParts = buildList {
+                                add("/projects/${manifest?.slug ?: attachment.projectId}/")
+                                add(manifest?.category ?: "app")
+                                if (projectFileCount > 0) add("$projectFileCount files")
+                            }.joinToString(" · ")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = metaParts,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                compilePassed?.let { ok ->
+                                    Icon(
+                                        imageVector = if (ok) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                                        contentDescription = if (ok) "Checks passed" else "Check warning",
+                                        tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -779,12 +995,16 @@ private fun AioAttachmentCard(
                     ) {
                         Button(
                             onClick = {
-                                val intent = Intent(context, GameWindowActivity::class.java).apply {
-                                    putExtra("EXTRA_PROJECT_ID", attachment.projectId)
-                                    putExtra("EXTRA_GAME_TITLE", title)
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                if (isRunnableWeb) {
+                                    val intent = Intent(context, GameWindowActivity::class.java).apply {
+                                        putExtra("EXTRA_PROJECT_ID", attachment.projectId)
+                                        putExtra("EXTRA_GAME_TITLE", title)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                                    }
+                                    runCatching { context.startActivity(intent) }
+                                } else {
+                                    onOpenFile()
                                 }
-                                runCatching { context.startActivity(intent) }
                             },
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
@@ -792,9 +1012,13 @@ private fun AioAttachmentCard(
                                 .heightIn(min = 48.dp)
                                 .testTag("aio_attach_open_${attachment.projectId}")
                         ) {
-                            Icon(Icons.Outlined.PlayArrow, contentDescription = "Open project", modifier = Modifier.size(16.dp))
+                            Icon(
+                                imageVector = if (isRunnableWeb) Icons.Outlined.PlayArrow else Icons.Outlined.Code,
+                                contentDescription = if (isRunnableWeb) "Open project" else "Inspect workspace",
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(Modifier.width(4.dp))
-                            Text("Open")
+                            Text(if (isRunnableWeb) "Open" else "Explore")
                         }
                         OutlinedButton(
                             onClick = onOpenFile,

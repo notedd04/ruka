@@ -29,6 +29,7 @@ data class ToolExecResult(
     val audioPaths: List<String> = emptyList(),
     val offloadedTask: OffloadedTaskState? = null,
     val patchedFilePath: String? = null,
+    val patchedFilePaths: List<String> = emptyList(),
     val syntaxOk: Boolean = true
 )
 
@@ -1025,7 +1026,8 @@ class AioToolExecutor(
                     success = createdPaths.isNotEmpty(),
                     summary = "Scaffolded $title (${createdPaths.size} modular files)",
                     outputForModel = "[DUSK_SCAFFOLD OK project=$projectId template=$template storage=$storage files=${createdPaths.size}]:\n$fileLinks",
-                    patchedFilePath = manifest?.entryPath
+                    patchedFilePath = manifest?.entryPath ?: createdPaths.firstOrNull(),
+                    patchedFilePaths = createdPaths
                 )
             }
 
@@ -1070,11 +1072,13 @@ class AioToolExecutor(
                     val lang = RepoMapBuilder.inferLanguage(outcome.filePath, content)
                     "\n[[DUSK_FILE:$projectId:${outcome.filePath}|$lineCount|$lang]]"
                 } else ""
+                val writtenSingle = if (outcome.success && outcome.status != "no_op") outcome.filePath else null
                 ToolExecResult(
                     success = outcome.success,
                     summary = outcome.message.take(120),
                     outputForModel = outcome.toModelText() + linkSuffix,
-                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
+                    patchedFilePath = writtenSingle,
+                    patchedFilePaths = listOfNotNull(writtenSingle),
                     syntaxOk = outcome.syntaxOk
                 )
             }
@@ -1085,6 +1089,7 @@ class AioToolExecutor(
                     ToolExecResult(false, "No files supplied", "[WRITE_FILES_BATCH ERROR]: Provide non-empty files array.")
                 } else {
                     val written = mutableListOf<String>()
+                    val writtenPaths = mutableListOf<String>()
                     val failed = mutableListOf<String>()
                     var lastWrittenPath: String? = null
                     for (i in 0 until minOf(filesArr.length(), 20)) {
@@ -1101,6 +1106,7 @@ class AioToolExecutor(
                         )
                         if (out.success) {
                             lastWrittenPath = out.filePath
+                            writtenPaths += out.filePath
                             val lang = RepoMapBuilder.inferLanguage(out.filePath, fContent)
                             written += "[[DUSK_FILE:$projectId:${out.filePath}|${fContent.lines().size}|$lang]]"
                         } else {
@@ -1117,6 +1123,7 @@ class AioToolExecutor(
                             failed.forEach { append("ERR ").append(it).append('\n') }
                         },
                         patchedFilePath = lastWrittenPath,
+                        patchedFilePaths = writtenPaths,
                         syntaxOk = failed.isEmpty()
                     )
                 }

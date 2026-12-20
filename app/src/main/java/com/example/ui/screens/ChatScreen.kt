@@ -93,6 +93,7 @@ import androidx.compose.material.icons.outlined.Event
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
@@ -472,6 +473,7 @@ fun ChatScreen(
     onTogglePlanMode: () -> Unit = {},
     pendingPlanProposal: PlanProposalUi? = null,
     onRevisePlan: (feedback: String) -> Unit = {},
+    onDismissPlanProposal: () -> Unit = {},
     firstProjectStoragePromptVisible: Boolean = false,
     defaultStorageBackend: ProjectStorageBackend = ProjectStorageBackend.DUSK_LOCAL,
     onSelectFirstProjectStorage: (ProjectStorageBackend) -> Unit = {},
@@ -1539,7 +1541,12 @@ fun ChatScreen(
                                         com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(msg.content)
                                     } else emptyList()
                                 }
-                                if (!isGenerating && msg.id == messages.lastOrNull()?.id && proposedRoadmap.isNotEmpty()) {
+                                if (!isGenerating &&
+                                    msg.id == messages.lastOrNull()?.id &&
+                                    proposedRoadmap.isNotEmpty() &&
+                                    pendingPlanProposal == null &&
+                                    planModeEnabled
+                                ) {
                                     DotMatrixDraftCard(
                                         progressPercent = 40,
                                         draftTitle = "Proposed build plan",
@@ -1599,7 +1606,7 @@ fun ChatScreen(
                                         onClick = { onRetryCodingEngine(msg) },
                                         shape = RoundedCornerShape(8.dp),
                                         modifier = Modifier
-                                            .heightIn(min = 36.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("retry_coding_engine_btn")
                                     ) {
                                         Icon(
@@ -2085,23 +2092,29 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                            Surface(
-                                color = Color(0xCC0F172A),
-                                shape = CircleShape,
+                            Box(
+                                contentAlignment = Alignment.TopEnd,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(2.dp)
-                                    .size(22.dp)
+                                    .size(48.dp)
                                     .clickable { onRemoveAttachment(idx) }
                                     .testTag("chat_attachment_remove_$idx")
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = stringResource(R.string.cd_remove_attachment),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(12.dp)
-                                    )
+                                Surface(
+                                    color = Color(0xCC0F172A),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .padding(4.dp)
+                                        .size(22.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = stringResource(R.string.cd_remove_attachment),
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2233,86 +2246,36 @@ fun ChatScreen(
                 }
             }
 
-            // Plan Proposal Card with Proceed and Revise actions
+            // Redesigned Plan Proposal Blueprint Card (inline revise, full step list, rendered markdown preview, dismiss)
             val activeProposal = pendingPlanProposal
             if (activeProposal != null) {
-                var showReviseDialog by remember { mutableStateOf(false) }
-                var reviseText by remember { mutableStateOf("") }
-
-                if (showReviseDialog) {
-                    AlertDialog(
-                        onDismissRequest = { showReviseDialog = false },
-                        title = {
-                            Text(
-                                text = stringResource(R.string.plan_proposal_revise_cta),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = stringResource(R.string.plan_proposal_revise_hint),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                OutlinedTextField(
-                                    value = reviseText,
-                                    onValueChange = { reviseText = it },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 100.dp)
-                                        .testTag("plan_revise_input"),
-                                    placeholder = { Text("Describe changes to architecture, database, or modules...") }
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            Button(
-                                onClick = {
-                                    val feedback = reviseText.trim()
-                                    if (feedback.isNotBlank()) {
-                                        showReviseDialog = false
-                                        onRevisePlan(feedback)
-                                    }
-                                },
-                                modifier = Modifier.testTag("plan_revise_submit_btn")
-                            ) {
-                                Text("Revise")
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(
-                                onClick = { showReviseDialog = false },
-                                modifier = Modifier.testTag("plan_revise_cancel_btn")
-                            ) {
-                                Text("Cancel")
-                            }
-                        }
-                    )
-                }
+                var showInlineRevise by remember(activeProposal.projectId, activeProposal.title) { mutableStateOf(false) }
+                var showFullMarkdown by remember(activeProposal.projectId, activeProposal.title) { mutableStateOf(false) }
+                var reviseText by remember(activeProposal.projectId, activeProposal.title) { mutableStateOf("") }
 
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 760.dp)
                         .align(Alignment.CenterHorizontally)
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
                         .testTag("plan_proposal_card")
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        // Header row: badge + title + step count + 48dp dismiss button
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -2322,84 +2285,265 @@ fun ChatScreen(
                                 ) {
                                     Text(
                                         text = stringResource(R.string.plan_proposal_badge),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.6.sp
+                                        ),
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                     )
                                 }
-                                Text(
-                                    text = activeProposal.title.ifBlank { "Architecture Plan" },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = activeProposal.title.ifBlank { "Architecture Plan" },
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontFamily = SpaceGroteskFamily,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (activeProposal.milestones.isNotEmpty()) {
+                                        Text(
+                                            text = "${activeProposal.milestones.size} ${if (activeProposal.milestones.size == 1) "step" else "steps"} · Ready to review",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = onDismissPlanProposal,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("plan_proposal_dismiss_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss plan proposal",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
 
-                        if (activeProposal.markdown.isNotBlank()) {
-                            Text(
-                                text = activeProposal.markdown.take(300).trim() + if (activeProposal.markdown.length > 300) "…" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        // All planned steps shown cleanly (scrollable if long)
+                        if (activeProposal.milestones.isNotEmpty()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 4.dp)
+                                    .heightIn(max = 196.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                activeProposal.milestones.forEachIndexed { idx, ms ->
+                                    val stepId = ms.id.ifBlank { "P${idx + 1}" }
+                                    val cleanLabel = ms.label
+                                        .removePrefix("$stepId ")
+                                        .removePrefix("${stepId}: ")
+                                        .trim()
+                                        .ifBlank { ms.label }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                            shape = RoundedCornerShape(5.dp)
+                                        ) {
+                                            Text(
+                                                text = stepId,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = JetBrainsMonoFamily,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 10.sp
+                                                ),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = cleanLabel,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (ms.detail.isNotBlank()) {
+                                                Text(
+                                                    text = ms.detail,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
-                        if (activeProposal.milestones.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                activeProposal.milestones.take(4).forEach { ms ->
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                        // Expandable rendered Markdown plan details
+                        if (activeProposal.markdown.isNotBlank()) {
+                            Surface(
+                                color = Color.Transparent,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 4.dp)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showFullMarkdown = !showFullMarkdown }
+                                    .testTag("plan_proposal_expand_md_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (showFullMarkdown) "Hide full plan details" else "View full plan details",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Icon(
+                                        imageVector = if (showFullMarkdown) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            AnimatedVisibility(visible = showFullMarkdown) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = 4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 220.dp)
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(12.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primary)
-                                        )
-                                        Text(
-                                            text = ms.label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = MaterialTheme.colorScheme.onSurface
+                                        MarkdownMessageContent(
+                                            markdown = activeProposal.markdown,
+                                            isStreaming = false,
+                                            foldLongReplies = false
                                         )
                                     }
                                 }
                             }
                         }
 
+                        // Inline revise input (replaces nested AlertDialog)
+                        AnimatedVisibility(visible = showInlineRevise) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.plan_proposal_revise_hint),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = reviseText,
+                                    onValueChange = { reviseText = it },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 84.dp)
+                                        .testTag("plan_revise_input"),
+                                    placeholder = { Text("Describe changes to steps, architecture, or files…") },
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                            }
+                        }
+
+                        // Action footer: 48dp touch targets
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedButton(
-                                onClick = { showReviseDialog = true },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("plan_proposal_revise_btn")
-                            ) {
-                                Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.plan_proposal_revise_cta))
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Button(
-                                onClick = onProceedPlan,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("plan_proposal_proceed_btn")
-                            ) {
-                                Text(stringResource(R.string.roadmap_proceed_cta))
-                                Spacer(Modifier.width(6.dp))
-                                Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            if (showInlineRevise) {
+                                TextButton(
+                                    onClick = {
+                                        showInlineRevise = false
+                                        reviseText = ""
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("plan_revise_cancel_btn")
+                                ) {
+                                    Text("Cancel")
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Button(
+                                    onClick = {
+                                        val feedback = reviseText.trim()
+                                        if (feedback.isNotBlank()) {
+                                            showInlineRevise = false
+                                            reviseText = ""
+                                            onRevisePlan(feedback)
+                                        }
+                                    },
+                                    enabled = reviseText.trim().isNotBlank(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("plan_revise_submit_btn")
+                                ) {
+                                    Text("Send revision")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { showInlineRevise = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("plan_proposal_revise_btn")
+                                ) {
+                                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.plan_proposal_revise_cta), maxLines = 1)
+                                }
+                                Button(
+                                    onClick = onProceedPlan,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("plan_proposal_proceed_btn")
+                                ) {
+                                    Text(stringResource(R.string.roadmap_proceed_cta), maxLines = 1)
+                                    Spacer(Modifier.width(6.dp))
+                                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
@@ -2421,6 +2565,7 @@ fun ChatScreen(
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clickable { onTogglePlanMode() }
                                 .testTag("chat_mode_chip_plan")
                         ) {
@@ -2456,6 +2601,7 @@ fun ChatScreen(
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clickable { onToggleHighThinking() }
                                 .testTag("chat_mode_chip_deep_think")
                         ) {
@@ -2491,6 +2637,7 @@ fun ChatScreen(
                             shape = RoundedCornerShape(8.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clickable { onToggleSearchGrounding() }
                                 .testTag("chat_mode_chip_web_search")
                         ) {
@@ -3350,6 +3497,8 @@ fun ChatScreen(
             roadmapMilestones = roadmapState?.milestones.orEmpty(),
             planPoints = roadmapState?.planPoints.orEmpty(),
             activityByPoint = roadmapState?.activityByPoint.orEmpty(),
+            planPhaseLabel = roadmapState?.planPhaseName.orEmpty(),
+            isCurrentProjectPlan = roadmapState?.planPoints?.isNotEmpty() == true,
             title = stringResource(R.string.summary_sheet_title),
             onDismiss = { summarySheetConfig = null }
         )

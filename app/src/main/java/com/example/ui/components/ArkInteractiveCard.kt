@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
@@ -401,33 +402,143 @@ fun ArkInteractiveCard(
                 )
             }
 
-            // Single top-right Star button (48dp touch target, sleek translucent dark circle inside)
-            IconButton(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleStar(contentHash, cleanTitle, rawSource)
-                },
+            // Subtle bottom gradient scrim with title, category/quality metadata, and tap-to-open cue
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Transparent,
+                                Color(0x99060912),
+                                Color(0xE0060912)
+                            )
+                        )
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = cleanTitle,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val metaParts = buildList {
+                                if (genre.isNotBlank()) add(genre)
+                                studioBar?.tier?.label?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                add("${sizeKb} KB")
+                            }.joinToString(" · ")
+                            Text(
+                                text = metaParts,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.5.sp,
+                                color = Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        color = palette.accentPrimary.copy(alpha = 0.90f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = actionLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.OpenInNew,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Top-right 48dp More & Star buttons (clear discoverability + 48dp touch targets)
+            Row(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(48.dp)
-                    .testTag("creation_star_button")
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showActionsMenu = true
+                    },
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isStarred) Color(0xCC181205) else Color(0x7A070B14)
-                        )
+                        .size(48.dp)
+                        .testTag("creation_more_button")
                 ) {
-                    Icon(
-                        imageVector = if (isStarred) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        contentDescription = if (isStarred) "Unstar $cleanTitle" else "Star $cleanTitle to save permanently",
-                        tint = if (isStarred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier.size(19.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x7A070B14))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MoreVert,
+                            contentDescription = "More options for $cleanTitle",
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleStar(contentHash, cleanTitle, rawSource)
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("creation_star_button")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isStarred) Color(0xCC181205) else Color(0x7A070B14)
+                            )
+                    ) {
+                        Icon(
+                            imageVector = if (isStarred) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            contentDescription = if (isStarred) "Unstar $cleanTitle" else "Star $cleanTitle to save permanently",
+                            tint = if (isStarred) Color(0xFFFBBF24) else Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
 
@@ -678,7 +789,7 @@ fun ArkInteractiveCard(
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 10.5.sp,
                             lineHeight = 15.sp,
-                            color = Color(0xFFDDE6F5),
+                            color = if (tokens.isDark) Color(0xFFDDE6F5) else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .verticalScroll(rememberScrollState())
                                 .horizontalScroll(rememberScrollState())

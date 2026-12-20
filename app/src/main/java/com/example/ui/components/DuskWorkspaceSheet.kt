@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Build
@@ -47,11 +48,14 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -157,7 +161,9 @@ fun DuskWorkspaceSheet(
                 ?: "ws_aio_dev"
         )
     }
-    var openedFilePath by remember(initialFilePath) { mutableStateOf(initialFilePath) }
+    var openedFilePath by remember(initialFilePath) {
+        mutableStateOf(initialFilePath?.takeIf { it.isNotBlank() })
+    }
     var fileText by remember { mutableStateOf("") }
     var editDraft by remember { mutableStateOf("") }
     var isEditingFile by remember { mutableStateOf(false) }
@@ -166,6 +172,9 @@ fun DuskWorkspaceSheet(
     var elevationWarning by remember { mutableStateOf<Pair<String, String>?>(null) }
     var lastAckElevationId by remember { mutableStateOf<String?>(null) }
     var showExportMenu by remember { mutableStateOf(false) }
+    var planExpanded by remember { mutableStateOf(false) }
+    var showNewFileDialog by remember { mutableStateOf(false) }
+    var newFilePathInput by remember { mutableStateOf("src/module.js") }
 
     val selectedManifest = remember(projects, selectedProjectId) {
         projects.firstOrNull { it.projectId == selectedProjectId }
@@ -637,7 +646,7 @@ fun DuskWorkspaceSheet(
                 }
             }
 
-            // Compact active plan/roadmap summary pill
+            // Expandable active plan/roadmap summary card
             val activePlan = planState?.takeIf { it.projectId == selectedProjectId && it.points.isNotEmpty() }
             if (activePlan != null) {
                 val doneCount = activePlan.points.count {
@@ -652,40 +661,98 @@ fun DuskWorkspaceSheet(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().testTag("dusk_plan_summary_strip")
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { planExpanded = !planExpanded }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "Plan: ${activePlan.phase.label} · $doneCount/${activePlan.points.size} done",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            val detail = when {
-                                blockedPt != null -> "Blocked ${blockedPt.id}: ${blockedPt.reason}"
-                                activePt != null -> "Active ${activePt.id}: ${activePt.title}"
-                                else -> activePlan.planTitle
-                            }
-                            Text(
-                                text = detail,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (blockedPt != null) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (activeFiles.any { it.relativePath.equals("docs/ROADMAP.md", true) }) {
-                            TextButton(
-                                onClick = {
-                                    selectedTab = 0
-                                    openedFilePath = "docs/ROADMAP.md"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Plan: ${activePlan.phase.label} · $doneCount/${activePlan.points.size} done",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                val detail = when {
+                                    blockedPt != null -> "Blocked ${blockedPt.id}: ${blockedPt.reason}"
+                                    activePt != null -> "Active ${activePt.id}: ${activePt.title}"
+                                    else -> activePlan.planTitle
                                 }
-                            ) {
-                                Text("Roadmap", maxLines = 1)
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (blockedPt != null) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (activeFiles.any { it.relativePath.equals("docs/ROADMAP.md", true) }) {
+                                    TextButton(
+                                        onClick = {
+                                            selectedTab = 0
+                                            openedFilePath = "docs/ROADMAP.md"
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Roadmap", maxLines = 1)
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { planExpanded = !planExpanded },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (planExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = if (planExpanded) "Collapse plan milestones" else "Expand plan milestones",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (planExpanded) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            activePlan.points.forEach { pt ->
+                                val statusColor = when (pt.status) {
+                                    PlanPointStatus.DONE -> MaterialTheme.colorScheme.primary
+                                    PlanPointStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                                    PlanPointStatus.IN_PROGRESS, PlanPointStatus.VERIFYING -> MaterialTheme.colorScheme.tertiary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = pt.id,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = statusColor
+                                    )
+                                    Text(
+                                        text = pt.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = pt.status.label,
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.sp,
+                                        color = statusColor
+                                    )
+                                }
                             }
                         }
                     }
@@ -808,7 +875,26 @@ fun DuskWorkspaceSheet(
                         }
                     }
                 } else {
-                    // File Explorer Tree
+                    // File Explorer Header (+ New File) & Tree
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${activeFiles.size} file${if (activeFiles.size == 1) "" else "s"} in workspace",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(
+                            onClick = { showNewFileDialog = true },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("dusk_new_file_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.NoteAdd, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("New File")
+                        }
+                    }
                     if (activeFiles.isEmpty()) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -824,17 +910,27 @@ fun DuskWorkspaceSheet(
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 Text(
-                                    text = "Ask AIO to scaffold an Android app, game engine, or alarm system, or run `dusk init android_app` in the Terminal tab.",
+                                    text = "Ask AIO to scaffold an Android app, game engine, or alarm system, tap New File, or run `dusk init android_app` in Terminal.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                OutlinedButton(
-                                    onClick = { selectedTab = 1 },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Open Dusk Terminal")
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { showNewFileDialog = true },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Outlined.NoteAdd, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("New File")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { selectedTab = 1 },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Terminal")
+                                    }
                                 }
                             }
                         }
@@ -891,6 +987,42 @@ fun DuskWorkspaceSheet(
                                 }
                             }
                         }
+                    }
+                    if (showNewFileDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showNewFileDialog = false },
+                            title = { Text("New Dusk File", fontFamily = SpaceGroteskFamily) },
+                            text = {
+                                OutlinedTextField(
+                                    value = newFilePathInput,
+                                    onValueChange = { newFilePathInput = it },
+                                    label = { Text("Relative path (e.g. src/app.js)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().testTag("dusk_new_file_path_input")
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        val cleanPath = newFilePathInput.trim().trimStart('/').replace("\\", "/")
+                                        if (cleanPath.isNotBlank()) {
+                                            onSaveFile(selectedProjectId, cleanPath, "// $cleanPath\n")
+                                            showNewFileDialog = false
+                                            openedFilePath = cleanPath
+                                            editDraft = "// $cleanPath\n"
+                                            fileText = editDraft
+                                            isEditingFile = true
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("dusk_create_file_confirm_btn")
+                                ) {
+                                    Text("Create")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showNewFileDialog = false }) { Text("Cancel") }
+                            }
+                        )
                     }
                 }
             } else {

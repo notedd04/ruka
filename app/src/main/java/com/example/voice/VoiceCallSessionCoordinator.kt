@@ -57,6 +57,12 @@ enum class VoiceCallPhase {
     ERROR
 }
 
+enum class VoiceAudioRoute(val label: String) {
+    SPEAKER("Speaker"),
+    EARPIECE("Earpiece"),
+    BLUETOOTH("Bluetooth")
+}
+
 data class VoiceTranscriptTurn(
     val id: String = UUID.randomUUID().toString(),
     val isUser: Boolean,
@@ -85,6 +91,7 @@ data class VoiceCallUiState(
     val lastTtsNotice: String? = null,
     val activeActionReceipt: String? = null,
     val isMuted: Boolean = false,
+    val audioRoute: VoiceAudioRoute = VoiceAudioRoute.SPEAKER,
     val extendedVisuals: Boolean = true,
     val themeProfile: ThemeProfile = ThemeProfile.COBALT_OBSIDIAN,
     val liveUserPartial: String = "",

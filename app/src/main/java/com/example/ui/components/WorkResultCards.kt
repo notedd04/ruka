@@ -27,6 +27,8 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
@@ -738,9 +740,9 @@ fun PinnedPlanCard(
     var reviseDraft by remember { mutableStateOf("") }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("pinned_plan_card")
@@ -753,18 +755,23 @@ fun PinnedPlanCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clickable { expanded = !expanded },
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isBuildStarted) "Build plan (collapsed)" else "Build plan",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = if (isBuildStarted) "Build plan" else "Proposed build plan",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = SpaceGroteskFamily,
+                            fontWeight = FontWeight.SemiBold
+                        ),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (expanded) "Tap to collapse" else "Tap to show full plan",
+                        text = if (expanded) "Tap to collapse" else "Tap to review full plan",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -773,14 +780,29 @@ fun PinnedPlanCard(
                     text = if (isBuildStarted) "Active" else if (isPlanReadyForApproval) "Ready" else "Draft",
                     tone = if (isBuildStarted) AioBadgeTone.ACCENT else AioBadgeTone.POSITIVE
                 )
+                Icon(
+                    imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse plan" else "Expand plan",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
             }
             if (expanded) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                MarkdownMessageContent(
-                    markdown = planMarkdown,
-                    isStreaming = false,
-                    foldLongReplies = true
-                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(modifier = Modifier.padding(12.dp)) {
+                        MarkdownMessageContent(
+                            markdown = planMarkdown,
+                            isStreaming = false,
+                            foldLongReplies = true
+                        )
+                    }
+                }
                 if (isPlanReadyForApproval && !isBuildStarted) {
                     if (showReviseField) {
                         OutlinedTextField(
@@ -788,33 +810,55 @@ fun PinnedPlanCard(
                             onValueChange = { reviseDraft = it },
                             label = { Text("What should change in this plan?") },
                             modifier = Modifier.fillMaxWidth(),
-                            maxLines = 3
+                            maxLines = 3,
+                            shape = RoundedCornerShape(12.dp)
                         )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AioSecondaryButton(
-                            text = if (showReviseField) "Send revision" else "Revise Plan",
-                            onClick = {
-                                if (showReviseField && reviseDraft.isNotBlank()) {
-                                    onRevisePlan(reviseDraft.trim())
+                        if (showReviseField) {
+                            TextButton(
+                                onClick = {
                                     showReviseField = false
                                     reviseDraft = ""
-                                } else {
-                                    showReviseField = !showReviseField
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        AioPrimaryButton(
-                            text = "Proceed",
-                            onClick = onProceed,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("plan_proceed_btn")
-                        )
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text("Cancel")
+                            }
+                            Spacer(Modifier.weight(1f))
+                            AioPrimaryButton(
+                                text = "Send revision",
+                                onClick = {
+                                    if (reviseDraft.isNotBlank()) {
+                                        onRevisePlan(reviseDraft.trim())
+                                        showReviseField = false
+                                        reviseDraft = ""
+                                    }
+                                },
+                                enabled = reviseDraft.isNotBlank(),
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        } else {
+                            AioSecondaryButton(
+                                text = "Revise",
+                                onClick = { showReviseField = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            )
+                            AioPrimaryButton(
+                                text = "Proceed",
+                                onClick = onProceed,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("plan_proceed_btn")
+                            )
+                        }
                     }
                 }
             }

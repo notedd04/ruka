@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Code
@@ -65,6 +66,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.VideogameAsset
+import com.example.engine.DuskBackgroundBuildStatus
+import com.example.engine.FindingSeverity
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -325,8 +328,10 @@ fun CreationsScreen(
     onDeleteCreativeAsset: (String) -> Unit,
     activeTombstones: List<DeletedCreationTombstoneEntity> = emptyList(),
     duskManifestsByProjectId: Map<String, VfsManifest> = emptyMap(),
+    duskBuildStatus: DuskBackgroundBuildStatus? = null,
     onDeleteHistoricalCreation: (title: String, contentHash: String, projectId: String, conversationId: String) -> Unit = { _, _, _, _ -> },
     onOpenInDusk: (projectId: String) -> Unit = {},
+    onRunDuskCheck: ((projectId: String) -> Unit)? = null,
     onBuildApkInCi: (projectId: String, title: String) -> Unit = { _, _ -> },
     modularMigrationNotice: String? = null,
     canUndoModularMigration: Boolean = false,
@@ -334,6 +339,7 @@ fun CreationsScreen(
     onDismissModularMigrationNotice: () -> Unit = {},
     onToggleFavoriteManifest: (String) -> Unit = {},
     onExportProjectAiop: (suspend (String) -> Pair<String, ByteArray>?)? = null,
+    onExportProjectZip: (suspend (String) -> Pair<String, ByteArray>?)? = null,
     onImportProjectAiopBytes: ((ByteArray) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -682,12 +688,17 @@ fun CreationsScreen(
         runCatching { context.startActivity(Intent.createChooser(sendIntent, "Share $title")) }
     }
 
-    fun shareAiop(projectId: String) {
-        val exporter = onExportProjectAiop ?: return
+    fun shareArchive(
+        projectId: String,
+        exporter: (suspend (String) -> Pair<String, ByteArray>?)?,
+        mimeType: String,
+        errorText: String
+    ) {
+        if (exporter == null) return
         scope.launch {
             val pair = exporter(projectId)
             if (pair == null) {
-                Toast.makeText(context, "Could not export .aiop archive.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, errorText, Toast.LENGTH_SHORT).show()
                 return@launch
             }
             val (fileName, bytes) = pair
@@ -697,7 +708,7 @@ fun CreationsScreen(
             }
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/octet-stream"
+                type = mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, fileName)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -1093,8 +1104,15 @@ fun CreationsScreen(
                                     onInstallApp = { installWizardItem = item },
                                     onShare = { shareText("${item.title}.html", item.htmlContent) },
                                     onExportAiop = item.projectId.takeIf { it.isNotBlank() && onExportProjectAiop != null }?.let { pid ->
-                                        { shareAiop(pid) }
+                                        { shareArchive(pid, onExportProjectAiop, "application/octet-stream", "Could not export .aiop archive.") }
                                     },
+                                    onExportZip = item.projectId.takeIf { it.isNotBlank() && onExportProjectZip != null }?.let { pid ->
+                                        { shareArchive(pid, onExportProjectZip, "application/zip", "Could not export .zip archive.") }
+                                    },
+                                    onRunDuskCheck = item.projectId.takeIf { it.isNotBlank() && onRunDuskCheck != null }?.let { pid ->
+                                        { onRunDuskCheck?.invoke(pid) }
+                                    },
+                                    projectBuildStatus = duskBuildStatus?.takeIf { item.projectId.isNotBlank() && it.projectId == item.projectId },
                                     onOpenInDusk = item.projectId.takeIf { it.isNotBlank() }?.let { pid -> { onOpenInDusk(pid) } },
                                     onBuildApk = item.projectId.takeIf { it.isNotBlank() }?.let { pid -> { onBuildApkInCi(pid, item.title) } },
                                     onDelete = {
@@ -1785,7 +1803,7 @@ fun CreationsScreen(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(36.dp)
+                                .heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
@@ -1842,6 +1860,9 @@ private fun InteractiveCreationCard(
     onInstallApp: () -> Unit,
     onShare: () -> Unit,
     onExportAiop: (() -> Unit)? = null,
+    onExportZip: (() -> Unit)? = null,
+    onRunDuskCheck: (() -> Unit)? = null,
+    projectBuildStatus: DuskBackgroundBuildStatus? = null,
     onOpenInDusk: (() -> Unit)? = null,
     onBuildApk: (() -> Unit)? = null,
     onDelete: (() -> Unit)?
@@ -1914,52 +1935,132 @@ private fun InteractiveCreationCard(
                 )
             }
 
-            // Quick-install standalone APK / icon studio button (top-start)
-            IconButton(
-                onClick = onInstallApp,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .size(48.dp)
-                    .testTag("creations_install_${item.contentHash}")
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
+            // Quick action button (top-start): Install APK for standalone HTML/AIO apps, or Open in Dusk for multi-file projects
+            val hasStandaloneHtml = !item.isManifestOnly && item.htmlContent.isNotBlank()
+            if (hasStandaloneHtml) {
+                IconButton(
+                    onClick = onInstallApp,
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x990C111B))
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(48.dp)
+                        .testTag("creations_install_${item.contentHash}")
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.InstallMobile,
-                        contentDescription = "Install ${item.title} as standalone APK or shortcut",
-                        tint = Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x990C111B))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.InstallMobile,
+                            contentDescription = "Install ${item.title} as standalone APK or shortcut",
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            } else if (onOpenInDusk != null) {
+                IconButton(
+                    onClick = onOpenInDusk,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(48.dp)
+                        .testTag("creations_dusk_${item.contentHash}")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x990C111B))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Code,
+                            contentDescription = "Open ${item.title} in Dusk Explorer",
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            if (item.movedToProjectId.isNotBlank() || item.movedNote.isNotBlank() || item.storageBackend.isNotBlank()) {
-                val badgeText = when {
+            val badgeText = if (item.movedToProjectId.isNotBlank() || item.movedNote.isNotBlank() || item.storageBackend.isNotBlank() || projectBuildStatus != null) {
+                val baseBadge = when {
                     item.movedNote.isNotBlank() -> item.movedNote
                     item.movedToProjectId.isNotBlank() -> "Moved on to r${item.manifestRevision}"
                     item.storageBackend.equals("google_drive", true) -> "Google Drive"
                     item.storageBackend.equals("dusk_local", true) -> "Dusk 4 GB"
-                    else -> "GitHub"
+                    item.storageBackend.isNotBlank() -> "GitHub"
+                    else -> ""
                 }
-                Surface(
-                    color = Color(0xAA0C111B),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                val errCount = projectBuildStatus?.lastReport?.findings?.count { it.severity == FindingSeverity.ERROR } ?: 0
+                val checkPassed = projectBuildStatus?.lastReport?.passed
+                val checkSuffix = projectBuildStatus?.let { status ->
+                    when {
+                        status.isRunning -> "Checking ${status.progressPercent}%"
+                        checkPassed == true -> "Checks OK"
+                        checkPassed == false && errCount > 0 -> "$errCount error(s)"
+                        !status.errorMessage.isNullOrBlank() -> "Check failed"
+                        else -> ""
+                    }
+                }.orEmpty()
+                listOf(baseBadge, checkSuffix).filter { it.isNotBlank() }.joinToString(" · ") to (checkPassed == false && errCount > 0)
+            } else {
+                "" to false
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Transparent,
+                                Color(0x99060912),
+                                Color(0xE6060912)
+                            )
+                        )
                     )
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = item.title,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val subLabel = listOfNotNull(
+                            item.categoryLabel.takeIf { it.isNotBlank() },
+                            badgeText.first.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                        if (subLabel.isNotBlank()) {
+                            Text(
+                                text = subLabel,
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = if (badgeText.second) Color(0xFFFCA5A5) else Color.White.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 
@@ -2056,6 +2157,26 @@ private fun InteractiveCreationCard(
                             onClick = {
                                 menuExpanded = false
                                 onOpenInDusk()
+                            }
+                        )
+                    }
+                    if (onRunDuskCheck != null) {
+                        DropdownMenuItem(
+                            text = { Text("Run Dusk Check") },
+                            leadingIcon = { Icon(Icons.Outlined.Build, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onRunDuskCheck()
+                            }
+                        )
+                    }
+                    if (onExportZip != null) {
+                        DropdownMenuItem(
+                            text = { Text("Export .zip") },
+                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                            onClick = {
+                                menuExpanded = false
+                                onExportZip()
                             }
                         )
                     }

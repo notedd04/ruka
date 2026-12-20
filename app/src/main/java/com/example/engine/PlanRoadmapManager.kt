@@ -125,7 +125,29 @@ class PlanRoadmapManager(
         private val ROADMAP_LINE_REGEX = Regex(
             """^\s*-\s*\[([ /~xX!\-])\]\s*(P\d+)\s+([^\n]+?)\s*$"""
         )
-        private val META_PAREN_REGEX = Regex("""\s*\(([^()]*)\)\s*$""")
+        private fun extractTrailingMetaParen(raw: String): Pair<String, String>? {
+            if (!raw.endsWith(')')) return null
+            var depth = 0
+            for (i in raw.lastIndex downTo 0) {
+                when (raw[i]) {
+                    ')' -> depth++
+                    '(' -> {
+                        depth--
+                        if (depth == 0) {
+                            val inner = raw.substring(i + 1, raw.lastIndex).trim()
+                            val isMeta = inner.startsWith("check:") ||
+                                inner.startsWith("deliverable:") ||
+                                inner.startsWith("reason:") ||
+                                inner.startsWith("evidence:")
+                            return if (isMeta) {
+                                raw.substring(0, i).trim() to inner
+                            } else null
+                        }
+                    }
+                }
+            }
+            return null
+        }
 
         private val PLAN_MODE_MUTATION_TOOLS = setOf(
             "write_file", "write_files_batch", "dusk_scaffold",
@@ -169,9 +191,9 @@ class PlanRoadmapManager(
                 var deliverable = ""
                 var reason = ""
                 var evidence = ""
-                val metaMatch = META_PAREN_REGEX.find(rawRest)
-                val cleanTitle = if (metaMatch != null) {
-                    val metaStr = metaMatch.groupValues[1]
+                val extracted = extractTrailingMetaParen(rawRest)
+                val cleanTitle = if (extracted != null) {
+                    val (titlePart, metaStr) = extracted
                     metaStr.split(';').forEach { part ->
                         val kv = part.split(':', limit = 2)
                         if (kv.size == 2) {
@@ -185,7 +207,7 @@ class PlanRoadmapManager(
                             }
                         }
                     }
-                    rawRest.removeRange(metaMatch.range).trim()
+                    titlePart
                 } else {
                     rawRest
                 }
@@ -276,6 +298,19 @@ class PlanRoadmapManager(
             ?: manifest?.title?.let { "$it Plan" }
             ?: "Implementation Plan"
 
+        val persistedMeta = readPlanMetaSync(projectId)
+        val defaultAwaiting = inferredPhase == PlanPhase.PLAN && parsedPoints.isNotEmpty()
+        val effectiveAwaiting = if (persistedMeta != null) {
+            persistedMeta.optBoolean("awaitingApproval", defaultAwaiting) && parsedPoints.isNotEmpty() && inferredPhase == PlanPhase.PLAN
+        } else {
+            defaultAwaiting
+        }
+        val effectiveApproved = if (persistedMeta != null && inferredPhase != PlanPhase.PLAN) {
+            true
+        } else {
+            inferredPhase != PlanPhase.PLAN
+        }
+
         val state = PlanState(
             projectId = projectId,
             planTitle = titleFromPlan,
@@ -283,8 +318,8 @@ class PlanRoadmapManager(
             phase = inferredPhase,
             points = parsedPoints,
             activePointId = activePt?.id,
-            awaitingApproval = inferredPhase == PlanPhase.PLAN && parsedPoints.isNotEmpty(),
-            planApproved = inferredPhase != PlanPhase.PLAN,
+            awaitingApproval = effectiveAwaiting,
+            planApproved = effectiveApproved,
             activityByPoint = activity
         )
         statesByProject[projectId] = state
@@ -448,6 +483,21 @@ class PlanRoadmapManager(
             planApproved = false
         )
         persistPlanFilesSync(next)
+        next
+    }
+
+    /**
+     * Dismisses a pending plan proposal both in memory and on disk so it won't reappear
+     * or block subsequent normal build turns.
+     */
+    suspend fun dismissProposal(projectId: String): PlanState = withContext(Dispatchers.IO) {
+        val current = loadOrRehydrate(projectId)
+        val next = current.copy(
+            awaitingApproval = false,
+            planApproved = false
+        )
+        saveStateSync(next)
+        writePlanMetaSync(projectId, awaitingApproval = false, dismissed = true)
         next
     }
 
@@ -792,8 +842,8 @@ class PlanRoadmapManager(
         val state = loadOrRehydrate(projectId)
         val normTool = toolName.lowercase().trim()
 
-        // 1. Plan Phase Read-Only Guard
-        if ((isPlanRun || (state.points.isNotEmpty() && state.phase == PlanPhase.PLAN)) &&
+        // 1. Plan Phase Read-Only Guard (allow normal builds after owner dismisses an unapproved proposal)
+        if ((isPlanRun || (state.points.isNotEmpty() && state.phase == PlanPhase.PLAN && state.awaitingApproval)) &&
             normTool in PLAN_MODE_MUTATION_TOOLS
         ) {
             return@withContext Result.failure(
@@ -1097,12 +1147,38 @@ class PlanRoadmapManager(
                 }
             }
         }
+        writePlanMetaSync(
+            projectId = state.projectId,
+            awaitingApproval = state.awaitingApproval,
+            dismissed = false
+        )
     }
 
     private fun saveStateSync(state: PlanState) {
         statesByProject[state.projectId] = state
         _activePlanState.value = state
     }
+
+    private fun writePlanMetaSync(projectId: String, awaitingApproval: Boolean, dismissed: Boolean) {
+        runCatching {
+            val root = vfs.projectDir(projectId)
+            val metaFile = File(root, ".aio/work/plan_meta.json")
+            metaFile.parentFile?.mkdirs()
+            metaFile.writeText(
+                JSONObject()
+                    .put("awaitingApproval", awaitingApproval)
+                    .put("dismissed", dismissed)
+                    .put("updatedAtMillis", System.currentTimeMillis())
+                    .toString()
+            )
+        }
+    }
+
+    private fun readPlanMetaSync(projectId: String): JSONObject? = runCatching {
+        val root = vfs.projectDir(projectId)
+        val metaFile = File(root, ".aio/work/plan_meta.json")
+        if (metaFile.exists() && metaFile.isFile) JSONObject(metaFile.readText()) else null
+    }.getOrNull()
 
     private fun ensurePointBriefExistsSync(projectId: String, point: PlanPoint) {
         val root = vfs.projectDir(projectId)

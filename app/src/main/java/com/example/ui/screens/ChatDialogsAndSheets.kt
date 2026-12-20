@@ -55,8 +55,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.BluetoothAudio
 import androidx.compose.material.icons.outlined.CallEnd
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Check
@@ -70,11 +72,13 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PhoneInTalk
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
+import com.example.voice.VoiceAudioRoute
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -83,6 +87,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,6 +101,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.example.ui.components.SyncSheetSystemBars
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -898,8 +904,7 @@ fun ContextInspectorSheet(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Suppress("UNUSED_PARAMETER")
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun UniversalVoiceCallOverlay(
     state: VoiceCallUiState,
@@ -910,6 +915,7 @@ fun UniversalVoiceCallOverlay(
     onMinimize: () -> Unit,
     onInterruptOrSpeakTap: () -> Unit,
     onToggleMute: () -> Unit = {},
+    onCycleAudioRoute: () -> Unit = {},
     onSelectPipeline: (VoicePipelineMode) -> Unit = {},
     onToggleFallbackRecording: (Boolean) -> Unit,
     onToggleNaturalVoice: () -> Unit = {},
@@ -989,13 +995,13 @@ fun UniversalVoiceCallOverlay(
 
     val hostView = androidx.compose.ui.platform.LocalView.current
     if (!hostView.isInEditMode) {
-        DisposableEffect(hostView) {
+        DisposableEffect(hostView, tokens.isDark) {
             val win = (hostView.context as? Activity)?.window
             val ctrl = win?.let { androidx.core.view.WindowCompat.getInsetsController(it, hostView) }
             val prevLightStatus = ctrl?.isAppearanceLightStatusBars
             val prevLightNav = ctrl?.isAppearanceLightNavigationBars
-            ctrl?.isAppearanceLightStatusBars = false
-            ctrl?.isAppearanceLightNavigationBars = false
+            ctrl?.isAppearanceLightStatusBars = !tokens.isDark
+            ctrl?.isAppearanceLightNavigationBars = !tokens.isDark
             onDispose {
                 if (prevLightStatus != null) ctrl.isAppearanceLightStatusBars = prevLightStatus
                 if (prevLightNav != null) ctrl.isAppearanceLightNavigationBars = prevLightNav
@@ -1018,20 +1024,27 @@ fun UniversalVoiceCallOverlay(
         "%d:%02d".format(callSeconds / 60, callSeconds % 60)
     }
 
+    val colorScheme = MaterialTheme.colorScheme
+    val topControlBg = colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
+    val topControlBorder = colorScheme.outlineVariant.copy(alpha = 0.65f)
+    val activeControlBorder = colorScheme.primary.copy(alpha = 0.65f)
+    val mutedBadgeBg = colorScheme.errorContainer
+    val mutedBadgeContent = colorScheme.onErrorContainer
+
     // Rendered as a true in-window full-bleed surface so Oppo ColorOS and other OEM ROMs
     // never letterbox or clip the call screen inside a compatibility Dialog window.
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0D14))
+            .background(tokens.voiceBackdrop)
     ) {
         val isError = state.phase == VoiceCallPhase.ERROR
         val isActiveSpeech = state.phase == VoiceCallPhase.SPEAKING || state.phase == VoiceCallPhase.LISTENING
         val isThinking = state.phase == VoiceCallPhase.THINKING || state.phase == VoiceCallPhase.CONNECTING
         val phaseAccent = when {
-            isError -> Color(0xFFE07A74)
-            state.isMuted -> Color(0xFF6E7787)
-            state.phase == VoiceCallPhase.SPEAKING -> tokens.highlightRim
+            isError -> colorScheme.error
+            state.isMuted -> colorScheme.outline
+            state.phase == VoiceCallPhase.SPEAKING -> if (tokens.isDark) tokens.highlightRim else colorScheme.primary
             state.phase == VoiceCallPhase.LISTENING -> tokens.glowPrimary
             isThinking -> tokens.glowSecondary
             else -> tokens.glowPrimary
@@ -1042,7 +1055,11 @@ fun UniversalVoiceCallOverlay(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFF0D111A), Color(0xFF090C12), Color(0xFF0C1018))
+                        listOf(
+                            tokens.voiceBackdrop,
+                            colorScheme.surface.copy(alpha = if (tokens.isDark) 0.96f else 0.92f),
+                            tokens.backdropBottom
+                        )
                     )
                 )
                 .testTag("live_voice_call_overlay")
@@ -1057,10 +1074,10 @@ fun UniversalVoiceCallOverlay(
             // Quiet radial aura centered behind the active voice visual
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val auraAlpha = when {
-                    state.isMuted -> 0.03f
-                    state.phase == VoiceCallPhase.SPEAKING -> 0.24f + animatedAmp * 0.14f
-                    state.phase == VoiceCallPhase.LISTENING -> 0.16f + animatedAmp * 0.10f
-                    isThinking -> 0.18f
+                    state.isMuted -> 0.04f
+                    state.phase == VoiceCallPhase.SPEAKING -> 0.22f + animatedAmp * 0.14f
+                    state.phase == VoiceCallPhase.LISTENING -> 0.15f + animatedAmp * 0.10f
+                    isThinking -> 0.17f
                     else -> 0.08f
                 }
                 drawCircle(
@@ -1085,7 +1102,7 @@ fun UniversalVoiceCallOverlay(
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Clean top bar: Minimize (left) · Tappable Voice Badge (center) · Style Toggle (right)
+                // Clean top bar: Minimize (left) · Tappable Voice Badge (center) · Transcript + Style Toggle (right)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1097,8 +1114,8 @@ fun UniversalVoiceCallOverlay(
                             onMinimize()
                         },
                         shape = CircleShape,
-                        color = Color(0xFF0E111A).copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        color = topControlBg,
+                        border = BorderStroke(1.dp, topControlBorder),
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("vc_minimize_button")
@@ -1107,7 +1124,7 @@ fun UniversalVoiceCallOverlay(
                             Icon(
                                 imageVector = Icons.Outlined.KeyboardArrowDown,
                                 contentDescription = "Minimize voice call",
-                                tint = Color.White.copy(alpha = 0.84f),
+                                tint = colorScheme.onSurface,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -1120,8 +1137,8 @@ fun UniversalVoiceCallOverlay(
                             showVoiceSettings = true
                         },
                         shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFF0E111A).copy(alpha = 0.86f),
-                        border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.30f)),
+                        color = topControlBg,
+                        border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.42f)),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("vc_voice_settings_btn")
@@ -1143,14 +1160,14 @@ fun UniversalVoiceCallOverlay(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium
                                 ),
-                                color = Color.White.copy(alpha = 0.90f),
+                                color = colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Icon(
                                 imageVector = Icons.Outlined.Tune,
                                 contentDescription = "Voice settings",
-                                tint = Color.White.copy(alpha = 0.66f),
+                                tint = colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(14.dp)
                             )
                         }
@@ -1166,10 +1183,10 @@ fun UniversalVoiceCallOverlay(
                                 showTranscript = !showTranscript
                             },
                             shape = CircleShape,
-                            color = if (showTranscript) phaseAccent.copy(alpha = 0.22f) else Color(0xFF0E111A).copy(alpha = 0.85f),
+                            color = if (showTranscript) colorScheme.primaryContainer else topControlBg,
                             border = BorderStroke(
                                 1.dp,
-                                if (showTranscript) phaseAccent.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f)
+                                if (showTranscript) activeControlBorder else topControlBorder
                             ),
                             modifier = Modifier
                                 .size(48.dp)
@@ -1179,7 +1196,7 @@ fun UniversalVoiceCallOverlay(
                                 Icon(
                                     imageVector = Icons.Outlined.ChatBubbleOutline,
                                     contentDescription = if (showTranscript) "Hide transcript" else "Show transcript",
-                                    tint = Color.White.copy(alpha = if (showTranscript) 1f else 0.84f),
+                                    tint = if (showTranscript) colorScheme.onPrimaryContainer else colorScheme.onSurface,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
@@ -1191,8 +1208,8 @@ fun UniversalVoiceCallOverlay(
                                 visualStyle = if (visualStyle == 0) 1 else 0
                             },
                             shape = CircleShape,
-                            color = Color(0xFF0E111A).copy(alpha = 0.85f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            color = topControlBg,
+                            border = BorderStroke(1.dp, topControlBorder),
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("vc_orb_style_toggle")
@@ -1206,7 +1223,7 @@ fun UniversalVoiceCallOverlay(
                                         for (gx in 0..2) {
                                             for (gy in 0..2) {
                                                 drawCircle(
-                                                    color = Color.White.copy(alpha = if (gx == 1 && gy == 1) 0.95f else 0.68f),
+                                                    color = colorScheme.onSurface.copy(alpha = if (gx == 1 && gy == 1) 0.96f else 0.68f),
                                                     radius = r,
                                                     center = Offset(start + gx * step, start + gy * step)
                                                 )
@@ -1215,8 +1232,8 @@ fun UniversalVoiceCallOverlay(
                                     }
                                 } else {
                                     AioOrbitalEmblem(
-                                        tint = Color.White.copy(alpha = 0.90f),
-                                        accent = tokens.highlightRim,
+                                        tint = colorScheme.onSurface,
+                                        accent = phaseAccent,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -1269,6 +1286,10 @@ fun UniversalVoiceCallOverlay(
                                 primaryColor = tokens.glowPrimary,
                                 highlightColor = tokens.highlightRim,
                                 phaseAccent = phaseAccent,
+                                inkColor = colorScheme.onSurface,
+                                secondaryInkColor = lerp(colorScheme.onSurface, phaseAccent, 0.35f),
+                                nodeCoreColor = colorScheme.surface,
+                                errorColor = colorScheme.error,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -1286,14 +1307,17 @@ fun UniversalVoiceCallOverlay(
                                 secondaryColor = tokens.glowSecondary,
                                 highlightColor = tokens.highlightRim,
                                 phaseAccent = phaseAccent,
+                                errorColor = colorScheme.error,
+                                mutedColor = colorScheme.outline,
+                                tertiaryColor = colorScheme.tertiary,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
 
                         if (state.isMuted) {
                             Surface(
-                                color = Color(0xFF0A0D14).copy(alpha = 0.80f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                color = mutedBadgeBg.copy(alpha = 0.94f),
+                                border = BorderStroke(1.dp, colorScheme.error.copy(alpha = 0.45f)),
                                 shape = CircleShape,
                                 modifier = Modifier.size(52.dp)
                             ) {
@@ -1301,7 +1325,7 @@ fun UniversalVoiceCallOverlay(
                                     Icon(
                                         imageVector = Icons.Outlined.MicOff,
                                         contentDescription = "Microphone Muted",
-                                        tint = Color.White,
+                                        tint = mutedBadgeContent,
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
@@ -1316,10 +1340,10 @@ fun UniversalVoiceCallOverlay(
                         UniversalVoiceEngine.sanitizeLiveCaption(state.currentReplyPartial)
                     }
                     val stateWord = when {
-                        isError -> "Waiting"
+                        isError -> "Connection issue"
                         state.isMuted -> "Muted"
                         state.phase == VoiceCallPhase.CONNECTING || state.phase == VoiceCallPhase.RECONNECTING -> "Reconnecting"
-                        state.phase == VoiceCallPhase.WAITING -> "Waiting"
+                        state.phase == VoiceCallPhase.WAITING -> "Rate limit paused"
                         state.phase == VoiceCallPhase.THINKING -> "Thinking"
                         state.phase == VoiceCallPhase.SPEAKING -> "Speaking"
                         state.phase == VoiceCallPhase.LISTENING -> "Listening"
@@ -1333,10 +1357,10 @@ fun UniversalVoiceCallOverlay(
                             text = stateWord,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontFamily = SpaceGroteskFamily,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 18.sp
                             ),
-                            color = if (isError) Color(0xFFFCA5A5) else Color.White.copy(alpha = 0.92f)
+                            color = if (isError) colorScheme.error else colorScheme.onSurface
                         )
                         if (state.isCallRunning && callSeconds > 0) {
                             Text(
@@ -1345,7 +1369,7 @@ fun UniversalVoiceCallOverlay(
                                     fontFamily = JetBrainsMonoFamily,
                                     fontFeatureSettings = "tnum"
                                 ),
-                                color = Color.White.copy(alpha = 0.50f)
+                                color = colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -1371,9 +1395,11 @@ fun UniversalVoiceCallOverlay(
                             fontSize = if (state.liveUserPartial.isNotBlank() || cleanReplyPartial.isNotBlank()) 16.sp else 13.sp,
                             lineHeight = 22.sp
                         ),
-                        color = if (isError) Color(0xFFFCA5A5) else Color.White.copy(
-                            alpha = if (state.liveUserPartial.isNotBlank() || cleanReplyPartial.isNotBlank()) 0.88f else 0.58f
-                        ),
+                        color = when {
+                            isError -> colorScheme.error
+                            state.liveUserPartial.isNotBlank() || cleanReplyPartial.isNotBlank() -> colorScheme.onSurface
+                            else -> colorScheme.onSurfaceVariant
+                        },
                         textAlign = TextAlign.Center,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
@@ -1394,8 +1420,8 @@ fun UniversalVoiceCallOverlay(
                             }
                         }
                         Surface(
-                            color = Color(0xFF0C101A).copy(alpha = 0.90f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                            color = colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
+                            border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.70f)),
                             shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1412,7 +1438,7 @@ fun UniversalVoiceCallOverlay(
                                     Text(
                                         text = "Start talking — your conversation appears here.",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.50f),
+                                        color = colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center
                                     )
                                 }
@@ -1432,12 +1458,12 @@ fun UniversalVoiceCallOverlay(
                                                 text = if (turn.isUser) "YOU" else "AIO",
                                                 fontFamily = JetBrainsMonoFamily,
                                                 fontSize = 9.sp,
-                                                color = if (turn.isUser) Color.White.copy(alpha = 0.48f) else tokens.highlightRim.copy(alpha = 0.85f)
+                                                color = if (turn.isUser) colorScheme.onSurfaceVariant else colorScheme.primary
                                             )
                                             Text(
                                                 text = displayText,
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = Color.White.copy(alpha = if (turn.isUser) 0.78f else 0.94f),
+                                                color = if (turn.isUser) colorScheme.onSurfaceVariant else colorScheme.onSurface,
                                                 textAlign = if (turn.isUser) TextAlign.End else TextAlign.Start
                                             )
                                         }
@@ -1449,8 +1475,8 @@ fun UniversalVoiceCallOverlay(
                     if (!state.activeActionReceipt.isNullOrBlank()) {
                         Spacer(Modifier.height(10.dp))
                         Surface(
-                            color = tokens.glowPrimary.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, tokens.highlightRim.copy(alpha = 0.40f)),
+                            color = colorScheme.secondaryContainer,
+                            border = BorderStroke(1.dp, colorScheme.outlineVariant),
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.testTag("vc_action_receipt_pill")
                         ) {
@@ -1458,7 +1484,7 @@ fun UniversalVoiceCallOverlay(
                                 text = state.activeActionReceipt,
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
-                                color = tokens.highlightRim,
+                                color = colorScheme.onSecondaryContainer,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -1471,20 +1497,21 @@ fun UniversalVoiceCallOverlay(
                             text = state.lastTtsNotice,
                             fontFamily = JetBrainsMonoFamily,
                             fontSize = 10.sp,
-                            color = Color(0xFFFCD34D).copy(alpha = 0.78f),
+                            color = colorScheme.tertiary,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .widthIn(max = 320.dp)
+                                .minimumInteractiveComponentSize()
                                 .clickable { showVoiceSettings = true }
-                                .padding(horizontal = 16.dp)
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
                                 .testTag("vc_tts_fallback_notice")
                         )
                     }
                 }
 
-                // Ultra-clean bottom controls: only Mute + End Call (or Start/Retry when stopped)
+                // Clean M3 bottom controls: Mute · Turn Action · Audio Route · End Call (or Start/Retry when stopped)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1515,8 +1542,11 @@ fun UniversalVoiceCallOverlay(
                                 )
                             }
                             if (isError && state.mode == VoiceCallMode.GEMINI_LIVE) {
-                                TextButton(onClick = onSwitchToUniversal) {
-                                    Text("Use Mic Mode", color = Color.White.copy(alpha = 0.72f))
+                                TextButton(
+                                    onClick = onSwitchToUniversal,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Use Mic Mode", color = colorScheme.primary)
                                 }
                             }
                         }
@@ -1527,7 +1557,7 @@ fun UniversalVoiceCallOverlay(
                         val canInterrupt = state.phase == VoiceCallPhase.SPEAKING || state.phase == VoiceCallPhase.THINKING
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 22.dp else 28.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompact) 20.dp else 26.dp),
                             verticalAlignment = Alignment.Top
                         ) {
                             Column(
@@ -1535,10 +1565,10 @@ fun UniversalVoiceCallOverlay(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Surface(
-                                    color = if (state.isMuted) Color(0xFF1F2430) else Color(0xFF141824),
+                                    color = if (state.isMuted) colorScheme.errorContainer else topControlBg,
                                     border = BorderStroke(
                                         1.2.dp,
-                                        if (state.isMuted) Color(0xFFF87171).copy(alpha = 0.80f) else Color.White.copy(alpha = 0.22f)
+                                        if (state.isMuted) colorScheme.error.copy(alpha = 0.65f) else topControlBorder
                                     ),
                                     shape = CircleShape,
                                     modifier = Modifier
@@ -1554,7 +1584,7 @@ fun UniversalVoiceCallOverlay(
                                         Icon(
                                             imageVector = if (state.isMuted) Icons.Outlined.MicOff else Icons.Outlined.Mic,
                                             contentDescription = if (state.isMuted) "Unmute Microphone" else "Mute Microphone",
-                                            tint = if (state.isMuted) Color(0xFFFCA5A5) else Color.White,
+                                            tint = if (state.isMuted) colorScheme.onErrorContainer else colorScheme.onSurface,
                                             modifier = Modifier.size(24.dp)
                                         )
                                     }
@@ -1563,7 +1593,7 @@ fun UniversalVoiceCallOverlay(
                                     text = if (state.isMuted) "Unmute" else "Mute",
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 10.sp,
-                                    color = Color.White.copy(alpha = 0.56f)
+                                    color = if (state.isMuted) colorScheme.error else colorScheme.onSurfaceVariant
                                 )
                             }
 
@@ -1573,8 +1603,8 @@ fun UniversalVoiceCallOverlay(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Surface(
-                                        color = phaseAccent.copy(alpha = 0.20f),
-                                        border = BorderStroke(1.2.dp, phaseAccent.copy(alpha = 0.72f)),
+                                        color = colorScheme.primaryContainer,
+                                        border = BorderStroke(1.2.dp, activeControlBorder),
                                         shape = CircleShape,
                                         modifier = Modifier
                                             .size(if (isCompact) 58.dp else 64.dp)
@@ -1593,7 +1623,7 @@ fun UniversalVoiceCallOverlay(
                                             Icon(
                                                 imageVector = if (canInterrupt) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
                                                 contentDescription = if (canInterrupt) "Interrupt AIO" else "Send speech now",
-                                                tint = Color.White,
+                                                tint = colorScheme.onPrimaryContainer,
                                                 modifier = Modifier.size(22.dp)
                                             )
                                         }
@@ -1602,7 +1632,7 @@ fun UniversalVoiceCallOverlay(
                                         text = if (canInterrupt) "Stop" else "Send",
                                         fontFamily = JetBrainsMonoFamily,
                                         fontSize = 10.sp,
-                                        color = Color.White.copy(alpha = 0.68f)
+                                        color = colorScheme.onSurface
                                     )
                                 }
                             }
@@ -1611,9 +1641,51 @@ fun UniversalVoiceCallOverlay(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                val nonSpeakerRoute = state.audioRoute != VoiceAudioRoute.SPEAKER
                                 Surface(
-                                    color = Color(0xFF211014),
-                                    border = BorderStroke(1.2.dp, Color(0xFFEF4444).copy(alpha = 0.65f)),
+                                    color = if (nonSpeakerRoute) colorScheme.primaryContainer else topControlBg,
+                                    border = BorderStroke(
+                                        1.2.dp,
+                                        if (nonSpeakerRoute) activeControlBorder else topControlBorder
+                                    ),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(if (isCompact) 58.dp else 64.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onCycleAudioRoute()
+                                        }
+                                        .testTag("vc_audio_route_btn")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = when (state.audioRoute) {
+                                                VoiceAudioRoute.SPEAKER -> Icons.AutoMirrored.Outlined.VolumeUp
+                                                VoiceAudioRoute.EARPIECE -> Icons.Outlined.PhoneInTalk
+                                                VoiceAudioRoute.BLUETOOTH -> Icons.Outlined.BluetoothAudio
+                                            },
+                                            contentDescription = "Audio output: ${state.audioRoute.label}",
+                                            tint = if (nonSpeakerRoute) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = state.audioRoute.label,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontSize = 10.sp,
+                                    color = colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    color = colorScheme.errorContainer,
+                                    border = BorderStroke(1.2.dp, colorScheme.error.copy(alpha = 0.65f)),
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .size(if (isCompact) 58.dp else 64.dp)
@@ -1628,7 +1700,7 @@ fun UniversalVoiceCallOverlay(
                                         Icon(
                                             imageVector = Icons.Outlined.CallEnd,
                                             contentDescription = "End Call",
-                                            tint = Color(0xFFF87171),
+                                            tint = colorScheme.onErrorContainer,
                                             modifier = Modifier.size(24.dp)
                                         )
                                     }
@@ -1637,7 +1709,7 @@ fun UniversalVoiceCallOverlay(
                                     text = "End",
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 10.sp,
-                                    color = Color(0xFFFCA5A5).copy(alpha = 0.72f)
+                                    color = colorScheme.error
                                 )
                             }
                         }
@@ -1646,34 +1718,175 @@ fun UniversalVoiceCallOverlay(
             }
 
             if (showVoiceSettings) {
-                AlertDialog(
+                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ModalBottomSheet(
                     onDismissRequest = { showVoiceSettings = false },
-                    containerColor = Color(0xFF0C111D),
-                    titleContentColor = Color.White,
-                    textContentColor = Color(0xFFD6E2FF),
-                    shape = RoundedCornerShape(24.dp),
-                    title = {
+                    sheetState = sheetState,
+                    containerColor = colorScheme.surface,
+                    contentColor = colorScheme.onSurface
+                ) {
+                    SyncSheetSystemBars(isDark = tokens.isDark)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Outlined.GraphicEq, null, tint = tokens.highlightRim, modifier = Modifier.size(20.dp))
-                            Text("AIO Voice Settings", fontFamily = SpaceGroteskFamily, fontSize = 18.sp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    color = colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.GraphicEq,
+                                            contentDescription = null,
+                                            tint = colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = "AIO Voice Settings",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontFamily = SpaceGroteskFamily,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = state.displayBadge(developerMode),
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.sp,
+                                        color = colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { showVoiceSettings = false }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close voice settings",
+                                    tint = colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                    },
-                    text = {
+
+                        HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.6f))
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 380.dp)
+                                .heightIn(max = 440.dp)
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            Surface(
+                                color = colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Audio Output",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Active route: ${state.audioRoute.label}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onCycleAudioRoute,
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Switch", fontSize = 12.sp)
+                                    }
+                                }
+                            }
+
                             Text(
-                                text = "VOICE ENGINE · ${state.displayBadge(developerMode)}",
+                                text = "VOICE PIPELINE",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
-                                color = tokens.highlightRim
+                                color = colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VoicePipelineMode.entries
+                                    .filter { developerMode || !it.isExperimental }
+                                    .forEach { pipeline ->
+                                        FilterChip(
+                                            selected = state.pipelineMode == pipeline,
+                                            onClick = { onSelectPipeline(pipeline) },
+                                            label = { Text(pipeline.title, fontSize = 11.sp) },
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("vc_sheet_pipeline_${pipeline.name.lowercase()}")
+                                        )
+                                    }
+                            }
+
+                            Surface(
+                                color = colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Natural Cloud Voice",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (state.isUsingGeminiNaturalVoice) "Streaming lifelike synthesis" else "Low-latency device voice",
+                                            fontSize = 11.sp,
+                                            color = colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = state.isUsingGeminiNaturalVoice,
+                                        onCheckedChange = { onToggleNaturalVoice() },
+                                        modifier = Modifier.testTag("vc_sheet_natural_voice_switch")
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "VOICE ENGINE",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = colorScheme.primary
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1686,7 +1899,9 @@ fun UniversalVoiceCallOverlay(
                                             selected = state.voiceNaturalnessMode == mode,
                                             onClick = { onSelectVoiceMode(mode) },
                                             label = { Text(VoiceCallUiState.displayModeLabel(mode, developerMode), fontSize = 11.sp) },
-                                            modifier = Modifier.testTag("vc_sheet_mode_${mode.name.lowercase()}")
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("vc_sheet_mode_${mode.name.lowercase()}")
                                         )
                                     }
                             }
@@ -1696,7 +1911,7 @@ fun UniversalVoiceCallOverlay(
                                     text = "AIO PERSONA",
                                     fontFamily = JetBrainsMonoFamily,
                                     fontSize = 10.sp,
-                                    color = Color.White.copy(alpha = 0.65f)
+                                    color = colorScheme.onSurfaceVariant
                                 )
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1707,17 +1922,62 @@ fun UniversalVoiceCallOverlay(
                                             selected = state.geminiVoiceName.equals(persona.id, ignoreCase = true),
                                             onClick = { onSelectGeminiVoice(persona.id) },
                                             label = { Text("${persona.label} · ${persona.tone}", fontSize = 11.sp) },
-                                            modifier = Modifier.testTag("vc_sheet_persona_${persona.id.lowercase()}")
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("vc_sheet_persona_${persona.id.lowercase()}")
                                         )
                                     }
                                 }
+                            } else if (state.voiceNaturalnessMode == VoiceNaturalnessMode.AUTO_NEURAL_DEVICE) {
+                                if (availableDeviceVoices.isNotEmpty()) {
+                                    Text(
+                                        text = "DEVICE VOICES",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 10.sp,
+                                        color = colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        availableDeviceVoices.take(8).forEach { voice ->
+                                            FilterChip(
+                                                selected = state.activeVoiceLabel.contains(voice.label, ignoreCase = true),
+                                                onClick = { onSelectDeviceVoice(voice.name) },
+                                                label = { Text(voice.label, fontSize = 11.sp) },
+                                                modifier = Modifier.minimumInteractiveComponentSize()
+                                            )
+                                        }
+                                    }
+                                }
+                                TextButton(
+                                    onClick = onInstallSystemVoices,
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Text("Install HD System Voices", color = colorScheme.primary, fontSize = 12.sp)
+                                }
                             }
+
+                            Text(
+                                text = "SPEECH SPEED · ${String.format(java.util.Locale.US, "%.2fx", state.voiceSpeechRate)}",
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.sp,
+                                color = colorScheme.onSurfaceVariant
+                            )
+                            Slider(
+                                value = state.voiceSpeechRate.coerceIn(0.75f, 1.35f),
+                                onValueChange = { nextRate ->
+                                    onSetVoiceTuning(nextRate, state.voicePitch)
+                                },
+                                valueRange = 0.75f..1.35f,
+                                modifier = Modifier.fillMaxWidth().testTag("vc_sheet_rate_slider")
+                            )
 
                             Text(
                                 text = "SPEECH INPUT",
                                 fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.sp,
-                                color = Color.White.copy(alpha = 0.65f)
+                                color = colorScheme.onSurfaceVariant
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1728,34 +1988,67 @@ fun UniversalVoiceCallOverlay(
                                         selected = state.voiceInputEngine == engine,
                                         onClick = { onSelectVoiceInputEngine(engine) },
                                         label = { Text(engine.label, fontSize = 11.sp) },
-                                        modifier = Modifier.testTag("vc_sheet_input_${engine.name.lowercase()}")
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("vc_sheet_input_${engine.name.lowercase()}")
                                     )
                                 }
                             }
 
+                            if (!canDrawSystemOverlay) {
+                                OutlinedButton(
+                                    onClick = onRequestSystemOverlay,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Text("Allow floating bubble over other apps", fontSize = 12.sp)
+                                }
+                            }
+
                             if (!state.lastTtsNotice.isNullOrBlank()) {
-                                Text(
-                                    text = state.lastTtsNotice,
-                                    fontSize = 11.sp,
-                                    color = Color(0xFFFCD34D)
-                                )
+                                Surface(
+                                    color = colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = state.lastTtsNotice,
+                                        fontSize = 11.sp,
+                                        color = colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
                             }
                         }
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = { showVoiceSettings = false },
-                            shape = RoundedCornerShape(999.dp)
+
+                        HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("Done")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = onAuditionVoice) {
-                            Text("Test Voice", color = tokens.highlightRim)
+                            OutlinedButton(
+                                onClick = onAuditionVoice,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Test Voice")
+                            }
+                            Button(
+                                onClick = { showVoiceSettings = false },
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Done")
+                            }
                         }
                     }
-                )
+                }
             }
         }
     }
@@ -1774,6 +2067,10 @@ private fun AnimatedAioAppIconVector(
     primaryColor: Color,
     highlightColor: Color,
     phaseAccent: Color,
+    inkColor: Color,
+    secondaryInkColor: Color,
+    nodeCoreColor: Color,
+    errorColor: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
@@ -1797,7 +2094,7 @@ private fun AnimatedAioAppIconVector(
         // Soft interior aura mirroring ic_launcher_foreground.xml
         drawCircle(
             brush = Brush.radialGradient(
-                0.0f to (if (isError) Color(0xFFEF4444) else primaryColor).copy(alpha = if (isMuted) 0.04f else 0.22f + amplitude * 0.18f),
+                0.0f to (if (isError) errorColor else primaryColor).copy(alpha = if (isMuted) 0.04f else 0.22f + amplitude * 0.18f),
                 0.70f to highlightColor.copy(alpha = if (isMuted) 0.02f else 0.08f),
                 1.0f to Color.Transparent,
                 center = c,
@@ -1809,14 +2106,14 @@ private fun AnimatedAioAppIconVector(
 
         val strokeWidth = (r * 0.145f).coerceIn(3.5.dp.toPx(), 10.dp.toPx())
         val mainTint = when {
-            isError -> Color(0xFFF87171)
-            isMuted -> Color.White.copy(alpha = 0.26f)
-            else -> Color.White
+            isError -> errorColor
+            isMuted -> inkColor.copy(alpha = 0.26f)
+            else -> inkColor
         }
         val sweepArc2Tint = when {
-            isError -> Color(0xFFFCA5A5)
-            isMuted -> Color.White.copy(alpha = 0.18f)
-            else -> Color(0xFFDCEBFF)
+            isError -> errorColor.copy(alpha = 0.78f)
+            isMuted -> inkColor.copy(alpha = 0.18f)
+            else -> secondaryInkColor
         }
 
         val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -1829,7 +2126,6 @@ private fun AnimatedAioAppIconVector(
         withTransform({
             rotate(degrees = baseRotationDeg, pivot = c)
         }) {
-            // Subtle outer glow pass
             if (!isMuted) {
                 drawCircle(
                     color = phaseAccent.copy(alpha = 0.18f + amplitude * 0.18f),
@@ -1839,7 +2135,6 @@ private fun AnimatedAioAppIconVector(
                 )
             }
 
-            // Outer orbital ring (matching ic_launcher_foreground.xml)
             drawCircle(
                 color = mainTint,
                 radius = r,
@@ -1847,7 +2142,6 @@ private fun AnimatedAioAppIconVector(
                 style = stroke
             )
 
-            // Sweeping orbital arc 1 (upper-left to lower-right, gently flexing with voice amplitude)
             val arc1 = Path().apply {
                 moveTo(cx - 0.55f * r, cy - 0.835f * r)
                 cubicTo(
@@ -1861,7 +2155,6 @@ private fun AnimatedAioAppIconVector(
             }
             drawPath(path = arc1, color = mainTint, style = stroke)
 
-            // Intersecting orbital arc 2 (upper-right to lower-left)
             val arc2 = Path().apply {
                 moveTo(cx + 0.67f * r, cy - 0.742f * r)
                 cubicTo(
@@ -1875,14 +2168,13 @@ private fun AnimatedAioAppIconVector(
             }
             drawPath(path = arc2, color = sweepArc2Tint, style = stroke)
 
-            // Luminous orbital node gliding along the outer ring
             if (!isMuted) {
                 val nodeAngle = phase * (if (isActiveSpeech) 1.5f else 1.0f)
                 val nx = cx + cos(nodeAngle) * r
                 val ny = cy + sin(nodeAngle) * r
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color.White, phaseAccent.copy(alpha = 0.55f), Color.Transparent),
+                        colors = listOf(inkColor, phaseAccent.copy(alpha = 0.55f), Color.Transparent),
                         center = Offset(nx, ny),
                         radius = strokeWidth * 2.1f
                     ),
@@ -1890,7 +2182,7 @@ private fun AnimatedAioAppIconVector(
                     center = Offset(nx, ny)
                 )
                 drawCircle(
-                    color = Color.White,
+                    color = nodeCoreColor,
                     radius = strokeWidth * 0.62f,
                     center = Offset(nx, ny)
                 )
@@ -1914,6 +2206,9 @@ private fun DotMatrixVoiceSphere(
     secondaryColor: Color,
     highlightColor: Color,
     phaseAccent: Color,
+    errorColor: Color,
+    mutedColor: Color,
+    tertiaryColor: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
@@ -1963,11 +2258,9 @@ private fun DotMatrixVoiceSphere(
             else -> 0.035f
         }
 
-        val errColor = Color(0xFFEF4444)
-        val mutedColor = Color(0xFF64748B)
         val cLow = primaryColor
         val cMid = highlightColor
-        val cHigh = lerp(secondaryColor, Color(0xFFA78BFA), 0.45f)
+        val cHigh = lerp(secondaryColor, tertiaryColor, 0.45f)
 
         data class DotSample(val x: Float, val y: Float, val z: Float, val normX: Float, val normY: Float)
         val dots = ArrayList<DotSample>(dotCount)
@@ -1995,7 +2288,7 @@ private fun DotMatrixVoiceSphere(
                 (1f + if (isSpeaking) amplitude * 0.24f else 0f)
             val gradientMix = ((d.normX * 0.45f - d.normY * 0.45f) + 0.5f).coerceIn(0f, 1f)
             val baseDotColor = when {
-                isError -> errColor
+                isError -> errorColor
                 isMuted -> mutedColor
                 gradientMix < 0.48f -> lerp(cLow, cMid, gradientMix / 0.48f)
                 else -> lerp(cMid, cHigh, (gradientMix - 0.48f) / 0.52f)

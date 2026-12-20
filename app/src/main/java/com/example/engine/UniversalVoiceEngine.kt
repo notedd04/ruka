@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -42,6 +43,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
+import com.example.voice.VoiceAudioRoute
 
 sealed interface SpeechTurnResult {
     data class FinalText(val text: String) : SpeechTurnResult
@@ -679,6 +681,76 @@ class UniversalVoiceEngine(context: Context) {
                 @Suppress("DEPRECATION")
                 am.abandonAudioFocus(null)
             }
+        }
+    }
+
+    fun applyVoiceAudioRoute(route: VoiceAudioRoute) {
+        val am = audioManager ?: return
+        runCatching {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val targetDevice = when (route) {
+                    VoiceAudioRoute.BLUETOOTH -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_HEARING_AID
+                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    VoiceAudioRoute.EARPIECE -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    } ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    VoiceAudioRoute.SPEAKER -> devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                }
+                if (targetDevice != null) {
+                    am.setCommunicationDevice(targetDevice)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                when (route) {
+                    VoiceAudioRoute.SPEAKER -> {
+                        if (am.isBluetoothScoOn) {
+                            am.stopBluetoothSco()
+                            am.isBluetoothScoOn = false
+                        }
+                        am.isSpeakerphoneOn = true
+                    }
+                    VoiceAudioRoute.EARPIECE -> {
+                        if (am.isBluetoothScoOn) {
+                            am.stopBluetoothSco()
+                            am.isBluetoothScoOn = false
+                        }
+                        am.isSpeakerphoneOn = false
+                    }
+                    VoiceAudioRoute.BLUETOOTH -> {
+                        am.isSpeakerphoneOn = false
+                        am.startBluetoothSco()
+                        am.isBluetoothScoOn = true
+                    }
+                }
+            }
+        }
+    }
+
+    fun resetAudioRouting() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                if (am.isBluetoothScoOn) {
+                    am.stopBluetoothSco()
+                    am.isBluetoothScoOn = false
+                }
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = false
+            }
+            am.mode = AudioManager.MODE_NORMAL
         }
     }
 

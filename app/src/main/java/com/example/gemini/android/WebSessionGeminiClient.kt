@@ -89,6 +89,18 @@ class WebSessionGeminiClient(
         }
     }
 
+    private fun isAllowedAuthOrMediaHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "gemini.google.com" || h.endsWith(".gemini.google.com") ||
+            h == "accounts.google.com" || h.endsWith(".accounts.google.com") ||
+            h == "myaccount.google.com" || h.endsWith(".myaccount.google.com") ||
+            h == "consent.google.com" ||
+            h == "accounts.youtube.com" ||
+            h == "google.com" || h == "www.google.com" ||
+            h.endsWith("googleusercontent.com") ||
+            h.endsWith("ggpht.com")
+    }
+
     /** Returns an OkHttpClient configured with session cookies for proxy / downloader reuse. */
     fun httpClientForAccount(accountId: String): OkHttpClient {
         return clientsByAccount.getOrPut(accountId) {
@@ -99,18 +111,13 @@ class WebSessionGeminiClient(
                 .readTimeout(90, TimeUnit.SECONDS)
                 .writeTimeout(30, TimeUnit.SECONDS)
                 .followRedirects(true)
-                .addInterceptor { chain ->
+                .addNetworkInterceptor { chain ->
                     val orig = chain.request()
                     val builder = orig.newBuilder()
                     GeminiProtocolConstants.baseBrowserHeaders().forEach { (k, v) ->
                         if (orig.header(k) == null) builder.header(k, v)
                     }
-                    val host = orig.url.host.lowercase()
-                    if (host.endsWith("gemini.google.com") ||
-                        host.endsWith("accounts.google.com") ||
-                        host.endsWith("googleusercontent.com") ||
-                        host.endsWith("ggpht.com")
-                    ) {
+                    if (isAllowedAuthOrMediaHost(orig.url.host)) {
                         val cookieHeader = vault.getDecryptedCookieHeader(accountId)
                         if (!cookieHeader.isNullOrBlank()) {
                             builder.header("Cookie", cookieHeader)
@@ -199,36 +206,52 @@ class WebSessionGeminiClient(
 
     /**
      * Tests raw cookie header directly during Sign-In/Paste/Manual Entry before committing to vault.
-     * Captures any Set-Cookie rotation returned by Google during bootstrap so re-auth saves fresh tokens.
+     * Captures any Set-Cookie rotation returned by Google across every redirect hop during bootstrap
+     * so post-login verification succeeds even when Google redirects through accounts/myaccount.
      */
     suspend fun verifyRawCookies(cookieHeader: String): VerifySessionOutcome = withContext(Dispatchers.IO) {
         val clean = WebSessionVault.sanitizeCookieHeader(cookieHeader)
+        val mergedMap = WebSessionVault.parseCookiePairs(clean).toMutableMap()
         val tempClient = baseHttpClient.newBuilder()
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .followRedirects(true)
+            .addNetworkInterceptor { chain ->
+                val orig = chain.request()
+                val builder = orig.newBuilder()
+                GeminiProtocolConstants.baseBrowserHeaders().forEach { (k, v) ->
+                    if (orig.header(k) == null) builder.header(k, v)
+                }
+                if (isAllowedAuthOrMediaHost(orig.url.host)) {
+                    val liveCookies = synchronized(mergedMap) {
+                        mergedMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                    }
+                    if (liveCookies.isNotBlank()) {
+                        builder.header("Cookie", liveCookies)
+                    }
+                }
+                val resp = chain.proceed(builder.build())
+                val rotated = extractSetCookiePairs(resp.headers("Set-Cookie"))
+                if (rotated.isNotEmpty()) {
+                    synchronized(mergedMap) {
+                        rotated.forEach { (k, v) -> mergedMap[k] = v }
+                    }
+                }
+                resp
+            }
             .build()
         val req = Request.Builder()
             .url(GeminiProtocolConstants.ENDPOINT_APP)
             .get()
-            .apply {
-                GeminiProtocolConstants.baseBrowserHeaders().forEach { (k, v) -> header(k, v) }
-                header("Cookie", clean)
-            }
             .build()
         runCatching {
             tempClient.newCall(req).execute().use { resp ->
                 val html = resp.body?.string().orEmpty()
-                val rotated = extractSetCookiePairs(resp.headers("Set-Cookie"))
-                val mergedHeader = if (rotated.isEmpty()) {
-                    clean
-                } else {
-                    val map = WebSessionVault.parseCookiePairs(clean).toMutableMap()
-                    rotated.forEach { (k, v) -> map[k] = v }
-                    map.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                val mergedHeader = synchronized(mergedMap) {
+                    mergedMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
                 }
                 VerifySessionOutcome(
                     result = BootstrapParser.parse(html, resp.request.url.toString()),
-                    mergedCookieHeader = mergedHeader
+                    mergedCookieHeader = mergedHeader.ifBlank { clean }
                 )
             }
         }.getOrElse { err ->
