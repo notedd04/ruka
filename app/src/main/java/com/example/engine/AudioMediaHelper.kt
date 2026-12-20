@@ -147,9 +147,19 @@ class AudioMediaHelper(context: Context) {
                 }
                 true
             }
-            player.prepare()
-            player.start()
-            startProgressTicker(cleanSource, player)
+            if (isHttpUrl) {
+                player.setOnPreparedListener { mp ->
+                    if (mediaPlayer === mp) {
+                        mp.start()
+                        startProgressTicker(cleanSource, mp)
+                    }
+                }
+                player.prepareAsync()
+            } else {
+                player.prepare()
+                player.start()
+                startProgressTicker(cleanSource, player)
+            }
             Result.success(Unit)
         } catch (e: Exception) {
             _playingFilePath.value = null

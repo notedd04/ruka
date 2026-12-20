@@ -1433,31 +1433,38 @@ private fun shareArtwork(context: Context, localFile: File?, sourceUrl: String) 
         } else if (sourceUrl.startsWith("http://127.0.0.1") || sourceUrl.startsWith("http://localhost")) {
             val app = context.applicationContext as? com.example.AioApplication
             val proxy = app?.container?.localMediaProxy
-            val saved = kotlinx.coroutines.runBlocking {
-                proxy?.saveMediaToProjectOrDownloads(
-                    accountId = "",
-                    item = com.example.gemini.protocol.GeminiMediaItem(
-                        id = "art_${sourceUrl.hashCode().toUInt()}",
-                        kind = com.example.gemini.protocol.GeminiMediaKind.IMAGE,
-                        url = sourceUrl,
-                        mimeType = "image/png"
-                    )
-                )?.getOrNull()
-            }
-            if (saved != null && saved.exists()) {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", saved)
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "image/png"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
+                val saved = withContext(Dispatchers.IO) {
+                    val accountId = app?.container?.webSessionVault?.listAccounts()?.firstOrNull { it.isHealthyForUse }?.id.orEmpty()
+                    proxy?.saveMediaToProjectOrDownloads(
+                        accountId = accountId,
+                        item = com.example.gemini.protocol.GeminiMediaItem(
+                            id = "art_${sourceUrl.hashCode().toUInt()}",
+                            kind = com.example.gemini.protocol.GeminiMediaKind.IMAGE,
+                            url = sourceUrl,
+                            mimeType = "image/png"
+                        )
+                    )?.getOrNull()
                 }
-                context.startActivity(Intent.createChooser(intent, "Share Artwork"))
-            } else {
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_TEXT, sourceUrl)
+                if (saved != null && saved.exists()) {
+                    runCatching {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", saved)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Share Artwork"))
+                    }
+                } else {
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, sourceUrl)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Share Artwork"))
+                    }
                 }
-                context.startActivity(Intent.createChooser(intent, "Share Artwork"))
             }
         } else if (sourceUrl.startsWith("http")) {
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -1635,22 +1642,68 @@ private fun InlineAudioPlayerCard(
                 IconButton(
                     onClick = {
                         if (localFile != null && localFile.exists()) {
+                            val mime = when (localFile.extension.lowercase(Locale.US)) {
+                                "mp3" -> "audio/mpeg"
+                                "m4a" -> "audio/mp4"
+                                "ogg", "opus" -> "audio/ogg"
+                                "aac" -> "audio/aac"
+                                "flac" -> "audio/flac"
+                                else -> "audio/wav"
+                            }
                             runCatching {
                                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", localFile)
                                 val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "audio/wav"
+                                    type = mime
                                     putExtra(Intent.EXTRA_STREAM, uri)
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 context.startActivity(Intent.createChooser(intent, "Share Audio"))
                             }
                         } else if (isHttpStream) {
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, localPath)
+                            val isLocalProxy = localPath.startsWith("http://127.0.0.1") || localPath.startsWith("http://localhost")
+                            if (isLocalProxy) {
+                                scope.launch {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        val accountId = container?.webSessionVault?.listAccounts()?.firstOrNull { it.isHealthyForUse }?.id.orEmpty()
+                                        val item = com.example.gemini.protocol.GeminiMediaItem(
+                                            id = "audio_${localPath.hashCode().toUInt()}",
+                                            kind = com.example.gemini.protocol.GeminiMediaKind.AUDIO,
+                                            url = localPath,
+                                            mimeType = "audio/mpeg",
+                                            title = title.ifBlank { "Gemini Audio" }
+                                        )
+                                        container?.localMediaProxy?.saveMediaToProjectOrDownloads(accountId, item)?.getOrNull()
+                                    }
+                                    if (saved != null && saved.exists()) {
+                                        val mime = when (saved.extension.lowercase(Locale.US)) {
+                                            "wav" -> "audio/wav"
+                                            "m4a" -> "audio/mp4"
+                                            "ogg", "opus" -> "audio/ogg"
+                                            "aac" -> "audio/aac"
+                                            "flac" -> "audio/flac"
+                                            else -> "audio/mpeg"
+                                        }
+                                        runCatching {
+                                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", saved)
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = mime
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Share Audio"))
+                                        }
+                                    } else {
+                                        Toast.makeText(context, "Unable to prepare audio for sharing", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
-                                context.startActivity(Intent.createChooser(intent, "Share Audio"))
+                            } else {
+                                runCatching {
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, localPath)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "Share Audio"))
+                                }
                             }
                         }
                     },
@@ -2908,7 +2961,10 @@ internal fun parseMarkdownBlocks(
     val lines = raw.replace("\r\n", "\n").lines()
     val result = mutableListOf<MarkdownBlock>()
     val imageLineRegex = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
-    val audioLineRegex = Regex("""^!?\[([^\]]*)]\((aio-audio://[^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
+    val audioLineRegex = Regex(
+        """^(?:!?\[((?:Music|Audio|Podcast|Voiceover)[^\]]*)]\((https?://[^)\s]+)\)|!?\[([^\]]*)]\(((?:aio-audio://[^)\s]+)|(?:https?://127\.0\.0\.1:\d+/stream/[^)\s]+)|(?:https?://[^)\s]+\.(?:mp3|wav|m4a|ogg|aac|opus|flac)(?:\?[^)\s]*)?)))(?:\s+"[^"]*")?\s*$""",
+        RegexOption.IGNORE_CASE
+    )
     val duskFileMarkerRegex = Regex("""^\[\[DUSK_FILE:([^:|]+):([^|]+)\|(\d*)\|([^\]]*)]]\s*$""")
     val aioAttachMarkerRegex = Regex("""^\[\[AIO_ATTACH:aio://project/([^/|\s]+)/([^|@\]]+)(?:@r(\d+))?(?:\|([^\]]*))?]]\s*$""")
     val duskMarkdownLinkRegex = Regex("""^(?:[-*]\s+)?\[([^\]]+)]\((dusk://project/([^/\s]+)/([^)\s]+))\)\s*$""")
@@ -3051,10 +3107,12 @@ internal fun parseMarkdownBlocks(
             }
             audioLineRegex.matches(trimmed) -> {
                 val m = audioLineRegex.find(trimmed)!!
+                val audioTitle = m.groupValues[1].ifBlank { m.groupValues[3] }.trim()
+                val audioSrc = m.groupValues[2].ifBlank { m.groupValues[4] }.trim()
                 result.add(
                     MarkdownBlock.AudioBlock(
-                        title = m.groupValues[1].trim(),
-                        source = m.groupValues[2].trim()
+                        title = audioTitle.ifBlank { "AIO Audio" },
+                        source = audioSrc
                     )
                 )
                 i++

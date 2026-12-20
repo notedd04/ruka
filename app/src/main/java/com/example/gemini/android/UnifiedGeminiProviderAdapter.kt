@@ -76,6 +76,7 @@ class UnifiedGeminiProviderAdapter(
             }
             if (hasHealthy) {
                 val active = geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+                webSessionClient.setActiveAccount(active)
                 val modelCount = webSessionClient.models().size.coerceAtLeast(4)
                 return ProviderHealth(
                     providerId = ProviderId.GEMINI,
@@ -102,6 +103,10 @@ class UnifiedGeminiProviderAdapter(
             val isWeb = prefs.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
 
             if (isWeb) {
+                val active = geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+                if (active.id.isNotBlank()) {
+                    webSessionClient.setActiveAccount(active)
+                }
                 val rawModels = webSessionClient.models()
                 val catalogModels = rawModels.map { info ->
                     val caps = buildSet {
@@ -175,6 +180,7 @@ class UnifiedGeminiProviderAdapter(
             )
             return@channelFlow
         }
+        webSessionClient.setActiveAccount(activeAcct)
 
         val effectiveModelId = normalizeWebModelId(request.model.id)
         val startMs = System.currentTimeMillis()
@@ -202,27 +208,29 @@ class UnifiedGeminiProviderAdapter(
             }
         }
 
-        // Build composite prompt with system instruction and history if needed
+        val binding = if (request.taskIntent.isNotBlank() && request.taskIntent.startsWith("conv_")) {
+            syncCoordinator?.getBinding(request.taskIntent, activeAcct.id)
+        } else null
+
+        // Only include prior context when seeding a new remote Gemini thread; linked threads already hold history server-side.
         val compositePrompt = buildString {
-            if (request.systemPrompt.isNotBlank()) {
-                append("[System Instruction]\n").append(request.systemPrompt.trim()).append("\n\n")
-            }
-            val previousTurns = request.messages.dropLast(1)
-            if (previousTurns.isNotEmpty()) {
-                append("[Previous Context]\n")
-                previousTurns.forEach { turn ->
-                    val roleLabel = if (turn.role == "assistant") "Assistant" else "User"
-                    append("$roleLabel: ").append(turn.content.trim()).append("\n")
+            if (binding == null) {
+                if (request.systemPrompt.isNotBlank()) {
+                    append("[System Instruction]\n").append(request.systemPrompt.trim()).append("\n\n")
                 }
-                append("\n[Current Turn]\n")
+                val previousTurns = request.messages.dropLast(1)
+                if (previousTurns.isNotEmpty()) {
+                    append("[Previous Context]\n")
+                    previousTurns.takeLast(12).forEach { turn ->
+                        val roleLabel = if (turn.role == "assistant") "Assistant" else "User"
+                        append("$roleLabel: ").append(turn.content.trim()).append("\n")
+                    }
+                    append("\n[Current Turn]\n")
+                }
             }
             val lastMsg = request.messages.lastOrNull()?.content.orEmpty()
             append(lastMsg)
         }
-
-        val binding = if (request.taskIntent.isNotBlank() && request.taskIntent.startsWith("conv_")) {
-            syncCoordinator?.getBinding(request.taskIntent, activeAcct.id)
-        } else null
 
         val sendReq = SendRequest(
             requestId = "req_${System.currentTimeMillis()}",

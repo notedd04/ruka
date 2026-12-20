@@ -195,6 +195,24 @@ class LocalMediaStreamingProxy(
                     return
                 }
 
+                if (reg.item.url.startsWith("data:", ignoreCase = true)) {
+                    val mime = reg.item.url.substringAfter("data:").substringBefore(';').ifBlank {
+                        reg.item.mimeType.ifBlank { "application/octet-stream" }
+                    }
+                    val b64 = reg.item.url.substringAfter("base64,", "")
+                    val decoded = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                    val hdr = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: $mime\r\n")
+                        append("Content-Length: ${decoded.size}\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    out.write(hdr.toByteArray())
+                    out.write(decoded)
+                    out.flush()
+                    return
+                }
+
                 val client = webClient.httpClientForAccount(reg.accountId)
                 val reqBuilder = Request.Builder().url(reg.item.url).get()
                 if (!rangeHeader.isNullOrBlank()) {

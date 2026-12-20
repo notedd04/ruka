@@ -82,6 +82,10 @@ class WebSessionGeminiClient(
     @Volatile
     private var activeAccount: AccountRef = AccountRef(id = "", label = "Account 1")
 
+    fun setActiveAccount(account: AccountRef) {
+        activeAccount = account
+    }
+
     override suspend fun init(account: AccountRef) {
         activeAccount = account
         if (account.id.isNotBlank() && !isSafeMode()) {
@@ -603,9 +607,7 @@ class WebSessionGeminiClient(
 
                     // Non-blocking usage snapshot refresh after turn finishes (Spec §7.2)
                     bgScope.launch {
-                        runCatching { usage() }?.let { snap ->
-                            // Stored inside vault by usage()
-                        }
+                        runCatching { usage() }
                     }
                 } catch (ce: CancellationException) {
                     val soFar = latestPartialText
@@ -661,12 +663,22 @@ class WebSessionGeminiClient(
             .url(GeminiProtocolConstants.ENDPOINT_USAGE)
             .get()
             .build()
-        val body = runCatching {
+        var body = runCatching {
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
             }
         }.getOrDefault("")
-        val parsed = UsagePageParser.parseUsageHtmlOrJson(body)
+        var parsed = UsagePageParser.parseUsageHtmlOrJson(body)
+        if (parsed == null && body.contains("ServiceLogin", ignoreCase = true)) {
+            if (rotateCookies(acctId)) {
+                body = runCatching {
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                    }
+                }.getOrDefault("")
+                parsed = UsagePageParser.parseUsageHtmlOrJson(body)
+            }
+        }
         if (parsed != null) {
             vault.updateUsageSnapshot(acctId, parsed)
         }

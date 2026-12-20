@@ -668,6 +668,7 @@ fun GeminiConnectionSubScreen(
                                             onClick = {
                                                 scope.launch {
                                                     val ref = AccountRef(id = activeAcct.id, label = activeAcct.label)
+                                                    container.webSessionClient.setActiveAccount(ref)
                                                     val refreshed = container.geminiAccountSyncCoordinator.refreshUsage(ref, container.webSessionClient)
                                                     Toast.makeText(
                                                         context,

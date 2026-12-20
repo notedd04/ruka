@@ -468,6 +468,11 @@ fun AioAppShell(
     val knowledgeNodes by studiosViewModel.knowledgeNodes.collectAsStateWithLifecycle()
     val activeCooldowns by chatViewModel.activeCooldowns.collectAsStateWithLifecycle()
     val activeAutoFallbackEnabled by chatViewModel.activeAutoFallbackEnabled.collectAsStateWithLifecycle()
+    val webUsageSnapshot by chatViewModel.webUsageSnapshot.collectAsStateWithLifecycle()
+    val activeAccountLabel by chatViewModel.activeAccountLabel.collectAsStateWithLifecycle()
+    val rateLimitAskPrompt by chatViewModel.rateLimitAskPrompt.collectAsStateWithLifecycle()
+    val emptyReplyPrompt by chatViewModel.emptyReplyPrompt.collectAsStateWithLifecycle()
+    val recoverableJournal by chatViewModel.recoverableJournal.collectAsStateWithLifecycle()
     val activeSyncCursor by mainViewModel.activeSyncCursor.collectAsStateWithLifecycle()
     val pendingFixPrompt by PendingCreationFixBus.pendingPrompt.collectAsStateWithLifecycle()
     val pendingFixRequest by PendingCreationFixBus.pendingRequest.collectAsStateWithLifecycle()
@@ -833,6 +838,44 @@ fun AioAppShell(
                                 },
                                 onRevertPlanChange = {
                                     chatViewModel.revertPlanChange()
+                                },
+                                webUsageSnapshot = webUsageSnapshot,
+                                activeAccountLabel = activeAccountLabel,
+                                rateLimitAskPrompt = rateLimitAskPrompt,
+                                onRateLimitAction = { chatViewModel.handleRateLimitAction(it) },
+                                onDismissRateLimitAsk = { chatViewModel.dismissRateLimitAsk() },
+                                emptyReplyPrompt = emptyReplyPrompt,
+                                onRetryEmptyReply = {
+                                    chatViewModel.retryEmptyReply(
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
+                                },
+                                onContinueOnGeminiSite = {
+                                    runCatching {
+                                        val intent = android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse("https://gemini.google.com/app")
+                                        )
+                                        context.startActivity(intent)
+                                    }
+                                },
+                                onSyncRemoteChats = { chatViewModel.syncRemoteChats() },
+                                geminiConnectionMode = preferences.geminiConnectionMode,
+                                activeWebAccountId = preferences.activeWebAccountId,
+                                recoverableJournal = recoverableJournal,
+                                onContinueRecoveredJournal = { chatViewModel.continueRecoveredJournal() },
+                                onRetryRecoveredJournal = {
+                                    chatViewModel.retryRecoveredJournal(
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
+                                },
+                                onDismissRecoveredJournal = { chatViewModel.dismissRecoveredJournal() },
+                                onDeleteConversationWithRemote = { convId, alsoDeleteRemote ->
+                                    chatViewModel.deleteConversationWithRemote(convId, alsoDeleteRemote)
                                 }
                             )
                         }

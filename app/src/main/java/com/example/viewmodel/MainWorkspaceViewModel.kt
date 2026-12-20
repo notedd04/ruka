@@ -580,9 +580,15 @@ class MainWorkspaceViewModel(
             val prefs = container.preferencesStore.preferences.first()
             when (prefs.voiceNaturalnessMode) {
                 com.example.data.local.VoiceNaturalnessMode.GEMINI_NATURAL -> {
-                    val voiceTag = if (prefs.developerMode) "Gemini Natural (${prefs.geminiVoiceName})" else "AIO Natural (${prefs.geminiVoiceName})"
-                    _voiceTestStatus.value = "Synthesizing $voiceTag…"
-                    val res = container.geminiAdapter.synthesizeSpeech(sampleText, prefs.geminiVoiceName)
+                    val isWebNoKey = prefs.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION &&
+                        container.keyVault.getKey(com.example.core.security.SecretProviderKey.GEMINI).isBlank()
+                    if (isWebNoKey) {
+                        _voiceTestStatus.value = "Using phone neural voice (no API key needed in Web Session)"
+                        container.universalVoiceEngine.auditionVoice(sampleText)
+                    } else {
+                        val voiceTag = if (prefs.developerMode) "Gemini Natural (${prefs.geminiVoiceName})" else "AIO Natural (${prefs.geminiVoiceName})"
+                        _voiceTestStatus.value = "Synthesizing $voiceTag…"
+                        val res = container.geminiAdapter.synthesizeSpeech(sampleText, prefs.geminiVoiceName)
                     res.fold(
                         onSuccess = { audio ->
                             val played = container.audioMediaHelper.playAudioBytes(audio)
@@ -599,6 +605,7 @@ class MainWorkspaceViewModel(
                             container.universalVoiceEngine.auditionVoice(sampleText)
                         }
                     )
+                    }
                 }
                 com.example.data.local.VoiceNaturalnessMode.OPENAI_TTS -> {
                     _voiceTestStatus.value = "Synthesizing OpenAI TTS-1…"
@@ -720,7 +727,7 @@ class MainWorkspaceViewModel(
             val timeLabel = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(now))
             val summary = when (job.jobType.uppercase()) {
                 "RESEARCH_FEED" -> {
-                    val geminiModels = container.geminiAdapter.discoverModels(forceRefresh = true).getOrElse { emptyList() }
+                    val geminiModels = container.unifiedGeminiAdapter.discoverModels(forceRefresh = true).getOrElse { emptyList() }
                     val res = container.openRouterAdapter.discoverModels(forceRefresh = true)
                     res.fold(
                         onSuccess = { list ->

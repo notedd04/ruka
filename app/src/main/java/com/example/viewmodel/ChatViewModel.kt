@@ -225,6 +225,16 @@ class ChatViewModel(
         _rateLimitAskPrompt.value = null
     }
 
+    @Volatile
+    private var lastWorkspaceSystemPrompt: String = ""
+
+    @Volatile
+    private var lastKnowledgeContextSummary: String = ""
+
+    private fun isWebSessionWithoutApiKey(): Boolean =
+        currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION &&
+            container.keyVault.getKey(com.example.core.security.SecretProviderKey.GEMINI).isBlank()
+
     fun handleRateLimitAction(action: com.example.ui.components.RateLimitAskAction) {
         val prompt = _rateLimitAskPrompt.value ?: return
         _rateLimitAskPrompt.value = null
@@ -233,9 +243,18 @@ class ChatViewModel(
                 prompt.nextAccountId?.let { nextId ->
                     viewModelScope.launch {
                         container.preferencesStore.setActiveWebAccountId(nextId)
+                        container.webSessionVault.findAccount(nextId)?.let { acct ->
+                            container.webSessionClient.setActiveAccount(
+                                com.example.gemini.protocol.AccountRef(
+                                    id = acct.id,
+                                    label = acct.label,
+                                    mode = com.example.gemini.protocol.GeminiConnectionMode.WEB_SESSION
+                                )
+                            )
+                        }
                         regenerateLastResponse(
-                            workspaceSystemPrompt = "",
-                            knowledgeContextSummary = "",
+                            workspaceSystemPrompt = lastWorkspaceSystemPrompt,
+                            knowledgeContextSummary = lastKnowledgeContextSummary,
                             catalog = latestCatalogSnapshot
                         )
                     }
@@ -247,8 +266,8 @@ class ChatViewModel(
                         container.preferencesStore.setSelectedModel(nextModel, ProviderId.GEMINI.id)
                         _selectedModelId.value = nextModel
                         regenerateLastResponse(
-                            workspaceSystemPrompt = "",
-                            knowledgeContextSummary = "",
+                            workspaceSystemPrompt = lastWorkspaceSystemPrompt,
+                            knowledgeContextSummary = lastKnowledgeContextSummary,
                             catalog = latestCatalogSnapshot
                         )
                     }
@@ -707,7 +726,11 @@ class ChatViewModel(
                     val prefProv = ProviderId.entries.firstOrNull { it.id == prefs.selectedProviderId }
                         ?: ProviderId.GEMINI
                     val restoredId = if (prefProv == ProviderId.GEMINI) {
-                        com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(prefs.selectedModelId)
+                        if (prefs.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION) {
+                            container.unifiedGeminiAdapter.normalizeWebModelId(prefs.selectedModelId)
+                        } else {
+                            com.example.ai.GeminiFirebaseAdapter.normalizeLegacyModelId(prefs.selectedModelId)
+                        }
                     } else {
                         prefs.selectedModelId
                     }
@@ -1175,6 +1198,36 @@ class ChatViewModel(
         }
     }
 
+    fun deleteConversationWithRemote(id: String, alsoDeleteRemote: Boolean) {
+        if (_activeConversationId.value == id) {
+            activeGenerationJob?.cancel()
+            activeGenerationJob = null
+            _isGenerating.value = false
+            _streamingContent.value = ""
+            _streamingReasoning.value = ""
+            _activeConversationId.value = null
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val prefs = container.preferencesStore.preferences.first()
+            val ref = container.geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+            if (ref.id.isNotBlank()) {
+                container.webSessionClient.setActiveAccount(ref)
+                runCatching {
+                    container.geminiAccountSyncCoordinator.deleteRemoteChatIfLinked(
+                        localConversationId = id,
+                        accountId = ref.id,
+                        alsoDeleteOnGemini = alsoDeleteRemote,
+                        geminiClient = container.webSessionClient
+                    )
+                }
+            }
+            runCatching {
+                com.example.engine.ChatAttachmentStore.deleteConversationFiles(container.appContext, id)
+            }
+            container.database.deleteConversationCascade(id)
+        }
+    }
+
     private data class DirectCommandMatch(
         val rawJson: String,
         val outcome: com.example.engine.DeviceActionOutcome
@@ -1246,6 +1299,8 @@ class ChatViewModel(
         val trimmed = userText.trim()
         val attachments = _pendingAttachments.value
         if (trimmed.isEmpty() && attachments.isEmpty()) return
+        lastWorkspaceSystemPrompt = workspaceSystemPrompt
+        lastKnowledgeContextSummary = knowledgeContextSummary
 
         if (!currentHasChosenStorageBackend &&
             !storagePromptDismissedThisSession &&
@@ -1610,6 +1665,8 @@ class ChatViewModel(
         val msgs = activeMessages.value
         val lastUser = msgs.lastOrNull { it.role == "user" } ?: return
         val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
+        if (workspaceSystemPrompt.isNotBlank()) lastWorkspaceSystemPrompt = workspaceSystemPrompt
+        if (knowledgeContextSummary.isNotBlank()) lastKnowledgeContextSummary = knowledgeContextSummary
 
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
@@ -1643,6 +1700,8 @@ class ChatViewModel(
     ) {
         val convId = _activeConversationId.value ?: return
         val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
+        if (workspaceSystemPrompt.isNotBlank()) lastWorkspaceSystemPrompt = workspaceSystemPrompt
+        if (knowledgeContextSummary.isNotBlank()) lastKnowledgeContextSummary = knowledgeContextSummary
         activeGenerationJob?.cancel()
         activeGenerationJob = viewModelScope.launch {
             val preservedAttachments = resolveMessageAttachments(message.id)
@@ -1905,8 +1964,10 @@ class ChatViewModel(
         } else mode
         val result: Result<ByteArray>? = when (effectiveMode) {
             VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> null
-            VoiceNaturalnessMode.GEMINI_NATURAL ->
-                container.geminiAdapter.synthesizeSpeech(cleanSpeech, geminiVoiceName)
+            VoiceNaturalnessMode.GEMINI_NATURAL -> {
+                if (isWebSessionWithoutApiKey()) null
+                else container.geminiAdapter.synthesizeSpeech(cleanSpeech, geminiVoiceName)
+            }
             VoiceNaturalnessMode.OPENAI_TTS ->
                 container.openAiAdapter.synthesizeSpeechWithOpenAi(cleanSpeech)
         }
@@ -1955,20 +2016,29 @@ class ChatViewModel(
         val ok = container.universalVoiceEngine.ensureTtsReady()
         if (ok) {
             container.universalVoiceEngine.speakSentenceAndAwait(cleanText)
-        } else {
+        } else if (!isWebSessionWithoutApiKey()) {
             val res = container.geminiAdapter.synthesizeSpeech(cleanText)
             res.fold(
                 onSuccess = { audio -> container.audioMediaHelper.playAudioBytes(audio) },
                 onFailure = { _chatError.value = "Speech playback unavailable on this device." }
             )
+        } else {
+            _chatError.value = "On-device speech engine unavailable."
         }
     }
 
     private suspend fun transcribeAudioWithFallbacks(wavBytes: ByteArray): Result<String> {
+        val openAiKey = container.keyVault.getKey(com.example.core.security.SecretProviderKey.OPENAI)
+        if (isWebSessionWithoutApiKey()) {
+            return if (openAiKey.isNotBlank()) {
+                container.openAiAdapter.transcribeAudioWithOpenAi(wavBytes)
+            } else {
+                Result.failure(IllegalStateException("Voice transcription requires device speech input or an API key in Web Session mode."))
+            }
+        }
         val geminiRes = container.geminiAdapter.transcribeAudio(wavBytes)
         if (geminiRes.isSuccess) return geminiRes
 
-        val openAiKey = container.keyVault.getKey(com.example.core.security.SecretProviderKey.OPENAI)
         if (openAiKey.isNotBlank()) {
             val whisperRes = container.openAiAdapter.transcribeAudioWithOpenAi(wavBytes)
             if (whisperRes.isSuccess) return whisperRes
@@ -2087,8 +2157,10 @@ class ChatViewModel(
         } else {
             baseSelected
         }
-        val useGeminiLive = requestedPipeline == VoicePipelineMode.GEMINI_LIVE_VERIFIED ||
-            requestedPipeline == VoicePipelineMode.GEMINI_LIVE_EXPERIMENTAL
+        val useGeminiLive = !isWebSessionWithoutApiKey() && (
+            requestedPipeline == VoicePipelineMode.GEMINI_LIVE_VERIFIED ||
+                requestedPipeline == VoicePipelineMode.GEMINI_LIVE_EXPERIMENTAL
+            )
 
         activeVoiceTurnJob?.cancel()
         activeVoiceCallJob?.cancel()
@@ -2766,8 +2838,10 @@ class ChatViewModel(
                     async(Dispatchers.IO) {
                         kotlinx.coroutines.withTimeoutOrNull(1_600L) {
                             when (voiceMode) {
-                                VoiceNaturalnessMode.GEMINI_NATURAL ->
-                                    container.geminiAdapter.synthesizeSpeech(clean, geminiVoiceName).getOrNull()
+                                VoiceNaturalnessMode.GEMINI_NATURAL -> {
+                                    if (isWebSessionWithoutApiKey()) null
+                                    else container.geminiAdapter.synthesizeSpeech(clean, geminiVoiceName).getOrNull()
+                                }
                                 VoiceNaturalnessMode.OPENAI_TTS ->
                                     container.openAiAdapter.synthesizeSpeechWithOpenAi(clean).getOrNull()
                                 VoiceNaturalnessMode.AUTO_NEURAL_DEVICE -> null
@@ -3568,6 +3642,13 @@ class ChatViewModel(
 
                     if (policy == com.example.data.local.WebSessionLimitPolicy.AUTO_SWITCH && otherHealthy != null) {
                         container.preferencesStore.setActiveWebAccountId(otherHealthy.id)
+                        container.webSessionClient.setActiveAccount(
+                            com.example.gemini.protocol.AccountRef(
+                                id = otherHealthy.id,
+                                label = otherHealthy.label,
+                                mode = com.example.gemini.protocol.GeminiConnectionMode.WEB_SESSION
+                            )
+                        )
                         _compactionNotice.value = "Switched to ${otherHealthy.label} after limit on ${activeModel.displayName}. Retrying turn…"
                         val switchRes = runSingleStreamPass(
                             turns = requestTurns,
@@ -3611,7 +3692,9 @@ class ChatViewModel(
                     }
                 }
 
-                if (streamError != null && streamError.contains("empty or incomplete reply", ignoreCase = true) && isWeb) {
+                if (streamError != null && isWeb &&
+                    ("empty response" in errLower || "empty or incomplete" in errLower || "incomplete reply" in errLower)
+                ) {
                     val fallbackMsgId = "msg_${System.currentTimeMillis()}"
                     _emptyReplyPrompt.value = com.example.ui.components.EmptyReplyPromptUi(
                         messageId = fallbackMsgId,
