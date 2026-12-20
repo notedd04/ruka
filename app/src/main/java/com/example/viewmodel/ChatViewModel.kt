@@ -2140,6 +2140,14 @@ class ChatViewModel(
             requestedPipeline == VoicePipelineMode.GEMINI_LIVE_EXPERIMENTAL
         ) {
             baseSelected
+        } else if (isWebSessionWithoutApiKey() && baseSelected.providerId == ProviderId.GEMINI) {
+            // Keep healthy Web Session Gemini model instead of routing to an unconfigured API provider
+            val webCandidates = (catalog.ifEmpty { latestCatalogSnapshot }).filter {
+                it.providerId == ProviderId.GEMINI && it.isAvailable
+            }
+            webCandidates.firstOrNull { it.id.contains("flash", ignoreCase = true) }
+                ?: webCandidates.firstOrNull { it.id == "gemini-4-hydrogen" }
+                ?: baseSelected
         } else if (!currentDeveloperMode ||
             !baseSelected.isFree ||
             baseSelected.providerId == ProviderId.OPENAI ||
@@ -3512,10 +3520,20 @@ class ChatViewModel(
                 }
             }
 
-            // PS4: Append tail recitation to the VERY END of the request turns so the plan stays in recent attention
-            val initialRecitation = runCatching {
-                container.planRoadmapManager.buildTailRecitation(projectId, consumeOwnerNotice = true)
-            }.getOrDefault("")
+            // PS4: Append tail recitation on API/tool-capable turns; keep Web Session prompts clean
+            // so consumer Gemini Web never chokes on verbose plan-state XML or repeats it every turn.
+            val isWebGeminiTurn = activeModel.providerId == ProviderId.GEMINI &&
+                currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+            val initialRecitation = if (isWebGeminiTurn) {
+                val activePt = existingPlanState?.activePoint
+                if (!isPlanRun && activePt != null && existingPlanState.phase == com.example.engine.PlanPhase.EXECUTE) {
+                    "Active plan step: ${activePt.id} — ${activePt.title}."
+                } else ""
+            } else {
+                runCatching {
+                    container.planRoadmapManager.buildTailRecitation(projectId, consumeOwnerNotice = true)
+                }.getOrDefault("")
+            }
             if (initialRecitation.isNotBlank() && requestTurns.isNotEmpty()) {
                 val mutableTurns = requestTurns.toMutableList()
                 val lastTurn = mutableTurns.last()
@@ -4130,8 +4148,14 @@ class ChatViewModel(
                             watchdog.markStreamActivity()
                             when (event) {
                                 is NormalizedStreamEvent.Delta -> {
-                                    if (event.textDelta.isNotEmpty()) {
-                                        passContent.append(event.textDelta)
+                                    val hasTextUpdate = event.fullTextSnapshot != null || event.textDelta.isNotEmpty()
+                                    if (hasTextUpdate) {
+                                        if (event.fullTextSnapshot != null) {
+                                            passContent.setLength(0)
+                                            passContent.append(event.fullTextSnapshot)
+                                        } else {
+                                            passContent.append(event.textDelta)
+                                        }
                                         if (streamToUi) {
                                             val rawSoFar = passContent.toString()
                                             val sanitized = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(rawSoFar)
@@ -5121,9 +5145,11 @@ class ChatViewModel(
             }
         }
         if (finalContent.isNotBlank()) {
-            val preWriteCleaned = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(
-                finalContent,
-                keepWriteConfirmations = true
+            val preWriteCleaned = com.example.gemini.protocol.GeminiTextSanitizer.sanitizeFinalText(
+                com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(
+                    finalContent,
+                    keepWriteConfirmations = true
+                )
             )
             val dedupedCleaned = withContext(Dispatchers.Default) {
                 com.example.engine.CreationLibraryHelper.normalizeAndDedupeCreationMarkdown(preWriteCleaned)
@@ -5351,29 +5377,33 @@ class ChatViewModel(
             finalReasoning = reasoningAcc.toString().trim()
         }
 
-        // 7b. Plan Mode handling: sync PlanRoadmapManager (from plan_create OR <aio_plan> fallback), persist PLAN.md & publish Proceed/Revise gate
+        // 7b. Plan Mode handling: sync PlanRoadmapManager (from plan_create, <aio_plan>, or structured markdown steps)
+        // Avoid hijacking unrelated normal chats with a stale unapproved plan from another thread.
         val existingDiskPlan = runCatching { container.planRoadmapManager.loadOrRehydrate(projectId) }.getOrNull()
         val extractedPlan = com.example.ai.PromptInjectionBuilder.extractAioPlanBlock(finalContent)
-        if (isPlanRun || extractedPlan != null || (existingDiskPlan != null && existingDiskPlan.awaitingApproval)) {
-            val planTitle = extractedPlan?.first ?: existingDiskPlan?.planTitle ?: "Implementation Plan"
+        val shouldPublishPlan = isPlanRun || extractedPlan != null
+        if (shouldPublishPlan) {
+            val planTitle = extractedPlan?.first
+                ?: existingDiskPlan?.planTitle?.takeIf { it.isNotBlank() && it != "Implementation Plan" }
+                ?: "Implementation Plan"
             val rawPlanBody = extractedPlan?.second
-                ?: existingDiskPlan?.planMarkdown?.takeIf { it.isNotBlank() }
                 ?: com.example.ai.PromptInjectionBuilder.stripPlanBlocks(
                     com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
+                ).takeIf { it.isNotBlank() }
+                ?: existingDiskPlan?.planMarkdown.orEmpty()
+            val planBody = com.example.gemini.protocol.GeminiTextSanitizer.sanitizeFinalText(
+                com.example.ai.PromptInjectionBuilder.stripPlanBlocks(
+                    com.example.ai.PromptInjectionBuilder.stripRoadmapJsonBlocks(rawPlanBody)
                 )
-            val planBody = com.example.ai.PromptInjectionBuilder.stripPlanBlocks(
-                com.example.ai.PromptInjectionBuilder.stripRoadmapJsonBlocks(rawPlanBody)
             ).trim()
-            if (existingDiskPlan == null || existingDiskPlan.points.isEmpty()) {
-                val fallbackSteps = com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(finalContent).ifEmpty {
-                    listOf(
-                        "Inspect architecture & module boundaries",
-                        "Create core domain & state layer",
-                        "Build UI components & navigation",
-                        "Verify checks & interactive preview"
-                    )
-                }
-                val pts = fallbackSteps.mapIndexed { idx, lbl ->
+            val parsedSteps = com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(finalContent)
+                .ifEmpty { com.example.ai.PromptInjectionBuilder.extractStructuredPlanSteps(planBody) }
+            val shouldReplacePlan = existingDiskPlan == null ||
+                existingDiskPlan.points.isEmpty() ||
+                (isPlanRun && parsedSteps.size >= 2) ||
+                (extractedPlan != null && parsedSteps.size >= 2)
+            if (shouldReplacePlan && parsedSteps.isNotEmpty()) {
+                val pts = parsedSteps.mapIndexed { idx, lbl ->
                     com.example.engine.PlanPoint(id = "P${idx + 1}", title = lbl)
                 }
                 runCatching {
@@ -5381,23 +5411,30 @@ class ChatViewModel(
                         projectId = projectId,
                         pointsInput = pts,
                         planTitle = planTitle,
-                        planMarkdown = planBody.ifBlank { "# $planTitle\n\nModular architecture plan across /projects/ files." },
+                        planMarkdown = planBody.ifBlank { "# $planTitle" },
                         isPlanMode = isPlanRun
                     )
                 }
             }
             val latestPlan = runCatching { container.planRoadmapManager.loadOrRehydrate(projectId) }.getOrNull()
-            if (latestPlan != null && (isPlanRun || extractedPlan != null || latestPlan.awaitingApproval)) {
+            if (latestPlan != null) {
                 syncRoadmapUiFromPlanState(latestPlan)
                 val cleanMarkdown = com.example.ai.PromptInjectionBuilder.stripPlanBlocks(
-                    latestPlan.planMarkdown.ifBlank { planBody }
+                    planBody.ifBlank { latestPlan.planMarkdown }
                 ).trim()
+                val displayMilestones = if (latestPlan.points.isNotEmpty()) {
+                    planPointsToMilestones(latestPlan.points)
+                } else {
+                    parsedSteps.mapIndexed { idx, lbl ->
+                        com.example.ai.RoadmapMilestone("P${idx + 1}", lbl, com.example.ai.MilestoneStatus.PENDING)
+                    }
+                }
                 _pendingPlanProposal.value = PlanProposalUi(
                     conversationId = convId,
                     projectId = projectId,
                     title = latestPlan.planTitle.ifBlank { planTitle },
                     markdown = cleanMarkdown,
-                    milestones = planPointsToMilestones(latestPlan.points)
+                    milestones = displayMilestones
                 )
             }
         }

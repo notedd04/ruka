@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -306,7 +307,7 @@ private fun AioToolConfirmationCard(
                     text = invocation.resultDetail,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (invocation.status == ToolConfirmationStatus.FAILED) {
-                        Color(0xFFFCA5A5)
+                        MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.primary
                     }
@@ -317,7 +318,7 @@ private fun AioToolConfirmationCard(
                 Text(
                     text = stringResource(R.string.offline_tool_blocked),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFFCA5A5)
+                    color = MaterialTheme.colorScheme.error
                 )
             }
 
@@ -710,7 +711,7 @@ fun ChatScreen(
                     Icon(
                         imageVector = Icons.Outlined.Menu,
                         contentDescription = "Chat history",
-                        tint = if (tokens.isDark) Color.White.copy(alpha = 0.86f) else MaterialTheme.colorScheme.onSurface,
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -760,7 +761,7 @@ fun ChatScreen(
                                 if (developerMode) {
                                     ProviderEmblemIcon(
                                         providerId = (currentModel?.providerId ?: selectedProviderId).id,
-                                        tint = if (tokens.isDark) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
+                                        tint = if (tokens.isDark) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary,
                                         accent = tokens.highlightRim,
                                         modifier = Modifier.size(14.dp)
                                     )
@@ -793,7 +794,7 @@ fun ChatScreen(
                             }
                         }
 
-                        // Spec §§10, 15.1: Real usage chip beside model picker; never invent numbers ("checking" when unread)
+                        // Spec §§10, 15.1: Real usage chip beside model picker; calm compact label when unread
                         val curPct = webUsageSnapshot?.currentPercent
                         val curReset = webUsageSnapshot?.currentResetAt
                         val isWebMode = geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
@@ -804,6 +805,7 @@ fun ChatScreen(
                                 shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(999.dp))
                                     .clickable { onSyncRemoteChats?.invoke() }
                                     .testTag("chat_header_usage_chip")
                             ) {
@@ -811,18 +813,18 @@ fun ChatScreen(
                                     buildString {
                                         append("$curPct%")
                                         if (!curReset.isNullOrBlank()) append(" · $curReset")
-                                        if (webUsageSnapshot?.isEstimated == true) append(" (est.)")
                                     }
                                 } else {
-                                    "checking"
+                                    "Sync"
                                 }
                                 Text(
                                     text = chipText,
                                     fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     color = if ((curPct ?: 0) >= 90) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
                         }
@@ -906,7 +908,7 @@ fun ChatScreen(
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = if (tokens.isDark) Color.White else MaterialTheme.colorScheme.primary,
+                                    color = if (tokens.isDark) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
                                     maxLines = 1
                                 )
                             }
@@ -922,7 +924,7 @@ fun ChatScreen(
                             Icon(
                                 imageVector = Icons.Outlined.MoreVert,
                                 contentDescription = "Conversation Options",
-                                tint = if (tokens.isDark) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurface,
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.80f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -945,7 +947,7 @@ fun ChatScreen(
                                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.CompareArrows, null) },
                                     onClick = {
                                         showOverflowMenu = false
-                                        historySheetInitialTab = 1
+                                        historySheetInitialTab = 2
                                         showHistorySheet = true
                                     },
                                     modifier = Modifier.testTag("chat_open_compare_btn")
@@ -1444,6 +1446,15 @@ fun ChatScreen(
                                     .padding(vertical = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                val msgHeaderLabel = if (developerMode) {
+                                    catalog.firstOrNull {
+                                        it.id == msg.modelId && it.providerId.id == msg.providerId
+                                    }?.displayName
+                                        ?: catalog.firstOrNull { it.id == msg.modelId }?.displayName
+                                        ?: msg.modelId
+                                } else {
+                                    aioTier.label
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1467,15 +1478,6 @@ fun ChatScreen(
                                         }
                                     }
 
-                                    val msgHeaderLabel = if (developerMode) {
-                                        catalog.firstOrNull {
-                                            it.id == msg.modelId && it.providerId.id == msg.providerId
-                                        }?.displayName
-                                            ?: catalog.firstOrNull { it.id == msg.modelId }?.displayName
-                                            ?: msg.modelId
-                                    } else {
-                                        aioTier.label
-                                    }
                                     Text(
                                         text = msgHeaderLabel,
                                         style = MaterialTheme.typography.labelMedium,
@@ -1539,31 +1541,6 @@ fun ChatScreen(
                                     onTogglePlayAudio = onTogglePlayAudio,
                                     onSeekAudio = onSeekAudio
                                 )
-                                val proposedRoadmap = remember(msg.content) {
-                                    if (com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown(msg.content).isEmpty()) {
-                                        com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(msg.content)
-                                    } else emptyList()
-                                }
-                                if (!isGenerating &&
-                                    msg.id == messages.lastOrNull()?.id &&
-                                    proposedRoadmap.isNotEmpty() &&
-                                    pendingPlanProposal == null &&
-                                    planModeEnabled
-                                ) {
-                                    DotMatrixDraftCard(
-                                        progressPercent = 40,
-                                        draftTitle = "Proposed build plan",
-                                        kindLabel = "PLAN",
-                                        roadmapState = AgenticRoadmapState(
-                                            phase = com.example.ai.AgenticPhase.PLAN,
-                                            focusingOnStep = "Ready when you are",
-                                            steps = proposedRoadmap,
-                                            activeStepIndex = 0,
-                                            awaitingProceed = true
-                                        ),
-                                        onProceedPlan = onProceedPlan
-                                    )
-                                }
                                 val mediaItems = remember(msg.citationsJson) {
                                     com.example.ui.components.parseMediaItemsJson(msg.citationsJson)
                                 }
@@ -1627,6 +1604,13 @@ fun ChatScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    var copiedMsg by remember(msg.id) { mutableStateOf(false) }
+                                    LaunchedEffect(copiedMsg) {
+                                        if (copiedMsg) {
+                                            delay(1500L)
+                                            copiedMsg = false
+                                        }
+                                    }
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1635,14 +1619,15 @@ fun ChatScreen(
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 clipboard.setText(AnnotatedString(msg.content))
+                                                copiedMsg = true
                                             },
                                             modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
-                                                Icons.Outlined.ContentCopy,
-                                                stringResource(R.string.cd_copy_content),
-                                                Modifier.size(16.dp),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                                imageVector = if (copiedMsg) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                                contentDescription = if (copiedMsg) "Copied" else stringResource(R.string.cd_copy_content),
+                                                modifier = Modifier.size(16.dp),
+                                                tint = if (copiedMsg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                                             )
                                         }
                                         IconButton(
@@ -1671,24 +1656,29 @@ fun ChatScreen(
                                         }
                                     }
 
-                                    // Spec §§10, 10.4, 15.1: Small caption showing answering model and account
-                                    val answerCaption = buildString {
-                                        append(msg.modelId.ifBlank { "Gemini" })
-                                        if (!activeAccountLabel.isNullOrBlank() && msg.providerId.equals("gemini", ignoreCase = true)) {
-                                            append(" · $activeAccountLabel")
-                                        } else if (msg.providerId.isNotBlank() && !msg.providerId.equals("gemini", ignoreCase = true)) {
-                                            append(" · ${msg.providerId}")
+                                    // Subtle footer caption: respect Developer Mode so raw internal model IDs never clutter standard chat
+                                    val answerCaption = if (developerMode) {
+                                        buildString {
+                                            append(msgHeaderLabel)
+                                            if (!activeAccountLabel.isNullOrBlank() && msg.providerId.equals("gemini", ignoreCase = true)) {
+                                                append(" · $activeAccountLabel")
+                                            } else if (msg.providerId.isNotBlank() && !msg.providerId.equals("gemini", ignoreCase = true)) {
+                                                append(" · ${msg.providerId}")
+                                            }
                                         }
+                                    } else {
+                                        if (copiedMsg) "Copied" else ""
                                     }
-                                    Text(
-                                        text = answerCaption,
-                                        fontFamily = JetBrainsMonoFamily,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    if (answerCaption.isNotEmpty()) {
+                                        Text(
+                                            text = answerCaption,
+                                            fontFamily = if (developerMode) JetBrainsMonoFamily else MaterialTheme.typography.labelSmall.fontFamily,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (copiedMsg && !developerMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1915,7 +1905,7 @@ fun ChatScreen(
                             scrollScope.launch { listState.animateScrollToItem(last) }
                         },
                         shape = CircleShape,
-                        color = if (tokens.isDark) tokens.glassSurfaceElevated else Color.White,
+                        color = if (tokens.isDark) tokens.glassSurfaceElevated else MaterialTheme.colorScheme.surfaceContainerHigh,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
                             1.dp,
@@ -2162,21 +2152,30 @@ fun ChatScreen(
                             icon = Icons.Outlined.Image,
                             label = "Photo",
                             active = false,
-                            onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            onClick = {
+                                showToolsTray = false
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
                             testTag = "chat_attach_photo_btn"
                         )
                         ComposerToolTile(
                             icon = Icons.Outlined.VideoFile,
                             label = "Video",
                             active = false,
-                            onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                            onClick = {
+                                showToolsTray = false
+                                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            },
                             testTag = "chat_attach_video_btn"
                         )
                         ComposerToolTile(
                             icon = Icons.Outlined.AttachFile,
                             label = "File",
                             active = false,
-                            onClick = { docPicker.launch(arrayOf("text/*", "application/json", "*/*")) },
+                            onClick = {
+                                showToolsTray = false
+                                docPicker.launch(arrayOf("text/*", "application/json", "*/*"))
+                            },
                             testTag = "chat_attach_doc_btn"
                         )
                         ComposerToolTile(
@@ -2258,8 +2257,8 @@ fun ChatScreen(
 
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)),
-                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 760.dp)
@@ -2268,10 +2267,10 @@ fun ChatScreen(
                         .testTag("plan_proposal_card")
                 ) {
                     Column(
-                        modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Header row: badge + title + step count + 48dp dismiss button
+                        // Calm editorial header row
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2279,41 +2278,46 @@ fun ChatScreen(
                         ) {
                             Row(
                                 modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = RoundedCornerShape(6.dp)
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.size(34.dp)
                                 ) {
-                                    Text(
-                                        text = stringResource(R.string.plan_proposal_badge),
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.6.sp
-                                        ),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Assignment,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(
-                                        text = activeProposal.title.ifBlank { "Architecture Plan" },
+                                        text = activeProposal.title.ifBlank { "Implementation Plan" },
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             fontFamily = SpaceGroteskFamily,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 15.sp
                                         ),
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (activeProposal.milestones.isNotEmpty()) {
-                                        Text(
-                                            text = "${activeProposal.milestones.size} ${if (activeProposal.milestones.size == 1) "step" else "steps"} · Ready to review",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    Text(
+                                        text = if (activeProposal.milestones.isNotEmpty()) {
+                                            "${activeProposal.milestones.size} ${if (activeProposal.milestones.size == 1) "milestone" else "milestones"} · Proposed"
+                                        } else {
+                                            "Proposed blueprint · Ready to review"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                             IconButton(
@@ -2331,54 +2335,80 @@ fun ChatScreen(
                             }
                         }
 
-                        // All planned steps shown cleanly (scrollable if long)
                         if (activeProposal.milestones.isNotEmpty()) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
                             Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(0.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(end = 4.dp)
-                                    .heightIn(max = 196.dp)
+                                    .padding(end = 8.dp)
+                                    .heightIn(max = 204.dp)
                                     .verticalScroll(rememberScrollState())
                             ) {
                                 activeProposal.milestones.forEachIndexed { idx, ms ->
-                                    val stepId = ms.id.ifBlank { "P${idx + 1}" }
+                                    val isLast = idx == activeProposal.milestones.lastIndex
+                                    val indexNum = "%02d".format(idx + 1)
+                                    val rawId = ms.id.ifBlank { "P${idx + 1}" }
                                     val cleanLabel = ms.label
-                                        .removePrefix("$stepId ")
-                                        .removePrefix("${stepId}: ")
+                                        .removePrefix("$rawId ")
+                                        .removePrefix("${rawId}: ")
+                                        .removePrefix("$rawId — ")
                                         .trim()
                                         .ifBlank { ms.label }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.surface)
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.Top
+                                            .height(IntrinsicSize.Min),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                            shape = RoundedCornerShape(5.dp)
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier.width(24.dp)
                                         ) {
-                                            Text(
-                                                text = stepId,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = JetBrainsMonoFamily,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 10.sp
-                                                ),
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp)
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = indexNum,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.Medium,
+                                                        fontSize = 9.sp,
+                                                        fontFeatureSettings = "tnum"
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            if (!isLast) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(1.dp)
+                                                        .weight(1f)
+                                                        .padding(vertical = 3.dp)
+                                                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                                                )
+                                            }
                                         }
                                         Column(
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(top = 2.dp, bottom = if (isLast) 2.dp else 12.dp),
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Text(
                                                 text = cleanLabel,
-                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontSize = 13.5.sp
+                                                ),
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis
@@ -2386,7 +2416,7 @@ fun ChatScreen(
                                             if (ms.detail.isNotBlank()) {
                                                 Text(
                                                     text = ms.detail,
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
@@ -2405,7 +2435,7 @@ fun ChatScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(end = 4.dp)
+                                    .padding(end = 8.dp)
                                     .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { showFullMarkdown = !showFullMarkdown }
@@ -2414,13 +2444,16 @@ fun ChatScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                                        .padding(horizontal = 4.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = if (showFullMarkdown) "Hide full plan details" else "View full plan details",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        text = if (showFullMarkdown) "Hide details" else "Read full plan",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 13.sp
+                                        ),
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     Icon(
@@ -2434,18 +2467,18 @@ fun ChatScreen(
                             AnimatedVisibility(visible = showFullMarkdown) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(end = 4.dp)
+                                        .padding(end = 8.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .heightIn(max = 220.dp)
                                             .verticalScroll(rememberScrollState())
-                                            .padding(12.dp)
+                                            .padding(14.dp)
                                     ) {
                                         MarkdownMessageContent(
                                             markdown = activeProposal.markdown,
@@ -2457,19 +2490,38 @@ fun ChatScreen(
                             }
                         }
 
-                        // Inline revise input (replaces nested AlertDialog)
+                        // Inline revise input with quick refinement prompts
                         AnimatedVisibility(visible = showInlineRevise) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(end = 4.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = stringResource(R.string.plan_proposal_revise_hint),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf("Simpler scope", "More modular", "Add tests").forEach { quick ->
+                                        Surface(
+                                            onClick = {
+                                                reviseText = if (reviseText.isBlank()) quick else "$reviseText, $quick"
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Text(
+                                                text = quick,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 OutlinedTextField(
                                     value = reviseText,
                                     onValueChange = { reviseText = it },
@@ -2484,11 +2536,11 @@ fun ChatScreen(
                             }
                         }
 
-                        // Action footer: 48dp touch targets
+                        // Clean balanced action footer (48dp touch targets)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(end = 4.dp),
+                                .padding(end = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -2515,17 +2567,17 @@ fun ChatScreen(
                                         }
                                     },
                                     enabled = reviseText.trim().isNotBlank(),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("plan_revise_submit_btn")
                                 ) {
-                                    Text("Send revision")
+                                    Text("Apply revision", maxLines = 1, softWrap = false)
                                 }
                             } else {
                                 OutlinedButton(
                                     onClick = { showInlineRevise = true },
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -2533,17 +2585,17 @@ fun ChatScreen(
                                 ) {
                                     Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.plan_proposal_revise_cta), maxLines = 1)
+                                    Text(stringResource(R.string.plan_proposal_revise_cta), maxLines = 1, softWrap = false)
                                 }
                                 Button(
                                     onClick = onProceedPlan,
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                         .testTag("plan_proposal_proceed_btn")
                                 ) {
-                                    Text(stringResource(R.string.roadmap_proceed_cta), maxLines = 1)
+                                    Text(stringResource(R.string.roadmap_proceed_cta), maxLines = 1, softWrap = false)
                                     Spacer(Modifier.width(6.dp))
                                     Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
                                 }
@@ -2823,7 +2875,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = Icons.Outlined.CloudOff,
                             contentDescription = stringResource(R.string.cd_offline_status),
-                            tint = Color(0xFFFCA5A5),
+                            tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
@@ -2874,8 +2926,8 @@ fun ChatScreen(
                         )
                     }
 
-                    val inputTextColor = if (tokens.isDark) Color.White.copy(alpha = 0.94f) else MaterialTheme.colorScheme.onSurface
-                    val placeholderColor = if (tokens.isDark) Color.White.copy(alpha = 0.44f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    val inputTextColor = MaterialTheme.colorScheme.onSurface
+                    val placeholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                     BasicTextField(
                         value = composerInput,
                         onValueChange = { newText ->
@@ -2943,8 +2995,13 @@ fun ChatScreen(
                                     .padding(horizontal = 4.dp, vertical = 10.dp)
                             ) {
                                 if (composerInput.isEmpty()) {
+                                    val hint = when {
+                                        planModeEnabled -> "Describe what you want to plan…"
+                                        searchGroundingEnabled -> "Search the web and ask…"
+                                        else -> "Message AIO…"
+                                    }
                                     Text(
-                                        text = "Message AIO…",
+                                        text = hint,
                                         color = placeholderColor,
                                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                         maxLines = 1,
@@ -3318,15 +3375,22 @@ fun ChatScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    val m = targetMsg
-                    val txt = editDraft
-                    editingMessage = null
-                    onEditAndResend(m, txt)
-                }) { Text("Resend") }
+                Button(
+                    enabled = editDraft.isNotBlank(),
+                    onClick = {
+                        val m = targetMsg
+                        val txt = editDraft.trim()
+                        editingMessage = null
+                        onEditAndResend(m, txt)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Resend") }
             },
             dismissButton = {
-                TextButton(onClick = { editingMessage = null }) { Text("Cancel") }
+                TextButton(
+                    onClick = { editingMessage = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
             }
         )
     }
@@ -3344,13 +3408,20 @@ fun ChatScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    onRenameConversation(targetConv, renameDraft)
-                    renamingConv = null
-                }) { Text("Save") }
+                Button(
+                    enabled = renameDraft.isNotBlank(),
+                    onClick = {
+                        onRenameConversation(targetConv, renameDraft.trim())
+                        renamingConv = null
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { renamingConv = null }) { Text("Cancel") }
+                TextButton(
+                    onClick = { renamingConv = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Cancel") }
             }
         )
     }
@@ -3504,6 +3575,7 @@ fun ChatScreen(
             activityByPoint = roadmapState?.activityByPoint.orEmpty(),
             planPhaseLabel = roadmapState?.planPhaseName.orEmpty(),
             isCurrentProjectPlan = roadmapState?.planPoints?.isNotEmpty() == true,
+            developerMode = developerMode,
             title = stringResource(R.string.summary_sheet_title),
             onDismiss = { summarySheetConfig = null }
         )
@@ -3655,7 +3727,7 @@ private fun ChatWelcomeStage(
         verticalArrangement = Arrangement.spacedBy(if (isCompact) 16.dp else 22.dp)
     ) {
         Surface(
-            color = if (tokens.isDark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerLow,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shape = CircleShape,
             modifier = Modifier.size(if (isCompact) 48.dp else 56.dp)
@@ -3674,7 +3746,7 @@ private fun ChatWelcomeStage(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = "Ask or build anything",
+                text = "What are we building today?",
                 style = MaterialTheme.typography.headlineMedium.copy(
                     fontSize = if (isCompact) 22.sp else if (isSpacious) 28.sp else 25.sp,
                     fontWeight = FontWeight.Medium,
@@ -3684,12 +3756,19 @@ private fun ChatWelcomeStage(
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
+            Text(
+                text = "Ask a question, plan a feature, or create something new.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
             if (hasCustomWorkspace) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onBrowseModes)
                         .testTag("empty_state_action_button")
@@ -3700,7 +3779,7 @@ private fun ChatWelcomeStage(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
             }

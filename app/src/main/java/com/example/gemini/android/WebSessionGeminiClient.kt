@@ -14,6 +14,7 @@ import com.example.gemini.protocol.GeminiErrorCode
 import com.example.gemini.protocol.GeminiEvent
 import com.example.gemini.protocol.GeminiMediaItem
 import com.example.gemini.protocol.GeminiProtocolConstants
+import com.example.gemini.protocol.GeminiTextSanitizer
 import com.example.gemini.protocol.HealthReport
 import com.example.gemini.protocol.LibraryMediaSummary
 import com.example.gemini.protocol.ModelInfo
@@ -386,6 +387,7 @@ class WebSessionGeminiClient(
                     var lastUiEmitMs = 0L
                     var pendingTextToEmit = ""
                     var pendingThoughtToEmit = ""
+                    var hasTextUpdatePending = false
                     var lastJournalFlushMs = 0L
                     var retryDirective: GeminiErrorCode? = null
                     var terminalError: GeminiEvent.Error? = null
@@ -438,6 +440,7 @@ class WebSessionGeminiClient(
                                                     firstTokenMs = System.currentTimeMillis() - turnStartMs
                                                 }
                                                 pendingTextToEmit += item.delta
+                                                hasTextUpdatePending = true
                                             }
                                             is ParsedStreamItem.ThoughtUpdate -> {
                                                 pendingThoughtToEmit += item.delta
@@ -468,16 +471,17 @@ class WebSessionGeminiClient(
                                     latestPartialText = parser.currentText()
                                     latestPartialThought = parser.currentThought()
                                     latestHandle = currentHandle
-                                    if ((pendingTextToEmit.isNotEmpty() || pendingThoughtToEmit.isNotEmpty()) &&
+                                    if ((hasTextUpdatePending || pendingTextToEmit.isNotEmpty() || pendingThoughtToEmit.isNotEmpty()) &&
                                         now - lastUiEmitMs >= 30L
                                     ) {
                                         if (pendingThoughtToEmit.isNotEmpty()) {
                                             send(GeminiEvent.Thought(pendingThoughtToEmit, latestPartialThought))
                                             pendingThoughtToEmit = ""
                                         }
-                                        if (pendingTextToEmit.isNotEmpty()) {
+                                        if (hasTextUpdatePending || pendingTextToEmit.isNotEmpty()) {
                                             send(GeminiEvent.TextDelta(pendingTextToEmit, latestPartialText))
                                             pendingTextToEmit = ""
+                                            hasTextUpdatePending = false
                                         }
                                         lastUiEmitMs = now
                                     }
@@ -509,14 +513,17 @@ class WebSessionGeminiClient(
                                         currentHandle = item.handle
                                         send(GeminiEvent.ConversationUpdated(currentHandle))
                                     }
-                                    is ParsedStreamItem.TextUpdate -> pendingTextToEmit += item.delta
+                                    is ParsedStreamItem.TextUpdate -> {
+                                        pendingTextToEmit += item.delta
+                                        hasTextUpdatePending = true
+                                    }
                                     is ParsedStreamItem.ThoughtUpdate -> pendingThoughtToEmit += item.delta
                                     is ParsedStreamItem.MediaFound -> {
                                         collectedMedia += item.item
                                         send(GeminiEvent.Media(item.item))
                                     }
                                     is ParsedStreamItem.ProtocolError -> {
-                                        if (terminalError == null && retryDirective == null) {
+                                        if (terminalError == null && retryDirective == null && parser.currentText().isBlank()) {
                                             terminalError = GeminiEvent.Error(
                                                 code = item.code,
                                                 message = item.message,
@@ -534,8 +541,8 @@ class WebSessionGeminiClient(
                     if (pendingThoughtToEmit.isNotEmpty()) {
                         send(GeminiEvent.Thought(pendingThoughtToEmit, parser.currentThought()))
                     }
-                    if (pendingTextToEmit.isNotEmpty()) {
-                        send(GeminiEvent.TextDelta(pendingTextToEmit, parser.currentText()))
+                    if (hasTextUpdatePending || pendingTextToEmit.isNotEmpty()) {
+                        send(GeminiEvent.TextDelta(pendingTextToEmit, GeminiTextSanitizer.sanitizeFinalText(parser.currentText())))
                     }
 
                     if (retryDirective == GeminiErrorCode.TOKEN_STALE && !tokenRetried) {
@@ -576,7 +583,7 @@ class WebSessionGeminiClient(
                         return@withLock
                     }
 
-                    val finalText = parser.currentText()
+                    val finalText = GeminiTextSanitizer.sanitizeFinalText(parser.currentText())
                     val totalDurMs = (System.currentTimeMillis() - turnStartMs).coerceAtLeast(1L)
                     val approxTokens = (finalText.length / 4f).coerceAtLeast(1f)
                     val tokPerSec = approxTokens / (totalDurMs / 1000f)
@@ -610,7 +617,7 @@ class WebSessionGeminiClient(
                         runCatching { usage() }
                     }
                 } catch (ce: CancellationException) {
-                    val soFar = latestPartialText
+                    val soFar = GeminiTextSanitizer.sanitizeFinalText(latestPartialText)
                     if (soFar.isNotBlank()) {
                         journalStore.upsert(
                             RequestJournalEntry(
@@ -641,6 +648,12 @@ class WebSessionGeminiClient(
                     send(GeminiEvent.Error(GeminiErrorCode.NETWORK, "Connection stalled waiting for Gemini (${io.message ?: "timeout"})."))
                     return@withLock
                 } catch (t: Throwable) {
+                    if (t is java.io.IOException && latestPartialText.isBlank() && !stallRetried) {
+                        stallRetried = true
+                        send(GeminiEvent.Status(StreamPhase.CONNECTING, "Reconnecting to Gemini…"))
+                        delay(700L)
+                        continue
+                    }
                     diagnostics.recordFailure(GeminiErrorCode.NETWORK)
                     send(
                         GeminiEvent.Error(

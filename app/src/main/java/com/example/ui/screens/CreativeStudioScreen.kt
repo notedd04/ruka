@@ -218,7 +218,7 @@ fun CreativeStudioScreen(
                         "Offline mode — local Vault & Device TTS remain active"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isOnline) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFFCA5A5),
+                    color = if (isOnline) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

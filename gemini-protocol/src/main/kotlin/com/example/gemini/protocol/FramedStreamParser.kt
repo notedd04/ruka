@@ -98,7 +98,7 @@ class FramedStreamParser(
                 if (frameAccumulator.isNotEmpty()) frameAccumulator.append('\n')
                 frameAccumulator.append(line)
                 val accText = frameAccumulator.toString().trim()
-                if (accText.startsWith("[")) {
+                if (accText.startsWith("[") && isLikelyCompleteJsonArray(accText)) {
                     val parsed = runCatching { json.parseToJsonElement(accText) }.getOrNull()
                     if (parsed != null) {
                         frameAccumulator.setLength(0)
@@ -107,16 +107,18 @@ class FramedStreamParser(
                     }
                 }
             } else {
-                if (trimmed.startsWith("[")) {
+                if (trimmed.startsWith("[") && frameAccumulator.isEmpty() && isLikelyCompleteJsonArray(trimmed)) {
                     val parsed = runCatching { json.parseToJsonElement(trimmed) }.getOrNull()
                     if (parsed != null) {
                         results += handleParsedEnvelope(parsed, trimmed)
+                    } else {
+                        frameAccumulator.append(line)
                     }
                 } else {
                     if (frameAccumulator.isNotEmpty()) frameAccumulator.append('\n')
                     frameAccumulator.append(line)
                     val accText = frameAccumulator.toString().trim()
-                    if (accText.startsWith("[")) {
+                    if (accText.startsWith("[") && isLikelyCompleteJsonArray(accText)) {
                         val parsed = runCatching { json.parseToJsonElement(accText) }.getOrNull()
                         if (parsed != null) {
                             frameAccumulator.setLength(0)
@@ -127,6 +129,37 @@ class FramedStreamParser(
             }
         }
         return results
+    }
+
+    /** Fast O(n) check avoiding repeated expensive json.parseToJsonElement() calls on incomplete multi-line frames. */
+    private fun isLikelyCompleteJsonArray(s: String): Boolean {
+        val lastNonWs = s.trimEnd().lastOrNull() ?: return false
+        if (lastNonWs != ']') return false
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (ch in s) {
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (inString) {
+                when (ch) {
+                    '\\' -> escaped = true
+                    '"' -> inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '[' -> depth++
+                ']' -> {
+                    depth--
+                    if (depth < 0) return false
+                }
+            }
+        }
+        return depth == 0 && !inString
     }
 
     private fun handleParsedEnvelope(root: JsonElement, rawFrame: String): List<ParsedStreamItem> {
@@ -140,22 +173,19 @@ class FramedStreamParser(
             val frameType = (frame.getOrNull(0) as? JsonPrimitive)?.content.orEmpty()
             if (frameType == "e") {
                 val errCode = (frame.getOrNull(1) as? JsonPrimitive)?.intOrNull
-                if (errCode != null && errCode != 0) {
-                    // End marker frames like ["e", 4, null, null, <bytes>] carry byte count, not error, when slot 1 == 4 and no error msg
-                    if (errCode != 4) {
-                        out += classifyNumericError(errCode, rawFrame)
-                    }
+                if (errCode != null && errCode != 0 && errCode != 4) {
+                    out += classifyNumericError(errCode, rawFrame)
                 }
                 continue
             }
             if (frameType != "wrb.fr") continue
             sawAnyWrbFrame = true
 
-            // Check wrb.fr slot 5 error object if slot 2 payload is null
+            // Check wrb.fr slot 5 error object only if slot 2 payload is null AND slot 5 contains a real error
             val payloadStr = (frame.getOrNull(2) as? JsonPrimitive)?.takeIf { it.isString }?.content
             if (payloadStr.isNullOrBlank()) {
                 val errBlock = frame.getOrNull(5)
-                if (errBlock != null && errBlock !is JsonNull) {
+                if (errBlock != null && errBlock !is JsonNull && looksLikeRealErrorBlock(errBlock)) {
                     out += classifyWrbErrorBlock(errBlock, rawFrame)
                 }
                 continue
@@ -163,7 +193,7 @@ class FramedStreamParser(
 
             val innerRoot = runCatching { json.parseToJsonElement(payloadStr) }.getOrNull() as? JsonArray
             if (innerRoot == null) {
-                if (rawSampleCount++ < 2) {
+                if (differ.currentText().isBlank() && rawSampleCount++ < 2) {
                     out += ParsedStreamItem.ProtocolError(
                         code = GeminiErrorCode.PROTOCOL_CHANGED,
                         message = "Gemini client needs an update: unexpected frame body.",
@@ -197,12 +227,14 @@ class FramedStreamParser(
                 }
             }
 
-            // 3. Candidate text parts: primaryCand[1][0] (or joined primitives)
+            // 3. Candidate text parts: primaryCand[1][0] (sanitized of internal Google placeholder URLs)
             val textArray = primaryCand?.getOrNull(1) as? JsonArray
-            val cumulativeText = extractCandidateText(textArray)
-            if (cumulativeText.isNotEmpty()) {
+            val rawCumulativeText = extractCandidateText(textArray)
+            val cumulativeText = GeminiTextSanitizer.sanitizeStreamingText(rawCumulativeText)
+            if (cumulativeText.isNotEmpty() || differ.currentText().isNotEmpty()) {
+                val prev = differ.currentText()
                 val delta = differ.pushText(cumulativeText)
-                if (delta.isNotEmpty()) {
+                if (delta.isNotEmpty() || (cumulativeText.isNotEmpty() && cumulativeText != prev)) {
                     out += ParsedStreamItem.TextUpdate(delta = delta, fullTextSoFar = differ.currentText())
                 }
             }
@@ -210,8 +242,9 @@ class FramedStreamParser(
             // 4. Visible thinking (Gemini-API reads candidate[37][0][0] or candidate thinking block)
             val thoughtText = extractThoughtText(primaryCand)
             if (thoughtText.isNotEmpty()) {
+                val prevT = differ.currentThought()
                 val tDelta = differ.pushThought(thoughtText)
-                if (tDelta.isNotEmpty()) {
+                if (tDelta.isNotEmpty() || thoughtText != prevT) {
                     out += ParsedStreamItem.ThoughtUpdate(delta = tDelta, fullThoughtSoFar = differ.currentThought())
                 }
             }
@@ -228,6 +261,18 @@ class FramedStreamParser(
             }
         }
         return out
+    }
+
+    private fun looksLikeRealErrorBlock(errBlock: JsonElement): Boolean {
+        val text = errBlock.toString()
+        if (text == "[]" || text == "{}" || text == "[null]") return false
+        val lower = text.lowercase()
+        return "1052" in text || "1050" in text || "1037" in text || "1060" in text || "1013" in text ||
+            "429" in text || "unauthenticated" in lower || "login" in lower || "xsrf" in lower ||
+            "rate limit" in lower || "usage limit" in lower || "reached your limit" in lower ||
+            "overload" in lower || "high demand" in lower || "unavailable" in lower ||
+            "upgrade" in lower || "google ai ultra" in lower || "google ai pro" in lower ||
+            "error" in lower
     }
 
     private fun extractCandidateText(textArray: JsonArray?): String {
@@ -309,34 +354,32 @@ class FramedStreamParser(
                     raw.startsWith("data:audio/", ignoreCase = true)
                 if (!isHttp && !isData) return
                 val lower = raw.lowercase()
-                // Ignore static Google branding, favicon, and avatar icon URLs
-                if (lower.contains("gstatic.com/images/branding") ||
-                    lower.contains("favicon") ||
-                    lower.contains("/a/acg8") ||
-                    lower.contains("profile_images")
-                ) {
+                // Ignore internal Google placeholders, branding, search, redirect, favicon, and avatar URLs
+                if (GeminiTextSanitizer.isIgnoredMediaUrl(lower)) {
                     return
                 }
                 if (!urlsSeen.add(raw)) return
+                val pathWithoutQuery = lower.substringBefore('?').substringBefore('#')
                 val kind = when {
                     lower.startsWith("data:image/") ||
                         lower.contains("lh3.googleusercontent.com/gg-dl") ||
                         lower.contains("lh3.googleusercontent.com/gg/") ||
                         lower.contains("lh3.googleusercontent.com/aida") ||
                         lower.contains("generated_image") ||
-                        lower.endsWith(".png") || lower.endsWith(".jpg") ||
-                        lower.endsWith(".jpeg") || lower.endsWith(".webp") -> GeminiMediaKind.IMAGE
-                    lower.contains("podcast") -> GeminiMediaKind.PODCAST
-                    lower.contains("music") || lower.contains("lyria") || lower.contains("song") -> GeminiMediaKind.MUSIC
-                    lower.contains("voiceover") || lower.contains("tts") -> GeminiMediaKind.VOICEOVER
+                        pathWithoutQuery.endsWith(".png") || pathWithoutQuery.endsWith(".jpg") ||
+                        pathWithoutQuery.endsWith(".jpeg") || pathWithoutQuery.endsWith(".webp") -> GeminiMediaKind.IMAGE
+                    lower.contains("podcast") && (pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".m4a") ||
+                        pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".ogg") || lower.contains("googleusercontent.com")) -> GeminiMediaKind.PODCAST
+                    lower.contains("lyria") || (lower.contains("music") && (pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".m4a") ||
+                        pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".ogg"))) -> GeminiMediaKind.MUSIC
+                    lower.contains("voiceover") && (pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".m4a")) -> GeminiMediaKind.VOICEOVER
                     lower.startsWith("data:audio/") ||
-                        lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
-                        lower.endsWith(".wav") || lower.endsWith(".ogg") ||
-                        lower.endsWith(".aac") || lower.endsWith(".opus") ||
-                        lower.endsWith(".flac") ||
-                        lower.contains("audio") -> GeminiMediaKind.AUDIO
-                    lower.endsWith(".mp4") || lower.endsWith(".webm") ||
-                        lower.contains("veo") || lower.contains("video") -> GeminiMediaKind.VIDEO
+                        pathWithoutQuery.endsWith(".mp3") || pathWithoutQuery.endsWith(".m4a") ||
+                        pathWithoutQuery.endsWith(".wav") || pathWithoutQuery.endsWith(".ogg") ||
+                        pathWithoutQuery.endsWith(".aac") || pathWithoutQuery.endsWith(".opus") ||
+                        pathWithoutQuery.endsWith(".flac") -> GeminiMediaKind.AUDIO
+                    pathWithoutQuery.endsWith(".mp4") || pathWithoutQuery.endsWith(".webm") ||
+                        (lower.contains("veo") && lower.contains("googleusercontent.com")) -> GeminiMediaKind.VIDEO
                     else -> null
                 } ?: return
 

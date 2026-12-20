@@ -187,6 +187,45 @@ class GeminiProtocolTests {
         assertFalse(registry.find("gemini-4-hydrogen")?.headerSpecJson == registry.find("gemini-3.0-pro")?.headerSpecJson)
     }
 
+    @Test
+    fun textSanitizer_stripsInternalPlaceholdersCitationsAndUnwrapsRedirects() {
+        val raw = "Here is an image ![gen](http://googleusercontent.com/image_generation_content/0) " +
+            "and link https://www.google.com/url?q=https%3A%2F%2Fkotlinlang.org%2Fdocs&sa=D [cite: 1, 2]\n" +
+            "http://googleusercontent.com/immersive_entry_chip/abc123\n" +
+            "  - Indented bullet preserved"
+        val clean = GeminiTextSanitizer.sanitizeFinalText(raw)
+        assertFalse(clean.contains("googleusercontent.com"))
+        assertFalse(clean.contains("[cite:"))
+        assertFalse(clean.contains("google.com/url?"))
+        assertTrue(clean.contains("https://kotlinlang.org/docs"))
+        assertTrue(clean.contains("  - Indented bullet preserved"))
+
+        val partial = "Building now http://googleuser"
+        assertEquals("Building now", GeminiTextSanitizer.sanitizeStreamingText(partial))
+        assertEquals("Real text https://example.com", GeminiTextSanitizer.sanitizeStreamingText("Real text https://example.com"))
+    }
+
+    @Test
+    fun deltaDiffer_handlesNonMonotonicRewriteWithoutSplicing() {
+        val differ = DeltaDiffer()
+        assertEquals("Draft with http://googleusercontent.com/x", differ.pushText("Draft with http://googleusercontent.com/x"))
+        // Non-monotonic rewrite removes placeholder mid-sentence: delta must be empty while snapshot updates cleanly
+        assertEquals("", differ.pushText("Draft with clean answer"))
+        assertEquals("Draft with clean answer", differ.currentText())
+    }
+
+    @Test
+    fun framedStreamParser_ignoresInternalPlaceholderUrlsAndBenignNullTrailers() {
+        val parser = FramedStreamParser()
+        val inner = """[null,["c_p1","r_p1"],null,null,[["rc_01",["Check this http://googleusercontent.com/image_generation_content/0 done [cite: 1]."],null,null,null,null,null,null,null,null,null,null,[["https://www.google.com/search?q=audio_test"]],null]]]"""
+        val benignTrailer = """[["wrb.fr",null,null,null,null,null]]"""
+        val wire = ")]}'\n" + wrapWrb(inner) + "\n" + benignTrailer + "\n"
+        val items = parser.feedChunk(wire) + parser.finish()
+        assertTrue(items.none { it is ParsedStreamItem.ProtocolError })
+        assertTrue(parser.currentMedia().isEmpty())
+        assertEquals("Check this done.", parser.currentText())
+    }
+
     private fun wrapWrb(innerJson: String): String {
         val escaped = innerJson.replace("\\", "\\\\").replace("\"", "\\\"")
         return "[[\"wrb.fr\",null,\"$escaped\"]]"

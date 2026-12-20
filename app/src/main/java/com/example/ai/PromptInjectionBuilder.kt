@@ -334,5 +334,47 @@ object PromptInjectionBuilder {
             if (body.isBlank()) "" else "### $title\n\n$body"
         }.trim()
     }
+
+    /**
+     * Extracts real milestone titles from markdown plans (e.g. `P1: ...`, `- [ ] P1 ...`, `### Phase 1: ...`,
+     * or top-level numbered items `1. **Title** — ...`) when the model did not emit a structured JSON roadmap.
+     */
+    fun extractStructuredPlanSteps(markdown: String, maxSteps: Int = 8): List<String> {
+        if (markdown.isBlank()) return emptyList()
+        val pStepRegex = Regex("""^\s*(?:[-*]\s*(?:\[[ /~xX!\-]]\s*)?|#{1,4}\s*)?(?:\*\*)?(P\d{1,2})\s*[:\-–—.]\s*(?:\*\*)?\s*(.+?)\s*$""", RegexOption.IGNORE_CASE)
+        val phaseRegex = Regex("""^\s*#{2,4}\s*(?:Phase|Step|Milestone)\s*\d{1,2}\s*[:\-–—.]\s*(.+?)\s*$""", RegexOption.IGNORE_CASE)
+        val numberedRegex = Regex("""^\s*\d{1,2}[.)]\s+(?:\*\*([^*]{3,80})\*\*|([^\n:]{4,90}))""")
+
+        val lines = markdown.lines()
+        val pMatches = lines.mapNotNull { line ->
+            pStepRegex.matchEntire(line)?.groupValues?.getOrNull(2)
+                ?.replace("**", "")
+                ?.replace("`", "")
+                ?.trim()
+                ?.takeIf { it.length in 4..100 }
+        }.distinct()
+        if (pMatches.size >= 2) return pMatches.take(maxSteps)
+
+        val phaseMatches = lines.mapNotNull { line ->
+            phaseRegex.matchEntire(line)?.groupValues?.getOrNull(1)
+                ?.replace("**", "")
+                ?.trim()
+                ?.takeIf { it.length in 4..100 }
+        }.distinct()
+        if (phaseMatches.size >= 2) return phaseMatches.take(maxSteps)
+
+        val numMatches = lines.mapNotNull { line ->
+            val m = numberedRegex.find(line) ?: return@mapNotNull null
+            val raw = m.groupValues[1].ifBlank { m.groupValues[2] }
+                .replace("**", "")
+                .replace("`", "")
+                .trim()
+                .trimEnd(':', '.', ',', ';', '-')
+            raw.takeIf { it.length in 5..95 && !it.startsWith("http", ignoreCase = true) }
+        }.distinct()
+        if (numMatches.size >= 2) return numMatches.take(maxSteps)
+
+        return emptyList()
+    }
 }
 

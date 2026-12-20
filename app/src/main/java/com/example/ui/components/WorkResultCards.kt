@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -741,45 +742,62 @@ fun PinnedPlanCard(
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
         shape = RoundedCornerShape(16.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("pinned_plan_card")
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 2.dp),
+                    .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isBuildStarted) Icons.Outlined.CheckCircle else Icons.Outlined.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = if (isBuildStarted) "Build plan" else "Proposed build plan",
+                        text = if (isBuildStarted) "Implementation Plan" else "Proposed Plan",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.SemiBold
                         ),
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (expanded) "Tap to collapse" else "Tap to review full plan",
+                        text = when {
+                            isBuildStarted -> "Active · Tap to ${if (expanded) "collapse" else "view"}"
+                            isPlanReadyForApproval -> "Ready for review · Tap to ${if (expanded) "collapse" else "review"}"
+                            else -> "Draft · Tap to ${if (expanded) "collapse" else "review"}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                AioStatusBadge(
-                    text = if (isBuildStarted) "Active" else if (isPlanReadyForApproval) "Ready" else "Draft",
-                    tone = if (isBuildStarted) AioBadgeTone.ACCENT else AioBadgeTone.POSITIVE
-                )
                 Icon(
                     imageVector = if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
                     contentDescription = if (expanded) "Collapse plan" else "Expand plan",
@@ -788,20 +806,13 @@ fun PinnedPlanCard(
                 )
             }
             if (expanded) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Box(modifier = Modifier.padding(12.dp)) {
-                        MarkdownMessageContent(
-                            markdown = planMarkdown,
-                            isStreaming = false,
-                            foldLongReplies = true
-                        )
-                    }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                    MarkdownMessageContent(
+                        markdown = planMarkdown,
+                        isStreaming = false,
+                        foldLongReplies = true
+                    )
                 }
                 if (isPlanReadyForApproval && !isBuildStarted) {
                     if (showReviseField) {

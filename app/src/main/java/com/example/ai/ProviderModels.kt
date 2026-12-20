@@ -104,7 +104,8 @@ data class NormalizedChatRequest(
 sealed interface NormalizedStreamEvent {
     data class Delta(
         val textDelta: String = "",
-        val reasoningDelta: String = ""
+        val reasoningDelta: String = "",
+        val fullTextSnapshot: String? = null
     ) : NormalizedStreamEvent
 
     data class Completed(

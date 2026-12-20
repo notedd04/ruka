@@ -13,6 +13,7 @@ import com.example.ai.ProviderAdapter
 import com.example.ai.ProviderHealth
 import com.example.ai.ProviderId
 import com.example.ai.StructuredToolCall
+import com.example.data.local.RemoteChatBindingEntity
 import com.example.data.local.UserPreferencesStore
 import com.example.gemini.protocol.AccountRef
 import com.example.gemini.protocol.AttachmentRef
@@ -23,6 +24,7 @@ import com.example.gemini.protocol.GeminiErrorCode
 import com.example.gemini.protocol.GeminiEvent
 import com.example.gemini.protocol.GeminiMediaItem
 import com.example.gemini.protocol.GeminiMediaKind
+import com.example.gemini.protocol.GeminiTextSanitizer
 import com.example.gemini.protocol.ModelInfo
 import com.example.gemini.protocol.SendRequest
 import com.example.gemini.protocol.WebAccountState
@@ -212,143 +214,218 @@ class UnifiedGeminiProviderAdapter(
             syncCoordinator?.getBinding(request.taskIntent, activeAcct.id)
         } else null
 
-        // Only include prior context when seeding a new remote Gemini thread; linked threads already hold history server-side.
-        val compositePrompt = buildString {
-            if (binding == null) {
-                if (request.systemPrompt.isNotBlank()) {
-                    append("[System Instruction]\n").append(request.systemPrompt.trim()).append("\n\n")
+        // Build a Gemini-Web-friendly prompt: avoid raw XML tool schemas & verbose boilerplate that cause
+        // consumer web Gemini to stall, refuse, or emit empty/interrupted replies during planning.
+        fun buildPrompt(useBinding: Boolean): String = buildString {
+            val lastMsg = request.messages.lastOrNull()?.content.orEmpty().trim()
+            if (!useBinding) {
+                val adaptedSystem = adaptSystemPromptForWebSession(request.systemPrompt)
+                if (adaptedSystem.isNotBlank()) {
+                    append(adaptedSystem).append("\n\n")
                 }
                 val previousTurns = request.messages.dropLast(1)
                 if (previousTurns.isNotEmpty()) {
-                    append("[Previous Context]\n")
-                    previousTurns.takeLast(12).forEach { turn ->
+                    append("Recent conversation context:\n")
+                    previousTurns.takeLast(8).forEach { turn ->
                         val roleLabel = if (turn.role == "assistant") "Assistant" else "User"
-                        append("$roleLabel: ").append(turn.content.trim()).append("\n")
+                        append(roleLabel).append(": ").append(turn.content.trim().take(1200)).append("\n")
                     }
-                    append("\n[Current Turn]\n")
+                    append("\n")
                 }
+            } else if (request.systemPrompt.contains("PLAN MODE", ignoreCase = true)) {
+                append("Please respond with a clear, structured implementation plan wrapped in <aio_plan title=\"Short Title\">...</aio_plan> containing numbered steps (P1, P2, ...), architecture/file map, verification checks, and any key open question. Do not emit raw tool-call XML.\n\n")
             }
-            val lastMsg = request.messages.lastOrNull()?.content.orEmpty()
             append(lastMsg)
         }
 
-        val sendReq = SendRequest(
-            requestId = "req_${System.currentTimeMillis()}",
-            prompt = compositePrompt,
-            conversation = binding?.let {
-                ConversationHandle(
-                    conversationId = it.remoteConversationId,
-                    responseId = it.lastResponseId,
-                    choiceId = it.lastChoiceId,
-                    remoteTitle = it.remoteTitle
-                )
-            },
-            localConversationId = request.taskIntent,
-            modelId = effectiveModelId,
-            attachments = uploadedRefs
-        )
+        suspend fun runAttempt(activeBinding: RemoteChatBindingEntity?): Boolean {
+            var gotDone = false
+            var gotText = false
+            var retriedAsFreshNeeded = false
+            val sendReq = SendRequest(
+                requestId = "req_${System.currentTimeMillis()}",
+                prompt = buildPrompt(useBinding = activeBinding != null),
+                conversation = activeBinding?.let {
+                    ConversationHandle(
+                        conversationId = it.remoteConversationId,
+                        responseId = it.lastResponseId,
+                        choiceId = it.lastChoiceId,
+                        remoteTitle = it.remoteTitle
+                    )
+                },
+                localConversationId = request.taskIntent,
+                modelId = effectiveModelId,
+                attachments = uploadedRefs
+            )
 
-        webSessionClient.send(sendReq).collect { event ->
-            when (event) {
-                is GeminiEvent.Status -> Unit
-                is GeminiEvent.TextDelta -> {
-                    accumulatedText.append(event.delta)
-                    send(NormalizedStreamEvent.Delta(textDelta = event.delta))
-                }
-                is GeminiEvent.Thought -> {
-                    reasoningTrace.append(event.delta)
-                    send(NormalizedStreamEvent.Delta(reasoningDelta = event.delta))
-                }
-                is GeminiEvent.Media -> {
-                    val playableUrl = localMediaProxy.registerPlayableUrl(activeAcct.id, event.item)
-                    val proxiedItem = event.item.copy(url = playableUrl)
-                    mediaItems.add(proxiedItem)
-                }
-                is GeminiEvent.ConversationUpdated -> {
-                    finalHandle = event.handle
-                    if (request.taskIntent.isNotBlank() && request.taskIntent.startsWith("conv_") && event.handle.conversationId.isNotBlank()) {
-                        syncCoordinator?.updateBinding(
-                            localConversationId = request.taskIntent,
-                            accountId = activeAcct.id,
-                            remoteConversationId = event.handle.conversationId,
-                            lastResponseId = event.handle.responseId,
-                            lastChoiceId = event.handle.choiceId,
-                            remoteTitle = event.handle.remoteTitle
+            webSessionClient.send(sendReq).collect { event ->
+                when (event) {
+                    is GeminiEvent.Status -> {
+                        // Heartbeat keeps the ViewModel stall watchdog alive while queued/connecting/retrying
+                        send(NormalizedStreamEvent.Delta())
+                    }
+                    is GeminiEvent.TextDelta -> {
+                        val cleanSnapshot = event.fullTextSoFar
+                        if (cleanSnapshot.isNotBlank()) gotText = true
+                        accumulatedText.setLength(0)
+                        accumulatedText.append(cleanSnapshot)
+                        send(
+                            NormalizedStreamEvent.Delta(
+                                textDelta = event.delta,
+                                fullTextSnapshot = cleanSnapshot
+                            )
                         )
                     }
-                }
-                is GeminiEvent.UsageUpdated -> Unit
-                is GeminiEvent.Done -> {
-                    finalHandle = event.handle
-                    if (request.taskIntent.isNotBlank() && request.taskIntent.startsWith("conv_") && event.handle.conversationId.isNotBlank()) {
-                        syncCoordinator?.updateBinding(
-                            localConversationId = request.taskIntent,
-                            accountId = activeAcct.id,
-                            remoteConversationId = event.handle.conversationId,
-                            lastResponseId = event.handle.responseId,
-                            lastChoiceId = event.handle.choiceId,
-                            remoteTitle = event.handle.remoteTitle
-                        )
+                    is GeminiEvent.Thought -> {
+                        reasoningTrace.append(event.delta)
+                        send(NormalizedStreamEvent.Delta(reasoningDelta = event.delta))
                     }
-                    val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-                    val resultText = buildString {
-                        append(event.finalText.ifBlank { accumulatedText.toString() })
-                        // If media items exist and are not already referenced in markdown, append them nicely
-                        mediaItems.forEach { media ->
-                            if (!contains(media.url)) {
-                                append("\n\n")
-                                when (media.kind) {
-                                    GeminiMediaKind.IMAGE -> append("![${media.title.ifBlank { "Generated Image" }}](${media.url})")
-                                    GeminiMediaKind.MUSIC -> append("[Music: ${media.title.ifBlank { "Track" }}](${media.url})")
-                                    GeminiMediaKind.VOICEOVER -> append("[Audio: ${media.title.ifBlank { "Voiceover" }}](${media.url})")
-                                    GeminiMediaKind.PODCAST -> append("[Podcast: ${media.title.ifBlank { "Episode" }}](${media.url})")
-                                    GeminiMediaKind.AUDIO -> append("[Audio: ${media.title.ifBlank { "Recording" }}](${media.url})")
-                                    GeminiMediaKind.VIDEO -> append("[Video: ${media.title.ifBlank { "Clip" }}](${media.url})")
+                    is GeminiEvent.Media -> {
+                        val playableUrl = localMediaProxy.registerPlayableUrl(activeAcct.id, event.item)
+                        val proxiedItem = event.item.copy(url = playableUrl)
+                        mediaItems.add(proxiedItem)
+                    }
+                    is GeminiEvent.ConversationUpdated -> {
+                        finalHandle = event.handle
+                        if (request.taskIntent.isNotBlank() && request.taskIntent.startsWith("conv_") && event.handle.conversationId.isNotBlank()) {
+                            syncCoordinator?.updateBinding(
+                                localConversationId = request.taskIntent,
+                                accountId = activeAcct.id,
+                                remoteConversationId = event.handle.conversationId,
+                                lastResponseId = event.handle.responseId,
+                                lastChoiceId = event.handle.choiceId,
+                                remoteTitle = event.handle.remoteTitle
+                            )
+                        }
+                    }
+                    is GeminiEvent.UsageUpdated -> Unit
+                    is GeminiEvent.Done -> {
+                        gotDone = true
+                        finalHandle = event.handle
+                        if (request.taskIntent.isNotBlank() && request.taskIntent.startsWith("conv_") && event.handle.conversationId.isNotBlank()) {
+                            syncCoordinator?.updateBinding(
+                                localConversationId = request.taskIntent,
+                                accountId = activeAcct.id,
+                                remoteConversationId = event.handle.conversationId,
+                                lastResponseId = event.handle.responseId,
+                                lastChoiceId = event.handle.choiceId,
+                                remoteTitle = event.handle.remoteTitle
+                            )
+                        }
+                        val latency = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                        val baseText = GeminiTextSanitizer.sanitizeFinalText(
+                            event.finalText.ifBlank { accumulatedText.toString() }
+                        )
+                        val resultText = buildString {
+                            append(baseText)
+                            mediaItems.forEach { media ->
+                                if (!contains(media.url)) {
+                                    append("\n\n")
+                                    when (media.kind) {
+                                        GeminiMediaKind.IMAGE -> append("![${media.title.ifBlank { "Generated Image" }}](${media.url})")
+                                        GeminiMediaKind.MUSIC -> append("[Music: ${media.title.ifBlank { "Track" }}](${media.url})")
+                                        GeminiMediaKind.VOICEOVER -> append("[Audio: ${media.title.ifBlank { "Voiceover" }}](${media.url})")
+                                        GeminiMediaKind.PODCAST -> append("[Podcast: ${media.title.ifBlank { "Episode" }}](${media.url})")
+                                        GeminiMediaKind.AUDIO -> append("[Audio: ${media.title.ifBlank { "Recording" }}](${media.url})")
+                                        GeminiMediaKind.VIDEO -> append("[Video: ${media.title.ifBlank { "Clip" }}](${media.url})")
+                                    }
                                 }
                             }
                         }
+                        send(
+                            NormalizedStreamEvent.Completed(
+                                fullText = resultText,
+                                reasoningTrace = event.fullThought.ifBlank { reasoningTrace.toString() },
+                                actualModelId = event.modelUsed.ifBlank { effectiveModelId },
+                                providerId = ProviderId.GEMINI.id,
+                                routePath = "web_session",
+                                statusCode = 200,
+                                latencyMs = latency
+                            )
+                        )
                     }
-                    send(
-                        NormalizedStreamEvent.Completed(
-                            fullText = resultText,
-                            reasoningTrace = event.fullThought.ifBlank { reasoningTrace.toString() },
-                            actualModelId = event.modelUsed.ifBlank { effectiveModelId },
-                            providerId = ProviderId.GEMINI.id,
-                            routePath = "web_session",
-                            statusCode = 200,
-                            latencyMs = latency
+                    is GeminiEvent.Error -> {
+                        val canRetryFresh = activeBinding != null && !gotText &&
+                            (event.code == GeminiErrorCode.EMPTY_RESPONSE || event.code == GeminiErrorCode.PROTOCOL_CHANGED)
+                        if (canRetryFresh) {
+                            retriedAsFreshNeeded = true
+                            return@collect
+                        }
+                        val isRateLimit = event.code == GeminiErrorCode.RATE_LIMITED
+                        val isAuth = event.code == GeminiErrorCode.AUTH_EXPIRED
+                        val isBusy = event.code == GeminiErrorCode.BUSY
+                        val status = when {
+                            isRateLimit -> 429
+                            isAuth -> 401
+                            isBusy -> 503
+                            else -> 500
+                        }
+                        send(
+                            NormalizedStreamEvent.Error(
+                                message = event.message,
+                                isRateLimit = isRateLimit,
+                                isUnavailable = isBusy,
+                                statusCode = status,
+                                retryAfterMs = event.retryAfterSeconds?.let { it * 1000L }
+                            )
                         )
-                    )
-                }
-                is GeminiEvent.Error -> {
-                    val isRateLimit = event.code == GeminiErrorCode.RATE_LIMITED
-                    val isAuth = event.code == GeminiErrorCode.AUTH_EXPIRED
-                    val isBusy = event.code == GeminiErrorCode.BUSY
-                    val status = when {
-                        isRateLimit -> 429
-                        isAuth -> 401
-                        isBusy -> 503
-                        else -> 500
                     }
-                    send(
-                        NormalizedStreamEvent.Error(
-                            message = event.message,
-                            isRateLimit = isRateLimit,
-                            isUnavailable = isBusy,
-                            statusCode = status,
-                            retryAfterMs = event.retryAfterSeconds?.let { it * 1000L }
+                    is GeminiEvent.Cancelled -> {
+                        send(
+                            NormalizedStreamEvent.Error(
+                                message = "Turn was cancelled.",
+                                statusCode = 499
+                            )
                         )
-                    )
-                }
-                is GeminiEvent.Cancelled -> {
-                    send(
-                        NormalizedStreamEvent.Error(
-                            message = "Turn was cancelled.",
-                            statusCode = 499
-                        )
-                    )
+                    }
                 }
             }
+            return retriedAsFreshNeeded && !gotDone
         }
+
+        val retryFresh = runAttempt(binding)
+        if (retryFresh) {
+            Log.w(TAG, "Linked Gemini Web thread returned empty/protocol frame; retrying once on fresh handle.")
+            accumulatedText.setLength(0)
+            reasoningTrace.setLength(0)
+            mediaItems.clear()
+            send(NormalizedStreamEvent.Delta(fullTextSnapshot = ""))
+            runAttempt(null)
+        }
+    }
+
+    /**
+     * Converts verbose API-style system prompts (XML blocks + tool schemas) into concise,
+     * natural-language instructions suited to the consumer Gemini Web session.
+     */
+    private fun adaptSystemPromptForWebSession(rawSystemPrompt: String): String {
+        if (rawSystemPrompt.isBlank()) return ""
+        val isPlanMode = rawSystemPrompt.contains("PLAN MODE", ignoreCase = true)
+        val hasWorkspaceCtx = rawSystemPrompt.contains("Workspace Context:", ignoreCase = true)
+        val workspaceBlock = if (hasWorkspaceCtx) {
+            rawSystemPrompt.substringAfter("Workspace Context:").substringBefore("</context>").substringBefore("<task>").trim().take(600)
+        } else ""
+        val userInstructions = if (rawSystemPrompt.contains("User Instructions:", ignoreCase = true)) {
+            rawSystemPrompt.substringAfter("User Instructions:").substringBefore("Pinned Workspace Knowledge:").substringBefore("</context>").trim().take(500)
+        } else ""
+
+        return buildString {
+            if (isPlanMode) {
+                append("You are AIO, a senior software architect. Create a clear, concise, actionable implementation plan before any code is written.\n")
+                append("Format your plan inside ONE <aio_plan title=\"Concise Plan Title\">...</aio_plan> block with:\n")
+                append("- Numbered milestones (P1, P2, P3, P4, ...) describing real modules, files, and deliverables\n")
+                append("- Brief architecture notes and key verification checks\n")
+                append("- One focused open question if anything needs clarification\n")
+                append("Do NOT emit JSON tool calls or raw XML tool markup.")
+            } else {
+                append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or code. Do NOT emit XML tool calls (<tool_call>, <invoke>, etc.).")
+            }
+            if (workspaceBlock.isNotBlank()) {
+                append("\nContext: ").append(workspaceBlock)
+            }
+            if (userInstructions.isNotBlank()) {
+                append("\nPreferences: ").append(userInstructions)
+            }
+        }.trim()
     }
 }

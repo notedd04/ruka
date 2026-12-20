@@ -2,7 +2,8 @@ package com.example.gemini.protocol
 
 /**
  * Computes monotonic deltas from cumulative frames returned by Gemini StreamGenerate.
- * Never regresses or replays duplicated prefixes when a frame repeats or trims trailing spaces.
+ * Never splices mismatched offsets when Gemini revises or strips placeholder tokens mid-stream;
+ * callers can rely on [currentText] / [currentThought] as the authoritative clean snapshot.
  */
 class DeltaDiffer {
     private var lastFullText: String = ""
@@ -10,19 +11,17 @@ class DeltaDiffer {
 
     fun pushText(cumulativeText: String): String {
         if (cumulativeText.isEmpty()) return ""
-        val delta = computeSuffixDelta(lastFullText, cumulativeText)
-        if (cumulativeText.length >= lastFullText.length) {
-            lastFullText = cumulativeText
-        }
+        val previous = lastFullText
+        val delta = computeSuffixDelta(previous, cumulativeText)
+        lastFullText = cumulativeText
         return delta
     }
 
     fun pushThought(cumulativeThought: String): String {
         if (cumulativeThought.isEmpty()) return ""
-        val delta = computeSuffixDelta(lastFullThought, cumulativeThought)
-        if (cumulativeThought.length >= lastFullThought.length) {
-            lastFullThought = cumulativeThought
-        }
+        val previous = lastFullThought
+        val delta = computeSuffixDelta(previous, cumulativeThought)
+        lastFullThought = cumulativeThought
         return delta
     }
 
@@ -35,20 +34,8 @@ class DeltaDiffer {
         if (current.startsWith(previous)) {
             return current.substring(previous.length)
         }
-        // Compute longest common prefix in case Gemini normalized a trailing markdown token
-        val minLen = minOf(previous.length, current.length)
-        var common = 0
-        while (common < minLen && previous[common] == current[common]) {
-            common++
-        }
-        return if (common == previous.length) {
-            current.substring(common)
-        } else if (current.length > previous.length && common >= previous.length - 4) {
-            current.substring(common)
-        } else if (current.length > previous.length) {
-            current.substring(previous.length)
-        } else {
-            ""
-        }
+        // When Gemini edits/removes an earlier token (such as a placeholder URL), never splice
+        // from an arbitrary index — return empty delta and let callers read the updated fullText.
+        return ""
     }
 }

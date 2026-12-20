@@ -209,6 +209,7 @@ fun HistoryAndCompareSheet(
     val container = remember(context) { com.example.core.AioContainer.getInstance(context) }
     val scope = rememberCoroutineScope()
     val webAccounts by container.webSessionVault.accounts.collectAsState()
+    val prefsState by container.preferencesStore.preferences.collectAsState(initial = com.example.data.local.AppPreferences())
     val activeWebAcct = webAccounts.firstOrNull { it.state == com.example.gemini.protocol.WebAccountState.ACTIVE } ?: webAccounts.firstOrNull()
     var remoteChats by remember { mutableStateOf<List<com.example.gemini.protocol.RemoteChatSummary>>(emptyList()) }
     var loadingRemote by remember { mutableStateOf(false) }
@@ -226,14 +227,20 @@ fun HistoryAndCompareSheet(
     LaunchedEffect(sheetTab, activeWebAcct?.id) {
         if (sheetTab == 1 && activeWebAcct != null && remoteChats.isEmpty()) {
             loadingRemote = true
-            remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
-                account = com.example.gemini.protocol.AccountRef(
-                    id = activeWebAcct.id,
-                    label = activeWebAcct.label
-                ),
-                geminiClient = container.webSessionClient
-            ).getOrDefault(emptyList())
-            loadingRemote = false
+            try {
+                remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
+                    account = com.example.gemini.protocol.AccountRef(
+                        id = activeWebAcct.id,
+                        label = activeWebAcct.label
+                    ),
+                    geminiClient = container.webSessionClient
+                ).getOrElse {
+                    Toast.makeText(context, "Could not load Gemini chats right now.", Toast.LENGTH_SHORT).show()
+                    emptyList()
+                }
+            } finally {
+                loadingRemote = false
+            }
         }
     }
 
@@ -256,17 +263,18 @@ fun HistoryAndCompareSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(11.dp),
-                        modifier = Modifier.size(36.dp)
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(34.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -283,8 +291,11 @@ fun HistoryAndCompareSheet(
                             1 -> "From Gemini"
                             else -> "Model Compare"
                         },
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontFamily = SpaceGroteskFamily
+                        style = MaterialTheme.typography.titleLarge,
+                        fontFamily = SpaceGroteskFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(
@@ -301,7 +312,8 @@ fun HistoryAndCompareSheet(
                             Icon(
                                 imageVector = Icons.Outlined.Refresh,
                                 contentDescription = "Sync Gemini chats",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -311,11 +323,19 @@ fun HistoryAndCompareSheet(
                             onDismiss()
                         },
                         shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.testTag("sheet_new_thread_btn")
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("sheet_new_thread_btn")
                     ) {
-                        Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("New Chat")
+                        Icon(Icons.Outlined.Add, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "New Chat",
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -362,17 +382,25 @@ fun HistoryAndCompareSheet(
                             onClick = {
                                 loadingRemote = true
                                 scope.launch {
-                                    remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
-                                        account = com.example.gemini.protocol.AccountRef(
-                                            id = activeWebAcct.id,
-                                            label = activeWebAcct.label
-                                        ),
-                                        geminiClient = container.webSessionClient
-                                    ).getOrDefault(emptyList())
-                                    loadingRemote = false
+                                    try {
+                                        remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
+                                            account = com.example.gemini.protocol.AccountRef(
+                                                id = activeWebAcct.id,
+                                                label = activeWebAcct.label
+                                            ),
+                                            geminiClient = container.webSessionClient
+                                        ).getOrElse {
+                                            Toast.makeText(context, "Could not reach Gemini. Try again.", Toast.LENGTH_SHORT).show()
+                                            emptyList()
+                                        }
+                                    } finally {
+                                        loadingRemote = false
+                                    }
                                 }
                             },
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("Refresh from Gemini")
                         }
@@ -391,16 +419,23 @@ fun HistoryAndCompareSheet(
                                 onClick = {
                                     loadingRemote = true
                                     scope.launch {
-                                        remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
-                                            account = com.example.gemini.protocol.AccountRef(
-                                                id = activeWebAcct.id,
-                                                label = activeWebAcct.label
-                                            ),
-                                            geminiClient = container.webSessionClient
-                                        ).getOrDefault(emptyList())
-                                        loadingRemote = false
+                                        try {
+                                            remoteChats = container.geminiAccountSyncCoordinator.fetchRemoteChatList(
+                                                account = com.example.gemini.protocol.AccountRef(
+                                                    id = activeWebAcct.id,
+                                                    label = activeWebAcct.label
+                                                ),
+                                                geminiClient = container.webSessionClient
+                                            ).getOrElse {
+                                                Toast.makeText(context, "Could not refresh chats.", Toast.LENGTH_SHORT).show()
+                                                remoteChats
+                                            }
+                                        } finally {
+                                            loadingRemote = false
+                                        }
                                     }
-                                }
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text("Refresh")
                             }
@@ -418,20 +453,31 @@ fun HistoryAndCompareSheet(
                                         .clickable(enabled = !isImporting) {
                                             importingRemoteId = remote.conversationId
                                             scope.launch {
-                                                val wsId = conversations.firstOrNull()?.workspaceId ?: "ws_aio_dev"
-                                                val localId = container.geminiAccountSyncCoordinator.importRemoteChatAsThread(
-                                                    account = com.example.gemini.protocol.AccountRef(
-                                                        id = activeWebAcct.id,
-                                                        label = activeWebAcct.label
-                                                    ),
-                                                    remoteConversationId = remote.conversationId,
-                                                    remoteTitle = remote.title,
-                                                    workspaceId = wsId
-                                                )
-                                                importingRemoteId = null
-                                                conversations.firstOrNull { it.id == localId }?.let(onSelectConversation)
-                                                onSyncRemoteChats?.invoke()
-                                                onDismiss()
+                                                try {
+                                                    val wsId = conversations.firstOrNull()?.workspaceId ?: "ws_aio_dev"
+                                                    val localId = container.geminiAccountSyncCoordinator.importRemoteChatAsThread(
+                                                        account = com.example.gemini.protocol.AccountRef(
+                                                            id = activeWebAcct.id,
+                                                            label = activeWebAcct.label
+                                                        ),
+                                                        remoteConversationId = remote.conversationId,
+                                                        remoteTitle = remote.title,
+                                                        workspaceId = wsId
+                                                    )
+                                                    val importedConv = conversations.firstOrNull { it.id == localId }
+                                                        ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                            container.database.conversationDao().getById(localId)
+                                                        }
+                                                    if (importedConv != null) {
+                                                        onSelectConversation(importedConv)
+                                                    }
+                                                    onSyncRemoteChats?.invoke()
+                                                    onDismiss()
+                                                } catch (t: Throwable) {
+                                                    Toast.makeText(context, "Import failed. Please try again.", Toast.LENGTH_SHORT).show()
+                                                } finally {
+                                                    importingRemoteId = null
+                                                }
                                             }
                                         }
                                         .testTag("import_remote_${remote.conversationId}")
@@ -582,11 +628,13 @@ fun HistoryAndCompareSheet(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    // Mode and account subtitle: GEMINI · web · model
+                                    // Mode and account subtitle reflects active connection mode honestly
                                     val isGemini = conv.providerId.equals("gemini", ignoreCase = true)
                                     val subLabel = buildString {
-                                        append(conv.providerId.uppercase())
-                                        if (isGemini) append(" · web")
+                                        append(conv.providerId.replaceFirstChar { it.uppercase() })
+                                        if (isGemini && prefsState.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION) {
+                                            append(" · web")
+                                        }
                                         if (conv.modelId.isNotBlank()) append(" · ${conv.modelId}")
                                     }
                                     Text(
@@ -1065,11 +1113,18 @@ fun UniversalVoiceCallOverlay(
                 .testTag("live_voice_call_overlay")
         ) {
             val isCompact = maxHeight < 660.dp || maxWidth < 360.dp
-            val visualSize = when {
+            val targetVisualSize = when {
+                showTranscript && isCompact -> 116.dp
+                showTranscript -> 136.dp
                 maxWidth >= 600.dp -> 264.dp
-                isCompact -> 204.dp
-                else -> 248.dp
+                isCompact -> 196.dp
+                else -> 240.dp
             }
+            val visualSize by androidx.compose.animation.core.animateDpAsState(
+                targetValue = targetVisualSize,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "vc_visual_size"
+            )
 
             // Quiet radial aura centered behind the active voice visual
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1267,7 +1322,7 @@ fun UniversalVoiceCallOverlay(
                                 } else if (state.phase == VoiceCallPhase.LISTENING && state.liveUserPartial.isNotBlank()) {
                                     onCommitSpeechTurn()
                                 } else {
-                                    visualStyle = if (visualStyle == 0) 1 else 0
+                                    onToggleFallbackRecording(state.isFallbackCaptureActive)
                                 }
                             }
                             .testTag("vc_center_orb"),
@@ -1333,7 +1388,7 @@ fun UniversalVoiceCallOverlay(
                         }
                     }
 
-                    Spacer(Modifier.height(if (isCompact) 20.dp else 28.dp))
+                    Spacer(Modifier.height(if (showTranscript) 12.dp else if (isCompact) 18.dp else 28.dp))
 
                     // Clean live caption & plain-word state indicator (Spec v2 §10.5)
                     val cleanReplyPartial = remember(state.currentReplyPartial) {
@@ -1420,14 +1475,14 @@ fun UniversalVoiceCallOverlay(
                             }
                         }
                         Surface(
-                            color = colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
-                            border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.70f)),
-                            shape = RoundedCornerShape(18.dp),
+                            color = colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
+                            border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                            shape = RoundedCornerShape(20.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .widthIn(max = 420.dp)
-                                .padding(top = 14.dp)
-                                .heightIn(min = 84.dp, max = if (isCompact) 140.dp else 190.dp)
+                                .widthIn(max = 440.dp)
+                                .padding(top = 12.dp)
+                                .heightIn(min = 120.dp, max = if (isCompact) 220.dp else 280.dp)
                                 .testTag("vc_transcript_panel")
                         ) {
                             if (state.transcriptTurns.isEmpty()) {
@@ -1455,9 +1510,8 @@ fun UniversalVoiceCallOverlay(
                                             horizontalAlignment = if (turn.isUser) Alignment.End else Alignment.Start
                                         ) {
                                             Text(
-                                                text = if (turn.isUser) "YOU" else "AIO",
-                                                fontFamily = JetBrainsMonoFamily,
-                                                fontSize = 9.sp,
+                                                text = if (turn.isUser) "You" else "AIO",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                                 color = if (turn.isUser) colorScheme.onSurfaceVariant else colorScheme.primary
                                             )
                                             Text(
@@ -1591,8 +1645,7 @@ fun UniversalVoiceCallOverlay(
                                 }
                                 Text(
                                     text = if (state.isMuted) "Unmute" else "Mute",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = if (state.isMuted) colorScheme.error else colorScheme.onSurfaceVariant
                                 )
                             }
@@ -1630,8 +1683,7 @@ fun UniversalVoiceCallOverlay(
                                     }
                                     Text(
                                         text = if (canInterrupt) "Stop" else "Send",
-                                        fontFamily = JetBrainsMonoFamily,
-                                        fontSize = 10.sp,
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = colorScheme.onSurface
                                     )
                                 }
@@ -1673,8 +1725,7 @@ fun UniversalVoiceCallOverlay(
                                 }
                                 Text(
                                     text = state.audioRoute.label,
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = colorScheme.onSurfaceVariant
                                 )
                             }
@@ -1707,8 +1758,7 @@ fun UniversalVoiceCallOverlay(
                                 }
                                 Text(
                                     text = "End",
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontSize = 10.sp,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = colorScheme.error
                                 )
                             }

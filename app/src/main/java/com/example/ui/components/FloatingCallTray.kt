@@ -185,9 +185,12 @@ fun FloatingCallTray(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        val maxWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
-        var dotOffsetX by remember(leftHandedTrayEnabled) {
-            mutableFloatStateOf(if (leftHandedTrayEnabled) 0f else (maxWidthPx - 144f).coerceAtLeast(0f))
+        val density = LocalDensity.current
+        val maxWidthPx = with(density) { maxWidth.toPx() }
+        val dotSizePx = with(density) { 48.dp.toPx() }
+        val maxDotOffsetX = (maxWidthPx - dotSizePx).coerceAtLeast(0f)
+        var dotOffsetX by remember(leftHandedTrayEnabled, maxDotOffsetX) {
+            mutableFloatStateOf(if (leftHandedTrayEnabled) 0f else maxDotOffsetX)
         }
         var dotOffsetY by remember { mutableFloatStateOf(0f) }
 
@@ -209,7 +212,7 @@ fun FloatingCallTray(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 2.dp),
-                        contentAlignment = if (leftHandedTrayEnabled) Alignment.CenterStart else Alignment.CenterEnd
+                        contentAlignment = Alignment.CenterStart
                     ) {
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
@@ -217,18 +220,22 @@ fun FloatingCallTray(
                             shape = CircleShape,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
-                                .offset { IntOffset(dotOffsetX.roundToInt().coerceIn(0, (maxWidthPx - 140f).roundToInt().coerceAtLeast(0)), dotOffsetY.roundToInt().coerceIn(-200, 0)) }
+                                .offset {
+                                    IntOffset(
+                                        x = dotOffsetX.roundToInt().coerceIn(0, maxDotOffsetX.roundToInt()),
+                                        y = dotOffsetY.roundToInt().coerceIn(-200, 0)
+                                    )
+                                }
                                 .size(48.dp)
-                                .pointerInput(maxWidthPx) {
+                                .pointerInput(maxDotOffsetX) {
                                     detectDragGestures(
                                         onDrag = { change, dragAmount ->
                                             change.consume()
-                                            dotOffsetX += dragAmount.x
-                                            dotOffsetY += dragAmount.y
+                                            dotOffsetX = (dotOffsetX + dragAmount.x).coerceIn(0f, maxDotOffsetX)
+                                            dotOffsetY = (dotOffsetY + dragAmount.y).coerceIn(-200f, 0f)
                                         },
                                         onDragEnd = {
-                                            // Snap smoothly to nearest horizontal edge
-                                            dotOffsetX = if (dotOffsetX < maxWidthPx / 2f) 0f else (maxWidthPx - 144f).coerceAtLeast(0f)
+                                            dotOffsetX = if (dotOffsetX < maxDotOffsetX / 2f) 0f else maxDotOffsetX
                                         }
                                     )
                                 }

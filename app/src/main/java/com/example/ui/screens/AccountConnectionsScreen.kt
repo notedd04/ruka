@@ -335,10 +335,10 @@ fun AccountConnectionsScreen(
                         if (activeWebAcct != null) {
                             val usage = activeWebAcct.usageSnapshot
                             val readAt = usage.readAtMillis
-                            val stamp = if (readAt == null || usage.isEstimated) {
-                                "estimated"
-                            } else {
-                                "read ${timeFmt.format(Date(readAt))}"
+                            val stamp = when {
+                                readAt == null -> "not synced"
+                                usage.isEstimated -> "estimated"
+                                else -> "read ${timeFmt.format(Date(readAt))}"
                             }
                             AioUsageMeterBar(
                                 label = "Current window",
@@ -379,19 +379,28 @@ fun AccountConnectionsScreen(
                                     Text("Reconnect")
                                 }
                                 OutlinedButton(
-                                    enabled = !isSyncingUsage,
+                                    enabled = !isSyncingUsage && isOnline,
                                     onClick = {
                                         isSyncingUsage = true
                                         scope.launch {
-                                            val ref = AccountRef(id = activeWebAcct.id, label = activeWebAcct.label)
-                                            container.webSessionClient.rotateCookies(activeWebAcct.id)
-                                            val updated = container.geminiAccountSyncCoordinator.refreshUsage(ref, container.webSessionClient)
-                                            isSyncingUsage = false
-                                            Toast.makeText(
-                                                context,
-                                                if (updated?.currentPercent != null) "Usage synced: ${updated.currentPercent}%" else "Session checked",
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                            try {
+                                                val ref = AccountRef(id = activeWebAcct.id, label = activeWebAcct.label)
+                                                container.webSessionClient.rotateCookies(activeWebAcct.id)
+                                                val updated = container.geminiAccountSyncCoordinator.refreshUsage(ref, container.webSessionClient)
+                                                Toast.makeText(
+                                                    context,
+                                                    if (updated?.currentPercent != null) "Usage synced: ${updated.currentPercent}%" else "Session checked",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            } catch (t: Throwable) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Could not sync right now. Check connection and try again.",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            } finally {
+                                                isSyncingUsage = false
+                                            }
                                         }
                                     },
                                     shape = RoundedCornerShape(12.dp),
@@ -505,6 +514,7 @@ fun AccountConnectionsScreen(
                                                 runCatching {
                                                     container.webSessionClient.init(AccountRef(id = acct.id, label = acct.label))
                                                 }
+                                                Toast.makeText(context, "Switched to ${acct.label}", Toast.LENGTH_SHORT).show()
                                             }
                                         },
                                         modifier = Modifier.defaultMinSize(minHeight = 48.dp)

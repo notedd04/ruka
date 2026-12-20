@@ -1702,8 +1702,12 @@ object AioToolRegistry {
             out = OPEN_ACTION_FENCE_TAIL_REGEX.replace(out, "")
             out = com.example.ai.PromptInjectionBuilder.stripRoadmapJsonBlocks(out)
             out = com.example.ai.PromptInjectionBuilder.stripPlanBlocks(out)
-                .replace(Regex("""<aio_plan(?:\s+title="([^"]*)")?\s*>""", RegexOption.IGNORE_CASE), "### Plan\n\n")
+                .replace(Regex("""<aio_plan(?:\s+title="([^"]*)")?\s*>""", RegexOption.IGNORE_CASE)) { m ->
+                    val t = m.groupValues.getOrNull(1)?.trim().orEmpty()
+                    if (t.isNotBlank()) "### $t\n\n" else "### Plan\n\n"
+                }
                 .replace(Regex("""</aio_plan>""", RegexOption.IGNORE_CASE), "")
+            out = com.example.gemini.protocol.GeminiTextSanitizer.sanitizeStreamingText(out)
             val parts = out.split("```")
             val rebuilt = StringBuilder()
             parts.forEachIndexed { idx, segment ->
