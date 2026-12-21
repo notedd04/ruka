@@ -42,6 +42,9 @@ data class DuskCompileReport(
         if (findings.size > 12) {
             append("\n- ... (${findings.size - 12} more finding(s))")
         }
+        if (projectKind == "android") {
+            append("\n- Note: Local dusk_check verifies structure, brace balance, JSON, and XML well-formedness only; run dusk_build_apk (Gradle CI) for full Kotlin/Compose compilation.")
+        }
     }
 }
 
@@ -144,7 +147,7 @@ object DuskProjectCompiler {
                         file = "app/src/main/AndroidManifest.xml",
                         line = 1,
                         message = "Missing AndroidManifest.xml in Android project.",
-                        severity = FindingSeverity.WARNING
+                        severity = FindingSeverity.ERROR
                     )
                 )
             }
@@ -154,7 +157,7 @@ object DuskProjectCompiler {
                         file = "app/build.gradle.kts",
                         line = 1,
                         message = "Missing Gradle build file (build.gradle.kts).",
-                        severity = FindingSeverity.WARNING
+                        severity = FindingSeverity.ERROR
                     )
                 )
             }
@@ -176,11 +179,28 @@ object DuskProjectCompiler {
                 findings.add(DuskCheckFinding(path, 1, "File is empty.", FindingSeverity.ERROR))
                 return@forEach
             }
-            // Placeholder detection
+            // Placeholder detection (skip comments so docs/notes mentioning TODO do not false-fail)
             if (lowerPath.endsWith(".html") || lowerPath.endsWith(".htm") || lowerPath.endsWith(".js") ||
                 lowerPath.endsWith(".mjs") || lowerPath.endsWith(".kt") || lowerPath.endsWith(".aio")
             ) {
+                var inBlock = false
                 lines.forEachIndexed { idx, line ->
+                    val trimmed = line.trim()
+                    if (inBlock) {
+                        if (trimmed.contains("*/") || trimmed.contains("-->")) inBlock = false
+                        return@forEachIndexed
+                    }
+                    if (trimmed.startsWith("/*") && !trimmed.contains("*/")) {
+                        inBlock = true
+                        return@forEachIndexed
+                    }
+                    if (trimmed.startsWith("<!--") && !trimmed.contains("-->")) {
+                        inBlock = true
+                        return@forEachIndexed
+                    }
+                    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*") || trimmed.startsWith("<!--")) {
+                        return@forEachIndexed
+                    }
                     val lLower = line.lowercase()
                     PLACEHOLDER_MARKERS.firstOrNull { it in lLower }?.let { marker ->
                         findings.add(
@@ -236,9 +256,12 @@ object DuskProjectCompiler {
                 }
                 checkInlineModuleImports(path, content, codeFiles.keys).forEach { findings.add(it) }
             }
-            // Basic XML well-formedness check for AndroidManifest / resource XML
-            if (lowerPath.endsWith(".xml") && !content.trimStart().startsWith("<")) {
-                findings.add(DuskCheckFinding(path, 1, "XML file does not start with a tag.", FindingSeverity.ERROR))
+            // Full XML well-formedness check for AndroidManifest / resource XML (XXE-safe)
+            if (lowerPath.endsWith(".xml")) {
+                val xmlErr = validateXmlSyntax(content)
+                if (xmlErr != null) {
+                    findings.add(DuskCheckFinding(path, xmlErr.first, "Malformed XML: ${xmlErr.second}", FindingSeverity.ERROR))
+                }
             }
         }
 
@@ -401,6 +424,35 @@ object DuskProjectCompiler {
             }
         } catch (e: Throwable) {
             (e.message ?: "Malformed JSON syntax").take(140)
+        }
+    }
+
+    private fun validateXmlSyntax(raw: String): Pair<Int, String>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return 1 to "Empty XML document."
+        if (!trimmed.startsWith("<")) return 1 to "XML file does not start with a tag."
+        return try {
+            val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = false
+                isValidating = false
+                isExpandEntityReferences = false
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            }
+            val builder = factory.newDocumentBuilder()
+            builder.setErrorHandler(object : org.xml.sax.ErrorHandler {
+                override fun warning(exception: org.xml.sax.SAXParseException) = Unit
+                override fun error(exception: org.xml.sax.SAXParseException) { throw exception }
+                override fun fatalError(exception: org.xml.sax.SAXParseException) { throw exception }
+            })
+            builder.parse(org.xml.sax.InputSource(java.io.StringReader(trimmed)))
+            null
+        } catch (e: org.xml.sax.SAXParseException) {
+            val ln = e.lineNumber.coerceAtLeast(1)
+            ln to (e.message ?: "Syntax error").take(140)
+        } catch (e: Throwable) {
+            1 to (e.message ?: "Malformed XML").take(140)
         }
     }
 

@@ -2812,7 +2812,13 @@ class AioToolExecutor(
                     val latest = runs.firstOrNull()
                     val runInfo = if (latest != null) " · Latest run: ${latest.status} (${latest.htmlUrl})" else ""
                     dispatchRes.fold(
-                        onSuccess = { msg -> ToolExecResult(true, "$msg$runInfo") },
+                        onSuccess = { msg ->
+                            ToolExecResult(
+                                success = true,
+                                summary = "CI build queued (not yet compiled): $msg$runInfo",
+                                outputForModel = "[DUSK_BUILD_APK QUEUED — NOT YET VERIFIED]: $msg$runInfo\nDo NOT report the APK as compiled or bug-free until the GitHub Actions run completes with conclusion=success."
+                            )
+                        },
                         onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Failed to trigger Android APK workflow$runInfo") }
                     )
                 }

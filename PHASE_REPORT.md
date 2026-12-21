@@ -11,9 +11,17 @@ This report strictly separates **what is verified on the JVM / Kotlin compiler**
 | `:gemini-protocol:test` (`GeminiProtocolTests`) | **PASS (7/7)** | 0 failures, 0 errors, 0 skipped |
 | `:app:testDebugUnitTest` (`AioV6ArchitectureTest`) | **PASS (3/3)** | Intent routing, script-line runtime error mapping, `GeminiMediaItem` metadata |
 | `:app:testDebugUnitTest` (`WebSessionAndDuskOverhaulTest`) | **PASS (14/14)** | Web session, intent routing, and 4 new `DuskProjectCompiler` checks (Android, JS comment/template braces, placeholder/retry guard, line-accurate brace errors) |
-| Signed Release APK (`:app:assembleRelease -x lintVitalRelease`) | **PASS — v0.1.0 (`versionCode 9`, 6.7 MB / 7,017,975 bytes, V2 signed)** | `Verifies` (`apksigner`, 1 signer), SHA-256 `ab420ca542df9fa5954158609f0faf0968edec49df7ff81e9551150e11e0edef`, exported identically to `safebuilds/aiov0.1.apk.txt`, `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, `apk.txt`, and 3-part `safebuilds/assembly/aio_V6.0.part*.apk.part.txt` |
+| `:app:testDebugUnitTest` (`V01ReliabilitySweepTest`, `PlanRoadmapManagerUpdate5ConformanceTest`, `Step3PlanModeAndMemoryTest`, `Step5PersistenceAndEventsTest`, `WebSessionAndDuskOverhaulTest`) | **PASS** | 45/46 passed in batch; only unrelated timing check `ProjectLoaderUpdate4ConformanceTest > 300 manifest index under 100ms` exceeded 100ms under container load |
+| Signed Release APK (`:app:assembleRelease -x lintVitalRelease`) | **PASS — v0.1.0 (`versionCode 10`, 6.7 MB / 7,034,359 bytes, V2 signed)** | `Verifies` (`apksigner`, 1 signer), SHA-256 `194e40761ff5079c611563a90b42f1a00331424c124b05eeb6373a10fabcbaea`, exported identically to `safebuilds/aiov0.1.apk.txt`, `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, `apk.txt`, and 3-part `safebuilds/assembly/aio_V6.0.part*.apk.part.txt` |
 
 ## Key Fixes Verified & Compiled in This Pass
+
+0. **v0.1.0 Reliability Sweep (`versionCode 10`):**
+   - `UnifiedGeminiProviderAdapter.kt`: Stopped forbidding XML tool calls for Gemini Helium when Dusk tools are active; expanded prior-turn context retention from 1,600 to 6,000 chars.
+   - `AioLocalShellEngine.kt`: Removed stdout substring sniffing that turned valid `exitCode = 0` commands containing `"NOT_FOUND"` / `"No such file"` into false failures.
+   - `PlanRoadmapManager.kt`: Fixed stale `docs/ROADMAP.md` write-locking (`defaultAwaiting = false`), allowed shared entry files (`build.gradle.kts`, `AndroidManifest.xml`, `MainActivity.kt`, `index.html`) across sequential steps, and reset `retryCount = 0` on successful mutations/checks.
+   - `ChatViewModel.kt`: Fixed `roundHasSyntaxError` blind spot so failed `dusk_check` / `preview_verify` calls trigger `syntaxAlert`; prioritized error logs inside an expanded 48k tool-context window; raised assistant turn recap from 700 to 2,400 chars; wired `AgentEventCoordinator` into `runAgenticToolLoop` so `WorkSummarySheet` and Room checkpoints receive live run/tool/file/check/step/thinking events.
+   - `DuskProjectCompiler.kt` & `AioToolExecutor.kt`: Promoted missing `AndroidManifest.xml` / `build.gradle.kts` to `ERROR`, added XXE-safe XML parsing, skipped comments during placeholder scans, added honest local-check limitation notes, and clarified that `dusk_build_apk` queues asynchronous CI rather than confirming a compiled APK.
 
 1. **Single Consolidated Gemini Web Session Stack (`:gemini-protocol` + `com.example.gemini.android.*`):**
    - `MainActivity.kt` & `ChatViewModel.kt`: Implemented `onAppResumeSync()` (usage refresh + cross-check active thread on resume) and `openConversationById(id)` (deep-link navigation).

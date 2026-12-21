@@ -257,8 +257,13 @@ class UnifiedGeminiProviderAdapter(
         fun buildPrompt(useBinding: Boolean): String = buildString {
             val lastMsg = request.messages.lastOrNull()?.content.orEmpty().trim()
             val isPlanPrompt = request.isExplicitPlanMode
+            val toolsActive = !request.toolsSchemaJson.isNullOrBlank() && !isPlanPrompt
             if (!useBinding) {
-                val adaptedSystem = adaptSystemPromptForWebSession(request.systemPrompt, isPlanMode = isPlanPrompt)
+                val adaptedSystem = adaptSystemPromptForWebSession(
+                    rawSystemPrompt = request.systemPrompt,
+                    isPlanMode = isPlanPrompt,
+                    toolsActive = toolsActive
+                )
                 if (adaptedSystem.isNotBlank()) {
                     append(adaptedSystem).append("\n\n")
                 }
@@ -267,12 +272,14 @@ class UnifiedGeminiProviderAdapter(
                     append("Recent conversation context:\n")
                     previousTurns.takeLast(8).forEach { turn ->
                         val roleLabel = if (turn.role == "assistant") "Assistant" else "User"
-                        append(roleLabel).append(": ").append(turn.content.trim().take(1600)).append("\n")
+                        append(roleLabel).append(": ").append(turn.content.trim().take(6_000)).append("\n")
                     }
                     append("\n")
                 }
             } else if (isPlanPrompt) {
                 append("Create a concise, actionable plan wrapped in <aio_plan title=\"Short Title\">...</aio_plan> tailored specifically to the user's request before writing code. Do not include raw Google search URLs or [cite:] markers.\n\n")
+            } else if (toolsActive) {
+                append("Follow-up note: When you need to inspect, edit, or verify Dusk workspace files, emit <tool_call name=\"TOOL_NAME\">{\"arg\":\"val\"}</tool_call> directly (e.g. read_file, write_file, apply_patch, list_files, grep_project, shell, dusk_check, dusk_build_apk). Otherwise answer cleanly in markdown without raw [cite:] tags or google.com/search links.\n\n")
             } else {
                 append("Follow-up note: Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls, raw [cite:] tags, or googleusercontent/google.com/search links.\n\n")
             }
@@ -440,8 +447,12 @@ class UnifiedGeminiProviderAdapter(
      * Converts verbose API-style system prompts (XML blocks + tool schemas) into concise,
      * natural-language instructions suited to the consumer Gemini Web session.
      */
-    private fun adaptSystemPromptForWebSession(rawSystemPrompt: String, isPlanMode: Boolean): String {
-        if (rawSystemPrompt.isBlank() && !isPlanMode) return ""
+    private fun adaptSystemPromptForWebSession(
+        rawSystemPrompt: String,
+        isPlanMode: Boolean,
+        toolsActive: Boolean = false
+    ): String {
+        if (rawSystemPrompt.isBlank() && !isPlanMode && !toolsActive) return ""
         val hasWorkspaceCtx = rawSystemPrompt.contains("Workspace Context:", ignoreCase = true)
         val workspaceBlock = if (hasWorkspaceCtx) {
             rawSystemPrompt.substringAfter("Workspace Context:")
@@ -449,14 +460,14 @@ class UnifiedGeminiProviderAdapter(
                 .substringBefore("<task>")
                 .substringBefore("User Instructions:")
                 .trim()
-                .take(1_600)
+                .take(2_400)
         } else ""
         val userInstructions = if (rawSystemPrompt.contains("User Instructions:", ignoreCase = true)) {
             rawSystemPrompt.substringAfter("User Instructions:")
                 .substringBefore("Pinned Workspace Knowledge:")
                 .substringBefore("</context>")
                 .trim()
-                .take(1_000)
+                .take(1_200)
         } else ""
         val userMemory = if (rawSystemPrompt.contains("<user_memory>", ignoreCase = true)) {
             "<user_memory>" + rawSystemPrompt.substringAfter("<user_memory>")
@@ -464,12 +475,20 @@ class UnifiedGeminiProviderAdapter(
         } else ""
 
         return buildString {
-            if (isPlanMode) {
-                append("You are AIO, a senior software architect. Create a concise, actionable plan tailored to the user's request before writing code.\n")
-                append("Wrap the plan inside ONE <aio_plan title=\"Concise Plan Title\">...</aio_plan> block with real steps and verification checks. Avoid boilerplate or unnecessary open questions.\n")
-                append("Do NOT write full application code yet, do NOT emit JSON/XML tool calls, and do NOT emit raw Google search URLs or [cite:] markers.")
-            } else {
-                append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or runnable code. Do NOT enter planning blueprint mode unless asked, and do NOT emit XML tool calls (<tool_call>, <invoke>, etc.), raw [cite:] markers, or google.com/search / googleusercontent.com placeholder links.")
+            when {
+                isPlanMode -> {
+                    append("You are AIO, a senior software architect. Create a concise, actionable plan tailored to the user's request before writing code.\n")
+                    append("Wrap the plan inside ONE <aio_plan title=\"Concise Plan Title\">...</aio_plan> block with real steps and verification checks. Avoid boilerplate or unnecessary open questions.\n")
+                    append("Do NOT write full application code yet, do NOT emit JSON/XML tool calls, and do NOT emit raw Google search URLs or [cite:] markers.")
+                }
+                toolsActive -> {
+                    append("You are AIO, a senior engineering and creative assistant with live Dusk workspace tools.\n")
+                    append("To read, edit, run, or verify project files, emit concise XML calls: <tool_call name=\"TOOL_NAME\">{\"arg\":\"value\"}</tool_call> (available: list_files, read_file, grep_project, write_file, write_files_batch, apply_patch, dusk_scaffold, shell, dusk_check, preview_verify, dusk_build_apk, web_search, read_url, plan_create, plan_update, plan_show, generate_image, generate_music_track, generate_voice_audio).\n")
+                    append("Never claim a file changed or compiled unless a tool result confirmed it. Do NOT emit raw [cite:] markers or google.com/search placeholder links.")
+                }
+                else -> {
+                    append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or runnable code. Do NOT enter planning blueprint mode unless asked, and do NOT emit XML tool calls (<tool_call>, <invoke>, etc.), raw [cite:] markers, or google.com/search / googleusercontent.com placeholder links.")
+                }
             }
             if (userMemory.isNotBlank()) {
                 append("\n").append(userMemory)

@@ -299,16 +299,18 @@ class PlanRoadmapManager(
             ?: "Implementation Plan"
 
         val persistedMeta = readPlanMetaSync(projectId)
-        val defaultAwaiting = inferredPhase == PlanPhase.PLAN && parsedPoints.isNotEmpty()
         val effectiveAwaiting = if (persistedMeta != null) {
-            persistedMeta.optBoolean("awaitingApproval", defaultAwaiting) && parsedPoints.isNotEmpty() && inferredPhase == PlanPhase.PLAN
+            persistedMeta.optBoolean("awaitingApproval", false) &&
+                !persistedMeta.optBoolean("dismissed", false) &&
+                parsedPoints.isNotEmpty() &&
+                inferredPhase == PlanPhase.PLAN
         } else {
-            defaultAwaiting
+            false
         }
         val effectiveApproved = if (persistedMeta != null && inferredPhase != PlanPhase.PLAN) {
             true
         } else {
-            inferredPhase != PlanPhase.PLAN
+            inferredPhase != PlanPhase.PLAN || !effectiveAwaiting
         }
 
         val state = PlanState(
@@ -872,10 +874,14 @@ class PlanRoadmapManager(
         // 4. PS9 Deliverable path guard: if targetPath explicitly matches a LATER point's distinct deliverable file
         if (active != null && normTool in WORK_MUTATION_TOOLS && targetPathOrCmd.isNotBlank()) {
             val cleanTarget = targetPathOrCmd.substringAfterLast('/').lowercase()
+            val sharedEntryFiles = setOf(
+                "build.gradle.kts", "build.gradle", "settings.gradle.kts",
+                "androidmanifest.xml", "mainactivity.kt", "index.html", "package.json"
+            )
             val activeIdx = state.points.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
             val mentionsInActive = active.deliverable.lowercase().contains(cleanTarget) ||
                 active.title.lowercase().contains(cleanTarget)
-            if (!mentionsInActive && cleanTarget.contains('.')) {
+            if (cleanTarget !in sharedEntryFiles && !mentionsInActive && cleanTarget.contains('.')) {
                 val laterMatch = state.points.drop(activeIdx + 1).firstOrNull { later ->
                     val d = later.deliverable.trim().lowercase()
                     d.isNotBlank() && (d == targetPathOrCmd.lowercase() || d.substringAfterLast('/') == cleanTarget)
@@ -931,18 +937,24 @@ class PlanRoadmapManager(
         val existingList = newActivityMap[ownerPointId].orEmpty()
         newActivityMap[ownerPointId] = (existingList + entry).takeLast(50)
 
-        // PS13: Track consecutive failures on the active point during EXECUTE
-        if (!isPlanBookkeeping && activePt != null && normTool in WORK_MUTATION_TOOLS && (!ok || !syntaxOk)) {
+        // PS13: Track consecutive failures on the active point during EXECUTE; reset on success
+        if (!isPlanBookkeeping && activePt != null && (normTool in WORK_MUTATION_TOOLS || normTool == "dusk_check" || normTool == "preview_verify")) {
             val ptIdx = updatedPoints.indexOfFirst { it.id == activePt.id }
             if (ptIdx >= 0) {
                 val curPt = updatedPoints[ptIdx]
-                val nextRetries = curPt.retryCount + 1
-                val nextStatus = if (nextRetries >= 3) PlanPointStatus.BLOCKED else curPt.status
-                updatedPoints[ptIdx] = curPt.copy(
-                    status = nextStatus,
-                    retryCount = nextRetries,
-                    reason = detail.take(180).ifBlank { "Tool or syntax error ($toolName)" }
-                )
+                if (!ok || !syntaxOk) {
+                    if (normTool in WORK_MUTATION_TOOLS) {
+                        val nextRetries = curPt.retryCount + 1
+                        val nextStatus = if (nextRetries >= 3) PlanPointStatus.BLOCKED else curPt.status
+                        updatedPoints[ptIdx] = curPt.copy(
+                            status = nextStatus,
+                            retryCount = nextRetries,
+                            reason = detail.take(180).ifBlank { "Tool or syntax error ($toolName)" }
+                        )
+                    }
+                } else if (curPt.retryCount > 0 && curPt.status != PlanPointStatus.BLOCKED) {
+                    updatedPoints[ptIdx] = curPt.copy(retryCount = 0, reason = "")
+                }
             }
         }
 

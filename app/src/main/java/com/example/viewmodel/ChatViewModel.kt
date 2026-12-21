@@ -4568,6 +4568,27 @@ class ChatViewModel(
             maxIdenticalCalls = com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_IDENTICAL_CALLS
         )
         var watchdogAbortMessage: String? = null
+        val agentRunId = "run_${preparedAssistantMsgId.removePrefix("msg_")}"
+        val eventCoordinator = container.agentEventCoordinator
+        var agentRunStarted = false
+        var agentStepCounter = 0
+        suspend fun ensureAgentRunStarted() {
+            if (!agentRunStarted) {
+                agentRunStarted = true
+                runCatching {
+                    eventCoordinator.startRun(
+                        runId = agentRunId,
+                        conversationId = convId,
+                        projectId = projectId,
+                        prompt = requestTurns.lastOrNull { it.role == "user" }?.content.orEmpty().take(2_000)
+                    )
+                }
+            }
+        }
+        suspend fun emitAgentEventSafe(event: com.example.engine.AgentEvent) {
+            ensureAgentRunStarted()
+            runCatching { eventCoordinator.emit(event) }
+        }
 
         val maxAgenticRounds = 25
         var toolRound = 0
@@ -4712,6 +4733,15 @@ class ChatViewModel(
                     }
                 }
                 val tStart = System.currentTimeMillis()
+                emitAgentEventSafe(
+                    com.example.engine.AgentEvent.ToolCall(
+                        runId = agentRunId,
+                        projectId = projectId,
+                        conversationId = convId,
+                        toolName = call.toolName,
+                        argsSummary = targetPathArg.ifBlank { call.subtitle }.take(180)
+                    )
+                )
                 val result = toolExecutor.executeReadTool(
                     invocation = call,
                     conversationId = convId,
@@ -4759,10 +4789,49 @@ class ChatViewModel(
                             if (path !in patchedFilePaths) patchedFilePaths += path
                             val patchedLower = path.lowercase()
                             readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
+                            emitAgentEventSafe(
+                                com.example.engine.AgentEvent.FileChanged(
+                                    runId = agentRunId,
+                                    projectId = projectId,
+                                    conversationId = convId,
+                                    relativePath = path,
+                                    action = if (call.toolName.contains("patch")) "PATCH" else "WRITE"
+                                )
+                            )
                         }
                         executedToolSignatures.removeAll { it.startsWith("read_file:") }
-                        if (!result.syntaxOk) roundHasSyntaxError = true
                     }
+                    if (!result.syntaxOk) roundHasSyntaxError = true
+                    if (call.toolName == "dusk_check" || call.toolName == "preview_verify") {
+                        emitAgentEventSafe(
+                            com.example.engine.AgentEvent.CheckResult(
+                                runId = agentRunId,
+                                projectId = projectId,
+                                conversationId = convId,
+                                checkName = call.toolName,
+                                passed = result.success && result.syntaxOk,
+                                exitCode = if (result.success && result.syntaxOk) 0 else 1,
+                                detail = result.summary.take(240)
+                            )
+                        )
+                    }
+                    val toolStatus = when {
+                        result.success && result.syntaxOk -> "OK"
+                        result.summary.contains("not found", ignoreCase = true) ||
+                            result.outputForModel.contains("No such file", ignoreCase = true) -> "NOT_FOUND"
+                        else -> "FAILED"
+                    }
+                    emitAgentEventSafe(
+                        com.example.engine.AgentEvent.ToolResult(
+                            runId = agentRunId,
+                            projectId = projectId,
+                            conversationId = convId,
+                            toolName = call.toolName,
+                            status = toolStatus,
+                            exitCode = if (toolStatus == "OK") 0 else 1,
+                            outputSummary = result.summary.take(240)
+                        )
+                    )
                     if (result.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(result.mediaPaths)
                     if (result.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(result.audioPaths)
                     duskFileMarkerRegex.findAll(result.outputForModel).forEach { duskFileMarkers += it.value }
@@ -4776,6 +4845,18 @@ class ChatViewModel(
                         ok = result.success,
                         syntaxOk = result.syntaxOk,
                         targetPath = targetPathArg
+                    )
+                    emitAgentEventSafe(
+                        com.example.engine.AgentEvent.StepProgress(
+                            runId = agentRunId,
+                            projectId = projectId,
+                            conversationId = convId,
+                            stepIndex = agentStepCounter++,
+                            stepId = st.activePointId ?: "step_${agentStepCounter}",
+                            title = stepTitle,
+                            status = if (result.success && result.syntaxOk) "COMPLETED" else "FAILED",
+                            detail = result.summary.take(240)
+                        )
                     )
                     syncRoadmapUiFromPlanState(st, toolActionHint = stepTitle)
                 }
@@ -4861,8 +4942,19 @@ class ChatViewModel(
                             readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
                         }
                         executedToolSignatures.removeAll { it.startsWith("read_file:") }
-                        if (!writeRes.syntaxOk) roundHasSyntaxError = true
                     }
+                    if (!writeRes.syntaxOk) roundHasSyntaxError = true
+                    emitAgentEventSafe(
+                        com.example.engine.AgentEvent.ToolResult(
+                            runId = agentRunId,
+                            projectId = projectId,
+                            conversationId = convId,
+                            toolName = call.toolName,
+                            status = if (writeRes.success && writeRes.syntaxOk) "OK" else "FAILED",
+                            exitCode = if (writeRes.success && writeRes.syntaxOk) 0 else 1,
+                            outputSummary = writeRes.summary.take(240)
+                        )
+                    )
                     val st = container.planRoadmapManager.recordToolOutcome(
                         projectId = projectId,
                         toolName = call.toolName,
@@ -4935,19 +5027,31 @@ class ChatViewModel(
             }
 
             val maxToolCtxChars = maxOf(
-                10_000,
+                16_000,
                 ProgressiveContextReader.effectiveSafeInputChars(currentLoopModel) / 2
-            ).coerceAtMost(24_000)
-            val toolCtx = toolOutputs.joinToString("\n\n").take(maxToolCtxChars)
+            ).coerceAtMost(48_000)
+            val rawToolCtx = toolOutputs.joinToString("\n\n")
+            val toolCtx = if (rawToolCtx.length <= maxToolCtxChars) {
+                rawToolCtx
+            } else {
+                // Keep error/check diagnostics intact before truncating verbose read dumps
+                val prioritized = toolOutputs.sortedByDescending {
+                    it.contains("ERROR", ignoreCase = true) ||
+                        it.contains("FAIL", ignoreCase = true) ||
+                        it.contains("DUSK_CHECK", ignoreCase = true) ||
+                        it.contains("GUARD_REJECTED", ignoreCase = true)
+                }.joinToString("\n\n")
+                prioritized.take(maxToolCtxChars - 64) + "\n...[truncated ${rawToolCtx.length - (maxToolCtxChars - 64)} chars]"
+            }
             if (toolCtx.isBlank()) {
                 toolCallPending = false
                 break
             }
 
             val strippedDraft = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
-            loopTurns += ChatTurn("assistant", strippedDraft.ifBlank { "Executing verified workspace step ${toolRound + 1}…" }.take(700))
+            loopTurns += ChatTurn("assistant", strippedDraft.ifBlank { "Executing verified workspace step ${toolRound + 1}…" }.take(2_400))
             val syntaxAlert = if (roundHasSyntaxError) {
-                "- CRITICAL: The patch above reported a syntax/validation error! Inspect the affected line numbers and fix it immediately with `apply_patch` before wrapping up.\n"
+                "- CRITICAL: A tool or check above reported a syntax/validation error! Inspect the affected file and line numbers and fix it immediately before wrapping up.\n"
             } else ""
             val completionHint = if (patchedFilePaths.isNotEmpty()) {
                 "- Otherwise, summarize what changed cleanly without rewriting the whole existing file."
@@ -5029,6 +5133,14 @@ class ChatViewModel(
                 if (reasoningAcc.isNotEmpty() && !reasoningAcc.endsWith("\n")) reasoningAcc.append('\n')
                 reasoningAcc.append(grounded.reasoning.trim())
                 _streamingReasoning.value = reasoningAcc.toString().trim()
+                emitAgentEventSafe(
+                    com.example.engine.AgentEvent.ThinkingDelta(
+                        runId = agentRunId,
+                        projectId = projectId,
+                        conversationId = convId,
+                        delta = grounded.reasoning.trim().take(2_000)
+                    )
+                )
             }
             citations = mergeCitations(citations, grounded.citations)
             if (grounded.text.isNotBlank() || grounded.toolCalls.isNotEmpty()) {
@@ -5099,6 +5211,15 @@ class ChatViewModel(
             }
             _streamingContent.value = finalContent
             finalReasoning = reasoningAcc.toString().trim()
+        }
+
+        if (agentRunStarted) {
+            val finalRunStatus = when {
+                watchdogAbortMessage != null -> "ABORTED"
+                container.planRoadmapManager.getCachedState(projectId)?.blockedPoint != null -> "BLOCKED"
+                else -> "COMPLETED"
+            }
+            runCatching { eventCoordinator.completeRun(agentRunId, finalRunStatus) }
         }
 
         return AgenticLoopOutcome(
