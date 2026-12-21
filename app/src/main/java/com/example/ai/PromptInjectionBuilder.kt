@@ -131,7 +131,8 @@ object PromptInjectionBuilder {
         defaultStorageBackendLabel: String = "GitHub",
         domainSkillsBlock: String = "",
         preferSingleRunnableOutput: Boolean = false,
-        compactForWebSession: Boolean = false
+        compactForWebSession: Boolean = false,
+        userMemoryBlock: String = ""
     ): String {
         val autoApproveStatus = if (autoApproveEnabled) "ENABLED" else "DISABLED"
         val autoApproveRule = if (autoApproveEnabled) {
@@ -170,25 +171,24 @@ object PromptInjectionBuilder {
 
         val modeSpecificInstructions = when {
             planModeEnabled -> buildString {
-                append("PLAN MODE IS ACTIVE (STRICT READ-ONLY ARCHITECT PHASE):\n")
-                append("1. Inspect existing project files/memory using read-only tools (`list_files`, `grep_project`, `get_repo_map`, `read_file`, `search_index`, `plan.show`, `web_search`) if any exist.\n")
-                append("2. DO NOT call mutation tools (`write_file`, `write_files_batch`, `dusk_scaffold`, `apply_patch`, `dusk_sync`, `dusk_build_apk`) until the user approves the plan.\n")
-                append("3. Call `plan.create` with clear unticked points (`[ ]`, typically 3–6 milestones) and a real `plan_markdown` written to `docs/PLAN.md` + `docs/ROADMAP.md`. NEVER pre-tick any point as `[x]` or `[/]`.\n")
-                append("4. Summarize your blueprint inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag covering packages/modules, `/projects/<slug>/` file map, checks, and any 1 open question.\n")
-                append("5. Stop cleanly and let the user tap Approve or Revise.")
+                append("PLAN MODE (EXPLICITLY REQUESTED — READ-ONLY):\n")
+                append("1. Inspect existing project files/memory using read-only tools (`list_files`, `grep_project`, `get_repo_map`, `read_file`, `search_index`, `plan.show`) if any exist.\n")
+                append("2. DO NOT call mutation tools until the user approves the plan.\n")
+                append("3. Call `plan.create` with clear unticked steps tailored to the user's request and save the plan to `docs/PLAN.md` + `docs/ROADMAP.md`.\n")
+                append("4. Summarize inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag with real files, steps, and verification checks. Avoid boilerplate filler.\n")
+                append("5. Stop cleanly so the user can approve or revise.")
             }
             preferSingleRunnableOutput -> buildString {
-                append("1. Build the FULL, extraordinary, zero-fluff creation directly — anticipate smart details the user will love without padding.\n")
-                append("2. Reply with ONE crisp, warm intro sentence, ONE complete runnable ```aio (or ```html) fence with zero placeholders/TODOs, and ONE concise tip on controls.\n")
-                append("3. Verify internally that every button, slider, loop, canvas resize, touch target, and persistence call is genuinely wired with valid JS (no TS types).")
+                append("1. Deliver the complete, immediately runnable creation directly — zero fluff and no unsolicited planning blueprint.\n")
+                append("2. Reply concisely with one brief intro line, the complete runnable deliverable with zero placeholders/TODOs, and a short control tip.\n")
+                append("3. Verify internally that every interaction, layout resize, touch target, and state update is genuinely wired.")
             }
             else -> buildString {
-                append("1. PLAN & POINT BRIEF: If no `docs/ROADMAP.md` exists yet for a multi-step build, call `plan.create` once with unticked `[ ]` points (or `plan.show` to inspect existing progress). Before editing the active point `Pn`, save a short 3–6 line point brief to `.aio/work/Pn.md` (files, approach, risk, check).\n")
-                append("2. SEQUENTIAL EXECUTION: Work ONLY on the current `[/]` active point in small modular patches. Do NOT start `P(n+1)` before `Pn` is `[x]`. Only use `plan.update` when changing plan structure, blocking, or submitting `done` with real check/command evidence; the engine handles routine status.\n")
+                append("1. DIRECT EXECUTION: Do NOT enter planning blueprint mode or dump unsolicited roadmaps/Open Questions. Build directly unless the user explicitly asks for a plan (in which case invoke `plan.create` once).\n")
                 if (hasCachedActiveTarget) {
-                    append("3. PATCH & VERIFY: Inspect affected symbols (`grep_project` / `read_symbol` / `read_region`), apply modular patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), verify (`dusk_check` + `preview_verify`), mark done with real evidence, and link deliverables via `aio_attach`.")
+                    append("2. PATCH & VERIFY: Inspect affected symbols (`grep_project` / `read_symbol` / `read_region`), apply targeted patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), verify (`dusk_check` + `preview_verify`), and link deliverables via `aio_attach`.")
                 } else {
-                    append("3. BUILD CLEAN MODULES & VERIFY: Scaffold Clean Architecture in `/projects/<slug>/` (`dusk_scaffold` + `write_files_batch`/`write_file`), verify (`dusk_check` + `preview_verify`), fix any errors found, and link artifacts via `aio_attach`.")
+                    append("2. BUILD CLEAN MODULES & VERIFY: Scaffold clean modules inside `/projects/<slug>/` (`dusk_scaffold` + `write_files_batch`/`write_file`), verify (`dusk_check` + `preview_verify`), fix any errors found, and link artifacts via `aio_attach`.")
                 }
             }
         }
@@ -258,6 +258,7 @@ object PromptInjectionBuilder {
                 append("Analyze mobile viewport constraints, domain architecture, visuals, controls, and edge cases internally.\n")
                 append("</thinking>")
 
+                if (userMemoryBlock.isNotBlank()) append("\n\n").append(userMemoryBlock)
                 if (stagedWorkflowInstruction.isNotBlank() && !planModeEnabled) append("\n\n").append(stagedWorkflowInstruction)
                 if (effectiveToolManifest.isNotBlank()) append(effectiveToolManifest)
                 if (creationCatalogSuffix.isNotBlank() && !planModeEnabled) append(creationCatalogSuffix)
@@ -288,8 +289,11 @@ object PromptInjectionBuilder {
                 if (effectiveToolManifest.isNotBlank()) append(effectiveToolManifest).append("\n\n")
                 if (creationCatalogSuffix.isNotBlank() && !planModeEnabled) append(creationCatalogSuffix).append("\n\n")
 
-                if (hasDocuments || extraWorkspaceContext.isNotBlank()) {
+                if (hasDocuments || extraWorkspaceContext.isNotBlank() || userMemoryBlock.isNotBlank()) {
                     append("<context>\n")
+                    if (userMemoryBlock.isNotBlank()) {
+                        append(userMemoryBlock).append("\n\n")
+                    }
                     if (extraWorkspaceContext.isNotBlank()) {
                         append(extraWorkspaceContext).append("\n\n")
                     }

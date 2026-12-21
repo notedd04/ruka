@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -184,23 +185,23 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `aio container provider registry puts gemini first and pollinations second without puter`() {
+    fun `aio container provider registry puts gemini first and excludes pollinations text and puter`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val container = com.example.core.AioContainer.getInstance(context)
         val orderedIds = container.providerRegistry.allAdapters().map { it.providerId }
         assertEquals(com.example.ai.ProviderId.GEMINI, orderedIds.first())
-        assertEquals(com.example.ai.ProviderId.POLLINATIONS, orderedIds[1])
+        assertTrue(orderedIds.none { it == com.example.ai.ProviderId.POLLINATIONS })
         assertTrue(orderedIds.none { it.name.contains("PUTER", ignoreCase = true) })
     }
 
     @Test
-    fun `model router includes keyless pollinations free models`() {
+    fun `model router excludes pollinations text models`() {
         val router = com.example.ai.ModelRouter()
         val pollinationsModel = com.example.ai.CatalogModel(
             id = "openai",
             providerId = com.example.ai.ProviderId.POLLINATIONS,
             displayName = "Pollinations OpenAI Free",
-            description = "Keyless free model",
+            description = "Removed text model",
             contextLength = 128_000,
             promptPricePerMillion = 0.0,
             completionPricePerMillion = 0.0,
@@ -215,9 +216,7 @@ class ExampleRobolectricTest {
             preferFreeOnly = true,
             connectedProviderIds = setOf(com.example.ai.ProviderId.GEMINI, com.example.ai.ProviderId.POLLINATIONS)
         )
-        assertNotNull(decision)
-        assertEquals("openai", decision!!.selectedModel.id)
-        assertEquals(com.example.ai.ProviderId.POLLINATIONS, decision.selectedModel.providerId)
+        assertNull(decision)
     }
 
     @Test
@@ -282,30 +281,26 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `ark audit engine passes default ts arcade source and transpiles cleanly`() {
-        val report = com.example.engine.ArkAuditEngine.auditTypeScript(
-            com.example.engine.ArkSdkCatalog.DEFAULT_TS_ARCADE_SOURCE
-        )
-        assertTrue("Expected default TS arcade source to pass audit: ${report.summary}", report.passed)
-        assertTrue(report.transpiledJsPreview.contains("window.__aioModules['@aio/game']"))
-        assertTrue(!report.transpiledJsPreview.contains("interface "))
-        assertTrue(!report.transpiledJsPreview.contains("from '@aio/"))
-    }
+    fun `code syntax auditor passes clean ts source and rejects unsafe constructs`() {
+        val cleanTs = """
+            interface EnergyNode { x: number; y: number; }
+            const node: EnergyNode = { x: 1, y: 2 };
+            function step(dt: number): number { return node.x + dt; }
+        """.trimIndent()
+        val okReport = com.example.engine.CodeSyntaxAuditor.auditTypeScript(cleanTs)
+        assertTrue("Expected clean TS source to pass audit: ${okReport.summary}", okReport.passed)
+        assertTrue(!okReport.transpiledJsPreview.contains("interface "))
 
-    @Test
-    fun `ark audit engine rejects unsafe constructs unknown aio symbols and unbalanced braces`() {
         val unsafeSource = """
             // @ts-ignore
-            import { nonexistentFn } from '@aio/game';
             const bad: any = eval("1 + 1");
             while (true) {
                 const x = (bad as any);
         """.trimIndent()
-        val report = com.example.engine.ArkAuditEngine.auditTypeScript(unsafeSource)
-        assertTrue(!report.passed)
-        val ruleIds = report.issues.map { it.ruleId }.toSet()
+        val badReport = com.example.engine.CodeSyntaxAuditor.auditTypeScript(unsafeSource)
+        assertTrue(!badReport.passed)
+        val ruleIds = badReport.issues.map { it.ruleId }.toSet()
         assertTrue(ruleIds.contains("no-ts-suppress"))
-        assertTrue(ruleIds.contains("unknown-aio-symbol"))
         assertTrue(ruleIds.contains("no-explicit-any"))
         assertTrue(ruleIds.contains("no-dynamic-eval"))
         assertTrue(ruleIds.contains("no-unbounded-loop"))
@@ -313,17 +308,19 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `ark engine builder produces self contained html bundle from typescript sdk source`() {
-        val project = com.example.engine.ArkEngineBuilder.buildTypeScriptBundle(
+    fun `legacy html normalizer produces self contained html bundle from typescript source`() {
+        val cleanTs = """
+            interface EnergyNode { x: number; y: number; }
+            const node: EnergyNode = { x: 10, y: 20 };
+            console.log(node.x);
+        """.trimIndent()
+        val project = com.example.engine.LegacyHtmlNormalizer.buildTypeScriptBundle(
             kindRaw = "game",
             title = "Neon Orbital",
-            tsCode = com.example.engine.ArkSdkCatalog.DEFAULT_TS_ARCADE_SOURCE
+            tsCode = cleanTs
         )
-        val html = project.htmlContent
-        assertTrue(html.contains("__aioModules"))
-        assertTrue(html.contains("@aio/game"))
-        assertTrue(html.contains("@aio/physics"))
-        assertTrue(!html.contains("interface EnergyNode"))
+        assertTrue(project.htmlContent.contains("Neon Orbital"))
+        assertTrue(!project.htmlContent.contains("interface EnergyNode"))
     }
 
     @Test

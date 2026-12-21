@@ -878,7 +878,7 @@ class AioToolExecutor(
                         entries.take(120).forEach { (path, content) ->
                             val lineCount = content.count { it == '\n' } + 1
                             val bytes = content.toByteArray(Charsets.UTF_8).size
-                            val lang = ArkProjectBundler.inferLanguage(path)
+                            val lang = ProjectAssetPackager.inferLanguage(path)
                             append("- ").append(path)
                                 .append(" (").append(lang).append(", ")
                                 .append(lineCount).append("L, ")
@@ -954,13 +954,13 @@ class AioToolExecutor(
                         isExplicitUserRetry = true
                     )
                     val bundleSpecs = filesMap.map { (path, content) ->
-                        BundledFileSpec(path = path, language = ArkProjectBundler.inferLanguage(path), content = content)
+                        ProjectFileSpec(path = path, language = ProjectAssetPackager.inferLanguage(path), content = content)
                     }
                     val manifestTitle = runCatching { container.aioSandboxVfs.ensureProjectWorkspace(projectId).title }.getOrDefault("Preview")
                     val hasWebEntry = filesMap.keys.any { it.endsWith(".html", true) || it.endsWith(".js", true) || it.endsWith(".mjs", true) || it.endsWith(".ts", true) }
                     val candidateHtml = when {
                         compileReport.bundleHtml.isNotBlank() -> compileReport.bundleHtml
-                        hasWebEntry -> ArkProjectBundler.bundleSpecs(bundleSpecs, manifestTitle).project.htmlContent
+                        hasWebEntry -> ProjectAssetPackager.bundleSpecs(bundleSpecs, manifestTitle).project.htmlContent
                         else -> ""
                     }
                     if (candidateHtml.isBlank()) {

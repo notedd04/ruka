@@ -82,7 +82,7 @@ class UnifiedGeminiProviderAdapter(
                     AccountRef(id = it.id, label = it.label)
                 }
                 webSessionClient.setActiveAccount(targetActive)
-                val modelCount = webSessionClient.models().size.coerceAtLeast(4)
+                val modelCount = webSessionClient.models().size
                 return ProviderHealth(
                     providerId = ProviderId.GEMINI,
                     configured = true,
@@ -113,10 +113,18 @@ class UnifiedGeminiProviderAdapter(
             val isWeb = prefs.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
 
             if (isWeb) {
-                val active = geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
-                if (active.id.isNotBlank()) {
-                    webSessionClient.setActiveAccount(active)
+                val accounts = webSessionVault.listAccounts()
+                val healthyAccounts = accounts.filter {
+                    it.isHealthyForUse && webSessionVault.hasCookies(it.id)
                 }
+                if (healthyAccounts.isEmpty()) {
+                    return@withContext Result.success(emptyList())
+                }
+                val active = geminiClientFactory.activeWebAccountRef(prefs.activeWebAccountId)
+                val targetActive = if (healthyAccounts.any { it.id == active.id }) active else healthyAccounts.first().let {
+                    AccountRef(id = it.id, label = it.label)
+                }
+                webSessionClient.setActiveAccount(targetActive)
                 val rawModels = webSessionClient.models()
                 val catalogModels = rawModels.map { info ->
                     val caps = buildSet {
@@ -145,10 +153,11 @@ class UnifiedGeminiProviderAdapter(
                         isAvailable = true,
                         capabilities = caps,
                         providerBadge = "Gemini Web",
-                        notes = if (info.isAlwaysAvailable) "Always available on your web session." else "Limited tier on your web session."
+                        notes = if (info.isAlwaysAvailable) "Always available on your web session." else "Tier-limited on your web session."
                     )
                 }.sortedWith(
-                    compareByDescending<CatalogModel> { it.id == "gemini-4-hydrogen" }
+                    compareByDescending<CatalogModel> { it.id == "gemini-4-helium" }
+                        .thenByDescending { it.id == "gemini-4-hydrogen" }
                         .thenByDescending { it.isFree && it.capabilities.contains(ModelCapability.FAST) }
                         .thenBy { it.displayName }
                 )
@@ -161,7 +170,8 @@ class UnifiedGeminiProviderAdapter(
     fun normalizeWebModelId(requestedId: String): String {
         val clean = requestedId.trim().lowercase().removePrefix("models/")
         return when {
-            clean == "gemini-4-hydrogen" || clean == "gemini-4" -> "gemini-4-hydrogen"
+            clean == "gemini-4-helium" || clean == "gemini-helium" || clean == "helium" || clean.contains("helium") -> "gemini-4-helium"
+            clean == "gemini-4-hydrogen" || clean == "gemini-4" || clean.contains("hydrogen") -> "gemini-4-hydrogen"
             clean == "gemini-2.5-flash" || clean == "2.5-flash" -> "gemini-2.5-flash"
             clean == "gemini-2.5-pro" || clean == "2.5-pro" -> "gemini-2.5-pro"
             clean == "gemini-3.0-pro" || clean == "3.0-pro" || clean == "gemini-3-pro" -> "gemini-3.0-pro"
@@ -169,6 +179,7 @@ class UnifiedGeminiProviderAdapter(
             clean.contains("deep") && clean.contains("research") -> "gemini-deep-research"
             clean.contains("flash") || clean.contains("lite") || clean.contains("neon") -> "gemini-2.5-flash"
             clean.contains("pro") || clean.contains("argon") || clean.contains("carbon") || clean.contains("thinking") -> "gemini-3.0-pro"
+            clean.startsWith("gemini-") -> clean
             else -> "gemini-4-hydrogen"
         }
     }
@@ -245,9 +256,9 @@ class UnifiedGeminiProviderAdapter(
         // consumer web Gemini to stall, refuse, or emit empty/interrupted replies during planning.
         fun buildPrompt(useBinding: Boolean): String = buildString {
             val lastMsg = request.messages.lastOrNull()?.content.orEmpty().trim()
-            val isPlanPrompt = request.systemPrompt.contains("PLAN MODE", ignoreCase = true)
+            val isPlanPrompt = request.isExplicitPlanMode
             if (!useBinding) {
-                val adaptedSystem = adaptSystemPromptForWebSession(request.systemPrompt)
+                val adaptedSystem = adaptSystemPromptForWebSession(request.systemPrompt, isPlanMode = isPlanPrompt)
                 if (adaptedSystem.isNotBlank()) {
                     append(adaptedSystem).append("\n\n")
                 }
@@ -261,7 +272,7 @@ class UnifiedGeminiProviderAdapter(
                     append("\n")
                 }
             } else if (isPlanPrompt) {
-                append("PLAN MODE: Respond with a clear, structured implementation blueprint wrapped in <aio_plan title=\"Short Title\">...</aio_plan> containing numbered milestones (P1, P2, P3, ...), architecture/file structure, verification steps, and one concise question if needed. Do not write code blocks or XML tool calls yet, and do not include raw Google search URLs or [cite:] markers.\n\n")
+                append("Create a concise, actionable plan wrapped in <aio_plan title=\"Short Title\">...</aio_plan> tailored specifically to the user's request before writing code. Do not include raw Google search URLs or [cite:] markers.\n\n")
             } else {
                 append("Follow-up note: Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls, raw [cite:] tags, or googleusercontent/google.com/search links.\n\n")
             }
@@ -370,7 +381,8 @@ class UnifiedGeminiProviderAdapter(
                                 providerId = ProviderId.GEMINI.id,
                                 routePath = "web_session",
                                 statusCode = 200,
-                                latencyMs = latency
+                                latencyMs = latency,
+                                mediaItems = mediaItems.toList()
                             )
                         )
                     }
@@ -428,9 +440,8 @@ class UnifiedGeminiProviderAdapter(
      * Converts verbose API-style system prompts (XML blocks + tool schemas) into concise,
      * natural-language instructions suited to the consumer Gemini Web session.
      */
-    private fun adaptSystemPromptForWebSession(rawSystemPrompt: String): String {
-        if (rawSystemPrompt.isBlank()) return ""
-        val isPlanMode = rawSystemPrompt.contains("PLAN MODE", ignoreCase = true)
+    private fun adaptSystemPromptForWebSession(rawSystemPrompt: String, isPlanMode: Boolean): String {
+        if (rawSystemPrompt.isBlank() && !isPlanMode) return ""
         val hasWorkspaceCtx = rawSystemPrompt.contains("Workspace Context:", ignoreCase = true)
         val workspaceBlock = if (hasWorkspaceCtx) {
             rawSystemPrompt.substringAfter("Workspace Context:")
@@ -447,17 +458,21 @@ class UnifiedGeminiProviderAdapter(
                 .trim()
                 .take(1_000)
         } else ""
+        val userMemory = if (rawSystemPrompt.contains("<user_memory>", ignoreCase = true)) {
+            "<user_memory>" + rawSystemPrompt.substringAfter("<user_memory>")
+                .substringBefore("</user_memory>") + "</user_memory>"
+        } else ""
 
         return buildString {
             if (isPlanMode) {
-                append("You are AIO, a senior software architect. Create a clear, concise, actionable implementation plan before any code is written.\n")
-                append("Format your plan inside ONE <aio_plan title=\"Concise Plan Title\">...</aio_plan> block with:\n")
-                append("- Numbered milestones (P1, P2, P3, ...) describing real modules, files, and deliverables\n")
-                append("- Brief architecture notes and verification checks\n")
-                append("- One focused open question only if a requirement is genuinely ambiguous\n")
+                append("You are AIO, a senior software architect. Create a concise, actionable plan tailored to the user's request before writing code.\n")
+                append("Wrap the plan inside ONE <aio_plan title=\"Concise Plan Title\">...</aio_plan> block with real steps and verification checks. Avoid boilerplate or unnecessary open questions.\n")
                 append("Do NOT write full application code yet, do NOT emit JSON/XML tool calls, and do NOT emit raw Google search URLs or [cite:] markers.")
             } else {
-                append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls (<tool_call>, <invoke>, etc.), raw [cite:] markers, or google.com/search / googleusercontent.com placeholder links.")
+                append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or runnable code. Do NOT enter planning blueprint mode unless asked, and do NOT emit XML tool calls (<tool_call>, <invoke>, etc.), raw [cite:] markers, or google.com/search / googleusercontent.com placeholder links.")
+            }
+            if (userMemory.isNotBlank()) {
+                append("\n").append(userMemory)
             }
             if (workspaceBlock.isNotBlank()) {
                 append("\nContext: ").append(workspaceBlock)

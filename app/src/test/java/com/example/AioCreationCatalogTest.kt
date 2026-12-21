@@ -1,8 +1,8 @@
 package com.example
 
 import com.example.engine.AioCreationCatalog
-import com.example.engine.ArkCategory
-import com.example.engine.ArkEngineBuilder
+import com.example.engine.CreationCategory
+import com.example.engine.LegacyHtmlNormalizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -19,24 +19,24 @@ class AioCreationCatalogTest {
     @Test
     fun everyCategoryIsReachableFromItsKey() {
         AioCreationCatalog.kinds.forEach { kind ->
-            assertEquals(kind.category, ArkEngineBuilder.parseCategory(kind.key))
+            assertEquals(kind.category, LegacyHtmlNormalizer.parseCategory(kind.key))
         }
     }
 
     @Test
     fun legacyAliasesStillRoute() {
-        assertEquals(ArkCategory.OPEN_WORLD, ArkEngineBuilder.parseCategory("gta"))
-        assertEquals(ArkCategory.VISUAL_NOVEL, ArkEngineBuilder.parseCategory("visual_novel"))
-        assertEquals(ArkCategory.MINI_APP, ArkEngineBuilder.parseCategory("tool"))
-        assertEquals(ArkCategory.GEOMETRY, ArkEngineBuilder.parseCategory("plot"))
-        assertEquals(ArkCategory.MOTION_GRAPHIC, ArkEngineBuilder.parseCategory("motion"))
+        assertEquals(CreationCategory.OPEN_WORLD, LegacyHtmlNormalizer.parseCategory("gta"))
+        assertEquals(CreationCategory.VISUAL_NOVEL, LegacyHtmlNormalizer.parseCategory("visual_novel"))
+        assertEquals(CreationCategory.MINI_APP, LegacyHtmlNormalizer.parseCategory("tool"))
+        assertEquals(CreationCategory.GEOMETRY, LegacyHtmlNormalizer.parseCategory("plot"))
+        assertEquals(CreationCategory.MOTION_GRAPHIC, LegacyHtmlNormalizer.parseCategory("motion"))
     }
 
     @Test
     fun unknownKindBecomesMicroAppAndAutoInfers() {
-        assertEquals(ArkCategory.MINI_APP, ArkEngineBuilder.parseCategory("something-new"))
-        assertEquals(ArkCategory.GAME, ArkEngineBuilder.parseCategory("auto", "<canvas></canvas>"))
-        assertEquals(ArkCategory.MINI_APP, ArkEngineBuilder.parseCategory("", "<div>hi</div>"))
+        assertEquals(CreationCategory.MINI_APP, LegacyHtmlNormalizer.parseCategory("something-new"))
+        assertEquals(CreationCategory.GAME, LegacyHtmlNormalizer.parseCategory("auto", "<canvas></canvas>"))
+        assertEquals(CreationCategory.MINI_APP, LegacyHtmlNormalizer.parseCategory("", "<div>hi</div>"))
     }
 
     @Test
@@ -52,8 +52,8 @@ class AioCreationCatalogTest {
     @Test
     fun jsonEnvelopeIsUnwrapped() {
         val raw = "{\"kind\":\"document\",\"title\":\"Brief\",\"code\":\"<html><body>x</body></html>\"}"
-        val project = ArkEngineBuilder.buildHtmlBundle("auto", "", "", raw)
-        assertEquals(ArkCategory.DOCUMENT, project.category)
+        val project = LegacyHtmlNormalizer.buildLegacyBundle("auto", "", "", raw)
+        assertEquals(CreationCategory.DOCUMENT, project.category)
         assertEquals("Brief", project.title)
         assertTrue(project.htmlContent.contains("<body>x</body>"))
         assertTrue(!project.htmlContent.contains("\"kind\""))
@@ -69,23 +69,27 @@ class AioCreationCatalogTest {
     fun qualityNotesFlagOfflineAndDialogs() {
         val notes = AioCreationCatalog.qualityNotes(
             "<script src=\"https://cdn.example.com/x.js\"></script><script>alert('hi')</script>",
-            ArkCategory.MINI_APP
+            CreationCategory.MINI_APP
         )
         assertTrue(notes.any { it.contains("internet") })
         assertTrue(notes.any { it.contains("pop-ups") })
     }
 
     @Test
-    fun everyNewKindHasAWorkingTemplate() {
+    fun everyKindFallsBackToHonestEmptyShellWithEscapedTitle() {
         listOf(
-            ArkCategory.DOCUMENT, ArkCategory.PRESENTATION, ArkCategory.WEBSITE, ArkCategory.DATA_VISUAL,
-            ArkCategory.DIAGRAM, ArkCategory.QUIZ_FORM, ArkCategory.SIMULATION, ArkCategory.UTILITY_DASHBOARD
+            CreationCategory.DOCUMENT, CreationCategory.PRESENTATION, CreationCategory.WEBSITE, CreationCategory.DATA_VISUAL,
+            CreationCategory.DIAGRAM, CreationCategory.QUIZ_FORM, CreationCategory.SIMULATION, CreationCategory.UTILITY_DASHBOARD
         ).forEach { category ->
-            val project = ArkEngineBuilder.generateDefaultProject(category, "A <Test> & \"Title\"")
-            assertTrue(project.htmlContent.contains("<!DOCTYPE html>"))
-            assertTrue(!project.htmlContent.contains("__TITLE__"))
+            val project = LegacyHtmlNormalizer.buildLegacyBundle(
+                kindRaw = category.name.lowercase(),
+                title = "A <Test> & \"Title\"",
+                subtitle = "",
+                rawCode = ""
+            )
+            assertTrue(project.htmlContent.contains("<!doctype html>", ignoreCase = true))
             assertTrue(project.htmlContent.contains("A &lt;Test&gt; &amp; &quot;Title&quot;"))
-            assertTrue(AioCreationCatalog.qualityNotes(project.htmlContent, category).isEmpty())
+            assertTrue(project.htmlContent.contains("No runnable code was generated yet"))
         }
     }
 
@@ -127,8 +131,8 @@ class AioCreationCatalogTest {
 
     @Test
     fun aioScriptRoutesThroughTheEngine() {
-        val project = ArkEngineBuilder.buildHtmlBundle("auto", "", "", sampleAio)
-        assertEquals(ArkCategory.QUIZ_FORM, project.category)
+        val project = LegacyHtmlNormalizer.buildLegacyBundle("auto", "", "", sampleAio)
+        assertEquals(CreationCategory.QUIZ_FORM, project.category)
         assertEquals("Capital Quiz", project.title)
         assertEquals(setOf("Score.kt"), project.nativeFiles.keys)
         assertTrue(project.htmlContent.contains("QUESTIONS"))
@@ -208,12 +212,12 @@ class AioCreationCatalogTest {
     @Test
     fun brokenAioScriptGetsARepairPrompt() {
         val broken = "@kind app\n<ui><div id=\"a\"></div></ui>\n<logic>function f() { if (1) {</logic>"
-        val project = ArkEngineBuilder.buildHtmlBundle("auto", "", "", broken)
+        val project = LegacyHtmlNormalizer.buildLegacyBundle("auto", "", "", broken)
         val repair = project.repairPrompt
         assertNotNull(repair)
         assertTrue(repair!!.contains("COMPLETE corrected file"))
         assertTrue(repair.contains("cut off"))
-        val fine = ArkEngineBuilder.buildHtmlBundle("auto", "", "", "@kind app\n<ui><p>hi</p></ui>\n<logic>let a = 1;</logic>")
+        val fine = LegacyHtmlNormalizer.buildLegacyBundle("auto", "", "", "@kind app\n<ui><p>hi</p></ui>\n<logic>let a = 1;</logic>")
         assertNull(fine.repairPrompt)
     }
 
@@ -230,7 +234,7 @@ class AioCreationCatalogTest {
 
     @Test
     fun studioBarFlagsAPrototypeGame() {
-        val report = com.example.engine.AioStudioBar.evaluate(badGame, ArkCategory.GAME)
+        val report = com.example.engine.AioStudioBar.evaluate(badGame, CreationCategory.GAME)
         assertEquals(com.example.engine.StudioTier.PROTOTYPE, report.tier)
         val titles = report.gaps.map { it.title }
         assertTrue("No title or main menu" in titles)
@@ -245,14 +249,14 @@ class AioCreationCatalogTest {
     @Test
     fun studioBarAdaptsToTheKindOfCreation() {
         val calculator = "<!DOCTYPE html><html><head><title>Calc</title><style>:root{--a:1;--b:2;--c:3;--d:4;--e:5;--f:6}button{min-height:44px;transition:transform .1s}button:active{transform:scale(.95)}h1{font-size:2rem}p{font-size:1rem}small{font-size:.8rem}b{font-size:1.4rem}body{font-family:Georgia,serif;box-shadow:0 1px 2px #000,0 2px 6px #000,0 8px 20px #000}</style></head><body><main><h1>Calc</h1><button aria-label=\"Add\">+</button></main><script>const a=1;</script></body></html>"
-        val report = com.example.engine.AioStudioBar.evaluate(calculator, ArkCategory.MINI_APP)
+        val report = com.example.engine.AioStudioBar.evaluate(calculator, CreationCategory.MINI_APP)
         assertTrue(report.gaps.none { it.title == "No title or main menu" || it.title == "No pause" })
         assertTrue(report.skipped.contains("No title or main menu"))
     }
 
     @Test
     fun refinementsExistForEveryKind() {
-        ArkCategory.values().forEach { assertTrue(com.example.engine.AioCreationCatalog.refinements(it).size >= 4) }
-        assertTrue(com.example.engine.AioCreationCatalog.refinements(ArkCategory.GAME).any { it.first == "Juice it up" })
+        CreationCategory.values().forEach { assertTrue(com.example.engine.AioCreationCatalog.refinements(it).size >= 4) }
+        assertTrue(com.example.engine.AioCreationCatalog.refinements(CreationCategory.GAME).any { it.first == "Juice it up" })
     }
 }

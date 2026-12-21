@@ -12,10 +12,10 @@ import com.example.engine.AioSkillRegistry
 import com.example.engine.AioStagedCreationEngine
 import com.example.engine.AioToolRegistry
 import com.example.engine.AioVectorIconGenerator
-import com.example.engine.ArkCategory
-import com.example.engine.ArkEngineBuilder
-import com.example.engine.ArkProjectBundler
-import com.example.engine.BundledFileSpec
+import com.example.engine.CreationCategory
+import com.example.engine.LegacyHtmlNormalizer
+import com.example.engine.ProjectAssetPackager
+import com.example.engine.ProjectFileSpec
 import com.example.engine.DuskProjectCompiler
 import com.example.engine.FindingSeverity
 import com.example.engine.IntentClassifier
@@ -70,9 +70,9 @@ class AioDreamArchitectureTest {
             assertTrue("Expected 4 stages for '$prompt'", stages.size >= 4)
         }
 
-        assertEquals(ArkCategory.OPEN_WORLD, AioCreationCatalog.resolve("universe"))
-        assertEquals(ArkCategory.OPEN_WORLD, AioCreationCatalog.resolve("solar_system"))
-        assertEquals(ArkCategory.SIMULATION, AioCreationCatalog.resolve("game_engine"))
+        assertEquals(CreationCategory.OPEN_WORLD, AioCreationCatalog.resolve("universe"))
+        assertEquals(CreationCategory.OPEN_WORLD, AioCreationCatalog.resolve("solar_system"))
+        assertEquals(CreationCategory.SIMULATION, AioCreationCatalog.resolve("game_engine"))
     }
 
     @Test
@@ -129,10 +129,10 @@ class AioDreamArchitectureTest {
         vfs.scaffoldCleanProject(projectId, "Engine Test", "game")
         val files = vfs.readTextFilesForCompile(projectId)
         val specs = files.map { (path, content) ->
-            BundledFileSpec(path = path, language = path.substringAfterLast('.', "txt"), content = content)
+            ProjectFileSpec(path = path, language = path.substringAfterLast('.', "txt"), content = content)
         }
 
-        val bundled = ArkProjectBundler.bundleSpecs(specs, "Engine Test", "src/index.html")
+        val bundled = ProjectAssetPackager.bundleSpecs(specs, "Engine Test", "src/index.html")
         val html = bundled.project.htmlContent
         assertTrue("Bundle must contain __aioProjectModules registry", html.contains("__aioProjectModules"))
         assertFalse("Dangling local module script must be stripped", html.contains("""src="./game/world.js""""))
@@ -142,7 +142,7 @@ class AioDreamArchitectureTest {
             bundled.auditReport.issues.none { it.severity.name == "ERROR" }
         )
 
-        val emptyBundle = ArkProjectBundler.bundleSpecs(emptyList(), "Fresh Canvas")
+        val emptyBundle = ProjectAssetPackager.bundleSpecs(emptyList(), "Fresh Canvas")
         assertTrue("Empty bundle should be honest empty workspace", emptyBundle.project.htmlContent.contains("Empty workspace"))
         assertFalse("Empty bundle must not inject premade arcade game", emptyBundle.project.htmlContent.contains("DEFAULT_TS_ARCADE"))
     }
@@ -168,7 +168,7 @@ class AioDreamArchitectureTest {
 
     @Test
     fun arkEngineEmptyCodeReturnsHonestShellAndRepairPrompt() {
-        val proj = ArkEngineBuilder.buildHtmlBundle("game", "My Orbit", "", "")
+        val proj = LegacyHtmlNormalizer.buildLegacyBundle("game", "My Orbit", "", "")
         assertTrue("Expected honest empty shell on blank code", proj.htmlContent.contains("No runnable code was generated yet"))
         assertNotNull("Expected non-null repairPrompt on blank code", proj.repairPrompt)
     }

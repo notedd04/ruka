@@ -498,15 +498,15 @@ object DuskProjectCompiler {
                         l.endsWith(".js") || l.endsWith(".mjs") || l.endsWith(".ts") || l.endsWith(".json")
                 }
                 .map { (k, v) ->
-                    BundledFileSpec(
+                    ProjectFileSpec(
                         path = k.replace('\\', '/'),
-                        language = ArkProjectBundler.inferLanguage(k),
+                        language = ProjectAssetPackager.inferLanguage(k),
                         content = v
                     )
                 }
             val title = Regex("""<title[^>]*>([^<]+)</title>""", RegexOption.IGNORE_CASE)
                 .find(html)?.groupValues?.get(1)?.trim().orEmpty().ifBlank { "Dusk Project" }
-            return ArkProjectBundler.bundleSpecs(specs, title).project.htmlContent
+            return ProjectAssetPackager.bundleSpecs(specs, title).project.htmlContent
         }
 
         var out = html

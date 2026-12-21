@@ -3,6 +3,8 @@ package com.example
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.CatalogModel
+import com.example.ai.ModelCapability
 import com.example.ai.ModelRouter
 import com.example.ai.ProviderId
 import com.example.data.local.AioTier
@@ -34,26 +36,82 @@ class TierRoutingAndSanitizerTest {
     @Test
     fun `model router candidatesForTier orders high medium low tiers and respects cooldowns`() {
         val router = ModelRouter()
+        assertTrue(
+            router.candidatesForTier(
+                tier = AioTier.HIGH,
+                catalog = emptyList(),
+                connectedProviderIds = setOf(ProviderId.GEMINI)
+            ).isEmpty()
+        )
+        val liveCatalog = listOf(
+            CatalogModel(
+                id = "gemini-4-carbon",
+                providerId = ProviderId.GEMINI,
+                displayName = "Gemini 4 Carbon",
+                description = "Carbon",
+                contextLength = 1_048_576,
+                promptPricePerMillion = 0.0,
+                completionPricePerMillion = 0.0,
+                isFree = true,
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING)
+            ),
+            CatalogModel(
+                id = "gemini-4-hydrogen",
+                providerId = ProviderId.GEMINI,
+                displayName = "Gemini 4 Hydrogen",
+                description = "Hydrogen",
+                contextLength = 1_048_576,
+                promptPricePerMillion = 0.0,
+                completionPricePerMillion = 0.0,
+                isFree = true,
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING)
+            ),
+            CatalogModel(
+                id = "gemini-4-helium",
+                providerId = ProviderId.GEMINI,
+                displayName = "Gemini 4 Helium",
+                description = "Helium",
+                contextLength = 1_048_576,
+                promptPricePerMillion = 0.0,
+                completionPricePerMillion = 0.0,
+                isFree = true,
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING)
+            ),
+            CatalogModel(
+                id = "gemini-3.5-flash-lite",
+                providerId = ProviderId.GEMINI,
+                displayName = "Gemini 3.5 Flash Lite",
+                description = "Lite",
+                contextLength = 1_000_000,
+                promptPricePerMillion = 0.0,
+                completionPricePerMillion = 0.0,
+                isFree = true,
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.FAST)
+            )
+        )
+
         val highOrder = router.candidatesForTier(
             tier = AioTier.HIGH,
-            catalog = emptyList(),
-            connectedProviderIds = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS)
+            catalog = liveCatalog,
+            connectedProviderIds = setOf(ProviderId.GEMINI)
         )
         assertTrue(highOrder.isNotEmpty())
-        assertTrue(highOrder.first().id == "gemini-4-carbon" || highOrder.first().id == "gemini-4-argon" || highOrder.first().id == "gemini-4-hydrogen")
+        assertTrue(
+            highOrder.first().id in setOf("gemini-4-helium", "gemini-4-carbon", "gemini-4-argon", "gemini-4-hydrogen")
+        )
 
         val lowOrder = router.candidatesForTier(
             tier = AioTier.LOW,
-            catalog = emptyList(),
-            connectedProviderIds = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS)
+            catalog = liveCatalog,
+            connectedProviderIds = setOf(ProviderId.GEMINI)
         )
         assertTrue(lowOrder.isNotEmpty())
         assertTrue(lowOrder.first().id == "gemini-3.5-flash-lite" || lowOrder.first().id == "gemini-4-neon")
 
         val cooledDown = router.candidatesForTier(
             tier = AioTier.HIGH,
-            catalog = emptyList(),
-            connectedProviderIds = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS),
+            catalog = liveCatalog,
+            connectedProviderIds = setOf(ProviderId.GEMINI),
             isCooldownActive = { it.id == "gemini-4-carbon" }
         )
         assertFalse(cooledDown.any { it.id == "gemini-4-carbon" })

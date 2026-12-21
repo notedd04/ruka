@@ -27,7 +27,7 @@ import com.example.engine.AioIndexEngine
 import com.example.engine.AioPatchEngine
 import com.example.engine.AioRepairRequest
 import com.example.engine.AioStaticValidator
-import com.example.engine.ArkCategory
+import com.example.engine.CreationCategory
 import com.example.engine.CrashRecoveryCoordinator
 import com.example.engine.ProjectFileCacheRepository
 import com.example.engine.ProjectMemoryBank
@@ -332,17 +332,17 @@ class TrdV22AcceptanceTest {
 
     @Test
     fun `icon studio infers concept symbols and renders non-empty vector svg`() {
-        val gameBase = AioIconStudioEngine.autoDesignForCreation("Orbit", ArkCategory.GAME)
+        val gameBase = AioIconStudioEngine.autoDesignForCreation("Orbit", CreationCategory.GAME)
         val gameDesign = AioIconStudioEngine.applyCustomConcept(
             current = gameBase,
             concept = "Retro Arcade Space Blaster",
-            category = ArkCategory.GAME
+            category = CreationCategory.GAME
         )
-        val musicBase = AioIconStudioEngine.autoDesignForCreation("Pulse", ArkCategory.MUSIC_PLAYER)
+        val musicBase = AioIconStudioEngine.autoDesignForCreation("Pulse", CreationCategory.MUSIC_PLAYER)
         val musicDesign = AioIconStudioEngine.applyCustomConcept(
             current = musicBase,
             concept = "Synthwave Beat Audio Studio",
-            category = ArkCategory.MUSIC_PLAYER
+            category = CreationCategory.MUSIC_PLAYER
         )
         assertNotEquals(gameDesign.symbol, musicDesign.symbol)
         assertEquals(AioIconSymbol.GAME, gameDesign.symbol)

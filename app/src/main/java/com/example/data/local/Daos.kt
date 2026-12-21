@@ -699,3 +699,65 @@ interface CreationRegistryDao {
     @Query("DELETE FROM creation_registry WHERE creationId = :creationId")
     suspend fun deleteByCreationId(creationId: String)
 }
+
+@Dao
+interface UserPreferenceDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(pref: UserPreferenceEntity)
+
+    @Query("SELECT * FROM user_preferences ORDER BY updatedAtMillis DESC")
+    suspend fun listAll(): List<UserPreferenceEntity>
+
+    @Query("SELECT * FROM user_preferences ORDER BY updatedAtMillis DESC")
+    fun observeAll(): Flow<List<UserPreferenceEntity>>
+
+    @Query("SELECT * FROM user_preferences WHERE `key` = :key LIMIT 1")
+    suspend fun getByKey(key: String): UserPreferenceEntity?
+
+    @Query("DELETE FROM user_preferences WHERE `key` = :key")
+    suspend fun deleteByKey(key: String)
+}
+
+@Dao
+interface ConversationDraftDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(draft: ConversationDraftEntity)
+
+    @Query("SELECT * FROM conversation_drafts WHERE conversationId = :conversationId LIMIT 1")
+    suspend fun getByConversationId(conversationId: String): ConversationDraftEntity?
+
+    @Query("DELETE FROM conversation_drafts WHERE conversationId = :conversationId")
+    suspend fun deleteByConversationId(conversationId: String)
+}
+
+@Dao
+interface AgentPersistenceDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRun(run: AgentRunEntity)
+
+    @Query("SELECT * FROM agent_runs WHERE runId = :runId LIMIT 1")
+    suspend fun getRunById(runId: String): AgentRunEntity?
+
+    @Query("SELECT * FROM agent_runs WHERE status = 'RUNNING' ORDER BY updatedAtMillis DESC")
+    suspend fun listActiveRuns(): List<AgentRunEntity>
+
+    @Query("SELECT * FROM agent_runs WHERE conversationId = :conversationId ORDER BY updatedAtMillis DESC LIMIT 1")
+    suspend fun latestRunForConversation(conversationId: String): AgentRunEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCheckpoint(checkpoint: AgentStepCheckpointEntity)
+
+    @Query("SELECT * FROM agent_step_checkpoints WHERE runId = :runId ORDER BY stepIndex ASC")
+    suspend fun listCheckpointsForRun(runId: String): List<AgentStepCheckpointEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEvent(event: AgentEventEntity)
+
+    @Query("SELECT * FROM agent_events WHERE runId = :runId ORDER BY createdAtMillis ASC")
+    fun observeEventsForRun(runId: String): Flow<List<AgentEventEntity>>
+
+    @Query("SELECT * FROM agent_events WHERE runId = :runId ORDER BY createdAtMillis ASC")
+    suspend fun listEventsForRun(runId: String): List<AgentEventEntity>
+}
+
+

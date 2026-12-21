@@ -48,7 +48,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.engine.ArkCategory
+import com.example.engine.CreationCategory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.io.File
@@ -148,23 +148,23 @@ object ArtifactClassifier {
     private val DOC_EXTS = setOf("pdf", "txt", "md", "markdown", "csv", "docx", "doc", "rtf")
     private val MODEL_3D_EXTS = setOf("obj", "glb", "gltf", "stl", "fbx", "dae")
 
-    fun fromArkCategory(category: ArkCategory?): ArtifactCategory = when (category) {
-        ArkCategory.GAME, ArkCategory.SIMULATION -> ArtifactCategory.GAME
-        ArkCategory.OPEN_WORLD -> ArtifactCategory.THREE_D_MODEL
-        ArkCategory.WEBSITE -> ArtifactCategory.WEBSITE
-        ArkCategory.MINI_APP, ArkCategory.PRODUCTION_APP, ArkCategory.UTILITY_DASHBOARD, ArkCategory.AI_PLAYGROUND -> ArtifactCategory.APP_SOFTWARE
-        ArkCategory.DOCUMENT, ArkCategory.PRESENTATION, ArkCategory.VISUAL_NOVEL -> ArtifactCategory.DOCUMENT
-        ArkCategory.MUSIC_PLAYER -> ArtifactCategory.MUSIC_AUDIO
-        ArkCategory.QUIZ_FORM -> ArtifactCategory.STUDY_MATERIAL
-        ArkCategory.MOTION_GRAPHIC -> ArtifactCategory.ANIMATION_MOTION
-        ArkCategory.DIAGRAM, ArkCategory.DATA_VISUAL, ArkCategory.GEOMETRY -> ArtifactCategory.DIAGRAM
+    fun fromCreationCategory(category: CreationCategory?): ArtifactCategory = when (category) {
+        CreationCategory.GAME, CreationCategory.SIMULATION -> ArtifactCategory.GAME
+        CreationCategory.OPEN_WORLD -> ArtifactCategory.THREE_D_MODEL
+        CreationCategory.WEBSITE -> ArtifactCategory.WEBSITE
+        CreationCategory.MINI_APP, CreationCategory.PRODUCTION_APP, CreationCategory.UTILITY_DASHBOARD, CreationCategory.AI_PLAYGROUND -> ArtifactCategory.APP_SOFTWARE
+        CreationCategory.DOCUMENT, CreationCategory.PRESENTATION, CreationCategory.VISUAL_NOVEL -> ArtifactCategory.DOCUMENT
+        CreationCategory.MUSIC_PLAYER -> ArtifactCategory.MUSIC_AUDIO
+        CreationCategory.QUIZ_FORM -> ArtifactCategory.STUDY_MATERIAL
+        CreationCategory.MOTION_GRAPHIC -> ArtifactCategory.ANIMATION_MOTION
+        CreationCategory.DIAGRAM, CreationCategory.DATA_VISUAL, CreationCategory.GEOMETRY -> ArtifactCategory.DIAGRAM
         null -> ArtifactCategory.GENERAL_AIO
     }
 
     fun classify(
         title: String = "",
         rawKind: String = "",
-        arkCategory: ArkCategory? = null,
+        arkCategory: CreationCategory? = null,
         mimeType: String = "",
         fileNameOrExt: String = "",
         partialSource: String = ""
@@ -204,14 +204,14 @@ object ArtifactClassifier {
 
         // 3. Explicit Ark category or strong kind string
         if (arkCategory != null) {
-            // Refine ArkCategory edge cases with prompt/title/source signals
+            // Refine CreationCategory edge cases with prompt/title/source signals
             if (titleLow.contains("comic") || titleLow.contains("manga") || sample.contains("speech-bubble") || sample.contains("comic-panel")) {
                 return ArtifactClassification(ArtifactCategory.COMIC, 0.88f, "Sequential comic")
             }
             if (sample.contains("webgl") || sample.contains("three.js") || sample.contains("voxel") || sample.contains("pointscape")) {
                 return ArtifactClassification(ArtifactCategory.THREE_D_MODEL, 0.90f, "3D scene")
             }
-            if (arkCategory == ArkCategory.MINI_APP || arkCategory == ArkCategory.PRODUCTION_APP) {
+            if (arkCategory == CreationCategory.MINI_APP || arkCategory == CreationCategory.PRODUCTION_APP) {
                 if (sample.contains("<nav") && (sample.contains("<footer") || sample.contains("<section")) ||
                     (sample.contains("<header") && sample.contains("<footer"))
                 ) {
@@ -221,7 +221,7 @@ object ArtifactClassifier {
                     return ArtifactClassification(ArtifactCategory.DOCUMENT, 0.84f, "Document")
                 }
             }
-            val mapped = fromArkCategory(arkCategory)
+            val mapped = fromCreationCategory(arkCategory)
             return ArtifactClassification(mapped, 0.90f, mapped.label)
         }
 

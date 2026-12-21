@@ -39,7 +39,6 @@ object ConversationContextCompactor {
         val rawBudgetCeiling = (model.contextLength * 0.75).toInt()
         val maxWindowTokens = when {
             ultraCompact -> 3_600
-            model.providerId == ProviderId.POLLINATIONS -> 4_000
             isSmallContext -> (model.contextLength * 0.45).toInt().coerceIn(3_600, 12_000)
             model.providerId == ProviderId.OPENROUTER && model.isFree ->
                 (model.contextLength * 0.45).toInt().coerceIn(4_800, 18_000)

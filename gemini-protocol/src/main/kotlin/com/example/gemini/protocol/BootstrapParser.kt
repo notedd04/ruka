@@ -92,10 +92,18 @@ object BootstrapParser {
         return BootstrapParseResult.Success(tokens = tokens, discoveredModels = discovered)
     }
 
-    internal fun discoverModelsInHtml(html: String, nowMillis: Long): List<ModelInfo> {
-        val discovered = mutableListOf<ModelInfo>()
+    private val DYNAMIC_MODEL_SLUG_RE = Regex(
+        """\bgemini-(?:[2-9](?:\.[0-9]+)?-[a-z0-9-]+|deep-research)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun discoverModelsInHtml(html: String, nowMillis: Long): List<ModelInfo> {
+        val discovered = LinkedHashMap<String, ModelInfo>()
         // Look for known Gemini UI labels inside WIZ payloads so newly unlocked models appear automatically
         val knownHints = listOf(
+            "Gemini 4 Helium" to "gemini-4-helium",
+            "Helium" to "gemini-4-helium",
+            "Gemini 4 Hydrogen" to "gemini-4-hydrogen",
             "Gemini 4" to "gemini-4-hydrogen",
             "Gemini 3.0 Pro" to "gemini-3.0-pro",
             "Gemini 2.5 Pro" to "gemini-2.5-pro",
@@ -103,15 +111,40 @@ object BootstrapParser {
             "Deep Research" to "gemini-deep-research"
         )
         knownHints.forEach { (label, id) ->
-            if (html.contains(label, ignoreCase = true)) {
-                discovered += ModelInfo(
+            if (html.contains(label, ignoreCase = true) && !discovered.containsKey(id)) {
+                val display = when (id) {
+                    "gemini-4-helium" -> "Gemini 4 Helium"
+                    "gemini-4-hydrogen" -> "Gemini 4 Hydrogen"
+                    else -> label
+                }
+                val isAlways = id == "gemini-4-helium" || id == "gemini-4-hydrogen" || id == "gemini-2.5-flash"
+                discovered[id] = ModelInfo(
                     id = id,
-                    displayName = label,
-                    shortName = label.removePrefix("Gemini ").ifBlank { label },
+                    displayName = display,
+                    shortName = display.removePrefix("Gemini 4 ").removePrefix("Gemini ").ifBlank { display },
+                    isAlwaysAvailable = isAlways,
+                    isLimitedTier = !isAlways,
                     discoveredAtMillis = nowMillis
                 )
             }
         }
-        return discovered
+        DYNAMIC_MODEL_SLUG_RE.findAll(html).forEach { match ->
+            val slug = match.value.lowercase()
+            if (!discovered.containsKey(slug)) {
+                val pretty = slug.split('-').joinToString(" ") { part ->
+                    part.replaceFirstChar { it.uppercaseChar() }
+                }
+                val isAlways = slug.contains("helium") || slug.contains("hydrogen") || slug.contains("flash")
+                discovered[slug] = ModelInfo(
+                    id = slug,
+                    displayName = pretty,
+                    shortName = pretty.removePrefix("Gemini 4 ").removePrefix("Gemini ").ifBlank { pretty },
+                    isAlwaysAvailable = isAlways,
+                    isLimitedTier = !isAlways,
+                    discoveredAtMillis = nowMillis
+                )
+            }
+        }
+        return discovered.values.toList()
     }
 }

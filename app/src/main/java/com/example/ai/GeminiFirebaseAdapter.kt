@@ -121,6 +121,29 @@ class GeminiFirebaseAdapter(
 
     private val geminiCatalog = listOf(
         CatalogModel(
+            id = "gemini-4-helium",
+            providerId = ProviderId.GEMINI,
+            displayName = "Gemini 4 Helium",
+            description = "Next-gen Gemini 4 model — high-speed multimodal reasoning, coding, creative media, and 1M context.",
+            contextLength = 1_048_576,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(
+                ModelCapability.TEXT,
+                ModelCapability.STREAMING,
+                ModelCapability.VISION,
+                ModelCapability.VIDEO_UNDERSTANDING,
+                ModelCapability.SEARCH_GROUNDING,
+                ModelCapability.TRANSCRIPTION,
+                ModelCapability.CODING,
+                ModelCapability.REASONING,
+                ModelCapability.FAST
+            ),
+            providerBadge = "Gemini 4",
+            notes = "Discovered dynamically when available on your Gemini account or API key."
+        ),
+        CatalogModel(
             id = "gemini-4-hydrogen",
             providerId = ProviderId.GEMINI,
             displayName = "Gemini 4 Hydrogen",
@@ -372,6 +395,7 @@ class GeminiFirebaseAdapter(
     }
 
     private fun modelRank(id: String): Int = when (id.lowercase()) {
+        "gemini-4-helium" -> 102
         "gemini-4-hydrogen" -> 100
         "gemini-4-neon" -> 95
         "gemini-4-carbon" -> 92
@@ -417,8 +441,8 @@ class GeminiFirebaseAdapter(
             val display = obj.optString("displayName", id).ifBlank { id }
             val desc = obj.optString("description", "").ifBlank { "Live Gemini model discovered via your API key." }
             val ctx = obj.optInt("inputTokenLimit", 1_048_576).coerceAtLeast(8_192)
-            val isFast = lower.contains("hydrogen") || lower.contains("neon") || lower.contains("flash") || lower.contains("lite")
-            val isReasoning = lower.contains("hydrogen") || lower.contains("carbon") || lower.contains("argon") ||
+            val isFast = lower.contains("helium") || lower.contains("hydrogen") || lower.contains("neon") || lower.contains("flash") || lower.contains("lite")
+            val isReasoning = lower.contains("helium") || lower.contains("hydrogen") || lower.contains("carbon") || lower.contains("argon") ||
                 lower.contains("pro") || lower.contains("thinking")
             val isModern = lower.startsWith("gemini-4") || lower.startsWith("gemini-3") ||
                 lower.contains("2.5") || lower.contains("2.0")
@@ -522,10 +546,12 @@ class GeminiFirebaseAdapter(
             }
         }
 
-        // 3. Always include the full modern Gemini 4 + Gemini 3.8 + Gemini 2.5 catalog so Vertex Express AQ. keys
-        //    (whose /models listing often requires IAM OAuth) can immediately select gemini-4-hydrogen, argon, carbon, neon, etc.
-        restByokFallbackCatalog(isAqKey = isAq).forEach { curated ->
-            fetched.putIfAbsent(curated.id, curated)
+        // 3. Only fall back to curated Gemini catalog if REST /models returned empty
+        //    (e.g. Vertex AI Express AQ. keys whose listing endpoint requires IAM OAuth).
+        if (fetched.isEmpty()) {
+            restByokFallbackCatalog(isAqKey = isAq).forEach { curated ->
+                fetched.putIfAbsent(curated.id, curated)
+            }
         }
 
         return fetched.values.sortedWith(
@@ -552,15 +578,9 @@ class GeminiFirebaseAdapter(
                     discoveredCatalog = restCatalog
                     return@withContext Result.success(restCatalog)
                 }
-                return@withContext Result.success(
-                    geminiCatalog.map {
-                        it.copy(
-                            isAvailable = false,
-                            providerBadge = "Setup Key",
-                            notes = "Add a personal Gemini API key (AQ.… or AIza…) or connect Gemini Web Session."
-                        )
-                    }
-                )
+                lastVerifiedCount = 0
+                discoveredCatalog = emptyList()
+                return@withContext Result.success(emptyList())
             }
 
             // Verify Firebase App Check readiness without failing offline cold starts
@@ -2092,7 +2112,8 @@ class GeminiFirebaseAdapter(
         }
 
         fun normalizeLegacyModelId(id: String): String = when (id.trim().removePrefix("models/")) {
-            // Preserve live Gemini 4 family IDs untouched so direct API users can select gemini-4-hydrogen/neon/carbon/argon
+            // Preserve live Gemini 4 family IDs untouched so users can select helium/hydrogen/neon/carbon/argon
+            "gemini-4-helium", "gemini-helium", "helium" -> "gemini-4-helium"
             "gemini-4-hydrogen" -> "gemini-4-hydrogen"
             "gemini-4-neon" -> "gemini-4-neon"
             "gemini-4-carbon" -> "gemini-4-carbon"

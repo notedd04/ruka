@@ -42,8 +42,7 @@ data class WebAccountRecord(
     val cooldownUntilMillis: Long? = null // diagnostics only; never drives a global timer
 ) {
     val isHealthyForUse: Boolean
-        get() = state == WebAccountState.ACTIVE ||
-            (state == WebAccountState.LIMITED && (limitedUntilMillis ?: 0L) in 1L..System.currentTimeMillis())
+        get() = state == WebAccountState.ACTIVE || state == WebAccountState.LIMITED
 }
 
 /**
@@ -156,11 +155,12 @@ class WebSessionVault(context: Context) {
     fun updateUsageSnapshot(accountId: String, snapshot: UsageSnapshot) {
         val now = System.currentTimeMillis()
         updateAccount(accountId) { rec ->
-            val atCap = (snapshot.currentPercent ?: 0) >= 100 || (snapshot.weeklyPercent ?: 0) >= 100
+            // Store honest usage telemetry without bricking always-available models (Helium/Hydrogen/Flash)
+            val nextState = if (rec.state == WebAccountState.LIMITED) WebAccountState.ACTIVE else rec.state
             rec.copy(
                 usageSnapshot = snapshot,
-                state = if (atCap) WebAccountState.LIMITED else if (rec.state == WebAccountState.LIMITED) WebAccountState.ACTIVE else rec.state,
-                limitedUntilMillis = if (atCap) snapshot.currentResetAtMillis else rec.limitedUntilMillis,
+                state = nextState,
+                limitedUntilMillis = null,
                 lastRefreshedAtMillis = now
             )
         }

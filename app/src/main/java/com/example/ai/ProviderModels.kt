@@ -6,17 +6,18 @@ enum class ProviderId(
     val id: String,
     val displayName: String,
     val authDescription: String,
-    val supportsDynamicDiscovery: Boolean
+    val supportsDynamicDiscovery: Boolean,
+    val supportsTextChat: Boolean = true
 ) {
-    GEMINI("gemini", "Google Gemini", "Firebase App Check or Personal API Key", true),
-    POLLINATIONS("pollinations", "Pollinations", "Keyless free text & Flux image gateway", true),
-    OPENROUTER("openrouter", "OpenRouter", "Catalog keyless; API key for inference", true),
+    GEMINI("gemini", "Google Gemini", "Gemini Web Session, Firebase AI, or Personal API Key", true),
+    POLLINATIONS("pollinations", "Pollinations", "Optional Flux image fallback (image-only)", false, supportsTextChat = false),
+    OPENROUTER("openrouter", "OpenRouter", "Official OpenRouter API key for live discovery & inference", true),
     GROQ("groq", "Groq", "Fast free-tier inference API key (console.groq.com)", true),
     CEREBRAS("cerebras", "Cerebras", "Fast free-tier inference API key (cloud.cerebras.ai)", true),
     CLOUDFLARE("cloudflare", "Cloudflare AI", "Free daily neurons (ACCOUNT_ID:API_TOKEN)", true),
     DEEPSEEK("deepseek", "DeepSeek", "Official DeepSeek API Key", true),
     XAI("xai", "xAI (Grok)", "Official xAI API Key (separate from consumer plan)", true),
-    ANTHROPIC("anthropic", "Anthropic (Claude)", "Official Anthropic API Key", false),
+    ANTHROPIC("anthropic", "Anthropic (Claude)", "Official Anthropic API Key", true),
     OPENAI("openai", "OpenAI", "Official OpenAI API Key", true),
     CUSTOM("custom", "Custom Extension Provider", "Configured via Extension Registry", true)
 }
@@ -58,6 +59,7 @@ data class CatalogModel(
     val pricingSummary: String
         get() = when {
             isFree -> "FREE ($0.00)"
+            providerId == ProviderId.GEMINI && (promptPricePerMillion == null || promptPricePerMillion <= 0.0) -> "Tier / API quota"
             promptPricePerMillion == null || promptPricePerMillion < 0.0 -> "Usage-billed"
             else -> String.format(
                 "$%.3f / $%.3f per 1M",
@@ -104,7 +106,8 @@ data class NormalizedChatRequest(
     val taskIntent: String = "chat",
     val thinkingLevelOverride: String? = null,
     val temperature: Float? = null,
-    val toolsSchemaJson: String? = null
+    val toolsSchemaJson: String? = null,
+    val isExplicitPlanMode: Boolean = false
 )
 
 sealed interface NormalizedStreamEvent {
@@ -129,7 +132,8 @@ sealed interface NormalizedStreamEvent {
         val promptTokens: Int = 0,
         val cachedTokens: Int = 0,
         val outputTokens: Int = 0,
-        val latencyMs: Long = 0L
+        val latencyMs: Long = 0L,
+        val mediaItems: List<com.example.gemini.protocol.GeminiMediaItem> = emptyList()
     ) : NormalizedStreamEvent
 
     data class Error(

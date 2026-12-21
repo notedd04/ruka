@@ -1090,8 +1090,8 @@ class AioSandboxVfs(
             else -> fileName.trim()
         }
         val safeTarget = resolveSafePath(root, cleanName) ?: return@withContext
-        safeTarget.parentFile?.mkdirs()
-        safeTarget.writeText(ProjectFileCacheRepository.normalizeNewlines(content))
+        AtomicDiskWriter.writeTextAtomically(safeTarget, ProjectFileCacheRepository.normalizeNewlines(content))
+            .getOrThrow()
     }
 
     suspend fun readDocFile(projectId: String, fileName: String): String? = withContext(Dispatchers.IO) {
@@ -1244,19 +1244,7 @@ class AioSandboxVfs(
         )
         val root = projectDir(projectId, inferredTitle)
         val target = resolveSafePath(root, relPath) ?: File(root, "src/index.html")
-        target.parentFile?.mkdirs()
-
-        val tempFile = File(target.parentFile, ".${target.name}.${UUID.randomUUID().toString().take(6)}.tmp")
-        try {
-            tempFile.writeText(norm)
-            if (!tempFile.renameTo(target)) {
-                target.writeText(norm)
-                tempFile.delete()
-            }
-        } catch (t: Throwable) {
-            tempFile.delete()
-            throw t
-        }
+        AtomicDiskWriter.writeTextAtomically(target, norm).getOrThrow()
 
         val hash = ProjectFileCacheRepository.sha256Hex(norm)
         val updatedManifest = manifest.copy(

@@ -166,7 +166,7 @@ import com.example.engine.AioAuthEventBus
 import com.example.engine.AioRepairRequest
 import com.example.engine.AioSandboxVfs
 import com.example.engine.AioStaticValidator
-import com.example.engine.ArkEngineBuilder
+import com.example.engine.LegacyHtmlNormalizer
 import com.example.engine.MediaLibraryManager
 import com.example.engine.MediaPlaybackBus
 import com.example.engine.MediaPlaybackService
@@ -484,7 +484,7 @@ class GameWindowActivity : ComponentActivity() {
                 val msg = if (rawMsg.isNotEmpty() && currentRawHtml.isNotBlank() && currentPreparedHtml.isNotBlank()) {
                     Regex("""\(L(\d+)\)""").replace(rawMsg) { m ->
                         val l = m.groupValues[1].toIntOrNull() ?: return@replace m.value
-                        val userLine = ArkEngineBuilder.mapRuntimeLineToUserLine(currentRawHtml, currentPreparedHtml, l)
+                        val userLine = LegacyHtmlNormalizer.mapRuntimeLineToUserLine(currentRawHtml, currentPreparedHtml, l)
                         "(L$userLine)"
                     }
                 } else rawMsg
@@ -1176,7 +1176,7 @@ class GameWindowActivity : ComponentActivity() {
                     else -> {
                         // Use local HTTPS origin so localStorage, ES modules, WebGL2, and Audio work cleanly
                         webView.loadDataWithBaseURL(
-                            ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                            LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL,
                             preparedHtml,
                             "text/html",
                             "utf-8",
@@ -1327,7 +1327,7 @@ class GameWindowActivity : ComponentActivity() {
                 val preparedHtml = remember(loadKey, rawHtml, resolvedScope) {
                     if (rawHtml.isNotBlank()) {
                         injectWindowRuntimeBridge(
-                            html = ArkEngineBuilder.ensurePlayableHtml(rawHtml),
+                            html = LegacyHtmlNormalizer.ensurePlayableHtml(rawHtml),
                             scopeName = resolvedScope
                         )
                     } else ""
@@ -1675,7 +1675,7 @@ class GameWindowActivity : ComponentActivity() {
                                                 runtimeErrors.clear()
                                                 isLoading = true
                                                 if (isRemoteUrl) activeWebView?.reload() else activeWebView?.loadDataWithBaseURL(
-                                                    ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                                                    LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL,
                                                     preparedHtml,
                                                     "text/html",
                                                     "utf-8",
@@ -1946,7 +1946,7 @@ class GameWindowActivity : ComponentActivity() {
                                             val rawText = cm.message().orEmpty()
                                             val rawLine = cm.lineNumber()
                                             val userLine = if (currentRawHtml.isNotBlank() && currentPreparedHtml.isNotBlank()) {
-                                                ArkEngineBuilder.mapRuntimeLineToUserLine(currentRawHtml, currentPreparedHtml, rawLine)
+                                                LegacyHtmlNormalizer.mapRuntimeLineToUserLine(currentRawHtml, currentPreparedHtml, rawLine)
                                             } else rawLine
                                             val entry = "[${cm.messageLevel()}] $rawText (L$userLine)"
                                             runOnUiThread {
@@ -2022,7 +2022,7 @@ class GameWindowActivity : ComponentActivity() {
                                             }
                                             if (request.isForMainFrame) {
                                                 val urlStr = targetUri.toString()
-                                                val isLocalSandbox = urlStr.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) ||
+                                                val isLocalSandbox = urlStr.startsWith(LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL) ||
                                                     WebViewBridgeSecurity.isAllowedBridgeOrigin(targetUri) ||
                                                     scheme == "about" || scheme == "data" || scheme == "blob"
                                                 if (!isLocalSandbox) {
@@ -2050,7 +2050,7 @@ class GameWindowActivity : ComponentActivity() {
                                                     expectedRevision = currentProjectRevision,
                                                     mainEntryHtmlTransform = { rawEntry ->
                                                         injectWindowRuntimeBridge(
-                                                            html = ArkEngineBuilder.ensurePlayableHtml(rawEntry),
+                                                            html = LegacyHtmlNormalizer.ensurePlayableHtml(rawEntry),
                                                             scopeName = currentAppScope
                                                         )
                                                     },
@@ -2577,7 +2577,7 @@ class GameWindowActivity : ComponentActivity() {
                                                 isRemoteUrl -> activeWebView?.reload()
                                                 !projectOriginLaunchUrl.isNullOrBlank() -> activeWebView?.loadUrl(projectOriginLaunchUrl)
                                                 else -> activeWebView?.loadDataWithBaseURL(
-                                                    ArkEngineBuilder.ARK_ORIGIN_BASE_URL,
+                                                    LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL,
                                                     preparedHtml,
                                                     "text/html",
                                                     "utf-8",

@@ -124,29 +124,24 @@ class ProviderAndSyncAuditTest {
     }
 
     @Test
-    fun `pollinations error extractor surfaces json and sse error payloads`() {
+    fun `pollinations text adapter is disabled and returns zero text models`() = kotlinx.coroutines.runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val adapter = PollinationsAdapter(EncryptedKeyVault(context))
 
-        val rawErr = """{"error":{"code":429,"message":"Too many requests from IP"}}"""
-        val parsed = adapter.extractNonStreamingResponse(rawErr)
-        assertEquals("Too many requests from IP", parsed.errorMessage)
-        assertEquals(429, parsed.errorCode)
-
-        val sseJson = JSONObject("""{"error":"Model timed out","status":504}""")
-        val errPair = adapter.extractPollinationsJsonError(sseJson)
-        assertNotNull(errPair)
-        assertEquals("Model timed out", errPair!!.first)
-        assertEquals(504, errPair.second)
+        val models = adapter.discoverModels(forceRefresh = true).getOrThrow()
+        assertTrue(models.isEmpty())
+        val health = adapter.checkHealth()
+        assertTrue(!health.configured)
+        assertEquals(0, health.availableModelCount)
     }
 
     @Test
-    fun `model router respects disconnected gemini in connectedProviderIds`() {
+    fun `model router respects disconnected gemini and excludes pollinations text`() {
         val router = ModelRouter()
         val geminiModel = CatalogModel(
-            id = "gemini-4-hydrogen",
+            id = "gemini-4-helium",
             providerId = ProviderId.GEMINI,
-            displayName = "Gemini 4 Hydrogen",
+            displayName = "Gemini 4 Helium",
             description = "Gemini",
             contextLength = 1_000_000,
             promptPricePerMillion = 0.0,
@@ -154,11 +149,22 @@ class ProviderAndSyncAuditTest {
             isFree = true,
             capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING)
         )
-        val pollinationsModel = CatalogModel(
+        val openRouterFree = CatalogModel(
+            id = "openrouter/free",
+            providerId = ProviderId.OPENROUTER,
+            displayName = "OpenRouter Free",
+            description = "OpenRouter Free",
+            contextLength = 32_000,
+            promptPricePerMillion = 0.0,
+            completionPricePerMillion = 0.0,
+            isFree = true,
+            capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING)
+        )
+        val pollinationsGhost = CatalogModel(
             id = "openai",
             providerId = ProviderId.POLLINATIONS,
             displayName = "Pollinations OpenAI",
-            description = "Keyless",
+            description = "Removed text model",
             contextLength = 16_000,
             promptPricePerMillion = 0.0,
             completionPricePerMillion = 0.0,
@@ -168,20 +174,21 @@ class ProviderAndSyncAuditTest {
 
         val decision = router.routeTask(
             intent = TaskRoutingIntent.GENERAL,
-            catalog = listOf(geminiModel, pollinationsModel),
+            catalog = listOf(geminiModel, openRouterFree, pollinationsGhost),
             preferFreeOnly = true,
-            connectedProviderIds = setOf(ProviderId.POLLINATIONS)
+            connectedProviderIds = setOf(ProviderId.OPENROUTER)
         )
         assertNotNull(decision)
-        assertEquals(ProviderId.POLLINATIONS, decision!!.selectedModel.providerId)
+        assertEquals(ProviderId.OPENROUTER, decision!!.selectedModel.providerId)
 
         val tierCandidates = router.candidatesForTier(
             tier = AioTier.HIGH,
-            catalog = listOf(geminiModel, pollinationsModel),
-            connectedProviderIds = setOf(ProviderId.POLLINATIONS)
+            catalog = listOf(geminiModel, openRouterFree, pollinationsGhost),
+            connectedProviderIds = setOf(ProviderId.OPENROUTER)
         )
         assertTrue(tierCandidates.isNotEmpty())
-        assertTrue(tierCandidates.all { it.providerId == ProviderId.POLLINATIONS })
+        assertTrue(tierCandidates.all { it.providerId == ProviderId.OPENROUTER })
+        assertTrue(router.candidatesForTier(AioTier.HIGH, listOf(geminiModel), emptySet()).isEmpty())
     }
 
     @Test

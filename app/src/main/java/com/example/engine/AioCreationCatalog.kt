@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /** One thing AIO knows how to make, with the bar a finished version must clear. */
 data class CreationKind(
-    val category: ArkCategory,
+    val category: CreationCategory,
     val key: String,
     val tagline: String,
     val sampleTitle: String,
@@ -30,105 +30,105 @@ object AioCreationCatalog {
 
     val kinds: List<CreationKind> = listOf(
         CreationKind(
-            ArkCategory.GAME, "game", "Arcade and casual games with juice",
+            CreationCategory.GAME, "game", "Arcade and casual games with juice",
             "Cobalt Deflector",
             setOf("game", "arcade", "arcade_game", "platformer", "puzzle", "shooter", "racer", "runner"),
             "title screen with best score, tutorial in the first 10 seconds, pause menu, sound and haptics toggle, difficulty ramp, game-over with retry, persisted high score, particle and screen-shake feedback",
             interactive = true
         ),
         CreationKind(
-            ArkCategory.OPEN_WORLD, "open_world", "3D worlds, universes, solar systems & missions",
+            CreationCategory.OPEN_WORLD, "open_world", "3D worlds, universes, solar systems & missions",
             "Helios Atlas",
             setOf("open_world", "openworld", "sandbox", "gta", "rpg", "3d", "world", "universe", "cosmos", "solar_system", "galaxy", "nebula", "planet", "space", "black_hole", "astrodynamics"),
             "explorable 3D world with procedural CanvasTexture surfaces, atmospheric lighting/shaders, smooth orbit/pinch zoom + tap-to-inspect telemetry, time-warp or mission controls, minimap/jump selector, controls help, audio, pause and settings",
             interactive = true
         ),
         CreationKind(
-            ArkCategory.VISUAL_NOVEL, "story", "Branching stories and interactive fiction",
+            CreationCategory.VISUAL_NOVEL, "story", "Branching stories and interactive fiction",
             "Orbital Relay",
             setOf("story", "novel", "visual_novel", "interactive_fiction", "adventure_text"),
             "title screen, chapter flow with real branching and consequences, text speed, backlog, save/load, multiple endings, ending gallery"
         ),
         CreationKind(
-            ArkCategory.MINI_APP, "app", "Tools, trackers, timers, calculators, utilities",
+            CreationCategory.MINI_APP, "app", "Tools, trackers, timers, calculators, utilities",
             "Focus Chronometer",
             setOf("app", "mini_app", "widget", "tool", "calculator", "tracker", "timer", "planner", "todo", "notes"),
             "first-run empty state with a sample, create/edit/delete, persistence, undo for destructive actions, search or filter when lists grow, export or copy, keyboard and touch parity, settings that matter"
         ),
         CreationKind(
-            ArkCategory.MOTION_GRAPHIC, "motion", "Generative art, animation and visual toys",
+            CreationCategory.MOTION_GRAPHIC, "motion", "Generative art, animation and visual toys",
             "Harmonic Wave",
             setOf("motion", "motion_art", "motion_graphic", "art", "animation", "generative", "visual"),
             "interactive response to touch, a palette picker or randomize, pause, save frame, gentle performance scaling on slow devices"
         ),
         CreationKind(
-            ArkCategory.GEOMETRY, "geometry", "Math plots, geometry and science explorers",
+            CreationCategory.GEOMETRY, "geometry", "Math plots, geometry and science explorers",
             "Parametric Garden",
             setOf("geometry", "math", "plot", "graph_plot", "science", "physics_demo"),
             "live controls for every parameter, readable axes and units, reset, presets, a short explanation of what the viewer is seeing"
         ),
         CreationKind(
-            ArkCategory.MUSIC_PLAYER, "music", "Players, synths, drum machines, audio tools",
+            CreationCategory.MUSIC_PLAYER, "music", "Players, synths, drum machines, audio tools",
             "Pocket Synth",
             setOf("music", "music_player", "audio", "player", "synth", "drum_machine", "beat", "sequencer"),
             "Web Audio + native AIO.media engine with local scan + online search + instant Web Audio fallback demo tracks, transport controls, live progress/scrubbing, shuffle/repeat, visualizer, volume/mute, latency-safe scheduling"
         ),
         CreationKind(
-            ArkCategory.AI_PLAYGROUND, "ai", "Neural and algorithm playgrounds",
+            CreationCategory.AI_PLAYGROUND, "ai", "Neural and algorithm playgrounds",
             "Neural Garden",
             setOf("ai", "ai_playground", "neural", "playground", "ml", "algorithm"),
             "visible training or search state, speed control, reset, explanation of each knob, honest labelling of what is simulated"
         ),
         CreationKind(
-            ArkCategory.UTILITY_DASHBOARD, "dashboard", "Dashboards and control panels",
+            CreationCategory.UTILITY_DASHBOARD, "dashboard", "Dashboards and control panels",
             "Pulse Board",
             setOf("dashboard", "utility", "utility_dashboard", "control_panel", "monitor", "analytics"),
             "KPI summary with tabular-nums, at least two interactive SVG/Canvas chart types, range selector, touch tooltips, live filter/search, empty/loading states, number formatting, CSV/JSON export via AIO.files.save"
         ),
         CreationKind(
-            ArkCategory.PRODUCTION_APP, "production_app", "Multi-screen apps that feel installed",
+            CreationCategory.PRODUCTION_APP, "production_app", "Multi-screen apps that feel installed",
             "Studio Suite",
             setOf("production", "production_app", "full_app", "full_application", "product", "saas"),
             "adaptive bottom nav (mobile) + side rail (tablet/desktop), 3 to 5 complete deep screens with full CRUD workflows, realistic domain dataset, settings & theme toggle, undoable actions, AIO.saveData persistence, native AIO bridge wiring, zero stub buttons"
         ),
         CreationKind(
-            ArkCategory.DOCUMENT, "document", "Documents, reports, resumes, letters, worksheets",
+            CreationCategory.DOCUMENT, "document", "Documents, reports, resumes, letters, worksheets",
             "Project Brief",
             setOf("document", "doc", "report", "resume", "cv", "letter", "essay", "worksheet", "invoice", "proposal", "handbook", "guide"),
             "real, specific content (no filler), clear editorial typography hierarchy, A4-aware print stylesheet, edit in place, copy text, print or save via AIO.files.save, font size control"
         ),
         CreationKind(
-            ArkCategory.PRESENTATION, "presentation", "Slide decks and pitches",
+            CreationCategory.PRESENTATION, "presentation", "Slide decks and pitches",
             "Pitch Deck",
             setOf("presentation", "slides", "slide_deck", "deck", "pitch", "pitch_deck", "keynote"),
             "6 to 10 slides with one idea each, swipe/tap/keyboard navigation, progress, overview grid, fullscreen, purposeful transitions, a closing call to action"
         ),
         CreationKind(
-            ArkCategory.WEBSITE, "website", "Landing pages, portfolios, sites, invitations",
+            CreationCategory.WEBSITE, "website", "Landing pages, portfolios, sites, invitations",
             "Launch Page",
             setOf("website", "site", "landing", "landing_page", "portfolio", "webpage", "page", "invitation", "menu", "link_in_bio"),
             "intentional art direction & editorial palette (avoid generic neon gradients), distinctive hero with strong typographic hierarchy, interactive feature tabs/gallery/cart or booking state, pricing or details, FAQ accordion, working validated form with in-page confirmation, footer, responsive across 360px mobile & 1120px desktop"
         ),
         CreationKind(
-            ArkCategory.DATA_VISUAL, "data_visual", "Charts, infographics, data stories",
+            CreationCategory.DATA_VISUAL, "data_visual", "Charts, infographics, data stories",
             "Quarter in Numbers",
             setOf("data_visual", "chart", "charts", "infographic", "data", "visualization", "visualisation", "data_viz"),
             "data kept in one clearly labelled object so it is easy to replace, honest axes, direct labels, touch tooltips, a one-line takeaway headline"
         ),
         CreationKind(
-            ArkCategory.DIAGRAM, "diagram", "Flowcharts, mind maps, architecture and org charts",
+            CreationCategory.DIAGRAM, "diagram", "Flowcharts, mind maps, architecture and org charts",
             "System Map",
             setOf("diagram", "flowchart", "mindmap", "mind_map", "architecture", "org_chart", "timeline", "graph"),
             "data-driven nodes and edges, automatic layout, pan and pinch-zoom, tap a node for details, highlight connections, fit-to-screen button"
         ),
         CreationKind(
-            ArkCategory.QUIZ_FORM, "quiz", "Quizzes, surveys, forms, checklists, flashcards",
+            CreationCategory.QUIZ_FORM, "quiz", "Quizzes, surveys, forms, checklists, flashcards",
             "Quick Quiz",
             setOf("quiz", "form", "survey", "poll", "test", "checklist", "flashcards", "trivia", "questionnaire"),
             "progress indicator, validation with helpful messages, instant feedback, results screen with a shareable summary, retry, answers stored on-device"
         ),
         CreationKind(
-            ArkCategory.SIMULATION, "simulation", "Simulations, engines & sandboxes you can poke",
+            CreationCategory.SIMULATION, "simulation", "Simulations, engines & sandboxes you can poke",
             "Flocking Lab",
             setOf("simulation", "sim", "sandbox_sim", "physics", "boids", "particles", "ecosystem", "cellular_automata", "game_engine", "engine", "level_editor", "scene_editor", "shader_lab"),
             "sliders or inspector for key parameters, mobile-safe collapsible drawers, pause/play/step/reset, live stats, presets, stable frame rate with capped body count, save/export",
@@ -136,37 +136,37 @@ object AioCreationCatalog {
         )
     )
 
-    private val byCategory: Map<ArkCategory, CreationKind> = kinds.associateBy { it.category }
-    private val byAlias: Map<String, ArkCategory> = buildMap {
+    private val byCategory: Map<CreationCategory, CreationKind> = kinds.associateBy { it.category }
+    private val byAlias: Map<String, CreationCategory> = buildMap {
         kinds.forEach { kind ->
             put(kind.key, kind.category)
             kind.aliases.forEach { put(it, kind.category) }
         }
     }
 
-    fun kindFor(category: ArkCategory): CreationKind? = byCategory[category]
+    fun kindFor(category: CreationCategory): CreationKind? = byCategory[category]
 
     private fun normalise(raw: String): String =
         raw.trim().lowercase().replace(Regex("[\\s\\-/&]+"), "_")
 
     /** Exact alias lookup. Null when the text is not a known kind. */
-    fun resolve(raw: String): ArkCategory? = byAlias[normalise(raw)]
+    fun resolve(raw: String): CreationCategory? = byAlias[normalise(raw)]
 
     /** Best guess for finished code when the caller did not (or could not) say what it is. */
-    fun inferFromCode(code: String): ArkCategory {
+    fun inferFromCode(code: String): CreationCategory {
         val lower = code.lowercase()
         val slideCount = Regex("class=\"[^\"]*\\bslide\\b").findAll(lower).count()
         val hasCanvas = lower.contains("<canvas") || lower.contains("requestanimationframe")
         return when {
-            lower.contains("pointflow") || lower.contains("pointscape") -> ArkCategory.OPEN_WORLD
-            slideCount >= 3 -> ArkCategory.PRESENTATION
-            hasCanvas && (lower.contains("boid") || lower.contains("simulation") || lower.contains("particles")) -> ArkCategory.SIMULATION
-            hasCanvas -> ArkCategory.GAME
-            lower.contains("<nav") && (lower.contains("<footer") || lower.contains("hero")) -> ArkCategory.WEBSITE
-            lower.contains("quiz") || (lower.contains("<form") && lower.contains("required")) -> ArkCategory.QUIZ_FORM
-            lower.contains("<svg") && (lower.contains("kpi") || lower.contains("chart")) -> ArkCategory.DATA_VISUAL
-            lower.contains("@media print") -> ArkCategory.DOCUMENT
-            else -> ArkCategory.MINI_APP
+            lower.contains("pointflow") || lower.contains("pointscape") -> CreationCategory.OPEN_WORLD
+            slideCount >= 3 -> CreationCategory.PRESENTATION
+            hasCanvas && (lower.contains("boid") || lower.contains("simulation") || lower.contains("particles")) -> CreationCategory.SIMULATION
+            hasCanvas -> CreationCategory.GAME
+            lower.contains("<nav") && (lower.contains("<footer") || lower.contains("hero")) -> CreationCategory.WEBSITE
+            lower.contains("quiz") || (lower.contains("<form") && lower.contains("required")) -> CreationCategory.QUIZ_FORM
+            lower.contains("<svg") && (lower.contains("kpi") || lower.contains("chart")) -> CreationCategory.DATA_VISUAL
+            lower.contains("@media print") -> CreationCategory.DOCUMENT
+            else -> CreationCategory.MINI_APP
         }
     }
 
@@ -273,7 +273,7 @@ object AioCreationCatalog {
     }
 
     /** Cheap static checks on finished code. Short, human-readable, at most four. */
-    fun qualityNotes(code: String, category: ArkCategory): List<String> {
+    fun qualityNotes(code: String, category: CreationCategory): List<String> {
         val notes = mutableListOf<String>()
         val externalMatches = EXTERNAL_RESOURCE.findAll(code).map { m ->
             m.groupValues[1].ifBlank { m.groupValues[2] }
@@ -346,7 +346,7 @@ object AioCreationCatalog {
             "Send the COMPLETE updated file in a single ```aio fence, with one line on what changed."
 
     /** Follow-up chips for a creation: label to the full request sent back to the model. */
-    fun refinements(category: ArkCategory): List<Pair<String, String>> {
+    fun refinements(category: CreationCategory): List<Pair<String, String>> {
         val common = listOf(
             "New direction" to refine("reimagine it with a completely different art direction (new palette, typography, layout metaphor and motion) while keeping every feature and all content"),
             "Bolder" to refine("push the visual design much further: stronger typography, richer depth, a more distinctive layout and one unforgettable signature moment"),
@@ -354,13 +354,13 @@ object AioCreationCatalog {
             "Add settings" to refine("add a proper settings sheet with the options that matter for this creation, saved on-device")
         )
         val extra = when (category) {
-            ArkCategory.GAME, ArkCategory.OPEN_WORLD -> listOf(
+            CreationCategory.GAME, CreationCategory.OPEN_WORLD -> listOf(
                 "Juice it up" to refine("add game feel: screen shake, particles, hit flash, trails, easing and haptics on every impact and pickup"),
                 "More depth" to refine("add levels or waves with a difficulty curve, a clear goal, and a reward at the end of each")
             )
-            ArkCategory.PRESENTATION -> listOf("Speaker notes" to refine("add speaker notes and a presenter view"))
-            ArkCategory.WEBSITE -> listOf("More sections" to refine("add testimonials, a gallery and a stronger closing section with real, specific content"))
-            ArkCategory.DATA_VISUAL, ArkCategory.UTILITY_DASHBOARD -> listOf("Add insights" to refine("add an insights panel that explains what the numbers mean in plain language"))
+            CreationCategory.PRESENTATION -> listOf("Speaker notes" to refine("add speaker notes and a presenter view"))
+            CreationCategory.WEBSITE -> listOf("More sections" to refine("add testimonials, a gallery and a stronger closing section with real, specific content"))
+            CreationCategory.DATA_VISUAL, CreationCategory.UTILITY_DASHBOARD -> listOf("Add insights" to refine("add an insights panel that explains what the numbers mean in plain language"))
             else -> emptyList()
         }
         return extra + common

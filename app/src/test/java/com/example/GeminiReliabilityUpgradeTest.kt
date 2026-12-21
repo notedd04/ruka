@@ -1,7 +1,9 @@
 package com.example
 
+import com.example.ai.CatalogModel
 import com.example.ai.ChatTurn
 import com.example.ai.GeminiFirebaseAdapter
+import com.example.ai.ModelCapability
 import com.example.ai.ModelRouter
 import com.example.ai.NormalizedStreamEvent
 import com.example.ai.ProviderId
@@ -66,14 +68,50 @@ class GeminiReliabilityUpgradeTest {
     @Test
     fun `model router prioritizes reliable gemini 4 daily driver in HIGH tier`() {
         val router = ModelRouter()
+        val liveCatalog = listOf(
+            CatalogModel(
+                id = "gemini-3.8-flash",
+                providerId = ProviderId.GEMINI,
+                displayName = "Gemini 3.8 Flash",
+                description = "Fast",
+                contextLength = 1_000_000,
+                promptPricePerMillion = 0.0,
+                completionPricePerMillion = 0.0,
+                isFree = true,
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING)
+            ),
+            CatalogModel(
+                id = "gemini-4-hydrogen",
+                providerId = ProviderId.GEMINI,
+                displayName = "Gemini 4 Hydrogen",
+                description = "Hydrogen",
+                contextLength = 1_048_576,
+                promptPricePerMillion = 0.0,
+                completionPricePerMillion = 0.0,
+                isFree = true,
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING)
+            ),
+            CatalogModel(
+                id = "gemini-4-helium",
+                providerId = ProviderId.GEMINI,
+                displayName = "Gemini 4 Helium",
+                description = "Helium",
+                contextLength = 1_048_576,
+                promptPricePerMillion = 0.0,
+                completionPricePerMillion = 0.0,
+                isFree = true,
+                capabilities = setOf(ModelCapability.TEXT, ModelCapability.CODING)
+            )
+        )
         val high = router.candidatesForTier(
             tier = AioTier.HIGH,
-            catalog = emptyList(),
-            connectedProviderIds = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS)
+            catalog = liveCatalog,
+            connectedProviderIds = setOf(ProviderId.GEMINI)
         )
-        assertTrue(high.isNotEmpty())
-        assertEquals("gemini-4-hydrogen", high.first().id)
-        assertEquals("gemini-3.8-flash", high[1].id)
+        assertEquals(3, high.size)
+        assertEquals("gemini-4-helium", high[0].id)
+        assertEquals("gemini-4-hydrogen", high[1].id)
+        assertEquals("gemini-3.8-flash", high[2].id)
     }
 
     @Test

@@ -62,7 +62,7 @@ import com.example.ui.theme.LocalAioVisualTokens
 /**
  * Unified provider setup modal supporting:
  * - Gemini (Firebase AI Logic with App Check + Direct REST BYOK via AI Studio `AIza...` or Vertex AI Express `AQ...`)
- * - Pollinations (Zero-key public text & Flux image gateway — never borrows another provider's key)
+ * - Pollinations (Optional Flux image generation fallback — text models removed)
  * - OpenRouter / Groq / Cerebras / Cloudflare / DeepSeek / xAI / Anthropic / OpenAI (AES-256 Encrypted Vault key setup)
  */
 internal fun secretKeyForProvider(providerId: ProviderId): SecretProviderKey? = when (providerId) {
@@ -281,12 +281,12 @@ fun ProviderSetupSheet(
                     }
                     ProviderId.POLLINATIONS -> {
                         Text(
-                            text = "Keyless Public Gateway + Optional Token",
+                            text = "Optional Flux Image Fallback",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Pollinations works out of the box with zero API key. Optionally save a personal Pollinations token in your AES-256-GCM vault for higher throughput tiers — AIO respects endpoint cooldowns and never shares credentials with other providers.",
+                            text = "Pollinations text models have been removed. It is used solely as an optional Flux image-generation fallback with zero key required, or you can store an optional personal token in your AES-256-GCM vault.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -337,7 +337,7 @@ fun ProviderSetupSheet(
                                 text = if (providerId == ProviderId.CUSTOM) {
                                     "Custom OpenAI-compatible endpoints are managed directly in Settings."
                                 } else {
-                                    "No API key needed. Tap Refresh Models to sync the latest public Pollinations roster."
+                                    "No API key needed for optional Flux image fallback."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -45,7 +45,12 @@ import kotlinx.coroutines.withContext
         RemoteChatBindingEntity::class,
         ChatTaskRecordEntity::class,
         WorkLogEntity::class,
-        CreationRegistryEntity::class
+        CreationRegistryEntity::class,
+        UserPreferenceEntity::class,
+        ConversationDraftEntity::class,
+        AgentRunEntity::class,
+        AgentStepCheckpointEntity::class,
+        AgentEventEntity::class
     ],
     version = AioDatabase.CURRENT_VERSION,
     exportSchema = true
@@ -81,9 +86,12 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun chatTaskRecordDao(): ChatTaskRecordDao
     abstract fun workLogDao(): WorkLogDao
     abstract fun creationRegistryDao(): CreationRegistryDao
+    abstract fun userPreferenceDao(): UserPreferenceDao
+    abstract fun conversationDraftDao(): ConversationDraftDao
+    abstract fun agentPersistenceDao(): AgentPersistenceDao
 
     companion object {
-        const val CURRENT_VERSION = 10
+        const val CURRENT_VERSION = 12
         const val DB_NAME = "aio_mobile_studio.db"
         private const val MAX_BACKUPS = 3
 
@@ -650,6 +658,103 @@ abstract class AioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11: Migration = object : Migration(10, 11) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `user_preferences` (
+                        `key` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `value` TEXT NOT NULL,
+                        `sourcePrompt` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`key`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_user_preferences_category` ON `user_preferences` (`category`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_user_preferences_updatedAtMillis` ON `user_preferences` (`updatedAtMillis`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `conversation_drafts` (
+                        `conversationId` TEXT NOT NULL,
+                        `draftText` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`conversationId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_conversation_drafts_updatedAtMillis` ON `conversation_drafts` (`updatedAtMillis`)"
+                )
+            }
+        }
+
+        val MIGRATION_11_12: Migration = object : Migration(11, 12) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `agent_runs` (
+                        `runId` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `geminiSessionId` TEXT NOT NULL,
+                        `prompt` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `mediaManifestJson` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`runId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_runs_conversationId` ON `agent_runs` (`conversationId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_runs_projectId` ON `agent_runs` (`projectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_runs_status` ON `agent_runs` (`status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_runs_updatedAtMillis` ON `agent_runs` (`updatedAtMillis`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `agent_step_checkpoints` (
+                        `id` TEXT NOT NULL,
+                        `runId` TEXT NOT NULL,
+                        `stepIndex` INTEGER NOT NULL,
+                        `stepId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `detail` TEXT NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_step_checkpoints_runId_stepIndex` ON `agent_step_checkpoints` (`runId`, `stepIndex`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_step_checkpoints_updatedAtMillis` ON `agent_step_checkpoints` (`updatedAtMillis`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `agent_events` (
+                        `id` TEXT NOT NULL,
+                        `runId` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `eventType` TEXT NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_events_runId_createdAtMillis` ON `agent_events` (`runId`, `createdAtMillis`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_events_conversationId` ON `agent_events` (`conversationId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_agent_events_eventType` ON `agent_events` (`eventType`)")
+            }
+        }
+
         /**
          * Every schema change from here on must add a [Migration] to this list and a matching
          * schema JSON (exported to app/schemas). Destructive fallback is deliberately NOT enabled
@@ -664,7 +769,9 @@ abstract class AioDatabase : RoomDatabase() {
             MIGRATION_6_7,
             MIGRATION_7_8,
             MIGRATION_8_9,
-            MIGRATION_9_10
+            MIGRATION_9_10,
+            MIGRATION_10_11,
+            MIGRATION_11_12
         )
 
         @Volatile
@@ -948,7 +1055,7 @@ object SeedDataInitializer {
                 WorkspaceEntity(
                     id = "ws_aio_dev",
                     name = "AIO Core",
-                    description = "General multi-provider intelligence workspace across Gemini, Pollinations, OpenRouter, Groq, Cerebras, DeepSeek, and Claude.",
+                    description = "General multi-provider intelligence workspace across Gemini, OpenRouter, Groq, Cerebras, DeepSeek, and Claude.",
                     systemInstructions = "You are operating inside AIO Mobile. Deliver direct, verified, well-structured responses.",
                     createdAtMillis = now,
                     updatedAtMillis = now
@@ -985,7 +1092,7 @@ object SeedDataInitializer {
                     workspaceId = "ws_aio_dev",
                     kind = "DECISION",
                     title = "Provider Abstraction Boundary",
-                    body = "AIO Mobile isolates Gemini, Pollinations, OpenRouter, Groq, Cerebras, Cloudflare AI, DeepSeek, Claude, OpenAI, and Grok behind a normalized ProviderAdapter interface.",
+                    body = "AIO Mobile isolates Gemini, OpenRouter, Groq, Cerebras, Cloudflare AI, DeepSeek, Claude, OpenAI, and Grok behind a normalized ProviderAdapter interface.",
                     sourceOrigin = "Architecture Specification",
                     verificationStatus = "VERIFIED",
                     tagsCsv = "architecture,providers,aio",
@@ -999,7 +1106,7 @@ object SeedDataInitializer {
                     workspaceId = "ws_aio_dev",
                     kind = "FACT",
                     title = "Zero-Cost Routing Guardrail",
-                    body = "Free-tier routing across Gemini, Pollinations, and OpenRouter :free endpoints never silently falls back to billed API tiers.",
+                    body = "Free-tier routing across Gemini and OpenRouter :free endpoints never silently falls back to billed API tiers.",
                     sourceOrigin = "Observed API Specification",
                     verificationStatus = "OBSERVED",
                     tagsCsv = "free,guardrail,routing",
@@ -1113,8 +1220,8 @@ object SeedDataInitializer {
                 ModelCollectionEntity(
                     id = "col_best_free",
                     name = "Best Free Models",
-                    description = "Zero-cost models across Gemini, Pollinations, Groq, and OpenRouter :free",
-                    modelIdsCsv = "gemini-3.8-flash,openrouter/free,pollinations/openai,llama-3.3-70b-versatile",
+                    description = "Zero-cost models across Gemini, Groq, and OpenRouter :free",
+                    modelIdsCsv = "gemini-4-helium,gemini-3.8-flash,openrouter/free,llama-3.3-70b-versatile",
                     createdAtMillis = now,
                     updatedAtMillis = now
                 ),

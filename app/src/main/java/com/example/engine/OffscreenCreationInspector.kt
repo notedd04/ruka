@@ -133,7 +133,7 @@ object OffscreenCreationInspector {
             val mappedMsg = if (rawHtml != null && instrumentedHtml != null) {
                 Regex("""\(L(\d+)\)""").replace(clean) { m ->
                     val lineNo = m.groupValues[1].toIntOrNull() ?: return@replace m.value
-                    val userLine = ArkEngineBuilder.mapRuntimeLineToUserLine(rawHtml, instrumentedHtml, lineNo)
+                    val userLine = LegacyHtmlNormalizer.mapRuntimeLineToUserLine(rawHtml, instrumentedHtml, lineNo)
                     "(L$userLine)"
                 }
             } else clean
@@ -160,7 +160,7 @@ object OffscreenCreationInspector {
         val vfs = AioSandboxVfs(context.applicationContext)
         val projectLoader = ProjectWebViewLoader(context.applicationContext, vfs)
         val preflight = projectIdOrSlug?.takeIf { it.isNotBlank() }?.let { projectLoader.preflightProject(it) }?.takeIf { it.ok && it.manifest != null }
-        val baseOriginUrl = preflight?.manifest?.projectOriginBaseUrl() ?: ArkEngineBuilder.ARK_ORIGIN_BASE_URL
+        val baseOriginUrl = preflight?.manifest?.projectOriginBaseUrl() ?: LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL
 
         val isLandscapeHint = Regex(
             """<meta[^>]*aio-orientation[^>]*landscape""",
@@ -174,7 +174,7 @@ object OffscreenCreationInspector {
         val renderH = if (isLandscapeHint) CAPTURE_HEIGHT_PX else PORTRAIT_CAPTURE_HEIGHT_PX
 
         val instrumentedHtml = injectHeadProbe(
-            ArkEngineBuilder.ensurePlayableHtml(compiledHtml),
+            LegacyHtmlNormalizer.ensurePlayableHtml(compiledHtml),
             viewportW = renderW,
             viewportH = renderH
         )
@@ -227,7 +227,7 @@ object OffscreenCreationInspector {
                                         lower.contains("play() request was interrupted")
                                     if (!benign) {
                                         val rawLine = cm.lineNumber()
-                                        val userLine = ArkEngineBuilder.mapRuntimeLineToUserLine(compiledHtml, instrumentedHtml, rawLine)
+                                        val userLine = LegacyHtmlNormalizer.mapRuntimeLineToUserLine(compiledHtml, instrumentedHtml, rawLine)
                                         val msg = "$raw (L$userLine)".take(240)
                                         if (errors.size < 12 && msg !in errors) errors.add(msg)
                                     }
@@ -262,7 +262,7 @@ object OffscreenCreationInspector {
                                 }
                                 // Block external network fetches during offline sandbox inspection
                                 if (url.startsWith("http://") || url.startsWith("https://")) {
-                                    if (!url.startsWith(ArkEngineBuilder.ARK_ORIGIN_BASE_URL) && !url.startsWith(baseOriginUrl)) {
+                                    if (!url.startsWith(LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL) && !url.startsWith(baseOriginUrl)) {
                                         val mime = if (url.contains(".js", ignoreCase = true)) "text/javascript" else "text/plain"
                                         return WebResourceResponse(
                                             mime,

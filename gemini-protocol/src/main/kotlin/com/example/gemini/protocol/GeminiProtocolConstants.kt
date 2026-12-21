@@ -134,9 +134,19 @@ class ModelRegistryStore {
         val DEFAULT_MODELS_JSON = """
             [
               {
+                "id": "gemini-4-helium",
+                "displayName": "Gemini 4 Helium",
+                "shortName": "Helium",
+                "description": "Default fast Gemini 4 Helium model available on your session.",
+                "headerSpecJson": "[1,null,null,null,\"56fdd199312815e2\",null,null,0,[4]]",
+                "capabilities": ["TEXT","STREAMING","THINKING","VISION","IMAGE_GEN","IMAGE_EDIT","VOICEOVER","PODCAST","MUSIC"],
+                "isAlwaysAvailable": true,
+                "isLimitedTier": false
+              },
+              {
                 "id": "gemini-4-hydrogen",
-                "displayName": "Gemini 4",
-                "shortName": "Gemini 4",
+                "displayName": "Gemini 4 Hydrogen",
+                "shortName": "Hydrogen",
                 "description": "Fast tier available alongside limited reasoning models.",
                 "headerSpecJson": "[1,null,null,null,\"56fdd199312815e2\",null,null,0,[4]]",
                 "capabilities": ["TEXT","STREAMING","VISION","IMAGE_GEN","IMAGE_EDIT","VOICEOVER","PODCAST","MUSIC"],

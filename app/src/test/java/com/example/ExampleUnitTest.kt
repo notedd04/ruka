@@ -12,8 +12,8 @@ import com.example.ai.TaskRoutingIntent
 import com.example.core.security.SecretProviderKey
 import com.example.data.local.DevFileEntity
 import com.example.data.local.VoiceNaturalnessMode
-import com.example.engine.ArkCategory
-import com.example.engine.ArkEngineBuilder
+import com.example.engine.CreationCategory
+import com.example.engine.LegacyHtmlNormalizer
 import com.example.engine.DeviceActionHelper
 import com.example.engine.GameEngineType
 import com.example.engine.GameShowcasePreset
@@ -74,7 +74,8 @@ class ExampleUnitTest {
         val decision = router.routeTask(
             TaskRoutingIntent.FREE_ONLY,
             listOf(freeModel) + DefaultSeedCatalogs.deepSeek,
-            preferFreeOnly = true
+            preferFreeOnly = true,
+            connectedProviderIds = setOf(ProviderId.OPENROUTER, ProviderId.DEEPSEEK)
         )
         assertNotNull(decision)
         assertTrue(decision!!.selectedModel.isFree)
@@ -127,9 +128,9 @@ class ExampleUnitTest {
 
     @Test
     fun `ark engine builder produces playable html bundle for categories`() {
-        assertEquals(ArkCategory.GAME, ArkEngineBuilder.parseCategory("arcade_game"))
-        assertEquals(ArkCategory.VISUAL_NOVEL, ArkEngineBuilder.parseCategory("visual_novel"))
-        val emptyProject = ArkEngineBuilder.buildHtmlBundle(
+        assertEquals(CreationCategory.GAME, LegacyHtmlNormalizer.parseCategory("arcade_game"))
+        assertEquals(CreationCategory.VISUAL_NOVEL, LegacyHtmlNormalizer.parseCategory("visual_novel"))
+        val emptyProject = LegacyHtmlNormalizer.buildLegacyBundle(
             kindRaw = "game",
             title = "Cobalt Dodge",
             subtitle = "Interactive wave arena",
@@ -139,7 +140,7 @@ class ExampleUnitTest {
         assertTrue(emptyProject.htmlContent.contains("No runnable code was generated yet"))
         assertFalse(emptyProject.htmlContent.contains("<canvas"))
 
-        val project = ArkEngineBuilder.buildHtmlBundle(
+        val project = LegacyHtmlNormalizer.buildLegacyBundle(
             kindRaw = "game",
             title = "Cobalt Dodge",
             subtitle = "Interactive wave arena",
@@ -256,16 +257,16 @@ class ExampleUnitTest {
 
     @Test
     fun `ark engine builder instruments full html and wraps raw js safely with origin and key shim`() {
-        assertEquals("https://aio.ark.local/", ArkEngineBuilder.ARK_ORIGIN_BASE_URL)
+        assertEquals("https://aio.ark.local/", LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL)
 
         val fullHtmlDoc = "<!DOCTYPE html><html><head><title>Arcade</title></head><body><canvas id='c'></canvas></body></html>"
-        val instrumented = ArkEngineBuilder.buildHtmlBundle("game", "Arcade", "Test", fullHtmlDoc)
+        val instrumented = LegacyHtmlNormalizer.buildLegacyBundle("game", "Arcade", "Test", fullHtmlDoc)
         assertTrue(instrumented.htmlContent.contains("__aioDispatchKey"))
         assertTrue(instrumented.htmlContent.contains("localStorage"))
         assertTrue(instrumented.htmlContent.contains("touch-action: none"))
 
         val rawJs = "const canvas = document.createElement('canvas'); document.body.appendChild(canvas);"
-        val wrappedJs = ArkEngineBuilder.buildHtmlBundle("game", "Raw JS Runner", "Runner", rawJs)
+        val wrappedJs = LegacyHtmlNormalizer.buildLegacyBundle("game", "Raw JS Runner", "Runner", rawJs)
         assertTrue(wrappedJs.htmlContent.contains("<script>"))
         assertTrue(wrappedJs.htmlContent.contains("Raw JS Runner"))
         assertTrue(wrappedJs.htmlContent.contains("__aioDispatchKey"))
@@ -285,26 +286,21 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `ark flagship grand metro template bundles cleanly across 4 modular ts files`() {
-        val specs = com.example.engine.ArkFlagshipTemplates.grandMetroFiles()
+    fun `project asset packager bundles modular ts files cleanly`() {
+        val specs = listOf(
+            com.example.engine.ProjectFileSpec("src/config.ts", "ts", "export const GRID_SIZE: number = 32;"),
+            com.example.engine.ProjectFileSpec("src/entities.ts", "ts", "export interface Actor { x: number; y: number; }"),
+            com.example.engine.ProjectFileSpec("src/hud.ts", "ts", "export function formatScore(s: number): string { return String(s); }"),
+            com.example.engine.ProjectFileSpec("src/main.ts", "ts", "import { GRID_SIZE } from './config'; console.log(GRID_SIZE);")
+        )
         assertEquals(4, specs.size)
-        val paths = specs.map { it.path }.toSet()
-        assertTrue("src/config.ts" in paths)
-        assertTrue("src/entities.ts" in paths)
-        assertTrue("src/hud.ts" in paths)
-        assertTrue("src/main.ts" in paths)
-
-        val bundled = com.example.engine.ArkProjectBundler.bundleSpecs(
+        val bundled = com.example.engine.ProjectAssetPackager.bundleSpecs(
             specs = specs,
-            projectTitle = "Grand Metro",
+            projectTitle = "Modular Test",
             preferredEntryPath = "src/main.ts"
         )
         assertTrue(bundled.project.htmlContent.contains("__aioProjectModules"))
-        assertTrue(bundled.project.htmlContent.contains("__aioSetAnalogStick"))
-        assertTrue(bundled.project.htmlContent.contains("@aio/world"))
-        assertTrue(bundled.project.htmlContent.contains("@aio/audio"))
-        assertTrue(bundled.project.htmlContent.contains("@aio/fx"))
-        assertTrue("Expected Grand Metro audit pass: ${bundled.auditReport.formatDiagnostics()}", bundled.auditReport.passed)
+        assertTrue("Expected modular bundle audit pass: ${bundled.auditReport.formatDiagnostics()}", bundled.auditReport.passed)
         assertEquals(4, bundled.bundledCount)
     }
 
@@ -325,7 +321,7 @@ class ExampleUnitTest {
             console.log(SPEED, s.width);
             ```
         """.trimIndent()
-        val files = com.example.engine.ArkProjectBundler.extractMultiFileBlocks(aiReply)
+        val files = com.example.engine.ProjectAssetPackager.extractMultiFileBlocks(aiReply)
         assertTrue(files.any { it.path == "src/config.ts" })
         assertTrue(files.any { it.path == "src/main.ts" })
         assertTrue(files.none { it.path.contains("..") })
@@ -344,7 +340,7 @@ class ExampleUnitTest {
             const stage = createStage();
             console.log(c.x, stage.width);
         """.trimIndent()
-        val report = com.example.engine.ArkAuditEngine.auditTypeScript(src, setOf("src/config.ts", "src/main.ts"))
+        val report = com.example.engine.CodeSyntaxAuditor.auditTypeScript(src, setOf("src/config.ts", "src/main.ts"))
         assertTrue("Expected audit to pass, got: ${report.formatDiagnostics()}", report.passed)
         assertFalse(report.transpiledJsPreview.contains("x: number"))
 
@@ -354,7 +350,7 @@ class ExampleUnitTest {
             const fn = (v: number): number => v * 2;
             function calc(a: number): { total: number } { return { total: a }; }
         """.trimIndent()
-        val tJs = com.example.engine.ArkAuditEngine.transpileTypeScriptToJs(ternarySrc)
+        val tJs = com.example.engine.CodeSyntaxAuditor.transpileTypeScriptToJs(ternarySrc)
         assertTrue("Ternary call branch mangled: $tJs", tJs.contains("clamp(1 - x, 0, 1) : 1.05;"))
         assertTrue("Ternary grouped branch mangled: $tJs", tJs.contains("(a + b) : c;"))
         assertTrue("Typed arrow function mangled: $tJs", tJs.contains("(v) => v * 2;"))
@@ -395,19 +391,14 @@ class ExampleUnitTest {
             }
         }
 
-        assertJsValid("ArkSdkCatalog.BUNDLED_ARK_SDK_JS", com.example.engine.ArkSdkCatalog.BUNDLED_ARK_SDK_JS)
-        checkHtml("GrandMetro", com.example.engine.ArkFlagshipTemplates.buildGrandMetroProject().htmlContent)
         checkHtml(
-            "NeonOrbitalTS",
-            ArkEngineBuilder.buildTypeScriptBundle(
+            "SampleTS",
+            LegacyHtmlNormalizer.buildTypeScriptBundle(
                 kindRaw = "game",
-                title = "Neon Orbital Pulse (TS)",
-                tsCode = com.example.engine.ArkSdkCatalog.DEFAULT_TS_ARCADE_SOURCE
+                title = "Sample TS",
+                tsCode = "interface Node { x: number; } const n: Node = { x: 1 }; console.log(n.x);"
             ).htmlContent
         )
-        checkHtml("CobaltPulseDodge", ArkEngineBuilder.buildHtmlBundle("game", "Cobalt Pulse Dodge", "Arcade", "").htmlContent)
-        checkHtml("VisualNovelPreset", ArkEngineBuilder.buildHtmlBundle("visual_novel", "Neon Story", "Story", "").htmlContent)
-        checkHtml("MicroAppPreset", ArkEngineBuilder.buildHtmlBundle("micro_app", "Timer Utility", "Utility", "").htmlContent)
         GameShowcasePreset.entries.forEach { preset ->
             checkHtml("Showcase:${preset.name}", preset.htmlContent)
         }
@@ -850,17 +841,6 @@ try {
         try {
             harnessFile.writeText(harnessJs)
             val targets = listOf(
-                Triple("GrandMetro", "generic", com.example.engine.ArkFlagshipTemplates.buildGrandMetroProject().htmlContent),
-                Triple(
-                    "NeonOrbitalTS",
-                    "generic",
-                    ArkEngineBuilder.buildTypeScriptBundle(
-                        kindRaw = "game",
-                        title = "Neon Orbital Pulse (TS)",
-                        tsCode = com.example.engine.ArkSdkCatalog.DEFAULT_TS_ARCADE_SOURCE
-                    ).htmlContent
-                ),
-                Triple("CobaltPulseDodge", "generic", ArkEngineBuilder.buildHtmlBundle("game", "Cobalt Pulse Dodge", "Arcade", "").htmlContent),
                 Triple("PointFlowRoom", "pointflow_room", GameShowcasePreset.POINTSCAPE_ROOM.htmlContent),
                 Triple("PointFlowCorridor", "pointflow_corridor", GameShowcasePreset.POINTSCAPE_PT_HORROR.htmlContent)
             )
@@ -939,14 +919,14 @@ try {
             if (typeof THREE !== 'undefined') { new THREE.Scene(); } else { document.getElementById('c').getContext('2d').fillRect(0,0,10,10); }
             </script></body></html>
         """.trimIndent()
-        val notesClean = com.example.engine.AioCreationCatalog.qualityNotes(threeJsWithFallback, ArkCategory.GAME)
+        val notesClean = com.example.engine.AioCreationCatalog.qualityNotes(threeJsWithFallback, CreationCategory.GAME)
         assertTrue("Expected curated Three.js CDN + fallback not to flag external script error: $notesClean",
             notesClean.none { it.contains("Loads files from the internet") })
 
         val untrustedCdn = """
             <!doctype html><html><head><script src="https://cdn.example.com/lib.js"></script></head><body><canvas id="c"></canvas></body></html>
         """.trimIndent()
-        val notesBlocked = com.example.engine.AioCreationCatalog.qualityNotes(untrustedCdn, ArkCategory.GAME)
+        val notesBlocked = com.example.engine.AioCreationCatalog.qualityNotes(untrustedCdn, CreationCategory.GAME)
         assertTrue("Expected untrusted CDN URL to remain flagged: $notesBlocked",
             notesBlocked.any { it.contains("Loads files from the internet") })
     }

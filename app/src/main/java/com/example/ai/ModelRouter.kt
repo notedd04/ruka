@@ -16,77 +16,77 @@ class ModelRouter {
         intent: TaskRoutingIntent,
         catalog: List<CatalogModel>,
         preferFreeOnly: Boolean = true,
-        connectedProviderIds: Set<ProviderId> = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS)
+        connectedProviderIds: Set<ProviderId> = emptySet()
     ): RoutingDecision? {
-        if (catalog.isEmpty()) return null
+        if (catalog.isEmpty() || connectedProviderIds.isEmpty()) return null
 
-        val accessibleCatalog = catalog.filter { it.isAvailable }.ifEmpty { catalog }
+        val textCatalog = catalog.filter { it.providerId.supportsTextChat && ModelCapability.TEXT in it.capabilities }
+        if (textCatalog.isEmpty()) return null
+
+        val accessibleCatalog = textCatalog.filter { it.isAvailable }.ifEmpty { textCatalog }
 
         val connectedPool = accessibleCatalog.filter {
             it.providerId in connectedProviderIds
-        }.ifEmpty { accessibleCatalog }
+        }
+        if (connectedPool.isEmpty()) return null
 
         val pool = if (preferFreeOnly || intent == TaskRoutingIntent.FREE_ONLY) {
             connectedPool.filter { it.isFree }
-                .ifEmpty { accessibleCatalog.filter { it.isFree } }
         } else {
             connectedPool
         }
-        val candidates = pool.ifEmpty { connectedPool }.ifEmpty { accessibleCatalog }
+        val candidates = pool.ifEmpty {
+            if (intent == TaskRoutingIntent.FREE_ONLY) return null
+            connectedPool
+        }
 
-        // Sort: Connected -> Non-nano -> Gemini -> Pollinations -> OpenRouter :free -> Fast Free Connected -> Other Free
+        // Sort: Non-nano -> Gemini -> OpenRouter :free -> Fast Free Connected -> Other Free
         val prioritized = candidates.sortedWith(
-            compareByDescending<CatalogModel> { it.providerId in connectedProviderIds }
-                .thenByDescending { !RefusalDetector.isOverRefusalNanoModel(it) }
+            compareByDescending<CatalogModel> { !RefusalDetector.isOverRefusalNanoModel(it) }
                 .thenByDescending { it.providerId == ProviderId.GEMINI }
-                .thenByDescending { it.providerId == ProviderId.POLLINATIONS }
                 .thenByDescending { it.providerId == ProviderId.OPENROUTER && it.isFree }
                 .thenByDescending {
-                    it.providerId in setOf(ProviderId.GROQ, ProviderId.CEREBRAS, ProviderId.CLOUDFLARE) &&
-                        it.providerId in connectedProviderIds
+                    it.providerId in setOf(ProviderId.GROQ, ProviderId.CEREBRAS, ProviderId.CLOUDFLARE)
                 }
                 .thenByDescending { it.isFree }
         )
 
         val (selected, rationale) = when (intent) {
             TaskRoutingIntent.CODING -> {
-                val pick = prioritized.firstOrNull { it.id == "gemini-4-argon" }
+                val pick = prioritized.firstOrNull { it.id == "gemini-4-helium" || it.id == "gemini-4-argon" || it.id == "gemini-4-hydrogen" }
                     ?: prioritized.firstOrNull { ModelCapability.CODING in it.capabilities && it.isFree }
                     ?: prioritized.firstOrNull { ModelCapability.CODING in it.capabilities }
                     ?: prioritized.first()
                 pick to "Selected ${pick.displayName} (${pick.providerId.displayName}) for coding & interactive synthesis."
             }
             TaskRoutingIntent.DEEP_REASONING -> {
-                val pick = prioritized.firstOrNull { it.id == "gemini-4-argon" }
+                val pick = prioritized.firstOrNull { it.id == "gemini-4-helium" || it.id == "gemini-4-argon" }
                     ?: prioritized.firstOrNull { it.id == "deepseek-reasoner" && ProviderId.DEEPSEEK in connectedProviderIds }
                     ?: prioritized.firstOrNull { ModelCapability.REASONING in it.capabilities }
                     ?: prioritized.first()
                 pick to "Selected ${pick.displayName} (${pick.providerId.displayName}) for multi-step reasoning."
             }
             TaskRoutingIntent.WEB_RESEARCH -> {
-                val pick = prioritized.firstOrNull { it.id == "gemini-3.8-flash" }
+                val pick = prioritized.firstOrNull { it.id == "gemini-3.8-flash" || it.id == "gemini-4-helium" }
                     ?: prioritized.firstOrNull { ModelCapability.SEARCH_GROUNDING in it.capabilities }
                     ?: prioritized.first()
                 pick to "Selected ${pick.displayName} with live Google Search grounding."
             }
             TaskRoutingIntent.MULTIMODAL_MEDIA -> {
-                val pick = prioritized.firstOrNull { it.id == "gemini-3.8-flash" }
+                val pick = prioritized.firstOrNull { it.id == "gemini-3.8-flash" || it.id == "gemini-4-helium" }
                     ?: prioritized.firstOrNull { ModelCapability.VISION in it.capabilities }
                     ?: prioritized.first()
                 pick to "Selected ${pick.displayName} for image and video inspection."
             }
             TaskRoutingIntent.FAST -> {
-                val pick = prioritized.firstOrNull { it.id == "gemini-3.5-flash-lite" }
+                val pick = prioritized.firstOrNull { it.id == "gemini-3.5-flash-lite" || it.id == "gemini-4-helium" }
                     ?: prioritized.firstOrNull { ModelCapability.FAST in it.capabilities }
                     ?: prioritized.first()
                 pick to "Selected ${pick.displayName} for lowest latency response."
             }
             TaskRoutingIntent.FREE_ONLY -> {
-                val freePool = prioritized.filter { it.isFree }.ifEmpty {
-                    accessibleCatalog.filter { it.isFree }
-                }
-                val pick = freePool.firstOrNull { it.id == "gemini-3.8-flash" }
-                    ?: freePool.firstOrNull { it.providerId == ProviderId.POLLINATIONS && ModelCapability.TEXT in it.capabilities }
+                val freePool = prioritized.filter { it.isFree }
+                val pick = freePool.firstOrNull { it.id == "gemini-4-helium" || it.id == "gemini-3.8-flash" }
                     ?: freePool.firstOrNull { it.id == "openrouter/free" }
                     ?: freePool.firstOrNull { it.providerId == ProviderId.OPENROUTER && it.isFree }
                     ?: freePool.firstOrNull()
@@ -94,8 +94,7 @@ class ModelRouter {
                 pick to "Zero-cost routing to active free model ${pick.displayName}."
             }
             TaskRoutingIntent.GENERAL -> {
-                val pick = prioritized.firstOrNull { it.id == "gemini-3.8-flash" }
-                    ?: prioritized.firstOrNull { it.providerId == ProviderId.POLLINATIONS && ModelCapability.TEXT in it.capabilities }
+                val pick = prioritized.firstOrNull { it.id == "gemini-4-helium" || it.id == "gemini-4-hydrogen" || it.id == "gemini-3.8-flash" }
                     ?: prioritized.firstOrNull { it.id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds }
                     ?: prioritized.first()
                 pick to "Balanced routing to connected model ${pick.displayName}."
@@ -113,29 +112,26 @@ class ModelRouter {
     }
 
     /**
-     * Builds an ordered failover queue of models for Casual release tiers (`AIO High`, `AIO Medium`, `AIO Low`).
-     * Never exposes paid third-party BYOK endpoints; cascades across built-in Firebase Gemini 4/3.8/3.5,
-     * keyless Pollinations, and connected free-tier providers.
+     * Builds an ordered failover queue of live-discovered models for the given [tier].
+     * Strictly honors [catalog] and [connectedProviderIds] with zero hardcoded ghost seeds.
      */
     fun candidatesForTier(
         tier: com.example.data.local.AioTier,
         catalog: List<CatalogModel>,
-        connectedProviderIds: Set<ProviderId> = setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS),
+        connectedProviderIds: Set<ProviderId> = emptySet(),
         needsVision: Boolean = false,
         needsVideo: Boolean = false,
         isCooldownActive: (CatalogModel) -> Boolean = { false }
     ): List<CatalogModel> {
-        val baseCatalog = catalog.ifEmpty { defaultTierSeedModels() }
-        val eligible = baseCatalog.filter { m ->
+        if (catalog.isEmpty() || connectedProviderIds.isEmpty()) return emptyList()
+
+        val eligible = catalog.filter { m ->
             val supportsRequestedMedia = com.example.engine.AioModelCapabilityRouter.supportsMedia(
                 model = m,
                 needsVision = needsVision,
                 needsVideo = needsVideo
             )
-            val reachable = (m.providerId == ProviderId.POLLINATIONS &&
-                m.providerId in connectedProviderIds &&
-                !PollinationsRequestCoordinator.isPaymentBlocked()) ||
-                (m.providerId != ProviderId.POLLINATIONS && m.providerId in connectedProviderIds)
+            val reachable = m.providerId.supportsTextChat && m.providerId in connectedProviderIds
             val allowedCost = m.isFree || (m.providerId == ProviderId.GEMINI && !m.id.contains("pro-preview-paid", ignoreCase = true))
             m.isAvailable &&
                 reachable &&
@@ -144,6 +140,7 @@ class ModelRouter {
                 ModelCapability.TEXT in m.capabilities &&
                 !isCooldownActive(m)
         }
+        if (eligible.isEmpty()) return emptyList()
 
         val nonNano = eligible.filterNot { RefusalDetector.isOverRefusalNanoModel(it) }.ifEmpty { eligible }
 
@@ -152,28 +149,27 @@ class ModelRouter {
             val hay = "${m.id} ${m.displayName}".lowercase()
             return when (tier) {
                 com.example.data.local.AioTier.HIGH -> when {
+                    id == "gemini-4-helium" -> 102
                     id == "gemini-4-hydrogen" -> 100
                     id == "gemini-3.8-flash" -> 95
                     id == "gemini-4-argon" -> 90
                     id == "gemini-4-carbon" -> 86
+                    id == "gemini-3.0-pro" || id == "gemini-2.5-pro" -> 82
                     m.providerId == ProviderId.OPENROUTER && ("deepseek-r1" in hay || "qwen" in hay) && m.isFree -> 76
                     id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 72
                     m.providerId == ProviderId.OPENROUTER && m.isFree -> 68
-                    m.providerId == ProviderId.POLLINATIONS && ("deepseek-reasoning" in id || "openai" in id || "qwen-coder" in id) -> 62
-                    m.providerId == ProviderId.POLLINATIONS && "deepseek" in id -> 56
-                    m.providerId == ProviderId.POLLINATIONS -> 50
                     id == "gemini-4-neon" || id == "gemini-3.5-flash-lite" -> 46
                     else -> 36
                 }
                 com.example.data.local.AioTier.MEDIUM -> when {
+                    id == "gemini-4-helium" -> 102
                     id == "gemini-3.8-flash" -> 100
                     id == "gemini-4-hydrogen" -> 96
                     id == "gemini-4-neon" -> 90
-                    m.providerId == ProviderId.POLLINATIONS && ("openai" in id || "mistral" in id) -> 82
+                    id == "gemini-2.5-flash" -> 84
                     id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 76
                     m.providerId == ProviderId.OPENROUTER && m.isFree -> 70
                     id == "gemini-3.5-flash-lite" -> 66
-                    m.providerId == ProviderId.POLLINATIONS -> 58
                     id == "gemini-4-argon" || id == "gemini-4-carbon" -> 45
                     else -> 36
                 }
@@ -182,98 +178,22 @@ class ModelRouter {
                     id == "gemini-4-neon" -> 96
                     m.providerId in setOf(ProviderId.GROQ, ProviderId.CEREBRAS, ProviderId.CLOUDFLARE) &&
                         m.providerId in connectedProviderIds -> 86
-                    m.providerId == ProviderId.POLLINATIONS && ("mistral" in id || "openai" in id) -> 78
+                    id == "gemini-4-helium" -> 80
+                    id == "gemini-2.5-flash" -> 78
                     id == "gemini-3.8-flash" -> 74
                     id == "gemini-4-hydrogen" -> 70
                     id == "openrouter/free" && ProviderId.OPENROUTER in connectedProviderIds -> 60
-                    m.providerId == ProviderId.POLLINATIONS -> 54
                     else -> 32
                 }
             }
         }
 
-        val ordered = nonNano.sortedWith(
+        return nonNano.sortedWith(
             compareByDescending<CatalogModel> { tierScore(it) }
                 .thenByDescending { it.providerId in connectedProviderIds }
                 .thenByDescending { it.contextLength }
         )
-        return ordered.ifEmpty {
-            defaultTierSeedModels()
-                .filter { it.providerId in connectedProviderIds }
-                .ifEmpty { defaultTierSeedModels() }
-        }
     }
-
-    private fun defaultTierSeedModels(): List<CatalogModel> = listOf(
-        CatalogModel(
-            id = "gemini-4-hydrogen",
-            providerId = ProviderId.GEMINI,
-            displayName = "AIO Core",
-            description = "Default multimodal & coding model",
-            contextLength = 1_048_576,
-            promptPricePerMillion = 0.0,
-            completionPricePerMillion = 0.0,
-            isFree = true,
-            capabilities = setOf(
-                ModelCapability.TEXT,
-                ModelCapability.STREAMING,
-                ModelCapability.VISION,
-                ModelCapability.VIDEO_UNDERSTANDING,
-                ModelCapability.CODING,
-                ModelCapability.REASONING
-            )
-        ),
-        CatalogModel(
-            id = "gemini-3.8-flash",
-            providerId = ProviderId.GEMINI,
-            displayName = "AIO Balanced",
-            description = "Fast multimodal model",
-            contextLength = 1_000_000,
-            promptPricePerMillion = 0.0,
-            completionPricePerMillion = 0.0,
-            isFree = true,
-            capabilities = setOf(
-                ModelCapability.TEXT,
-                ModelCapability.STREAMING,
-                ModelCapability.VISION,
-                ModelCapability.VIDEO_UNDERSTANDING,
-                ModelCapability.CODING,
-                ModelCapability.FAST
-            )
-        ),
-        CatalogModel(
-            id = "gemini-3.5-flash-lite",
-            providerId = ProviderId.GEMINI,
-            displayName = "AIO Fast",
-            description = "Lightweight fast model",
-            contextLength = 1_000_000,
-            promptPricePerMillion = 0.0,
-            completionPricePerMillion = 0.0,
-            isFree = true,
-            capabilities = setOf(
-                ModelCapability.TEXT,
-                ModelCapability.STREAMING,
-                ModelCapability.VISION,
-                ModelCapability.FAST
-            )
-        ),
-        CatalogModel(
-            id = "openai",
-            providerId = ProviderId.POLLINATIONS,
-            displayName = "AIO Web Relay",
-            description = "Keyless fallback model",
-            contextLength = 16_000,
-            promptPricePerMillion = 0.0,
-            completionPricePerMillion = 0.0,
-            isFree = true,
-            capabilities = setOf(
-                ModelCapability.TEXT,
-                ModelCapability.STREAMING,
-                ModelCapability.VISION,
-                ModelCapability.CODING
-            )
-        )
-    )
 }
 
 /**

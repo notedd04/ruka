@@ -137,8 +137,8 @@ import com.example.data.local.DeletedCreationTombstoneEntity
 import com.example.data.local.DevFileEntity
 import com.example.data.local.MessageEntity
 import com.example.engine.AioFormat
-import com.example.engine.ArkCategory
-import com.example.engine.ArkEngineBuilder
+import com.example.engine.CreationCategory
+import com.example.engine.LegacyHtmlNormalizer
 import com.example.engine.AudioPlaybackState
 import com.example.engine.CreationLibraryHelper
 import com.example.engine.CreationRetentionManager
@@ -237,7 +237,7 @@ private sealed interface UnifiedCreationItem {
 }
 
 private fun bucketForCategory(
-    category: ArkCategory,
+    category: CreationCategory,
     artifactCategory: ArtifactCategory = ArtifactCategory.GENERAL_AIO
 ): CreationFilter {
     when (artifactCategory) {
@@ -249,23 +249,23 @@ private fun bucketForCategory(
         else -> Unit
     }
     return when (category) {
-        ArkCategory.GAME,
-        ArkCategory.OPEN_WORLD,
-        ArkCategory.VISUAL_NOVEL,
-        ArkCategory.SIMULATION -> CreationFilter.GAMES
-        ArkCategory.DOCUMENT,
-        ArkCategory.PRESENTATION,
-        ArkCategory.WEBSITE,
-        ArkCategory.DIAGRAM,
-        ArkCategory.DATA_VISUAL -> CreationFilter.SITES_DOCS
-        ArkCategory.MINI_APP,
-        ArkCategory.MUSIC_PLAYER,
-        ArkCategory.AI_PLAYGROUND,
-        ArkCategory.UTILITY_DASHBOARD,
-        ArkCategory.PRODUCTION_APP,
-        ArkCategory.QUIZ_FORM,
-        ArkCategory.MOTION_GRAPHIC,
-        ArkCategory.GEOMETRY -> CreationFilter.APPS
+        CreationCategory.GAME,
+        CreationCategory.OPEN_WORLD,
+        CreationCategory.VISUAL_NOVEL,
+        CreationCategory.SIMULATION -> CreationFilter.GAMES
+        CreationCategory.DOCUMENT,
+        CreationCategory.PRESENTATION,
+        CreationCategory.WEBSITE,
+        CreationCategory.DIAGRAM,
+        CreationCategory.DATA_VISUAL -> CreationFilter.SITES_DOCS
+        CreationCategory.MINI_APP,
+        CreationCategory.MUSIC_PLAYER,
+        CreationCategory.AI_PLAYGROUND,
+        CreationCategory.UTILITY_DASHBOARD,
+        CreationCategory.PRODUCTION_APP,
+        CreationCategory.QUIZ_FORM,
+        CreationCategory.MOTION_GRAPHIC,
+        CreationCategory.GEOMETRY -> CreationFilter.APPS
     }
 }
 
@@ -435,7 +435,7 @@ fun CreationsScreen(
                         .ifBlank { "Untitled App" }
                     val langHint = file.language.ifBlank { file.path.substringAfterLast('.', "html") }
                     val project = runCatching {
-                        ArkEngineBuilder.buildHtmlBundle(
+                        LegacyHtmlNormalizer.buildLegacyBundle(
                             kindRaw = "auto",
                             title = baseName,
                             subtitle = "",
@@ -454,9 +454,9 @@ fun CreationsScreen(
                     seenProjectKeys.add(titleKey)
 
                     val manifest = duskManifestsByProjectId[file.projectId]
-                    val playable = project.category == ArkCategory.GAME ||
-                        project.category == ArkCategory.OPEN_WORLD ||
-                        project.category == ArkCategory.SIMULATION
+                    val playable = project.category == CreationCategory.GAME ||
+                        project.category == CreationCategory.OPEN_WORLD ||
+                        project.category == CreationCategory.SIMULATION
                     val starred = file.isStarred || ("creation_$hash" in starredCreationIds)
                     val classifiedCat = ArtifactClassifier.classify(
                         title = project.title.ifBlank { baseName },
@@ -521,9 +521,9 @@ fun CreationsScreen(
                     if (!seenProjectKeys.add(projKey) || !seenProjectKeys.add(titleKey)) return@forEachIndexed
 
                     val manifest = duskManifestsByProjectId[derivedProjId]
-                    val playable = project.category == ArkCategory.GAME ||
-                        project.category == ArkCategory.OPEN_WORLD ||
-                        project.category == ArkCategory.SIMULATION
+                    val playable = project.category == CreationCategory.GAME ||
+                        project.category == CreationCategory.OPEN_WORLD ||
+                        project.category == CreationCategory.SIMULATION
                     val starred = "creation_${extracted.contentHash}" in starredCreationIds
                     val classifiedCat = ArtifactClassifier.classify(
                         title = project.title,
@@ -1071,7 +1071,7 @@ fun CreationsScreen(
                                 InteractiveCreationCard(
                                     item = item,
                                     resumeTick = resumeTick,
-                                    thumbRevision = thumbRevision,
+                                    thumbRevision = thumbRevision.toInt(),
                                     checkpointCount = itemCheckpoints.size,
                                     onLaunch = { launchInteractive(item) },
                                     onToggleStar = {
@@ -1899,8 +1899,21 @@ private fun InteractiveCreationCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val tokens = LocalAioVisualTokens.current
-    val palette = remember(item.contentHash, item.title, tokens.glowPrimary, tokens.glowSecondary) {
-        extractPaletteFromHtml(item.htmlContent, item.title.hashCode(), tokens.glowPrimary, tokens.glowSecondary)
+    val creationCategory = remember(item.artifactCategory) {
+        when (item.artifactCategory) {
+            ArtifactCategory.GAME -> CreationCategory.GAME
+            ArtifactCategory.THREE_D_MODEL -> CreationCategory.OPEN_WORLD
+            ArtifactCategory.MUSIC_AUDIO -> CreationCategory.MUSIC_PLAYER
+            ArtifactCategory.WEBSITE -> CreationCategory.WEBSITE
+            ArtifactCategory.DOCUMENT -> CreationCategory.DOCUMENT
+            ArtifactCategory.STUDY_MATERIAL -> CreationCategory.QUIZ_FORM
+            ArtifactCategory.ANIMATION_MOTION -> CreationCategory.MOTION_GRAPHIC
+            ArtifactCategory.DIAGRAM -> CreationCategory.DIAGRAM
+            else -> CreationCategory.MINI_APP
+        }
+    }
+    val palette = remember(item.contentHash, creationCategory) {
+        extractPaletteFromHtml(item.htmlContent, creationCategory)
     }
     var thumb by remember(item.contentHash, item.thumbFilePath) { mutableStateOf<ImageBitmap?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1956,10 +1969,8 @@ private fun InteractiveCreationCard(
             } else {
                 ProceduralCoverArt(
                     title = item.title,
-                    genre = item.categoryLabel,
+                    category = creationCategory,
                     palette = palette,
-                    partialSource = item.htmlContent,
-                    animated = false,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -2328,8 +2339,8 @@ private fun MediaCreationCard(
         }
     }
 
-    val palette = remember(item.asset.id, item.title, tokens.glowPrimary, tokens.glowSecondary) {
-        extractPaletteFromHtml("", item.title.hashCode(), tokens.glowPrimary, tokens.glowSecondary)
+    val palette = remember(item.asset.id, isImage) {
+        extractPaletteFromHtml("", if (isImage) CreationCategory.MOTION_GRAPHIC else CreationCategory.MUSIC_PLAYER)
     }
 
     val cardShape = RoundedCornerShape(14.dp)

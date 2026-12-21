@@ -66,6 +66,9 @@ class LocalMediaStreamingProxy(
     /** Registers a media reference and returns a local localhost URL safe for players & WebViews. */
     @Synchronized
     fun registerPlayableUrl(accountId: String, item: GeminiMediaItem): String {
+        if (item.url.startsWith("http://127.0.0.1:") || item.url.startsWith("aio-audio://") || item.url.startsWith("aio-media://")) {
+            return item.url
+        }
         ensureStarted()
         val token = "${item.id}_${UUID.randomUUID().toString().take(6)}"
         registry[token] = RegisteredMedia(accountId, item)
@@ -110,21 +113,57 @@ class LocalMediaStreamingProxy(
 
             val cached = File(cacheDir, "${effectiveItem.id}.bin")
             if (cached.exists() && cached.length() > 0L) {
-                cached.copyTo(outFile, overwrite = true)
+                val tmp = File(targetDir, "${outFile.name}.tmp")
+                FileInputStream(cached).use { input ->
+                    FileOutputStream(tmp).use { fos ->
+                        input.copyTo(fos)
+                        fos.flush()
+                        runCatching { fos.fd.sync() }
+                    }
+                }
+                if (!tmp.renameTo(outFile)) {
+                    tmp.copyTo(outFile, overwrite = true)
+                    tmp.delete()
+                }
             } else {
                 val client = webClient.httpClientForAccount(effectiveAccountId)
                 val targetUrl = effectiveItem.url
-                val req = Request.Builder().url(targetUrl).get().build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                    val body = resp.body ?: error("Empty media body")
-                    FileOutputStream(outFile).use { fos ->
-                        body.byteStream().use { input ->
-                            val copied = input.copyTo(fos)
-                            diagnostics.recordBytesTransferred(copied)
+                var lastError: Throwable? = null
+                var succeeded = false
+                for (attempt in 0 until 2) {
+                    val tmp = File(targetDir, "${outFile.name}.tmp")
+                    try {
+                        val req = Request.Builder().url(targetUrl).get().build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                            val cType = resp.header("Content-Type").orEmpty().lowercase()
+                            if (cType.startsWith("text/html")) {
+                                error("Session expired or auth redirect received (HTML response)")
+                            }
+                            val body = resp.body ?: error("Empty media body")
+                            var total = 0L
+                            FileOutputStream(tmp).use { fos ->
+                                body.byteStream().use { input ->
+                                    total = input.copyTo(fos)
+                                    diagnostics.recordBytesTransferred(total)
+                                }
+                                fos.flush()
+                                runCatching { fos.fd.sync() }
+                            }
+                            if (total <= 0L) error("Downloaded media file was empty")
                         }
+                        if (!tmp.renameTo(outFile)) {
+                            tmp.copyTo(outFile, overwrite = true)
+                            tmp.delete()
+                        }
+                        succeeded = true
+                        break
+                    } catch (t: Throwable) {
+                        lastError = t
+                        runCatching { tmp.delete() }
                     }
                 }
+                if (!succeeded) throw lastError ?: IllegalStateException("Media fetch failed")
             }
             outFile
         }
@@ -220,14 +259,20 @@ class LocalMediaStreamingProxy(
                 }
                 client.newCall(reqBuilder.build()).execute().use { resp ->
                     val status = resp.code
+                    val rawContentType = resp.header("Content-Type") ?: reg.item.mimeType.ifBlank { "application/octet-stream" }
+                    // Reject HTML auth-redirect pages so image/audio players show Fetch Failed — Retry cleanly
+                    if (rawContentType.lowercase().startsWith("text/html") && reg.item.kind.name != "UNKNOWN") {
+                        out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: 29\r\nConnection: close\r\n\r\nUpstream returned HTML auth.".toByteArray())
+                        out.flush()
+                        return
+                    }
                     val statusMsg = if (status == 206) "Partial Content" else resp.message.ifBlank { "OK" }
-                    val contentType = resp.header("Content-Type") ?: reg.item.mimeType.ifBlank { "application/octet-stream" }
                     val contentLen = resp.header("Content-Length")
                     val contentRange = resp.header("Content-Range")
 
                     val hdr = buildString {
                         append("HTTP/1.1 $status $statusMsg\r\n")
-                        append("Content-Type: $contentType\r\n")
+                        append("Content-Type: $rawContentType\r\n")
                         append("Accept-Ranges: bytes\r\n")
                         if (!contentRange.isNullOrBlank()) append("Content-Range: $contentRange\r\n")
                         if (!contentLen.isNullOrBlank()) append("Content-Length: $contentLen\r\n")

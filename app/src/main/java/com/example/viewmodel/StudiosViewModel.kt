@@ -25,10 +25,9 @@ import com.example.data.local.WorkflowEntity
 import com.example.data.local.deleteManagedMediaFile
 import com.example.data.local.restoreWipedUnstarred
 import com.example.data.local.wipeUnstarredCreationsAndAssets
-import com.example.engine.ArkAuditEngine
-import com.example.engine.ArkAuditReport
-import com.example.engine.BundledFileSpec
-import com.example.engine.ArkSdkCatalog
+import com.example.engine.CodeSyntaxAuditor
+import com.example.engine.CodeAuditReport
+import com.example.engine.ProjectFileSpec
 import com.example.engine.CreationRetentionManager
 import com.example.engine.PendingRetentionCleanup
 import com.example.engine.WorkflowCodec
@@ -271,8 +270,8 @@ class StudiosViewModel(
     private val _devStageSummary = MutableStateFlow<String?>(null)
     val devStageSummary: StateFlow<String?> = _devStageSummary.asStateFlow()
 
-    private val _devAuditReport = MutableStateFlow<ArkAuditReport?>(null)
-    val devAuditReport: StateFlow<ArkAuditReport?> = _devAuditReport.asStateFlow()
+    private val _devAuditReport = MutableStateFlow<CodeAuditReport?>(null)
+    val devAuditReport: StateFlow<CodeAuditReport?> = _devAuditReport.asStateFlow()
 
     private val _devHealAttempt = MutableStateFlow(0)
     val devHealAttempt: StateFlow<Int> = _devHealAttempt.asStateFlow()
@@ -379,7 +378,7 @@ class StudiosViewModel(
         }
     }
 
-    fun upsertDevFiles(workspaceId: String, specs: List<BundledFileSpec>) {
+    fun upsertDevFiles(workspaceId: String, specs: List<ProjectFileSpec>) {
         if (specs.isEmpty()) return
         viewModelScope.launch {
             val current = devFiles.value.filter { it.workspaceId == workspaceId }
@@ -549,7 +548,7 @@ class StudiosViewModel(
             .ifBlank { "Untitled App" }
         val langHint = file.language.ifBlank { file.path.substringAfterLast('.', "html") }
         val project = runCatching {
-            com.example.engine.ArkEngineBuilder.buildHtmlBundle(
+            com.example.engine.LegacyHtmlNormalizer.buildLegacyBundle(
                 kindRaw = "auto",
                 title = baseName,
                 subtitle = "",
@@ -846,12 +845,12 @@ class StudiosViewModel(
                 }
 
                 var (currentResponse, _) = runSinglePass(initialUserPrompt)
-                val multiFiles = com.example.engine.ArkProjectBundler.extractMultiFileBlocks(currentResponse)
+                val multiFiles = com.example.engine.ProjectAssetPackager.extractMultiFileBlocks(currentResponse)
                 var candidate = if (multiFiles.isEmpty()) extractTypeScriptCandidate(currentResponse, activeFile) else null
                 val workspacePaths = devFiles.value.map { it.path }.toSet()
 
                 if (candidate != null) {
-                    var audit = ArkAuditEngine.auditTypeScript(candidate, workspacePaths)
+                    var audit = CodeSyntaxAuditor.auditTypeScript(candidate, workspacePaths)
                     var attempts = 0
                     while (!audit.passed && attempts < MAX_SELF_HEAL_ATTEMPTS) {
                         attempts++
@@ -867,7 +866,7 @@ class StudiosViewModel(
                         }
                         currentResponse = runSinglePass(repairPrompt, forceHighThinking = false).first
                         candidate = extractTypeScriptCandidate(currentResponse, activeFile) ?: break
-                        audit = ArkAuditEngine.auditTypeScript(candidate, workspacePaths)
+                        audit = CodeSyntaxAuditor.auditTypeScript(candidate, workspacePaths)
                     }
                     _devAuditReport.value = audit.copy(repairAttemptsUsed = attempts)
                 } else if (multiFiles.isEmpty()) {
@@ -1030,14 +1029,14 @@ class StudiosViewModel(
             val obj = runCatching { JSONObject(rawJson) }.getOrNull()
             val code = obj?.optString("code", "").orEmpty().trim()
             val lang = obj?.optString("lang", obj.optString("language", "")).orEmpty()
-            if (code.isNotEmpty() && (lang.equals("ts", true) || ArkAuditEngine.looksLikeTypeScriptOrSdk(code))) {
+            if (code.isNotEmpty() && (lang.equals("ts", true) || CodeSyntaxAuditor.looksLikeTypeScript(code))) {
                 return code
             }
         }
 
         val genericRegex = Regex("```[a-zA-Z0-9_-]*\\s*([\\s\\S]*?)```")
         val generic = genericRegex.find(response)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        if (generic.isNotEmpty() && (activeFile?.language.equals("ts", true) || ArkAuditEngine.looksLikeTypeScriptOrSdk(generic))) {
+        if (generic.isNotEmpty() && (activeFile?.language.equals("ts", true) || CodeSyntaxAuditor.looksLikeTypeScript(generic))) {
             return generic
         }
         return null

@@ -133,7 +133,7 @@ object AioAutonomousQualityEngine {
             issues += "Interactive UI controls lack wired JavaScript state and event logic."
             score -= 0.8f
         }
-        val htmlAudit = ArkAuditEngine.auditHtmlGame(htmlContent)
+        val htmlAudit = CodeSyntaxAuditor.auditHtmlGame(htmlContent)
         htmlAudit.issues.filter { it.severity == AuditSeverity.ERROR }.forEach { err ->
             issues += err.message
             score -= 1.1f

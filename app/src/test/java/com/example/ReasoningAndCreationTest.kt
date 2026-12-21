@@ -5,7 +5,7 @@ import com.example.ai.ConversationContextCompactor
 import com.example.ai.ModelCapability
 import com.example.ai.ProviderId
 import com.example.engine.AioCreationCatalog
-import com.example.engine.ArkEngineBuilder
+import com.example.engine.LegacyHtmlNormalizer
 import com.example.engine.CreationLibraryHelper
 import com.example.ui.components.ActivityKind
 import com.example.ui.components.CreationThumbnailStore
@@ -113,7 +113,7 @@ class ReasoningAndCreationTest {
     @Test
     fun `ensurePlayableHtml injects viewport-fit cover and unwraps json envelope once`() {
         val wrapped = """{"title":"Mini Synth","code":"<!DOCTYPE html><html><head></head><body><button>Play</button></body></html>"}"""
-        val playable = ArkEngineBuilder.ensurePlayableHtml(wrapped)
+        val playable = LegacyHtmlNormalizer.ensurePlayableHtml(wrapped)
         assertTrue(playable.contains("viewport-fit=cover"))
         assertTrue(playable.contains("__aioDispatchKey"))
         assertTrue(playable.contains("<button>Play</button>"))
@@ -145,29 +145,29 @@ class ReasoningAndCreationTest {
         assertEquals("Beat.kt", compiled.natives.first().fileName)
 
         val enveloped = "title: Fallback\n---\n$mixedCase"
-        val project = ArkEngineBuilder.buildHtmlBundle("auto", "", "", enveloped)
+        val project = LegacyHtmlNormalizer.buildLegacyBundle("auto", "", "", enveloped)
         assertEquals("Pocket Beat", project.title)
-        assertEquals(com.example.engine.ArkCategory.MUSIC_PLAYER, project.category)
+        assertEquals(com.example.engine.CreationCategory.MUSIC_PLAYER, project.category)
         assertTrue(project.htmlContent.contains("<button id='play'>"))
     }
 
     @Test
     fun `clean aio and html creations omit legacy ark sdk while sdk imports still receive it`() {
         val cleanHtml = "<!DOCTYPE html><html><head><title>Synth</title></head><body><button id=\"go\">Go</button><script>document.getElementById('go').onclick = () => {};</script></body></html>"
-        val cleanProject = ArkEngineBuilder.buildHtmlBundle("app", "Synth", "", cleanHtml)
+        val cleanProject = LegacyHtmlNormalizer.buildLegacyBundle("app", "Synth", "", cleanHtml)
         assertTrue(cleanProject.htmlContent.contains("__aioDispatchKey"))
         assertFalse(cleanProject.htmlContent.contains("'@aio/world'"))
         assertEquals(null, cleanProject.repairPrompt)
 
         val sdkTs = "import { createStage } from '@aio/game';\nconst stage = createStage('gameCanvas');"
-        val sdkProject = ArkEngineBuilder.buildHtmlBundle("game", "Legacy Demo", "", sdkTs, langHint = "ts")
+        val sdkProject = LegacyHtmlNormalizer.buildLegacyBundle("game", "Legacy Demo", "", sdkTs, langHint = "ts")
         assertTrue(sdkProject.htmlContent.contains("'@aio/game'"))
     }
 
     @Test
     fun `html fragment containing prose words type or interface is not hijacked into typescript bundler`() {
         val fragment = "<main id=\"app\"><h1>Design Guide</h1><p>This interface guide covers type scale and spacing.</p></main>"
-        val project = ArkEngineBuilder.buildHtmlBundle("document", "Guide", "", fragment)
+        val project = LegacyHtmlNormalizer.buildLegacyBundle("document", "Guide", "", fragment)
         assertTrue(project.htmlContent.contains("<h1>Design Guide</h1>"))
         assertFalse(project.htmlContent.contains("window.ctx = window.canvas.getContext('2d')"))
         assertTrue(project.htmlContent.contains("overflow-y: auto"))
@@ -180,7 +180,7 @@ class ReasoningAndCreationTest {
             <html><head><title>Broken</title></head>
             <body><div id="app"></div><script>function start() { if (true) { document.getElementById('missing').textContent = 'x';</script></body></html>
         """.trimIndent()
-        val brokenProject = ArkEngineBuilder.buildHtmlBundle("app", "Broken", "", brokenHtml)
+        val brokenProject = LegacyHtmlNormalizer.buildLegacyBundle("app", "Broken", "", brokenHtml)
         val repair = brokenProject.repairPrompt
         assertNotNull(repair)
         assertTrue(repair!!.contains("COMPLETE corrected creation"))
@@ -191,7 +191,7 @@ class ReasoningAndCreationTest {
             <html><head><title>Dash</title></head>
             <body><section><canvas id="chart"></canvas></section><section><p>Details</p></section></body></html>
         """.trimIndent()
-        val dashProject = ArkEngineBuilder.buildHtmlBundle("game", "Dash", "", scrollableDashboard)
+        val dashProject = LegacyHtmlNormalizer.buildLegacyBundle("game", "Dash", "", scrollableDashboard)
         assertFalse(dashProject.htmlContent.contains("html, body { touch-action: none;"))
     }
 
@@ -398,7 +398,7 @@ class ReasoningAndCreationTest {
             <html><head><title>Mario</title></head>
             <body><div style="height:100%"><canvas id="game"></canvas></div><script>requestAnimationFrame(()=>{});</script></body></html>
         """.trimIndent()
-        val gameOut = ArkEngineBuilder.buildHtmlBundle("game", "Mario", "", marioHtml).htmlContent
+        val gameOut = LegacyHtmlNormalizer.buildLegacyBundle("game", "Mario", "", marioHtml).htmlContent
         assertTrue(gameOut.contains("""data-aio-runtime="stage""""))
         assertTrue(gameOut.contains("height: var(--aio-vh, 100dvh) !important;"))
         assertTrue(gameOut.contains("window.__aioHealLayout = healLayout"))
@@ -408,7 +408,7 @@ class ReasoningAndCreationTest {
             <html><head><title>Typewriter Beats</title></head>
             <body><main><section><button>Play</button></section><section><div>Steps</div></section></main></body></html>
         """.trimIndent()
-        val appOut = ArkEngineBuilder.buildHtmlBundle("app", "Typewriter Beats", "", beatsHtml).htmlContent
+        val appOut = LegacyHtmlNormalizer.buildLegacyBundle("app", "Typewriter Beats", "", beatsHtml).htmlContent
         assertTrue(appOut.contains("""data-aio-runtime="responsive""""))
         assertFalse(appOut.contains("""data-aio-runtime="stage""""))
         assertTrue(appOut.contains("overflow-x: hidden"))
@@ -427,9 +427,9 @@ class ReasoningAndCreationTest {
     @Test
     fun `ProgressiveContextReader distinguishes low-context Pollinations DeepSeek from 1M Gemini and splits sections cleanly`() {
         val deepseek = CatalogModel(
-            id = "deepseek",
-            providerId = ProviderId.POLLINATIONS,
-            displayName = "DeepSeek",
+            id = "deepseek/deepseek-r1:free",
+            providerId = ProviderId.OPENROUTER,
+            displayName = "DeepSeek R1 Free",
             description = "Reasoning",
             contextLength = 12_000,
             promptPricePerMillion = 0.0,
@@ -616,7 +616,7 @@ class ReasoningAndCreationTest {
             com.example.ui.components.ArtifactCategory.COMIC,
             com.example.ui.components.ArtifactClassifier.classify(
                 title = "Cyber Manga Chapter 1",
-                arkCategory = com.example.engine.ArkCategory.GAME
+                arkCategory = com.example.engine.CreationCategory.GAME
             ).category
         )
         assertEquals(
@@ -683,7 +683,7 @@ class ReasoningAndCreationTest {
             val fixedNow = 1_700_000_000_000L
             assertEquals(18_000L, com.example.ai.PollinationsRequestCoordinator.parseRetryAfterMillis("18", fixedNow))
             val wait = com.example.ai.PollinationsRequestCoordinator.recordRateLimit(
-                com.example.ai.PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY,
+                com.example.ai.PollinationsRequestCoordinator.ENDPOINT_IMAGE_PRIMARY,
                 "12",
                 fixedNow
             )
@@ -691,17 +691,17 @@ class ReasoningAndCreationTest {
             assertEquals(
                 9_000L,
                 com.example.ai.PollinationsRequestCoordinator.remainingCooldownMs(
-                    com.example.ai.PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY,
+                    com.example.ai.PollinationsRequestCoordinator.ENDPOINT_IMAGE_PRIMARY,
                     fixedNow + 3_000L
                 )
             )
             com.example.ai.PollinationsRequestCoordinator.clearCooldown(
-                com.example.ai.PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY
+                com.example.ai.PollinationsRequestCoordinator.ENDPOINT_IMAGE_PRIMARY
             )
             assertEquals(
                 0L,
                 com.example.ai.PollinationsRequestCoordinator.remainingCooldownMs(
-                    com.example.ai.PollinationsRequestCoordinator.ENDPOINT_TEXT_PRIMARY,
+                    com.example.ai.PollinationsRequestCoordinator.ENDPOINT_IMAGE_PRIMARY,
                     fixedNow + 3_000L
                 )
             )
@@ -725,7 +725,7 @@ class ReasoningAndCreationTest {
               </script>
             </body></html>
         """.trimIndent()
-        val report = com.example.engine.AioStudioBar.evaluate(badNeonVoidHtml, com.example.engine.ArkCategory.GAME)
+        val report = com.example.engine.AioStudioBar.evaluate(badNeonVoidHtml, com.example.engine.CreationCategory.GAME)
         assertFalse(report.rubric.meetsReleaseGate)
         assertTrue(report.gaps.any { it.title == "Flat placeholder art" })
         assertTrue(report.gaps.any { it.title == "Generic labels" })
@@ -1255,7 +1255,7 @@ class ReasoningAndCreationTest {
             <body><canvas id="c"></canvas><input type="range" min="1" max="10" value="3"><button aria-label="Play"><svg viewBox="0 0 24 24"></svg></button>
             <script>const ctx=document.getElementById('c').getContext('2d');ctx.createLinearGradient(0,0,10,10);</script></body></html>
         """.trimIndent()
-        val report = com.example.engine.AioStudioBar.evaluate(unstyledSliderArt, com.example.engine.ArkCategory.MOTION_GRAPHIC)
+        val report = com.example.engine.AioStudioBar.evaluate(unstyledSliderArt, com.example.engine.CreationCategory.MOTION_GRAPHIC)
         assertTrue(report.gaps.any { it.title == "Range sliders use browser defaults" })
     }
 

@@ -10,7 +10,7 @@ import com.example.core.security.GoogleWorkspaceClient
 import com.example.core.security.GoogleWorkspaceManager
 import com.example.core.security.GoogleWorkspaceScopes
 import com.example.engine.AioModelCapabilityRouter
-import com.example.engine.ArkEngineBuilder
+import com.example.engine.LegacyHtmlNormalizer
 import com.example.engine.RemoteComputeManager
 import com.example.ui.components.MarkdownBlock
 import com.example.ui.components.parseMarkdownBlocks
@@ -194,7 +194,7 @@ class StudioFixesAndFallbacksTest {
             </html>
         """.trimIndent()
 
-        val project = ArkEngineBuilder.buildHtmlBundle(
+        val project = LegacyHtmlNormalizer.buildLegacyBundle(
             kindRaw = "game",
             title = "Orbit 3D",
             subtitle = "3D Test",
@@ -275,7 +275,7 @@ class StudioFixesAndFallbacksTest {
             <script>import*as THREE from'three';interface Hud{score:number}const scene:THREE.Scene=new THREE.Scene();</script>
             </body></html>
         """.trimIndent()
-        val compiled = ArkEngineBuilder.ensurePlayableHtml(tsThreeHtml)
+        val compiled = LegacyHtmlNormalizer.ensurePlayableHtml(tsThreeHtml)
         assertTrue(compiled.contains("type=\"importmap\""))
         assertTrue(compiled.contains("type=\"module\""))
         assertTrue(compiled.contains("https://aio.ark.local/vendor/three/three.module.min.js"))

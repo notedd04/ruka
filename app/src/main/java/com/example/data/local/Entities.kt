@@ -583,3 +583,89 @@ data class CreationRegistryEntity(
     val sourceHash: String = "",
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "user_preferences",
+    indices = [
+        androidx.room.Index(value = ["category"]),
+        androidx.room.Index(value = ["updatedAtMillis"])
+    ]
+)
+data class UserPreferenceEntity(
+    @PrimaryKey val key: String,
+    val category: String = "style", // style | planning | build | media | aesthetic
+    val value: String,
+    val sourcePrompt: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "conversation_drafts",
+    indices = [
+        androidx.room.Index(value = ["updatedAtMillis"])
+    ]
+)
+data class ConversationDraftEntity(
+    @PrimaryKey val conversationId: String,
+    val draftText: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "agent_runs",
+    indices = [
+        androidx.room.Index(value = ["conversationId"]),
+        androidx.room.Index(value = ["projectId"]),
+        androidx.room.Index(value = ["status"]),
+        androidx.room.Index(value = ["updatedAtMillis"])
+    ]
+)
+data class AgentRunEntity(
+    @PrimaryKey val runId: String,
+    val conversationId: String,
+    val projectId: String,
+    val geminiSessionId: String = "",
+    val prompt: String = "",
+    val status: String = "RUNNING", // RUNNING | PAUSED | COMPLETED | FAILED | CANCELLED
+    val mediaManifestJson: String = "[]",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "agent_step_checkpoints",
+    indices = [
+        androidx.room.Index(value = ["runId", "stepIndex"]),
+        androidx.room.Index(value = ["updatedAtMillis"])
+    ]
+)
+data class AgentStepCheckpointEntity(
+    @PrimaryKey val id: String,
+    val runId: String,
+    val stepIndex: Int,
+    val stepId: String,
+    val title: String,
+    val status: String = "PENDING", // PENDING | RUNNING | COMPLETED | FAILED
+    val detail: String = "",
+    val updatedAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "agent_events",
+    indices = [
+        androidx.room.Index(value = ["runId", "createdAtMillis"]),
+        androidx.room.Index(value = ["conversationId"]),
+        androidx.room.Index(value = ["eventType"])
+    ]
+)
+data class AgentEventEntity(
+    @PrimaryKey val id: String,
+    val runId: String,
+    val conversationId: String,
+    val projectId: String,
+    val eventType: String,
+    val payloadJson: String,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+

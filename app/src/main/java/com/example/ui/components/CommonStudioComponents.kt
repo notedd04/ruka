@@ -347,31 +347,17 @@ fun ModelPickerBottomSheet(
     var readyOnly by remember { mutableStateOf(false) }
     val isWebSession = geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
     var webSessionOnly by remember(isWebSession) { mutableStateOf(isWebSession) }
-    val validWebSessionModelIds = remember {
-        setOf(
-            "gemini-4-hydrogen",
-            "gemini-2.5-flash",
-            "gemini-2.5-pro",
-            "gemini-3.0-pro",
-            "gemini-deep-research"
-        )
-    }
-
     val filtered = remember(catalog, query, freeOnly, readyOnly, connectedProviderIds, isWebSession, webSessionOnly) {
         catalog.filter { m ->
-            val passesGeminiWebCheck = if (isWebSession && m.providerId == ProviderId.GEMINI) {
-                m.id in validWebSessionModelIds
-            } else {
-                true
-            }
+            val supportsChat = m.providerId.supportsTextChat
             val passesProviderScope = if (isWebSession && webSessionOnly) {
-                m.providerId == ProviderId.GEMINI && m.id in validWebSessionModelIds
+                m.providerId == ProviderId.GEMINI
             } else {
                 true
             }
             val passesReadyCheck = !readyOnly || (m.providerId in connectedProviderIds)
 
-            passesGeminiWebCheck && passesProviderScope && passesReadyCheck && (!freeOnly || m.isFree) &&
+            supportsChat && passesProviderScope && passesReadyCheck && (!freeOnly || m.isFree) &&
                 (query.isBlank() || m.displayName.contains(query, true) ||
                     m.id.contains(query, true) || m.providerId.displayName.contains(query, true))
         }.sortedWith(
@@ -379,6 +365,7 @@ fun ModelPickerBottomSheet(
                 .thenByDescending { it.providerId == ProviderId.GEMINI }
                 .thenByDescending {
                     when {
+                        it.id == "gemini-4-helium" -> 6
                         it.id == "gemini-4-hydrogen" -> 5
                         it.id.startsWith("gemini-4") -> 4
                         it.id.startsWith("gemini-3") -> 3
@@ -387,7 +374,6 @@ fun ModelPickerBottomSheet(
                         else -> 0
                     }
                 }
-                .thenByDescending { it.providerId == ProviderId.POLLINATIONS }
                 .thenByDescending { it.providerId in connectedProviderIds }
                 .thenByDescending { it.isFree }
         )

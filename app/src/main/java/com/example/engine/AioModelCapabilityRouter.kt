@@ -88,10 +88,9 @@ object AioModelCapabilityRouter {
                 key != failedKey &&
                     key !in excludeModelKeys &&
                     m.isAvailable &&
+                    m.providerId.supportsTextChat &&
                     m.providerId !in excludeProviders &&
-                    (m.providerId in connectedProviderIds &&
-                        (m.providerId != ProviderId.POLLINATIONS ||
-                            !com.example.ai.PollinationsRequestCoordinator.isPaymentBlocked())) &&
+                    m.providerId in connectedProviderIds &&
                     !isCooldownActive(m) &&
                     (allowPaidFallback || !failedModel.isFree || m.isFree) &&
                     supportsMedia(m, needsVision = needsVision, needsVideo = needsVideo) &&
@@ -99,11 +98,10 @@ object AioModelCapabilityRouter {
             }
             .sortedWith(
                 compareByDescending<CatalogModel> { !RefusalDetector.isOverRefusalNanoModel(it) }
-                    .thenByDescending { it.providerId in connectedProviderIds && it.providerId != ProviderId.POLLINATIONS }
+                    .thenByDescending { it.providerId in connectedProviderIds }
                     .thenByDescending { if (needsVision) ModelCapability.VISION in it.capabilities else true }
                     .thenByDescending { ModelCapability.CODING in it.capabilities || ModelCapability.REASONING in it.capabilities }
                     .thenByDescending { it.providerId == ProviderId.OPENROUTER && it.isFree }
-                    .thenByDescending { it.providerId == ProviderId.POLLINATIONS }
                     .thenByDescending { it.contextLength }
             )
             .take(limit)
@@ -130,9 +128,8 @@ object AioModelCapabilityRouter {
                 key != currentKey &&
                     key !in excludeModelKeys &&
                     m.isAvailable &&
-                    (m.providerId in connectedProviderIds &&
-                        (m.providerId != ProviderId.POLLINATIONS ||
-                            !com.example.ai.PollinationsRequestCoordinator.isPaymentBlocked())) &&
+                    m.providerId.supportsTextChat &&
+                    m.providerId in connectedProviderIds &&
                     !RefusalDetector.isOverRefusalNanoModel(m) &&
                     (allowPaidFallback || !currentModel.isFree || m.isFree) &&
                     supportsMedia(m, needsVision = needsVision, needsVideo = needsVideo) &&
@@ -142,7 +139,7 @@ object AioModelCapabilityRouter {
                 compareByDescending<CatalogModel> {
                     val hay = "${it.id} ${it.displayName}".lowercase()
                     when {
-                        it.id == "gemini-4-argon" || it.id == "gemini-4-hydrogen" -> 10
+                        it.id == "gemini-4-helium" || it.id == "gemini-4-argon" || it.id == "gemini-4-hydrogen" -> 10
                         "deepseek" in hay && "r1" in hay -> 9
                         "qwen" in hay && ("coder" in hay || "32b" in hay || "72b" in hay || "3-" in hay) -> 8
                         "deepseek" in hay -> 7
@@ -152,7 +149,7 @@ object AioModelCapabilityRouter {
                         else -> 1
                     }
                 }
-                    .thenByDescending { it.providerId in connectedProviderIds && it.providerId != ProviderId.POLLINATIONS }
+                    .thenByDescending { it.providerId in connectedProviderIds }
                     .thenByDescending { it.contextLength }
             )
             .firstOrNull()
@@ -161,9 +158,8 @@ object AioModelCapabilityRouter {
     /**
      * Selects the lowest-latency free conversational model for Live Voice Calls:
      * 1. Connected Groq (`llama-3.1-8b-instant` or fastest Groq text model)
-     * 2. Gemini Neon / Flash Lite (`gemini-4-neon`, `gemini-3.5-flash-lite`)
+     * 2. Gemini Helium / Neon / Flash Lite
      * 3. Fast OpenRouter `:free` model (Llama 3.1 8B / Flash / Mistral)
-     * 4. Pollinations `mistral` / `openai`
      */
     fun selectFastVoiceModel(
         catalog: List<CatalogModel>,
@@ -174,9 +170,8 @@ object AioModelCapabilityRouter {
         val candidates = catalog.filter { m ->
             m.isAvailable &&
                 m.isFree &&
-                (m.providerId in connectedProviderIds &&
-                    (m.providerId != ProviderId.POLLINATIONS ||
-                        !com.example.ai.PollinationsRequestCoordinator.isPaymentBlocked())) &&
+                m.providerId.supportsTextChat &&
+                m.providerId in connectedProviderIds &&
                 !isCooldownActive(m) &&
                 ModelCapability.TEXT in m.capabilities &&
                 !m.id.contains("r1", ignoreCase = true) &&
@@ -190,10 +185,10 @@ object AioModelCapabilityRouter {
                 m.providerId == ProviderId.GROQ -> 90
                 m.providerId == ProviderId.GEMINI && idLower == "gemini-4-neon" -> 86
                 m.providerId == ProviderId.GEMINI && idLower == "gemini-3.5-flash-lite" -> 84
+                m.providerId == ProviderId.GEMINI && idLower == "gemini-4-helium" -> 82
                 m.providerId == ProviderId.GEMINI && idLower.contains("flash") -> 76
                 m.providerId == ProviderId.OPENROUTER && ("8b" in idLower || "flash" in idLower || "mistral" in idLower) -> 68
                 m.providerId == ProviderId.OPENROUTER -> 60
-                m.providerId == ProviderId.POLLINATIONS && ("mistral" in idLower || "openai" in idLower) -> 50
                 else -> 20
             }
         } ?: fallbackModel

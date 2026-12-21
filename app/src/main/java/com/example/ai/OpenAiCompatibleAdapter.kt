@@ -38,10 +38,10 @@ class OpenAiCompatibleAdapter(
 ) : ProviderAdapter {
 
     @Volatile
-    private var cachedModels: List<CatalogModel> = seedModels
+    private var cachedModels: List<CatalogModel> = emptyList()
 
     fun invalidateCatalogCache() {
-        cachedModels = seedModels
+        cachedModels = emptyList()
     }
 
     private fun resolveApiKey(): String {
@@ -58,12 +58,14 @@ class OpenAiCompatibleAdapter(
         val key = resolveApiKey()
         val resolvedUrl = resolveBaseUrl()
         val isReady = key.isNotBlank() && resolvedUrl.isNotBlank() && !resolvedUrl.contains("{account_id}")
+        val count = if (isReady) cachedModels.size else 0
         return ProviderHealth(
             providerId = providerId,
             configured = isReady,
-            availableModelCount = cachedModels.size,
+            availableModelCount = count,
             statusMessage = when {
-                isReady -> "Connected (${cachedModels.size} models)"
+                isReady && count > 0 -> "Connected ($count live models)"
+                isReady -> "API key configured — tap Refresh to discover models"
                 key.isNotBlank() && resolvedUrl.contains("{account_id}") ->
                     "Use ACCOUNT_ID:API_TOKEN format for ${providerId.displayName}"
                 else -> "Requires official ${providerId.displayName} API key in Settings or Secrets"
@@ -76,10 +78,10 @@ class OpenAiCompatibleAdapter(
             val apiKey = resolveApiKey()
             val resolvedUrl = resolveBaseUrl()
             if (apiKey.isBlank() || resolvedUrl.isBlank() || resolvedUrl.contains("{account_id}") || !providerId.supportsDynamicDiscovery) {
-                cachedModels = seedModels
-                return@withContext Result.success(cachedModels)
+                cachedModels = emptyList()
+                return@withContext Result.success(emptyList())
             }
-            if (!forceRefresh && cachedModels.size > seedModels.size) {
+            if (!forceRefresh && cachedModels.isNotEmpty()) {
                 return@withContext Result.success(cachedModels)
             }
             try {
@@ -94,17 +96,21 @@ class OpenAiCompatibleAdapter(
                     }
                     val body = resp.body?.string().orEmpty()
                     val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
-                    if (data.length() == 0) return@withContext Result.success(cachedModels)
+                    if (data.length() == 0) {
+                        cachedModels = emptyList()
+                        return@withContext Result.success(emptyList())
+                    }
 
                     val discovered = (0 until data.length()).mapNotNull { i ->
                         val obj = data.optJSONObject(i) ?: return@mapNotNull null
                         val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        // Use seedModels ONLY to enrich metadata of live-returned IDs; never add unverified ghost models
                         val existing = seedModels.firstOrNull { it.id == id }
-                        existing ?: CatalogModel(
+                        existing?.copy(isAvailable = true) ?: CatalogModel(
                             id = id,
                             providerId = providerId,
                             displayName = id,
-                            description = "Discovered via ${providerId.displayName} /models API",
+                            description = "Discovered live via ${providerId.displayName} /models API",
                             contextLength = 128_000,
                             promptPricePerMillion = null,
                             completionPricePerMillion = null,
@@ -112,10 +118,9 @@ class OpenAiCompatibleAdapter(
                             isAvailable = true,
                             capabilities = inferCapabilities(id)
                         )
-                    }
-                    val merged = (discovered + seedModels).distinctBy { it.id }
-                    cachedModels = merged
-                    Result.success(merged)
+                    }.distinctBy { it.id }
+                    cachedModels = discovered
+                    Result.success(discovered)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -571,18 +576,80 @@ class AnthropicAdapter(
         )
     )
 
+    @Volatile
+    private var cachedModels: List<CatalogModel> = emptyList()
+
     override suspend fun checkHealth(): ProviderHealth {
         val hasKey = keyVault.getKey(SecretProviderKey.ANTHROPIC).isNotBlank()
+        val count = if (hasKey) cachedModels.size else 0
         return ProviderHealth(
             providerId = ProviderId.ANTHROPIC,
             configured = hasKey,
-            availableModelCount = models.size,
-            statusMessage = if (hasKey) "Anthropic API key configured" else "Add official Anthropic API key in Settings"
+            availableModelCount = count,
+            statusMessage = when {
+                hasKey && count > 0 -> "Anthropic connected ($count live models)"
+                hasKey -> "Anthropic API key configured — tap Refresh to discover models"
+                else -> "Add official Anthropic API key in Settings"
+            }
         )
     }
 
     override suspend fun discoverModels(forceRefresh: Boolean): Result<List<CatalogModel>> =
-        Result.success(models)
+        withContext(Dispatchers.IO) {
+            val apiKey = keyVault.getKey(SecretProviderKey.ANTHROPIC).trim()
+            if (apiKey.isBlank()) {
+                cachedModels = emptyList()
+                return@withContext Result.success(emptyList())
+            }
+            if (!forceRefresh && cachedModels.isNotEmpty()) {
+                return@withContext Result.success(cachedModels)
+            }
+            try {
+                val req = Request.Builder()
+                    .url("https://api.anthropic.com/v1/models")
+                    .header("x-api-key", apiKey)
+                    .header("anthropic-version", "2023-06-01")
+                    .header("Accept", "application/json")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.success(cachedModels)
+                    }
+                    val body = resp.body?.string().orEmpty()
+                    val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
+                    val discovered = (0 until data.length()).mapNotNull { i ->
+                        val obj = data.optJSONObject(i) ?: return@mapNotNull null
+                        val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        val display = obj.optString("display_name", id).ifBlank { id }
+                        val existing = models.firstOrNull { it.id == id }
+                        existing?.copy(isAvailable = true) ?: CatalogModel(
+                            id = id,
+                            providerId = ProviderId.ANTHROPIC,
+                            displayName = display,
+                            description = "Discovered live via Anthropic /v1/models API.",
+                            contextLength = 200_000,
+                            promptPricePerMillion = null,
+                            completionPricePerMillion = null,
+                            isFree = false,
+                            isAvailable = true,
+                            capabilities = setOf(
+                                ModelCapability.TEXT,
+                                ModelCapability.STREAMING,
+                                ModelCapability.CODING,
+                                ModelCapability.REASONING,
+                                ModelCapability.VISION
+                            )
+                        )
+                    }.distinctBy { it.id }
+                    cachedModels = discovered
+                    Result.success(discovered)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                Result.success(cachedModels)
+            }
+        }
 
     override fun streamChat(request: NormalizedChatRequest): Flow<NormalizedStreamEvent> = flow {
         val apiKey = keyVault.getKey(SecretProviderKey.ANTHROPIC)

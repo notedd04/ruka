@@ -77,7 +77,7 @@ import com.example.engine.AioIconDesign
 import com.example.engine.AioIconShape
 import com.example.engine.AioIconStudioEngine
 import com.example.engine.AioIconSymbol
-import com.example.engine.ArkCategory
+import com.example.engine.CreationCategory
 import com.example.engine.HomeShortcutInstaller
 import com.example.engine.VerifiedApkArtifact
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -106,7 +106,7 @@ fun AppInstallWizardDialog(
     initialTitle: String,
     contentHash: String,
     compiledHtml: String,
-    categoryHint: ArkCategory? = null,
+    categoryHint: CreationCategory? = null,
     sourceThumbFile: File? = null,
     onCloudBuildRequested: ((appLabel: String, compiledHtml: String) -> Unit)? = null,
     onResultToast: (String) -> Unit,

@@ -19,10 +19,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,9 +32,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,18 +46,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import com.example.core.AioContainer
 import com.example.gemini.protocol.GeminiMediaItem
 import kotlinx.coroutines.launch
 
 /**
- * Lyria-style inline media player card (Spec v2 Section 7.1):
- * - Streams through the local cookie-injecting loopback proxy so playback starts before full download.
- * - Nothing is written permanently until the user taps Save.
+ * Inline media player card backed by the authenticated loopback proxy with explicit
+ * Fetch failed — Retry states for both images and audio.
  */
 @Composable
 fun GeminiMediaPlayerCard(
@@ -66,8 +71,9 @@ fun GeminiMediaPlayerCard(
     val scope = rememberCoroutineScope()
     var isSaving by remember { mutableStateOf(false) }
     var savedLabel by remember { mutableStateOf<String?>(null) }
+    var retryNonce by remember { mutableIntStateOf(0) }
 
-    val proxiedUrl = remember(accountId, item.url) {
+    val proxiedUrl = remember(accountId, item.url, retryNonce) {
         if (accountId.isNotBlank() && item.url.startsWith("https://")) {
             container.localMediaProxy.registerPlayableUrl(accountId, item)
         } else {
@@ -77,19 +83,67 @@ fun GeminiMediaPlayerCard(
 
     if (item.kind == com.example.gemini.protocol.GeminiMediaKind.IMAGE) {
         Surface(
-            modifier = modifier.fillMaxWidth(),
+            modifier = modifier
+                .fillMaxWidth()
+                .testTag("gemini_media_image_card"),
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                AsyncImage(
-                    model = proxiedUrl,
+                SubcomposeAsyncImage(
+                    model = "$proxiedUrl${if (proxiedUrl.contains("?")) "&" else "?"}r=$retryNonce",
                     contentDescription = item.title.ifBlank { "Generated image" },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
+                        .height(220.dp),
+                    loading = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                        }
+                    },
+                    error = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                Icons.Rounded.BrokenImage,
+                                contentDescription = "Image fetch failed",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Fetch failed — tap Retry",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            TextButton(
+                                onClick = { retryNonce++ },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("gemini_media_image_retry_btn")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry")
+                            }
+                        }
+                    }
                 )
                 Row(
                     modifier = Modifier
@@ -124,7 +178,9 @@ fun GeminiMediaPlayerCard(
                                 }
                             }
                         },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("gemini_media_image_save_btn")
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -138,15 +194,20 @@ fun GeminiMediaPlayerCard(
 
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
+    var audioFailed by remember { mutableStateOf(false) }
     val playerHolder = remember { mutableStateOf<MediaPlayer?>(null) }
+
+    fun releasePlayer() {
+        runCatching {
+            playerHolder.value?.stop()
+            playerHolder.value?.release()
+        }
+        playerHolder.value = null
+    }
 
     DisposableEffect(proxiedUrl) {
         onDispose {
-            runCatching {
-                playerHolder.value?.stop()
-                playerHolder.value?.release()
-            }
-            playerHolder.value = null
+            releasePlayer()
         }
     }
 
@@ -157,11 +218,13 @@ fun GeminiMediaPlayerCard(
             isPlaying = false
             return
         }
-        if (current != null) {
+        if (current != null && !audioFailed) {
             runCatching { current.start() }
             isPlaying = true
             return
         }
+        releasePlayer()
+        audioFailed = false
         isBuffering = true
         val mp = MediaPlayer().apply {
             setAudioAttributes(
@@ -173,6 +236,7 @@ fun GeminiMediaPlayerCard(
             setDataSource(proxiedUrl)
             setOnPreparedListener {
                 isBuffering = false
+                audioFailed = false
                 it.start()
                 isPlaying = true
             }
@@ -182,7 +246,7 @@ fun GeminiMediaPlayerCard(
             setOnErrorListener { _, _, _ ->
                 isBuffering = false
                 isPlaying = false
-                Toast.makeText(context, "Could not stream this audio clip.", Toast.LENGTH_SHORT).show()
+                audioFailed = true
                 true
             }
             prepareAsync()
@@ -191,10 +255,12 @@ fun GeminiMediaPlayerCard(
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("gemini_media_audio_card"),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, if (audioFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
             modifier = Modifier
@@ -236,28 +302,48 @@ fun GeminiMediaPlayerCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = savedLabel ?: "Stream only · tap Save to keep",
+                    text = when {
+                        audioFailed -> "Fetch failed — tap Retry"
+                        savedLabel != null -> savedLabel.orEmpty()
+                        else -> "Stream only · tap Save to keep"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (audioFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
             IconButton(
-                onClick = ::togglePlayback,
+                onClick = {
+                    if (audioFailed) {
+                        retryNonce++
+                        releasePlayer()
+                        audioFailed = false
+                    }
+                    togglePlayback()
+                },
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .background(if (audioFailed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer)
+                    .testTag("gemini_media_audio_play_retry_btn")
             ) {
                 if (isBuffering) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
                     Icon(
-                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        when {
+                            audioFailed -> Icons.Rounded.Refresh
+                            isPlaying -> Icons.Rounded.Pause
+                            else -> Icons.Rounded.PlayArrow
+                        },
+                        contentDescription = when {
+                            audioFailed -> "Retry audio"
+                            isPlaying -> "Pause"
+                            else -> "Play"
+                        },
+                        tint = if (audioFailed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
@@ -280,7 +366,9 @@ fun GeminiMediaPlayerCard(
                         }
                     }
                 },
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("gemini_media_audio_save_btn")
             ) {
                 Icon(
                     Icons.Rounded.Download,

@@ -50,13 +50,13 @@ object AioFormat {
     private val IDENT = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
     private val DARK_DEFAULT_CATEGORIES = setOf(
-        ArkCategory.GAME,
-        ArkCategory.OPEN_WORLD,
-        ArkCategory.MOTION_GRAPHIC,
-        ArkCategory.MUSIC_PLAYER,
-        ArkCategory.AI_PLAYGROUND,
-        ArkCategory.SIMULATION,
-        ArkCategory.VISUAL_NOVEL
+        CreationCategory.GAME,
+        CreationCategory.OPEN_WORLD,
+        CreationCategory.MOTION_GRAPHIC,
+        CreationCategory.MUSIC_PLAYER,
+        CreationCategory.AI_PLAYGROUND,
+        CreationCategory.SIMULATION,
+        CreationCategory.VISUAL_NOVEL
     )
 
     fun isAioSource(text: String): Boolean {
@@ -132,7 +132,7 @@ object AioFormat {
                 "logic" -> {
                     val code = unwrapScriptTag(body).trim()
                     val lang = attrs["lang"]?.lowercase().orEmpty()
-                    scripts += if (lang == "ts" || lang == "typescript") ArkAuditEngine.transpileTypeScriptToJs(code) else code
+                    scripts += if (lang == "ts" || lang == "typescript") CodeSyntaxAuditor.transpileTypeScriptToJs(code) else code
                 }
                 "data" -> {
                     val name = attrs["name"]

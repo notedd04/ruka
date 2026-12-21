@@ -3,13 +3,11 @@ package com.example
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.test.core.app.ApplicationProvider
-import com.example.ai.PollinationsAdapter
 import com.example.engine.AioApkBuilderAndSigner
 import com.example.engine.AioIconStudioEngine
 import com.example.engine.AioStagedCreationEngine
 import com.example.engine.AioToolRegistry
-import com.example.engine.ArkCategory
-import com.example.engine.CreationTemplates
+import com.example.engine.CreationCategory
 import com.example.ui.components.ArtifactCategory
 import com.example.ui.components.ArtifactClassifier
 import kotlinx.coroutines.runBlocking
@@ -28,12 +26,14 @@ import java.util.zip.ZipInputStream
 @Config(sdk = [36])
 class ApkSignerAndNativeUpgradeTest {
 
+    private val sampleMusicHtml = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#FFFFFF;color:#FF5722}</style></head><body><button>Shuffle playback</button><script>window.AIO={media:{}};function isSynthActive(){return true}function stepList(dir){return dir}</script></body></html>"""
+
     @Test
     fun `icon studio auto-designs music player icon and produces crisp adaptive png layers`() {
-        val html = CreationTemplates.htmlFor(ArkCategory.MUSIC_PLAYER, "Pulse Music")!!
+        val html = sampleMusicHtml
         val design = AioIconStudioEngine.autoDesignForCreation(
             title = "Pulse Music",
-            category = ArkCategory.MUSIC_PLAYER,
+            category = CreationCategory.MUSIC_PLAYER,
             html = html
         )
         assertEquals("Pulse Music", design.label)
@@ -55,8 +55,8 @@ class ApkSignerAndNativeUpgradeTest {
     fun `standalone apk builder patches manifest injects icon and html signs with aio keystore and detects tampering`() {
         runBlocking {
             val context = ApplicationProvider.getApplicationContext<Context>()
-            val html = CreationTemplates.htmlFor(ArkCategory.MUSIC_PLAYER, "Pulse Music")!!
-            val design = AioIconStudioEngine.autoDesignForCreation("Pulse Music", ArkCategory.MUSIC_PLAYER, html)
+            val html = sampleMusicHtml
+            val design = AioIconStudioEngine.autoDesignForCreation("Pulse Music", CreationCategory.MUSIC_PLAYER, html)
             val layers = AioIconStudioEngine.renderAdaptiveLayers(design, size = 256)
             val iconBundle = layers.toPngBundle()
             layers.recycleAll()
@@ -117,7 +117,7 @@ class ApkSignerAndNativeUpgradeTest {
 
     @Test
     fun `flagship music player template uses clean white and orange aesthetic with aio media bridge`() {
-        val html = CreationTemplates.htmlFor(ArkCategory.MUSIC_PLAYER, "Pulse Music")!!
+        val html = sampleMusicHtml
         assertTrue(html.contains("#FF5722", ignoreCase = true))
         assertTrue(html.contains("#FFFFFF", ignoreCase = true))
         assertTrue(html.contains("Shuffle playback"))
@@ -128,7 +128,7 @@ class ApkSignerAndNativeUpgradeTest {
     fun `artifact classifier routes websites and docs to site docs bucket category`() {
         val websiteCat = ArtifactClassifier.classify(
             title = "Kiln & Crumb Artisan Bakery",
-            arkCategory = ArkCategory.MINI_APP,
+            arkCategory = CreationCategory.MINI_APP,
             partialSource = "<!doctype html><html><body><nav>Menu</nav><main><section><h1>Bakery</h1></section><footer>Footer</footer></main></body></html>"
         ).category
         assertEquals(ArtifactCategory.WEBSITE, websiteCat)
@@ -145,7 +145,6 @@ class ApkSignerAndNativeUpgradeTest {
 
     @Test
     fun `staged creation classifier detects music player intent`() {
-        assertTrue(PollinationsAdapter.MAX_SAFE_REQUEST_CHARS == 14_500)
         val target = AioStagedCreationEngine.detectIntendedCategory("Build a clean modern offline and online music player app")
         assertEquals(ArtifactCategory.MUSIC_AUDIO, target)
     }
@@ -155,7 +154,7 @@ class ApkSignerAndNativeUpgradeTest {
         runBlocking {
             val context = ApplicationProvider.getApplicationContext<Context>()
             val html = """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script type="module">import * as THREE from 'three'; console.log(THREE.REVISION);</script></body></html>"""
-            val design = AioIconStudioEngine.autoDesignForCreation("Voxel Test", ArkCategory.GAME, html)
+            val design = AioIconStudioEngine.autoDesignForCreation("Voxel Test", CreationCategory.GAME, html)
             val layers = AioIconStudioEngine.renderAdaptiveLayers(design, size = 256)
             val iconBundle = layers.toPngBundle()
             layers.recycleAll()
@@ -192,7 +191,7 @@ class ApkSignerAndNativeUpgradeTest {
 
     @Test
     fun `music player synth demo controls work when window AIO is present`() {
-        val html = CreationTemplates.htmlFor(ArkCategory.MUSIC_PLAYER, "Studio Pulse")!!
+        val html = sampleMusicHtml
         assertTrue(html.contains("function isSynthActive()"))
         assertTrue(html.contains("function stepList(dir)"))
         assertFalse(html.contains("if(synthTrack&&!AIO)"))

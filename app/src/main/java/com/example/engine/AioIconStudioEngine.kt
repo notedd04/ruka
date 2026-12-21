@@ -98,17 +98,17 @@ object AioIconStudioEngine {
 
     fun autoDesignForCreation(
         title: String,
-        category: ArkCategory,
+        category: CreationCategory,
         html: String = ""
     ): AioIconDesign {
         val cleanLabel = title.trim().ifBlank { "AIO App" }.take(28)
         val extracted = extractCssHexColors(html)
         val defaultPreset = when (category) {
-            ArkCategory.MUSIC_PLAYER -> presets[1]
-            ArkCategory.GAME, ArkCategory.OPEN_WORLD, ArkCategory.SIMULATION -> presets[2]
-            ArkCategory.WEBSITE, ArkCategory.DATA_VISUAL, ArkCategory.UTILITY_DASHBOARD -> presets[0]
-            ArkCategory.DOCUMENT, ArkCategory.PRESENTATION -> presets[5]
-            ArkCategory.MINI_APP, ArkCategory.PRODUCTION_APP -> presets[3]
+            CreationCategory.MUSIC_PLAYER -> presets[1]
+            CreationCategory.GAME, CreationCategory.OPEN_WORLD, CreationCategory.SIMULATION -> presets[2]
+            CreationCategory.WEBSITE, CreationCategory.DATA_VISUAL, CreationCategory.UTILITY_DASHBOARD -> presets[0]
+            CreationCategory.DOCUMENT, CreationCategory.PRESENTATION -> presets[5]
+            CreationCategory.MINI_APP, CreationCategory.PRODUCTION_APP -> presets[3]
             else -> presets[abs(cleanLabel.hashCode()) % presets.size]
         }
 
@@ -134,7 +134,7 @@ object AioIconStudioEngine {
 
     fun inferSymbolForConcept(
         concept: String,
-        category: ArkCategory = ArkCategory.MINI_APP
+        category: CreationCategory = CreationCategory.MINI_APP
     ): AioIconSymbol {
         val lower = concept.lowercase()
         return when {
@@ -145,12 +145,12 @@ object AioIconStudioEngine {
             listOf("code", "terminal", "ide", "compiler", "dev", "git", "regex", "json", "script").any { it in lower } -> AioIconSymbol.CODE
             listOf("ai", "spark", "magic", "shader", "motion", "orbit", "galaxy", "studio", "canvas", "draw").any { it in lower } -> AioIconSymbol.SPARK
             else -> when (category) {
-                ArkCategory.MUSIC_PLAYER -> AioIconSymbol.MUSIC
-                ArkCategory.GAME, ArkCategory.OPEN_WORLD, ArkCategory.SIMULATION -> AioIconSymbol.GAME
-                ArkCategory.WEBSITE -> AioIconSymbol.GLOBE
-                ArkCategory.DOCUMENT, ArkCategory.PRESENTATION -> AioIconSymbol.DOC
-                ArkCategory.AI_PLAYGROUND, ArkCategory.MOTION_GRAPHIC -> AioIconSymbol.SPARK
-                ArkCategory.UTILITY_DASHBOARD, ArkCategory.DATA_VISUAL -> AioIconSymbol.CODE
+                CreationCategory.MUSIC_PLAYER -> AioIconSymbol.MUSIC
+                CreationCategory.GAME, CreationCategory.OPEN_WORLD, CreationCategory.SIMULATION -> AioIconSymbol.GAME
+                CreationCategory.WEBSITE -> AioIconSymbol.GLOBE
+                CreationCategory.DOCUMENT, CreationCategory.PRESENTATION -> AioIconSymbol.DOC
+                CreationCategory.AI_PLAYGROUND, CreationCategory.MOTION_GRAPHIC -> AioIconSymbol.SPARK
+                CreationCategory.UTILITY_DASHBOARD, CreationCategory.DATA_VISUAL -> AioIconSymbol.CODE
                 else -> AioIconSymbol.MONOGRAM
             }
         }
@@ -159,7 +159,7 @@ object AioIconStudioEngine {
     fun applyCustomConcept(
         current: AioIconDesign,
         concept: String,
-        category: ArkCategory
+        category: CreationCategory
     ): AioIconDesign {
         val trimmed = concept.trim()
         if (trimmed.isBlank()) return current
@@ -177,7 +177,7 @@ object AioIconStudioEngine {
 
     fun regenerateDesign(
         current: AioIconDesign,
-        category: ArkCategory,
+        category: CreationCategory,
         conceptHint: String = "",
         salt: Int = 1
     ): AioIconDesign {

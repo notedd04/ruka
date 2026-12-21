@@ -84,10 +84,17 @@ class AioLocalShellEngine(
             }
         }
         val combined = outputs.joinToString("\n").take(MAX_OUTPUT_CHARS).ifBlank { "(exit $lastExit)" }
+        val hasMissingFile = combined.contains("NOT_FOUND") ||
+            combined.contains("No such file", ignoreCase = true)
+        val effectiveExit = if (lastExit == 0 && hasMissingFile) 1 else lastExit
         ShellExecOutput(
-            exitCode = lastExit,
+            exitCode = effectiveExit,
             output = combined,
-            summary = if (lastExit == 0) "dusk ok: ${cmdTrimmed.take(48)}" else "dusk exit=$lastExit: ${cmdTrimmed.take(48)}",
+            summary = when {
+                hasMissingFile -> "dusk NOT_FOUND (exit $effectiveExit): ${cmdTrimmed.take(44)}"
+                effectiveExit == 0 -> "dusk ok: ${cmdTrimmed.take(48)}"
+                else -> "dusk exit=$effectiveExit: ${cmdTrimmed.take(48)}"
+            },
             currentCwd = formatCwd(projectId, projectDir)
         )
     }

@@ -93,6 +93,9 @@ class AioContainer(context: Context) {
         legacyGeminiAdapter = geminiAdapter,
         webSessionVault = webSessionVault
     )
+    val agentEventCoordinator = com.example.engine.AgentEventCoordinator(
+        dao = database.agentPersistenceDao()
+    )
     val geminiAccountSyncCoordinator = GeminiAccountSyncCoordinator(
         context = appContext,
         database = database,
@@ -182,7 +185,6 @@ class AioContainer(context: Context) {
     val providerRegistry = ProviderRegistry(
         listOf(
             unifiedGeminiAdapter,
-            pollinationsAdapter,
             openRouterAdapter,
             groqAdapter,
             cerebrasAdapter,

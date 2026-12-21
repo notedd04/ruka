@@ -1,90 +1,20 @@
 package com.example.engine
 
-import java.security.MessageDigest
+import com.example.data.local.AgentPersistenceDao
+import com.example.data.local.AgentRunEntity
+import com.example.data.local.AgentStepCheckpointEntity
+import java.text.SimpleDateFormat
 import java.util.Locale
-
-data class ToolWatchdogDecision(
-    val allowed: Boolean,
-    val abortReason: String? = null,
-    val totalCallsSoFar: Int = 0,
-    val identicalCount: Int = 0
-)
+import java.util.TimeZone
 
 /**
- * Runtime Loop Watchdog & Structured Same-Chat Repair Payload (TRD v22 Tickets 6 & 8).
- *
- * Protects AIO's agentic execution loop from infinite tool loops and silent stream hangs:
- * - Aborts when the same tool invocation hash is emitted 3 times (`maxIdenticalCalls = 3`)
- * - Caps total tool calls per turn (`maxToolCallsPerTurn = 25`)
- * - Detects stalled streams after 60s of zero stream tokens/events (`streamStallTimeoutMs = 60_000L`)
- */
-class ToolLoopWatchdog(
-    val maxToolCallsPerTurn: Int = DEFAULT_MAX_TOOL_CALLS_PER_TURN,
-    val maxIdenticalCalls: Int = DEFAULT_MAX_IDENTICAL_CALLS,
-    val streamStallTimeoutMs: Long = DEFAULT_STREAM_STALL_TIMEOUT_MS
-) {
-    private var totalCalls: Int = 0
-    private val hashCounts = mutableMapOf<String, Int>()
-    @Volatile
-    var lastStreamActivityAtMs: Long = System.currentTimeMillis()
-        private set
-
-    fun markStreamActivity(nowMs: Long = System.currentTimeMillis()) {
-        lastStreamActivityAtMs = nowMs
-    }
-
-    fun isStreamStalled(nowMs: Long = System.currentTimeMillis()): Boolean =
-        (nowMs - lastStreamActivityAtMs) >= streamStallTimeoutMs
-
-    fun recordToolCall(toolName: String, normalizedArgs: String): ToolWatchdogDecision {
-        totalCalls++
-        if (totalCalls > maxToolCallsPerTurn) {
-            return ToolWatchdogDecision(
-                allowed = false,
-                abortReason = "LOOP_CAP_EXCEEDED: Aborted after reaching max $maxToolCallsPerTurn tool calls in this turn.",
-                totalCallsSoFar = totalCalls,
-                identicalCount = 0
-            )
-        }
-        val sigHash = hashSignature(toolName.trim().lowercase(Locale.ROOT) + "::" + normalizedArgs.trim())
-        val count = (hashCounts[sigHash] ?: 0) + 1
-        hashCounts[sigHash] = count
-        if (count >= maxIdenticalCalls) {
-            return ToolWatchdogDecision(
-                allowed = false,
-                abortReason = "IDENTICAL_TOOL_LOOP: '$toolName' was repeated $count times with identical arguments. Stopping loop cleanly.",
-                totalCallsSoFar = totalCalls,
-                identicalCount = count
-            )
-        }
-        return ToolWatchdogDecision(
-            allowed = true,
-            abortReason = null,
-            totalCallsSoFar = totalCalls,
-            identicalCount = count
-        )
-    }
-
-    companion object {
-        const val DEFAULT_MAX_TOOL_CALLS_PER_TURN = 25
-        const val DEFAULT_MAX_IDENTICAL_CALLS = 3
-        const val DEFAULT_STREAM_STALL_TIMEOUT_MS = 60_000L
-
-        fun hashSignature(input: String): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-            return digest.take(8).joinToString("") { "%02x".format(it) }
-        }
-    }
-}
-
-/**
- * Structured error payload emitted from Console / Pre-render Inspector so "Fix in Chat"
- * lands cleanly inside the SAME active conversation with symbol/line/snippet context.
+ * Structured runtime repair payload routed from the GameWindow / Pre-render Inspector back into
+ * the active chat thread without resetting conversation state.
  */
 data class AioRepairRequest(
     val title: String,
     val sourceFile: String = "index.html",
-    val errors: List<String>,
+    val errors: List<String> = emptyList(),
     val lineNumber: Int? = null,
     val symbolName: String? = null,
     val codeSnippet: String = "",
@@ -92,74 +22,167 @@ data class AioRepairRequest(
     val conversationId: String? = null
 ) {
     fun buildRepairPrompt(): String = buildString {
-        append("Repair the following verified runtime/static error(s) in \"$title\" ($sourceFile) ")
-        append("inside THIS same conversation.\n")
-        append("Instructions:\n")
-        append("1. Inspect the active index first via `get_index_overview` / `read_symbol` / `read_region` — NEVER rewrite untouched features.\n")
-        append("2. Preserve the app identity lock (name/icon/palette) and all existing working features.\n")
-        append("3. Patch incrementally via `patch_symbol` / `patch_region` / `apply_patch` (or return the corrected creation fence if single-file HTML/AIO) and run `validate_index`.\n\n")
-        append("Reported Errors (${errors.size}):\n")
-        errors.filter { it.isNotBlank() }.distinct().take(8).forEach { err ->
-            append("- ").append(err).append('\n')
-        }
-        if (lineNumber != null || !symbolName.isNullOrBlank()) {
-            append("\nMapped Location: ")
-            if (!symbolName.isNullOrBlank()) append("symbol=`").append(symbolName).append("` ")
-            if (lineNumber != null) append("at L").append(lineNumber)
-            append('\n')
+        append("Fix the runtime issue in `").append(sourceFile.ifBlank { "index.html" }).append("`")
+        if (title.isNotBlank()) append(" (").append(title).append(")")
+        append(".\n")
+        if (lineNumber != null) append("- Line: `").append(lineNumber).append("`\n")
+        if (!symbolName.isNullOrBlank()) append("- Symbol: symbol=`").append(symbolName).append("`\n")
+        if (errors.isNotEmpty()) {
+            append("- Errors:\n")
+            errors.take(6).forEach { err ->
+                append("  - ").append(err.trim()).append('\n')
+            }
         }
         if (codeSnippet.isNotBlank()) {
-            append("\nOffending Code Window:\n```html\n")
-            append(codeSnippet.trim())
-            append("\n```\n")
+            append("\nRelevant snippet:\n```\n").append(codeSnippet.trim().take(1200)).append("\n```\n")
         }
         if (stackTrace.isNotBlank()) {
-            append("\nConsole / Stack Context:\n```\n")
-            append(stackTrace.trim().take(1200))
-            append("\n```\n")
+            append("\nRecent console/stack:\n```\n").append(stackTrace.trim().take(1000)).append("\n```\n")
         }
+        append("\nPatch the root cause cleanly and verify before returning.")
+    }.trim()
+}
+
+data class WatchdogDecision(
+    val allowed: Boolean,
+    val abortReason: String? = null
+)
+
+/**
+ * Guards agentic tool loops and streaming calls against runaway loops, repeated identical calls,
+ * and silent stalls.
+ */
+class ToolLoopWatchdog(
+    private val maxToolCallsPerTurn: Int = DEFAULT_MAX_TOOL_CALLS_PER_TURN,
+    private val maxIdenticalCalls: Int = DEFAULT_MAX_IDENTICAL_CALLS,
+    private val streamStallTimeoutMs: Long = DEFAULT_STREAM_STALL_TIMEOUT_MS
+) {
+    private var totalCalls = 0
+    private val callCounts = mutableMapOf<String, Int>()
+    @Volatile
+    private var lastActivityMs: Long = System.currentTimeMillis()
+
+    fun markStreamActivity(nowMs: Long = System.currentTimeMillis()) {
+        lastActivityMs = nowMs
+    }
+
+    fun isStreamStalled(nowMs: Long = System.currentTimeMillis()): Boolean =
+        (nowMs - lastActivityMs) > streamStallTimeoutMs
+
+    fun recordToolCall(toolName: String, rawArgsJson: String): WatchdogDecision {
+        totalCalls++
+        if (totalCalls > maxToolCallsPerTurn) {
+            return WatchdogDecision(
+                allowed = false,
+                abortReason = "MAX_TOOL_CALLS_REACHED: Stopped after $maxToolCallsPerTurn tool calls to prevent a runaway loop."
+            )
+        }
+        val key = "${toolName.trim().lowercase()}:${rawArgsJson.trim().hashCode()}"
+        val count = (callCounts[key] ?: 0) + 1
+        callCounts[key] = count
+        if (count >= maxIdenticalCalls) {
+            return WatchdogDecision(
+                allowed = false,
+                abortReason = "IDENTICAL_TOOL_LOOP: Stopped after repeating `$toolName` $count times with identical arguments."
+            )
+        }
+        return WatchdogDecision(allowed = true)
+    }
+
+    companion object {
+        const val DEFAULT_MAX_TOOL_CALLS_PER_TURN = 25
+        const val DEFAULT_MAX_IDENTICAL_CALLS = 3
+        const val DEFAULT_STREAM_STALL_TIMEOUT_MS = 65_000L
     }
 }
 
-object CrashRecoveryCoordinator {
+/**
+ * Inspects Room-persisted agent_runs on app relaunch and recovers any interrupted RUNNING work
+ * from its last durable step checkpoint so crashes or background kills lose zero progress.
+ */
+data class RecoverableAgentRun(
+    val run: AgentRunEntity,
+    val checkpoints: List<AgentStepCheckpointEntity>,
+    val nextPendingStep: AgentStepCheckpointEntity?
+)
 
-    /** Parses `Retry-After` duration in milliseconds from header value or HTTP error text. */
-    fun parseRetryAfterMillis(headerValue: String?, errorMessage: String? = null, defaultMs: Long = 45_000L): Long {
-        val cleanHeader = headerValue?.trim().orEmpty()
-        if (cleanHeader.isNotBlank()) {
-            cleanHeader.toLongOrNull()?.let { sec ->
-                return (sec * 1000L).coerceIn(2_000L, 86_400_000L)
-            }
+class CrashRecoveryCoordinator(
+    private val dao: AgentPersistenceDao? = null
+) {
+    suspend fun findInterruptedRuns(): List<RecoverableAgentRun> {
+        val activeDao = dao ?: return emptyList()
+        val active = activeDao.listActiveRuns()
+        return active.map { run ->
+            val cps = activeDao.listCheckpointsForRun(run.runId)
+            val next = cps.firstOrNull { it.status == "RUNNING" || it.status == "PENDING" }
+            RecoverableAgentRun(run = run, checkpoints = cps, nextPendingStep = next)
         }
-        val msg = errorMessage.orEmpty()
-        Regex("""retry\s+in\s+(\d+)\s*([smh])""", RegexOption.IGNORE_CASE).find(msg)?.let { m ->
-            val n = m.groupValues[1].toLongOrNull() ?: return@let
-            val unit = m.groupValues[2].lowercase(Locale.ROOT)
-            val ms = when (unit) {
-                "h" -> n * 3_600_000L
-                "m" -> n * 60_000L
-                else -> n * 1_000L
-            }
-            return ms.coerceIn(2_000L, 86_400_000L)
-        }
-        Regex("""(\d+)\s*s\s*remaining""", RegexOption.IGNORE_CASE).find(msg)?.let { m ->
-            val sec = m.groupValues[1].toLongOrNull()
-            if (sec != null) return (sec * 1000L).coerceIn(2_000L, 86_400_000L)
-        }
-        return defaultMs
     }
 
-    /** Formats remaining cooldown duration cleanly without any commercial upsell copy. */
-    fun formatCooldownRemaining(resetAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
-        val remSec = ((resetAtMillis - nowMillis) / 1000L).coerceAtLeast(0L)
-        if (remSec <= 0L) return "ready"
-        val hrs = remSec / 3600L
-        val mins = (remSec % 3600L) / 60L
-        val secs = remSec % 60L
-        return when {
-            hrs > 0L -> "${hrs}h ${mins}m"
-            mins > 0L -> "${mins}m ${secs}s"
-            else -> "${secs}s"
+    suspend fun markPausedForRecovery(runId: String) {
+        val activeDao = dao ?: return
+        val existing = activeDao.getRunById(runId) ?: return
+        activeDao.upsertRun(existing.copy(status = "PAUSED", updatedAtMillis = System.currentTimeMillis()))
+    }
+
+    companion object {
+        private val RETRY_SECONDS_RE = Regex(
+            """retry\s*(?:after|in)\s*(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec|seconds?|m|min|minutes?|h|hr|hours?)?""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun parseRetryAfterMillis(
+            headerValue: String? = null,
+            errorMessage: String? = null,
+            defaultMs: Long = 45_000L
+        ): Long {
+            val hdr = headerValue?.trim().orEmpty()
+            if (hdr.isNotBlank()) {
+                hdr.toLongOrNull()?.let { sec ->
+                    if (sec > 0L) return (sec * 1000L).coerceIn(1_000L, 24L * 60L * 60L * 1000L)
+                }
+                val parsedDate = runCatching {
+                    SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("GMT")
+                    }.parse(hdr)?.time
+                }.getOrNull()
+                if (parsedDate != null) {
+                    val delta = parsedDate - System.currentTimeMillis()
+                    if (delta > 0L) return delta.coerceIn(1_000L, 24L * 60L * 60L * 1000L)
+                }
+            }
+
+            val msg = errorMessage.orEmpty()
+            if (msg.isNotBlank()) {
+                val m = RETRY_SECONDS_RE.find(msg)
+                if (m != null) {
+                    val value = m.groupValues[1].toDoubleOrNull() ?: 0.0
+                    val unit = m.groupValues[2].lowercase()
+                    val mult = when {
+                        unit.startsWith("ms") || unit.startsWith("millisecond") -> 1.0
+                        unit.startsWith("h") -> 3_600_000.0
+                        unit.startsWith("m") -> 60_000.0
+                        else -> 1_000.0
+                    }
+                    val ms = (value * mult).toLong()
+                    if (ms > 0L) return ms.coerceIn(1_000L, 24L * 60L * 60L * 1000L)
+                }
+            }
+
+            return defaultMs.coerceIn(1_000L, 24L * 60L * 60L * 1000L)
+        }
+
+        fun formatCooldownRemaining(resetAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+            val remainingSec = ((resetAtMillis - nowMillis) / 1000L).coerceAtLeast(0L)
+            if (remainingSec <= 0L) return "ready"
+            val hours = remainingSec / 3600L
+            val mins = (remainingSec % 3600L) / 60L
+            val secs = remainingSec % 60L
+            return when {
+                hours > 0L -> "${hours}h ${mins}m"
+                mins > 0L -> "${mins}m ${secs}s"
+                else -> "${secs}s"
+            }
         }
     }
 }

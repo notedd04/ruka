@@ -85,7 +85,7 @@ object AioApkBuilderAndSigner {
 
             val targetPkg = buildSafePackageName(title, contentHash)
             val cleanLabel = title.trim().ifBlank { "AIO App" }.take(28)
-            val normalizedHtml = ArkEngineBuilder.ensurePlayableHtml(compiledHtml)
+            val normalizedHtml = LegacyHtmlNormalizer.ensurePlayableHtml(compiledHtml)
                 .ifBlank { compiledHtml }
 
             val entries = readZipEntries(baseBytes)

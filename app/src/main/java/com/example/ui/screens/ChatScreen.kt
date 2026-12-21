@@ -188,7 +188,7 @@ import com.example.data.local.ProviderCooldownEntity
 import com.example.data.local.SyncCursorEntity
 import com.example.engine.AioStagedCreationEngine
 import com.example.engine.AioToolInvocation
-import com.example.engine.ArkProject
+import com.example.engine.CreationProject
 import com.example.engine.ChatAttachmentStore
 import com.example.engine.CrashRecoveryCoordinator
 import com.example.engine.DeviceActionHelper
@@ -441,7 +441,7 @@ fun ChatScreen(
     onSkipTool: (messageId: String, invocationId: String) -> Unit = { _, _ -> },
     starredCreationIds: Set<String> = emptySet(),
     onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
-    onOpenArkInStudio: (ArkProject) -> Unit = {},
+    onOpenArkInStudio: (CreationProject) -> Unit = {},
     currentUser: FirebaseUser? = null,
     cachedAvatarPath: String = "",
     cachedUserName: String = "",
@@ -1549,9 +1549,7 @@ fun ChatScreen(
 
                                 val messageTools = toolConfirmations[msg.id].orEmpty()
                                 val isPlanMessage = remember(msg.content) {
-                                    msg.content.contains("<aio_plan", ignoreCase = true) ||
-                                        (msg.content.contains("Implementation Plan", ignoreCase = true) &&
-                                            (msg.content.contains("P1") || msg.content.contains("### ")))
+                                    msg.content.contains("<aio_plan", ignoreCase = true)
                                 }
                                 val displayContent = remember(msg.content) {
                                     com.example.gemini.protocol.GeminiTextSanitizer.sanitizeFinalText(

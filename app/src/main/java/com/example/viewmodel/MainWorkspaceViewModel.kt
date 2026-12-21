@@ -160,7 +160,7 @@ class MainWorkspaceViewModel(
     private val _providerHealth = MutableStateFlow<List<ProviderHealth>>(emptyList())
     val providerHealth: StateFlow<List<ProviderHealth>> = _providerHealth.asStateFlow()
 
-    private val _connectedProviderIds = MutableStateFlow(setOf(ProviderId.GEMINI, ProviderId.POLLINATIONS))
+    private val _connectedProviderIds = MutableStateFlow<Set<ProviderId>>(emptySet())
     val connectedProviderIds: StateFlow<Set<ProviderId>> = _connectedProviderIds.asStateFlow()
 
     private val _isRefreshingCatalog = MutableStateFlow(false)
@@ -315,16 +315,12 @@ class MainWorkspaceViewModel(
                 .distinctUntilChanged()
                 .collect { (mode, _, currentModelId) ->
                     refreshCatalog(forceRefresh = false)
-                    if (mode == com.example.data.local.GeminiConnectionMode.WEB_SESSION) {
-                        val validWebModels = setOf(
-                            "gemini-4-hydrogen",
-                            "gemini-2.5-flash",
-                            "gemini-2.5-pro",
-                            "gemini-3.0-pro",
-                            "gemini-deep-research"
-                        )
-                        if (currentModelId.isNotBlank() && currentModelId.startsWith("gemini") && currentModelId !in validWebModels) {
-                            val normalized = container.unifiedGeminiAdapter.normalizeWebModelId(currentModelId)
+                    if (mode == com.example.data.local.GeminiConnectionMode.WEB_SESSION &&
+                        currentModelId.isNotBlank() &&
+                        currentModelId.startsWith("gemini")
+                    ) {
+                        val normalized = container.unifiedGeminiAdapter.normalizeWebModelId(currentModelId)
+                        if (normalized != currentModelId) {
                             container.preferencesStore.setSelectedModel(normalized, ProviderId.GEMINI.id)
                         }
                     }
@@ -360,7 +356,6 @@ class MainWorkspaceViewModel(
                     .filter { it.configured }
                     .map { it.providerId }
                     .toSet()
-                    .ifEmpty { setOf(ProviderId.POLLINATIONS) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1522,13 +1517,13 @@ class MainWorkspaceViewModel(
                             l.endsWith(".js") || l.endsWith(".mjs") || l.endsWith(".ts") || l.endsWith(".json")
                     }
                     .map { (k, v) ->
-                        com.example.engine.BundledFileSpec(
+                        com.example.engine.ProjectFileSpec(
                             path = k.replace('\\', '/'),
-                            language = com.example.engine.ArkProjectBundler.inferLanguage(k),
+                            language = com.example.engine.ProjectAssetPackager.inferLanguage(k),
                             content = v
                         )
                     }
-                val bundled = com.example.engine.ArkProjectBundler.bundleSpecs(
+                val bundled = com.example.engine.ProjectAssetPackager.bundleSpecs(
                     specs = specs,
                     projectTitle = title.ifBlank { manifest?.title.orEmpty().ifBlank { "AIO App" } },
                     preferredEntryPath = manifest?.entryPath?.takeIf { it.isNotBlank() }

@@ -55,15 +55,15 @@ data class StudioBarReport(
  * examples score Polished or Studio).
  */
 object AioStudioBar {
-    private val GAME_CATEGORIES = setOf(ArkCategory.GAME, ArkCategory.OPEN_WORLD)
+    private val GAME_CATEGORIES = setOf(CreationCategory.GAME, CreationCategory.OPEN_WORLD)
 
-    fun profileOf(category: ArkCategory): String = when {
+    fun profileOf(category: CreationCategory): String = when {
         category in GAME_CATEGORIES -> "game"
-        category == ArkCategory.VISUAL_NOVEL -> "story"
-        category == ArkCategory.MUSIC_PLAYER -> "music"
-        category in setOf(ArkCategory.DOCUMENT, ArkCategory.PRESENTATION, ArkCategory.WEBSITE) -> "content"
-        category in setOf(ArkCategory.DATA_VISUAL, ArkCategory.DIAGRAM, ArkCategory.UTILITY_DASHBOARD, ArkCategory.GEOMETRY) -> "data"
-        category in setOf(ArkCategory.MOTION_GRAPHIC, ArkCategory.AI_PLAYGROUND, ArkCategory.SIMULATION) -> "art"
+        category == CreationCategory.VISUAL_NOVEL -> "story"
+        category == CreationCategory.MUSIC_PLAYER -> "music"
+        category in setOf(CreationCategory.DOCUMENT, CreationCategory.PRESENTATION, CreationCategory.WEBSITE) -> "content"
+        category in setOf(CreationCategory.DATA_VISUAL, CreationCategory.DIAGRAM, CreationCategory.UTILITY_DASHBOARD, CreationCategory.GEOMETRY) -> "data"
+        category in setOf(CreationCategory.MOTION_GRAPHIC, CreationCategory.AI_PLAYGROUND, CreationCategory.SIMULATION) -> "art"
         else -> "app"
     }
 
@@ -88,7 +88,7 @@ object AioStudioBar {
         val severity: GapSeverity, val title: String, val why: String, val fix: String
     )
 
-    fun evaluate(html: String, category: ArkCategory): StudioBarReport {
+    fun evaluate(html: String, category: CreationCategory): StudioBarReport {
         val prof = profileOf(category)
         val css = rx("""<style[^>]*>([\s\S]*?)</style>""").findAll(html).joinToString("") { it.groupValues[1] }
         val js = rx("""<script(?![^>]*\bsrc\b)[^>]*>([\s\S]*?)</script>""").findAll(html).joinToString("") { it.groupValues[1] }
@@ -123,7 +123,7 @@ object AioStudioBar {
             "Players cannot change sound, controls or difficulty.", "Add a settings sheet: sound and haptics toggles, control sensitivity or difficulty, reset progress.")
         chk("structure", 2, has("""(state|scene|screen|phase|mode)\s*=\s*['"]\w+['"]|enum|switch\s*\(\s*(state|scene|screen|phase)""", lowJs), isGame, S, "No clear game states",
             "Flow is not modelled as states (menu, playing, paused, ended), which is why screens are missing.", "Model a small state machine and drive every screen from it.")
-        chk("structure", 3, has("""\bempty\b|no \w+ (yet|found)|nothing (here|to show)|get started|add your first""", low), prof == "app" && category != ArkCategory.QUIZ_FORM, S,
+        chk("structure", 3, has("""\bempty\b|no \w+ (yet|found)|nothing (here|to show)|get started|add your first""", low), prof == "app" && category != CreationCategory.QUIZ_FORM, S,
             "No empty or first-run state", "A new user sees a blank page or a broken-looking list.", "Design the empty state: a short human line, one clear action, and a sample.")
         chk("structure", 2, has("""error|failed|try again|couldn.t|something went""", low), prof == "app" && hasButtons, S, "No error or feedback states",
             "Failures and confirmations are not communicated.", "Add confirmation toasts and clear error states with a recovery action.")

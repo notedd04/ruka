@@ -17,7 +17,7 @@ import com.example.engine.AioIconStudioEngine
 import com.example.engine.AioToolExecutor
 import com.example.engine.AioToolInvocation
 import com.example.engine.AioToolRegistry
-import com.example.engine.ArkCategory
+import com.example.engine.CreationCategory
 import com.example.engine.BinaryManifestPatcher
 import com.example.engine.ToolCategory
 import com.example.engine.WebViewBridgeSecurity
@@ -258,7 +258,7 @@ class TrdV12OverhaulTest {
         assertTrue(detected.contains("android.permission.FLASHLIGHT"))
         assertFalse(detected.any { it.contains("READ_EXTERNAL_STORAGE") || it.contains("READ_MEDIA_") })
 
-        val design = AioIconStudioEngine.autoDesignForCreation("Geo Scout", ArkCategory.UTILITY_DASHBOARD, geoCameraHtml)
+        val design = AioIconStudioEngine.autoDesignForCreation("Geo Scout", CreationCategory.UTILITY_DASHBOARD, geoCameraHtml)
         val layers = AioIconStudioEngine.renderAdaptiveLayers(design, size = 192)
         val iconBundle = layers.toPngBundle()
         layers.recycleAll()

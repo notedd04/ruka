@@ -100,8 +100,8 @@ class OffloadTaskCoordinator(
         val workspaceId = runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }.getOrDefault("ws_ark_studio")
         val ext = file.extension.lowercase().ifBlank { "html" }
         val bundled = if (ext == "html") {
-            ArkProjectBundler.rewriteBareModuleImportsToLocalVendor(
-                ArkProjectBundler.injectSafeAreaCssIfMissing(raw)
+            ProjectAssetPackager.rewriteBareModuleImportsToLocalVendor(
+                ProjectAssetPackager.injectSafeAreaCssIfMissing(raw)
             )
         } else raw
         val id = "offload_${task.taskId}"

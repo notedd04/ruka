@@ -46,7 +46,6 @@ object ProgressiveContextReader {
 
     /** True when the model has a small effective input window and benefits from section reading. */
     fun isLowContextModel(model: CatalogModel): Boolean {
-        if (model.providerId == ProviderId.POLLINATIONS) return true
         if (model.contextLength <= 32_000) return true
         if (model.providerId == ProviderId.OPENROUTER && model.isFree && model.contextLength <= 48_000) return true
         return false
@@ -54,9 +53,6 @@ object ProgressiveContextReader {
 
     /** Safe total input character budget (user prompt + attachments + active creation source). */
     fun effectiveSafeInputChars(model: CatalogModel): Int = when {
-        model.providerId == ProviderId.POLLINATIONS &&
-            (model.id.contains("deepseek", true) || model.id.contains("reason", true)) -> 7_200
-        model.providerId == ProviderId.POLLINATIONS -> 9_500
         model.providerId == ProviderId.OPENROUTER && model.isFree ->
             (model.contextLength * 1.35).toInt().coerceIn(8_000, 26_000)
         model.contextLength <= 32_000 ->
@@ -67,7 +63,6 @@ object ProgressiveContextReader {
 
     /** Per-section character size during progressive slow-reading passes. */
     fun sectionSizeChars(model: CatalogModel): Int = when {
-        model.providerId == ProviderId.POLLINATIONS -> 3_400
         model.contextLength <= 16_000 -> 3_800
         model.contextLength <= 32_000 -> 5_500
         else -> 9_000

@@ -81,6 +81,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -115,8 +116,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ai.GroundingCitation
-import com.example.engine.ArkEngineBuilder
-import com.example.engine.ArkProject
+import com.example.engine.LegacyHtmlNormalizer
+import com.example.engine.CreationProject
 import com.example.engine.AudioPlaybackState
 import com.example.engine.DeviceActionHelper
 import com.example.ui.theme.AioVisualTokens
@@ -183,7 +184,7 @@ internal sealed interface MarkdownBlock {
     data class DeviceActionBlock(val action: ParsedDeviceAction) : MarkdownBlock
     data class ChecklistBlock(val title: String, val items: List<String>) : MarkdownBlock
     data class FlashcardsBlock(val title: String, val cards: List<FlashcardPair>) : MarkdownBlock
-    data class ArkBlock(val project: ArkProject, val rawSource: String) : MarkdownBlock
+    data class ArkBlock(val project: CreationProject, val rawSource: String) : MarkdownBlock
     data class StreamingDraftBlock(val info: StreamingDraftInfo) : MarkdownBlock
     data class StreamingActionBlock(val label: String) : MarkdownBlock
     data class DuskFileLink(
@@ -243,7 +244,7 @@ fun MarkdownMessageContent(
     foldLongReplies: Boolean = true,
     starredCreationIds: Set<String> = emptySet(),
     onToggleStarCreation: (contentHash: String, title: String, rawSource: String) -> Unit = { _, _, _ -> },
-    onOpenArkInStudio: (ArkProject) -> Unit = {},
+    onOpenArkInStudio: (CreationProject) -> Unit = {},
     onOpenDuskFile: (projectId: String, relativePath: String) -> Unit = { _, _ -> },
     onSendFollowUp: (String) -> Unit = {},
     audioPlaybackState: AudioPlaybackState = AudioPlaybackState(),
@@ -490,10 +491,8 @@ fun MarkdownMessageContent(
                     val contentHash = remember(block.project.htmlContent) {
                         CreationThumbnailStore.contentHash(block.project.htmlContent)
                     }
-                    ArkInteractiveCard(
+                    LegacyCreationCard(
                         project = block.project,
-                        onOpenInStudio = onOpenArkInStudio,
-                        onFollowUp = onSendFollowUp,
                         isStarred = ("creation_$contentHash" in starredCreationIds),
                         rawSource = block.rawSource,
                         onToggleStar = onToggleStarCreation
@@ -1494,6 +1493,31 @@ private fun InlineAudioPlayerCard(
     }
     val isHttpStream = localPath.startsWith("http://") || localPath.startsWith("https://")
     val localFile = remember(localPath, isHttpStream) { if (isHttpStream) null else File(localPath) }
+    val localFileValid = remember(localFile) { localFile != null && localFile.exists() && localFile.length() > 0L }
+    androidx.compose.runtime.LaunchedEffect(localFile, localFileValid) {
+        if (localFile != null && localFileValid && container != null) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val dao = container.database.creativeAssetDao()
+                    val existing = dao.observeAll().first().any { it.filePath == localFile.absolutePath }
+                    if (!existing) {
+                        dao.upsert(
+                            com.example.data.local.CreativeAssetEntity(
+                                id = "audio_${localFile.nameWithoutExtension.take(36)}",
+                                workspaceId = "ws_default",
+                                mediaType = if (localFile.name.contains("song", true)) "MUSIC" else "AUDIO",
+                                title = title.ifBlank { localFile.nameWithoutExtension },
+                                prompt = "Generated audio artifact",
+                                modelId = "local",
+                                filePath = localFile.absolutePath,
+                                metadataJson = "{\"bytes\":${localFile.length()}}"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
     val isCurrent = playbackState.filePath == localPath
     val isPlaying = isCurrent && playbackState.isPlaying
     val durationMs = if (isCurrent && playbackState.durationMs > 0) playbackState.durationMs else 0
@@ -1531,10 +1555,10 @@ private fun InlineAudioPlayerCard(
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (isHttpStream || localFile?.exists() == true) {
+                        if (isHttpStream || localFileValid) {
                             onTogglePlay(localPath)
                         } else {
-                            Toast.makeText(context, "Audio file unavailable", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Audio file missing or empty", Toast.LENGTH_SHORT).show()
                         }
                     },
                     shape = CircleShape,
@@ -1576,14 +1600,14 @@ private fun InlineAudioPlayerCard(
                             "${formatMs(positionMs)} / ${formatMs(durationMs)}"
                         } else if (isHttpStream) {
                             if (savedOnce) "Saved on device" else "Ready to stream"
-                        } else if (localFile?.exists() == true) {
+                        } else if (localFileValid) {
                             "Ready to play"
                         } else {
-                            "Audio unavailable"
+                            "Audio unavailable (missing or empty)"
                         },
                         fontFamily = JetBrainsMonoFamily,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (!isHttpStream && !localFileValid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(
@@ -2913,7 +2937,7 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
         sanitizedBody.contains("</svg>", ignoreCase = true)
     val isAioSdkTypeScript = (cleanLang == "ts" || cleanLang == "typescript") &&
         trimmed.length >= 120 &&
-        com.example.engine.ArkAuditEngine.looksLikeTypeScriptOrSdk(trimmed)
+        com.example.engine.CodeSyntaxAuditor.looksLikeTypeScript(trimmed)
     val isJsonCreationEnvelope = (cleanLang == "json" || cleanLang.isBlank()) &&
         trimmed.startsWith("{") &&
         trimmed.contains("\"code\"") &&
@@ -2924,7 +2948,7 @@ private fun tryParseSpecialFence(lang: String, rawBody: String): MarkdownBlock? 
         val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
             .find(codeForBundle)?.groupValues?.getOrNull(1)?.trim().orEmpty()
             .ifBlank { if (isFullHtmlDoc || isSubstantialHtmlFence) "Interactive App" else "AIO Creation" }
-        val bundle = ArkEngineBuilder.buildHtmlBundle(
+        val bundle = LegacyHtmlNormalizer.buildLegacyBundle(
             kindRaw = "auto",
             title = extractedTitle,
             subtitle = "",
@@ -2954,6 +2978,14 @@ internal fun parseMarkdownBlocks(
     val imageLineRegex = Regex("""^!\[([^\]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$""")
     val audioLineRegex = Regex(
         """^(?:!?\[((?:Music|Audio|Podcast|Voiceover)[^\]]*)]\((https?://[^)\s]+)\)|!?\[([^\]]*)]\(((?:aio-audio://[^)\s]+)|(?:https?://127\.0\.0\.1:\d+/stream/[^)\s]+)|(?:https?://[^)\s]+\.(?:mp3|wav|m4a|ogg|aac|opus|flac)(?:\?[^)\s]*)?)))(?:\s+"[^"]*")?\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    val embeddedAioAudioRegex = Regex(
+        """!?\[([^\]]*)]\((aio-audio://[^)\s]+)\)|(?:^|\s)(aio-audio://[^\s)\]]+)""",
+        RegexOption.IGNORE_CASE
+    )
+    val embeddedAioMediaRegex = Regex(
+        """!\[([^\]]*)]\((aio-media://[^)\s]+)\)""",
         RegexOption.IGNORE_CASE
     )
     val duskFileMarkerRegex = Regex("""^\[\[DUSK_FILE:([^:|]+):([^|]+)\|(\d*)\|([^\]]*)]]\s*$""")
@@ -3022,7 +3054,7 @@ internal fun parseMarkdownBlocks(
                     if (special is MarkdownBlock.ArkBlock) {
                         emittedCreationOrDraft = true
                         if (!suppressStreamingDraftCard) {
-                            val mappedCategory = ArtifactClassifier.fromArkCategory(special.project.category)
+                            val mappedCategory = ArtifactClassifier.fromCreationCategory(special.project.category)
                             result.add(
                                 MarkdownBlock.StreamingDraftBlock(
                                     StreamingDraftInfo(
@@ -3241,8 +3273,38 @@ internal fun parseMarkdownBlocks(
                     LEAKED_CSS_RULE_REGEX.findAll(paraTrim).count() >= 2 &&
                     paraTrim.contains(';')
                 if (!isRawToolJsonPara && !isLeakedCssPara) {
-                    val hasUnclosedMarkdown = isStreaming && i >= lines.size && hasUnclosedInlineToken(paraText)
-                    result.add(MarkdownBlock.Paragraph(paraText, isStreamingUnclosed = hasUnclosedMarkdown))
+                    val audioMatches = embeddedAioAudioRegex.findAll(paraText).toList()
+                    val mediaMatches = embeddedAioMediaRegex.findAll(paraText).toList()
+                    if (audioMatches.isNotEmpty() || mediaMatches.isNotEmpty()) {
+                        var cleanedProse = embeddedAioAudioRegex.replace(paraText, "")
+                        cleanedProse = embeddedAioMediaRegex.replace(cleanedProse, "")
+                            .replace(Regex("""[ \t]{2,}"""), " ")
+                            .trim()
+                        if (cleanedProse.isNotBlank()) {
+                            result.add(MarkdownBlock.Paragraph(cleanedProse, isStreamingUnclosed = false))
+                        }
+                        mediaMatches.forEach { m ->
+                            result.add(
+                                MarkdownBlock.ImageBlock(
+                                    alt = m.groupValues[1].trim().ifBlank { "Generated Image" },
+                                    source = m.groupValues[2].trim()
+                                )
+                            )
+                        }
+                        audioMatches.forEach { m ->
+                            val rawTitle = m.groupValues[1].trim()
+                            val src = m.groupValues[2].ifBlank { m.groupValues[3] }.trim()
+                            result.add(
+                                MarkdownBlock.AudioBlock(
+                                    title = rawTitle.ifBlank { "Generated Audio" },
+                                    source = src
+                                )
+                            )
+                        }
+                    } else {
+                        val hasUnclosedMarkdown = isStreaming && i >= lines.size && hasUnclosedInlineToken(paraText)
+                        result.add(MarkdownBlock.Paragraph(paraText, isStreamingUnclosed = hasUnclosedMarkdown))
+                    }
                 }
             }
         }

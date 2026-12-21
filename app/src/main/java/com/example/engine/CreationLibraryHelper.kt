@@ -13,7 +13,7 @@ data class ExtractedCreation(
     val isTruncatedFence: Boolean,
     val startLine: Int,
     val endLineInclusive: Int,
-    val project: ArkProject,
+    val project: CreationProject,
     val contentHash: String
 ) {
     val storageFileName: String
@@ -342,7 +342,7 @@ object CreationLibraryHelper {
                     val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
                         .find(source)?.groupValues?.getOrNull(1)?.trim().orEmpty()
                         .ifBlank { if (cleanLang in HTML_LANGS) "Interactive App" else "AIO Creation" }
-                    val project = ArkEngineBuilder.buildHtmlBundle(
+                    val project = LegacyHtmlNormalizer.buildLegacyBundle(
                         kindRaw = "auto",
                         title = extractedTitle,
                         subtitle = "",
@@ -393,7 +393,7 @@ object CreationLibraryHelper {
                     val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
                         .find(source)?.groupValues?.getOrNull(1)?.trim().orEmpty()
                         .ifBlank { if (span.isAio) "AIO Creation" else "Interactive App" }
-                    val project = ArkEngineBuilder.buildHtmlBundle(
+                    val project = LegacyHtmlNormalizer.buildLegacyBundle(
                         kindRaw = "auto",
                         title = extractedTitle,
                         subtitle = "",

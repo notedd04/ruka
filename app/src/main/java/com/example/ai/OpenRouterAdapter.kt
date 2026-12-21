@@ -33,34 +33,41 @@ class OpenRouterAdapter(
     override val providerId: ProviderId = ProviderId.OPENROUTER
 
     @Volatile
-    private var cachedModels: List<CatalogModel> = defaultFallbackFreeAnchor()
+    private var cachedModels: List<CatalogModel> = emptyList()
 
     fun invalidateCatalogCache() {
-        cachedModels = defaultFallbackFreeAnchor()
+        cachedModels = emptyList()
     }
 
     override suspend fun checkHealth(): ProviderHealth {
         val hasKey = keyVault.getKey(SecretProviderKey.OPENROUTER).isNotBlank()
+        val count = if (hasKey) cachedModels.size else 0
         return ProviderHealth(
             providerId = ProviderId.OPENROUTER,
             configured = hasKey,
-            availableModelCount = cachedModels.size,
-            statusMessage = if (hasKey) {
-                "Catalog live (${cachedModels.count { it.isFree }} free models); API key ready"
-            } else {
-                "Catalog live (${cachedModels.count { it.isFree }} free models); API key needed to chat"
+            availableModelCount = count,
+            statusMessage = when {
+                hasKey && count > 0 -> "Connected ($count live models, ${cachedModels.count { it.isFree }} free)"
+                hasKey -> "API key ready — tap Refresh to discover models"
+                else -> "Add an OpenRouter API key in Settings to discover models"
             }
         )
     }
 
     override suspend fun discoverModels(forceRefresh: Boolean): Result<List<CatalogModel>> =
         withContext(Dispatchers.IO) {
-            if (!forceRefresh && cachedModels.size > 2) {
+            val apiKey = keyVault.getKey(SecretProviderKey.OPENROUTER).trim()
+            if (apiKey.isBlank()) {
+                cachedModels = emptyList()
+                return@withContext Result.success(emptyList())
+            }
+            if (!forceRefresh && cachedModels.isNotEmpty()) {
                 return@withContext Result.success(cachedModels)
             }
             try {
                 val req = Request.Builder()
                     .url("https://openrouter.ai/api/v1/models")
+                    .header("Authorization", "Bearer $apiKey")
                     .header("Accept", "application/json")
                     .build()
                 client.newCall(req).execute().use { resp ->

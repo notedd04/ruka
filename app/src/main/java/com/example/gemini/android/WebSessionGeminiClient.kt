@@ -188,7 +188,7 @@ class WebSessionGeminiClient(
                         }
                         WebAccountState.EXPIRED
                     }
-                    GeminiErrorCode.RATE_LIMITED -> WebAccountState.LIMITED
+                    GeminiErrorCode.RATE_LIMITED -> WebAccountState.ACTIVE
                     else -> WebAccountState.NEEDS_REAUTH
                 }
                 vault.updateAccountState(acct.id, nextState)
@@ -567,15 +567,11 @@ class WebSessionGeminiClient(
                             }
                             continue
                         }
-                        if (err.code == GeminiErrorCode.RATE_LIMITED) {
-                            vault.updateAccountState(
-                                acctId,
-                                WebAccountState.LIMITED,
-                                limitedUntilMillis = err.retryAfterSeconds?.let { System.currentTimeMillis() + it * 1000L }
-                            )
-                        } else if (err.code == GeminiErrorCode.AUTH_EXPIRED) {
+                        if (err.code == GeminiErrorCode.AUTH_EXPIRED) {
                             vault.updateAccountState(acctId, WebAccountState.EXPIRED)
                         }
+                        // Rate limits are tracked strictly per (providerId, modelId, accountKeyHash)
+                        // in Room so always-available models (Helium/Hydrogen/Flash) stay unlocked.
                         send(err)
                         return@withLock
                     }
