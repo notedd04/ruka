@@ -560,6 +560,19 @@ class ChatViewModel(
     fun updateProviderContext(catalog: List<CatalogModel>, connectedProviderIds: Set<ProviderId>) {
         latestCatalogSnapshot = catalog
         latestConnectedProviders = connectedProviderIds
+        if (catalog.isNotEmpty()) {
+            val activeProvider = _selectedProviderId.value
+            val providerModels = catalog.filter { it.providerId == activeProvider && it.isAvailable }
+            if (providerModels.isNotEmpty() && providerModels.none { it.id == _selectedModelId.value }) {
+                _selectedModelId.value = providerModels.first().id
+            } else if (providerModels.isEmpty() && connectedProviderIds.isNotEmpty() && activeProvider !in connectedProviderIds) {
+                val firstConnected = catalog.firstOrNull { it.providerId in connectedProviderIds && it.isAvailable }
+                if (firstConnected != null) {
+                    _selectedProviderId.value = firstConnected.providerId
+                    _selectedModelId.value = firstConnected.id
+                }
+            }
+        }
     }
 
     private val currentGeminiConnectionMode: com.example.data.local.GeminiConnectionMode
@@ -1324,12 +1337,22 @@ class ChatViewModel(
             _streamingReasoning.value = ""
 
             val now = System.currentTimeMillis()
-            val convId = ensureActiveConversationId(
-                workspaceId = workspaceId,
-                model = model,
-                titleHint = trimmed.take(48).ifBlank { "Multimodal Thread" },
-                nowMillis = now
-            )
+            val convId = try {
+                ensureActiveConversationId(
+                    workspaceId = workspaceId,
+                    model = model,
+                    titleHint = trimmed.take(48).ifBlank { "Multimodal Thread" },
+                    nowMillis = now
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _isGenerating.value = false
+                _streamingContent.value = ""
+                _streamingReasoning.value = ""
+                _chatError.value = t.localizedMessage ?: "Unable to start conversation. Please retry."
+                return@launch
+            }
             // Persist any explicit user preference directives (e.g., "stop verbose planning", "no one-shot HTML")
             runCatching {
                 val extractedPrefs = com.example.ai.WorkspacePreferenceMemorySynthesizer.extractPreferencesFromPrompt(trimmed, now)

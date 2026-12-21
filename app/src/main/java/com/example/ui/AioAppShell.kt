@@ -1403,21 +1403,31 @@ fun AioAppShell(
                         val exported = mainViewModel.exportDuskProjectAiop(pid)
                         if (exported != null) {
                             val (fileName, bytes) = exported
-                            val outFile = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
-                                .let { dir -> java.io.File(dir, fileName).apply { writeBytes(bytes) } }
-                            val uri = androidx.core.content.FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                outFile
-                            )
-                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                type = "application/octet-stream"
-                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                                putExtra(android.content.Intent.EXTRA_SUBJECT, fileName)
-                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            val shared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching {
+                                    val outFile = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
+                                        .let { dir -> java.io.File(dir, fileName).apply { writeBytes(bytes) } }
+                                    androidx.core.content.FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        outFile
+                                    )
+                                }.getOrNull()
                             }
-                            runCatching {
-                                context.startActivity(android.content.Intent.createChooser(sendIntent, "Share $fileName"))
+                            if (shared != null) {
+                                val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "application/octet-stream"
+                                    putExtra(android.content.Intent.EXTRA_STREAM, shared)
+                                    putExtra(android.content.Intent.EXTRA_SUBJECT, fileName)
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                runCatching {
+                                    context.startActivity(android.content.Intent.createChooser(sendIntent, "Share $fileName"))
+                                }.onFailure {
+                                    android.widget.Toast.makeText(context, "Unable to open share sheet.", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                android.widget.Toast.makeText(context, "Could not prepare .aiop archive.", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             android.widget.Toast.makeText(context, "Could not export .aiop archive.", android.widget.Toast.LENGTH_SHORT).show()
@@ -1429,21 +1439,31 @@ fun AioAppShell(
                         val exported = mainViewModel.exportDuskProjectZip(pid)
                         if (exported != null) {
                             val (fileName, bytes) = exported
-                            val outFile = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
-                                .let { dir -> java.io.File(dir, fileName).apply { writeBytes(bytes) } }
-                            val uri = androidx.core.content.FileProvider.getUriForFile(
-                                context,
-                                "${context.packageName}.fileprovider",
-                                outFile
-                            )
-                            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                type = "application/zip"
-                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                                putExtra(android.content.Intent.EXTRA_SUBJECT, fileName)
-                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            val shared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching {
+                                    val outFile = java.io.File(context.cacheDir, "exports").apply { mkdirs() }
+                                        .let { dir -> java.io.File(dir, fileName).apply { writeBytes(bytes) } }
+                                    androidx.core.content.FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        outFile
+                                    )
+                                }.getOrNull()
                             }
-                            runCatching {
-                                context.startActivity(android.content.Intent.createChooser(sendIntent, "Share $fileName"))
+                            if (shared != null) {
+                                val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "application/zip"
+                                    putExtra(android.content.Intent.EXTRA_STREAM, shared)
+                                    putExtra(android.content.Intent.EXTRA_SUBJECT, fileName)
+                                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                runCatching {
+                                    context.startActivity(android.content.Intent.createChooser(sendIntent, "Share $fileName"))
+                                }.onFailure {
+                                    android.widget.Toast.makeText(context, "Unable to open share sheet.", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                android.widget.Toast.makeText(context, "Could not prepare .zip archive.", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             android.widget.Toast.makeText(context, "Could not export .zip archive.", android.widget.Toast.LENGTH_SHORT).show()

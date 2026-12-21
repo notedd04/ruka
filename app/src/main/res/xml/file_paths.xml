@@ -21,4 +21,10 @@
     <cache-path
         name="game_thumbs"
         path="game_thumbs/" />
+    <files-path
+        name="aio_saved_media"
+        path="aio_saved_media/" />
+    <cache-path
+        name="aio_web_media"
+        path="aio_web_media/" />
 </paths>

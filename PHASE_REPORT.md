@@ -11,7 +11,7 @@ This report strictly separates **what is verified on the JVM / Kotlin compiler**
 | `:gemini-protocol:test` (`GeminiProtocolTests`) | **PASS (7/7)** | 0 failures, 0 errors, 0 skipped |
 | `:app:testDebugUnitTest` (`AioV6ArchitectureTest`) | **PASS (3/3)** | Intent routing, script-line runtime error mapping, `GeminiMediaItem` metadata |
 | `:app:testDebugUnitTest` (`WebSessionAndDuskOverhaulTest`) | **PASS (14/14)** | Web session, intent routing, and 4 new `DuskProjectCompiler` checks (Android, JS comment/template braces, placeholder/retry guard, line-accurate brace errors) |
-| Signed Release APK (`:app:assembleRelease -x lintVitalRelease`) | **PASS (6.7 MB / 7,001,515 bytes, V2 signed)** | `Verifies` (`apksigner`, 1 signer), SHA-256 `470debfe6e9c6cd2cba0ae74a9df1304ba975974a3b11411ddf03c33aa9f42ea`, exported identically to `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, `apk.txt`, and 3-part `safebuilds/assembly/aio_V6.0.part*.apk.part.txt` |
+| Signed Release APK (`:app:assembleRelease -x lintVitalRelease`) | **PASS — v0.1.0 (`versionCode 9`, 6.7 MB / 7,017,975 bytes, V2 signed)** | `Verifies` (`apksigner`, 1 signer), SHA-256 `ab420ca542df9fa5954158609f0faf0968edec49df7ff81e9551150e11e0edef`, exported identically to `safebuilds/aiov0.1.apk.txt`, `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, `apk.txt`, and 3-part `safebuilds/assembly/aio_V6.0.part*.apk.part.txt` |
 
 ## Key Fixes Verified & Compiled in This Pass
 

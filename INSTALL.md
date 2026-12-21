@@ -1,9 +1,9 @@
 # AIO v6 — Build & Install Guide (`INSTALL.md`)
 
 ## Installing the APK
-1. Export or locate the built release APK (verified **6.7 MB / 7,001,515 bytes, V2 signed**, SHA-256 `470debfe6e9c6cd2cba0ae74a9df1304ba975974a3b11411ddf03c33aa9f42ea`):
+1. Export or locate the built release APK (verified **v0.1.0 / versionCode 9, 6.7 MB / 7,017,975 bytes, V2 signed**, SHA-256 `ab420ca542df9fa5954158609f0faf0968edec49df7ff81e9551150e11e0edef`):
    - `app/build/outputs/apk/release/app-release.apk`
-   - Identical safe-build copies: `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, and `apk.txt` (rename `.apk.txt` to `aiov6.apk` before installing).
+   - Identical safe-build copies: `safebuilds/aiov0.1.apk.txt`, `safebuilds/aiov6.apk.txt`, `aiov6.apk.txt`, and `apk.txt` (rename `.apk.txt` to `aio-0.1.apk` before installing).
 2. Transfer the APK to your Android phone (Android 7.0+ / tested target Android 8.1+).
 3. Allow installation from your file manager when prompted, then install.
 

@@ -1493,7 +1493,9 @@ private fun InlineAudioPlayerCard(
     }
     val isHttpStream = localPath.startsWith("http://") || localPath.startsWith("https://")
     val localFile = remember(localPath, isHttpStream) { if (isHttpStream) null else File(localPath) }
-    val localFileValid = remember(localFile) { localFile != null && localFile.exists() && localFile.length() > 0L }
+    val localFileValid = remember(localFile) {
+        runCatching { localFile != null && localFile.exists() && localFile.length() > 0L }.getOrDefault(false)
+    }
     androidx.compose.runtime.LaunchedEffect(localFile, localFileValid) {
         if (localFile != null && localFileValid && container != null) {
             withContext(Dispatchers.IO) {

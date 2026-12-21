@@ -36,10 +36,17 @@ class AioAgentForegroundService : Service() {
         val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "AIO Build Running" }
         val detail = intent?.getStringExtra(EXTRA_DETAIL).orEmpty().ifBlank { "Checkpoints saved automatically" }
         val notification = buildNotification(title, detail)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }.isSuccess
+        if (!started) {
+            onTimeoutHandoff?.invoke()
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
         return START_STICKY
     }

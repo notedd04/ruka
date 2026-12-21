@@ -52,8 +52,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.core.AioContainer
 import com.example.gemini.protocol.GeminiMediaItem
+import java.io.File
+import java.io.FileInputStream
 import kotlinx.coroutines.launch
 
 /**
@@ -91,8 +94,16 @@ fun GeminiMediaPlayerCard(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                val imageRequest = remember(context, proxiedUrl, retryNonce) {
+                    ImageRequest.Builder(context)
+                        .data(proxiedUrl)
+                        .memoryCacheKey("${proxiedUrl}#r$retryNonce")
+                        .diskCacheKey("${proxiedUrl}#r$retryNonce")
+                        .crossfade(true)
+                        .build()
+                }
                 SubcomposeAsyncImage(
-                    model = "$proxiedUrl${if (proxiedUrl.contains("?")) "&" else "?"}r=$retryNonce",
+                    model = imageRequest,
                     contentDescription = item.title.ifBlank { "Generated image" },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -198,11 +209,12 @@ fun GeminiMediaPlayerCard(
     val playerHolder = remember { mutableStateOf<MediaPlayer?>(null) }
 
     fun releasePlayer() {
-        runCatching {
-            playerHolder.value?.stop()
-            playerHolder.value?.release()
-        }
+        val mp = playerHolder.value
         playerHolder.value = null
+        if (mp != null) {
+            runCatching { mp.reset() }
+            runCatching { mp.release() }
+        }
     }
 
     DisposableEffect(proxiedUrl) {
@@ -211,7 +223,7 @@ fun GeminiMediaPlayerCard(
         }
     }
 
-    fun togglePlayback() {
+    fun togglePlayback(targetUrl: String = proxiedUrl) {
         val current = playerHolder.value
         if (current != null && isPlaying) {
             runCatching { current.pause() }
@@ -219,39 +231,72 @@ fun GeminiMediaPlayerCard(
             return
         }
         if (current != null && !audioFailed) {
-            runCatching { current.start() }
-            isPlaying = true
-            return
+            val resumed = runCatching { current.start() }.isSuccess
+            if (resumed) {
+                isPlaying = true
+                return
+            }
         }
         releasePlayer()
         audioFailed = false
         isBuffering = true
-        val mp = MediaPlayer().apply {
-            setAudioAttributes(
+        val mp = MediaPlayer()
+        var localFis: FileInputStream? = null
+        try {
+            mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .build()
             )
-            setDataSource(proxiedUrl)
-            setOnPreparedListener {
+            when {
+                targetUrl.startsWith("aio-audio://") || targetUrl.startsWith("file://") || targetUrl.startsWith("/") -> {
+                    val path = when {
+                        targetUrl.startsWith("aio-audio://") -> targetUrl.removePrefix("aio-audio://")
+                        targetUrl.startsWith("file://") -> android.net.Uri.parse(targetUrl).path.orEmpty()
+                        else -> targetUrl
+                    }
+                    val file = File(path)
+                    if (!file.exists() || file.length() <= 0L) {
+                        throw IllegalStateException("Audio file unavailable")
+                    }
+                    localFis = FileInputStream(file)
+                    mp.setDataSource(localFis.fd)
+                }
+                targetUrl.isBlank() -> throw IllegalStateException("Empty audio source")
+                else -> mp.setDataSource(targetUrl)
+            }
+            mp.setOnPreparedListener {
+                runCatching { localFis?.close() }
+                localFis = null
                 isBuffering = false
                 audioFailed = false
-                it.start()
-                isPlaying = true
+                val started = runCatching { it.start() }.isSuccess
+                isPlaying = started
+                if (!started) audioFailed = true
             }
-            setOnCompletionListener {
+            mp.setOnCompletionListener {
                 isPlaying = false
             }
-            setOnErrorListener { _, _, _ ->
+            mp.setOnErrorListener { _, _, _ ->
+                runCatching { localFis?.close() }
+                localFis = null
                 isBuffering = false
                 isPlaying = false
                 audioFailed = true
                 true
             }
-            prepareAsync()
+            playerHolder.value = mp
+            mp.prepareAsync()
+        } catch (_: Throwable) {
+            runCatching { localFis?.close() }
+            runCatching { mp.reset() }
+            runCatching { mp.release() }
+            playerHolder.value = null
+            isBuffering = false
+            isPlaying = false
+            audioFailed = true
         }
-        playerHolder.value = mp
     }
 
     Surface(
@@ -316,12 +361,20 @@ fun GeminiMediaPlayerCard(
 
             IconButton(
                 onClick = {
-                    if (audioFailed) {
-                        retryNonce++
+                    val target = if (audioFailed) {
+                        val nextNonce = retryNonce + 1
+                        retryNonce = nextNonce
                         releasePlayer()
                         audioFailed = false
+                        if (accountId.isNotBlank() && item.url.startsWith("https://")) {
+                            container.localMediaProxy.registerPlayableUrl(accountId, item)
+                        } else {
+                            item.url
+                        }
+                    } else {
+                        proxiedUrl
                     }
-                    togglePlayback()
+                    togglePlayback(target)
                 },
                 modifier = Modifier
                     .size(48.dp)

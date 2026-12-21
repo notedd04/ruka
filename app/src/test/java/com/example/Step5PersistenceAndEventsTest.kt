@@ -3,6 +3,7 @@ package com.example
 import com.example.engine.AgentEvent
 import com.example.engine.AgentEventCoordinator
 import com.example.engine.AtomicDiskWriter
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -33,7 +34,7 @@ class Step5PersistenceAndEventsTest {
     fun `agent event coordinator emits typed StepProgress and CheckResult events`() = runBlocking {
         val coordinator = AgentEventCoordinator(dao = null)
         val collected = mutableListOf<AgentEvent>()
-        val job = launch {
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
             collected += coordinator.events.first()
         }
         coordinator.emit(

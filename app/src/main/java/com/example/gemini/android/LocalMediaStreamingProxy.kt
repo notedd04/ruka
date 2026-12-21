@@ -193,7 +193,10 @@ class LocalMediaStreamingProxy(
 
     private fun handleClientSocket(socket: Socket) {
         socket.use { sock ->
-            runCatching {
+            runCatching { sock.soTimeout = 15_000 }
+            var responseOut: BufferedOutputStream? = null
+            var wroteHeaders = false
+            try {
                 val reader = BufferedReader(InputStreamReader(BufferedInputStream(sock.getInputStream()), Charsets.UTF_8))
                 val requestLine = reader.readLine() ?: return
                 val parts = requestLine.split(' ')
@@ -211,23 +214,64 @@ class LocalMediaStreamingProxy(
                 }
 
                 val out = BufferedOutputStream(sock.getOutputStream())
+                responseOut = out
                 val reg = registry[token]
                 if (reg == null) {
+                    wroteHeaders = true
                     out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                     out.flush()
                     return
                 }
 
                 val cached = File(cacheDir, "${reg.item.id}.bin")
-                if (cached.exists() && cached.length() > 0L && rangeHeader == null) {
+                if (cached.exists() && cached.length() > 0L) {
                     val len = cached.length()
+                    val mime = reg.item.mimeType.ifBlank { "application/octet-stream" }
+                    if (rangeHeader != null && rangeHeader.startsWith("bytes=", ignoreCase = true)) {
+                        val spec = rangeHeader.substringAfter('=').substringBefore(',').trim()
+                        val dashIdx = spec.indexOf('-')
+                        val start = if (dashIdx > 0) spec.substring(0, dashIdx).toLongOrNull() ?: 0L else 0L
+                        val endRaw = if (dashIdx >= 0 && dashIdx + 1 < spec.length) spec.substring(dashIdx + 1).toLongOrNull() else null
+                        val safeStart = start.coerceIn(0L, (len - 1L).coerceAtLeast(0L))
+                        val safeEnd = (endRaw ?: (len - 1L)).coerceIn(safeStart, (len - 1L).coerceAtLeast(0L))
+                        val chunkLen = safeEnd - safeStart + 1L
+                        val hdr = buildString {
+                            append("HTTP/1.1 206 Partial Content\r\n")
+                            append("Content-Type: $mime\r\n")
+                            append("Content-Range: bytes $safeStart-$safeEnd/$len\r\n")
+                            append("Content-Length: $chunkLen\r\n")
+                            append("Accept-Ranges: bytes\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        wroteHeaders = true
+                        out.write(hdr.toByteArray())
+                        FileInputStream(cached).use { fis ->
+                            var toSkip = safeStart
+                            while (toSkip > 0L) {
+                                val skipped = fis.skip(toSkip)
+                                if (skipped <= 0L) break
+                                toSkip -= skipped
+                            }
+                            var remaining = chunkLen
+                            val buf = ByteArray(16 * 1024)
+                            while (remaining > 0L) {
+                                val n = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                remaining -= n
+                            }
+                        }
+                        out.flush()
+                        return
+                    }
                     val hdr = buildString {
                         append("HTTP/1.1 200 OK\r\n")
-                        append("Content-Type: ${reg.item.mimeType.ifBlank { "application/octet-stream" }}\r\n")
+                        append("Content-Type: $mime\r\n")
                         append("Content-Length: $len\r\n")
                         append("Accept-Ranges: bytes\r\n")
                         append("Connection: close\r\n\r\n")
                     }
+                    wroteHeaders = true
                     out.write(hdr.toByteArray())
                     FileInputStream(cached).use { it.copyTo(out) }
                     out.flush()
@@ -262,7 +306,10 @@ class LocalMediaStreamingProxy(
                     val rawContentType = resp.header("Content-Type") ?: reg.item.mimeType.ifBlank { "application/octet-stream" }
                     // Reject HTML auth-redirect pages so image/audio players show Fetch Failed — Retry cleanly
                     if (rawContentType.lowercase().startsWith("text/html") && reg.item.kind.name != "UNKNOWN") {
-                        out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: 29\r\nConnection: close\r\n\r\nUpstream returned HTML auth.".toByteArray())
+                        val body = "Upstream returned HTML auth.".toByteArray(Charsets.UTF_8)
+                        wroteHeaders = true
+                        out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        out.write(body)
                         out.flush()
                         return
                     }
@@ -278,6 +325,7 @@ class LocalMediaStreamingProxy(
                         if (!contentLen.isNullOrBlank()) append("Content-Length: $contentLen\r\n")
                         append("Connection: close\r\n\r\n")
                     }
+                    wroteHeaders = true
                     out.write(hdr.toByteArray())
 
                     val bodyStream = resp.body?.byteStream()
@@ -297,13 +345,32 @@ class LocalMediaStreamingProxy(
                             }
                             out.flush()
                         } finally {
+                            runCatching {
+                                cacheFos?.flush()
+                                cacheFos?.fd?.sync()
+                            }
                             runCatching { cacheFos?.close() }
                             diagnostics.recordBytesTransferred(transferred)
                         }
                         if (tmpCache != null && tmpCache.exists() && transferred > 0L) {
-                            tmpCache.renameTo(cached)
+                            if (cached.exists()) runCatching { cached.delete() }
+                            if (!tmpCache.renameTo(cached)) {
+                                runCatching { tmpCache.copyTo(cached, overwrite = true) }
+                                runCatching { tmpCache.delete() }
+                            }
                             trimCacheTo(maxCacheBytes)
+                        } else if (tmpCache != null && tmpCache.exists()) {
+                            runCatching { tmpCache.delete() }
                         }
+                    }
+                }
+            } catch (_: Throwable) {
+                if (!wroteHeaders) {
+                    runCatching {
+                        val body = "Media proxy fetch failed.".toByteArray(Charsets.UTF_8)
+                        responseOut?.write("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        responseOut?.write(body)
+                        responseOut?.flush()
                     }
                 }
             }
