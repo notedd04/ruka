@@ -13,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -2170,6 +2171,30 @@ private fun InteractiveCreationCard(
                     palette = palette,
                     modifier = Modifier.fillMaxSize()
                 )
+            }
+
+            // Clear play affordance for games / 3D / motion so representation is unambiguous
+            if (item.isPlayableGame ||
+                item.artifactCategory == ArtifactCategory.GAME ||
+                item.artifactCategory == ArtifactCategory.THREE_D_MODEL ||
+                item.artifactCategory == ArtifactCategory.ANIMATION_MOTION
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC0C111B))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = "Play ${item.title}",
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
 
             // Quick action button (top-start): Install APK for standalone or bundleable multi-file apps

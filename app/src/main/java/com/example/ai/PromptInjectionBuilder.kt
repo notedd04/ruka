@@ -184,7 +184,7 @@ object PromptInjectionBuilder {
 
         val architectureRuleLine = when {
             effectiveSingleOutput ->
-                "- COMPLETE SELF-CONTAINED BUILD: Deliver ONE complete, immediately runnable creation inside a single ```aio or ```html fence as requested. Do NOT leave TODOs or ask the user to assemble files."
+                "- SINGLE ARTIFACT: ONE complete runnable ```html or ```aio fence. No plan, no scaffold, no multi-file workspace unless the user explicitly asked for Android/Kotlin multi-module code."
             hasCachedActiveTarget ->
                 "- TARGETED EDITING: Work cleanly within the existing project structure. Only add new modules when genuinely needed."
             else ->
@@ -193,7 +193,7 @@ object PromptInjectionBuilder {
 
         val patchConstraintLine = when {
             effectiveSingleOutput ->
-                "- MOBILE & FULL-POWER CONTRACT: Target ~360px portrait mobile screens cleanly with `env(safe-area-inset-*)`, 48px touch targets, responsive grids up to 1120px desktop, crisp inline `<svg viewBox=\"0 0 24 24\">` icons, and `window.AIO` native bridge integration with graceful browser fallback."
+                "- CRAFT OVER CHECKLIST: Match the user's requested mood and medium. Prefer distinctive type, limited palette, and one signature detail (motion, texture, or layout) over feature lists. Mobile-safe (`viewport-fit=cover`, safe-area). Use inline SVG only when icons are actually needed — pure editorial/text pages may omit icon chrome. `window.AIO` only when hardware genuinely helps."
             hasCachedActiveTarget ->
                 "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `list_files` / `grep_project` / `get_index_overview` / `search_index`, read only needed ranges (`read_symbol`, `read_region`, `read_file`), patch via `patch_symbol` / `patch_region` / `apply_patch`, and verify with `dusk_check` + `preview_verify`."
             else ->
@@ -205,21 +205,23 @@ object PromptInjectionBuilder {
                 append("PLAN MODE (EXPLICITLY REQUESTED — READ-ONLY):\n")
                 append("1. Inspect existing project files/memory using read-only tools (`list_files`, `grep_project`, `get_repo_map`, `read_file`, `search_index`, `plan.show`) if any exist.\n")
                 append("2. DO NOT call mutation tools until the user approves the plan.\n")
-                append("3. Call `plan.create` with clear unticked steps tailored strictly to the user's request (do not pad unnecessary filler steps) and save the plan to `docs/PLAN.md` + `docs/ROADMAP.md`.\n")
+                append("3. Call `plan.create` with 2–8 concrete unticked steps tailored strictly to the user's request (never invent filler milestones like \"Confirm requirements\" or \"Structure files\") and save to `docs/PLAN.md` + `docs/ROADMAP.md`.\n")
                 append("4. Summarize inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag with real files, steps, and verification checks.\n")
                 append("5. Stop cleanly so the user can approve or revise.")
             }
             effectiveSingleOutput -> buildString {
-                append("1. Deliver the complete, immediately runnable creation directly — zero fluff and no unsolicited planning blueprint.\n")
-                append("2. Reply concisely with one brief intro line, the complete runnable deliverable with zero placeholders/TODOs, and a short control tip.\n")
-                append("3. Verify internally that every interaction, layout resize, touch target, and state update is genuinely wired.")
+                append("1. ONE fence only — no roadmap, no dusk_scaffold, no tool calls unless editing an existing project file.\n")
+                append("2. Visual direction is the product. Ambitious and passionate by default. Never grey-box geometry, random particle noise, or generic AI template chrome.\n")
+                append("3. Personal/bio pages: voice + craft; no forced FAQ/nav/pricing. Games: readable characters/props + juice, not stock cubes. Motion: a clear visual thesis.\n")
+                append("4. Geometry/math explorers only if the user explicitly asked for math/science — never as a fallback.\n")
+                append("5. First frame finished; limited palette; one signature moment. Reply: short intro, full runnable HTML/aio, one tip.")
             }
             else -> buildString {
                 append("1. DIRECT EXECUTION: Do NOT enter planning blueprint mode or dump unsolicited roadmaps/Open Questions unless executing an approved plan.\n")
                 if (hasCachedActiveTarget) {
                     append("2. PATCH & VERIFY: Inspect affected symbols (`grep_project` / `read_symbol` / `read_region`), apply targeted patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), and verify (`dusk_check` + `preview_verify`).")
                 } else {
-                    append("2. BUILD & VERIFY: Write clean files inside `/projects/<slug>/` (`write_files_batch` / `write_file`, using `dusk_scaffold` only when clean-slate project structure helps), verify (`dusk_check` + `preview_verify`), and fix any errors found.")
+                    append("2. BUILD & VERIFY: For single playable web/game/motion artifacts deliver one ```aio/html fence and verify with `preview_verify`. For real multi-file Android/Kotlin/backend work only, write into `/projects/<slug>/` (`write_files_batch` / `write_file`; `dusk_scaffold` only on empty greenfield multi-file work), then `dusk_check`.")
                 }
             }
         }

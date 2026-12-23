@@ -33,14 +33,16 @@ object AioCreationCatalog {
             CreationCategory.GAME, "game", "Arcade and casual games with juice",
             "Cobalt Deflector",
             setOf("game", "arcade", "arcade_game", "platformer", "puzzle", "shooter", "racer", "runner"),
-            "title screen with best score, tutorial in the first 10 seconds, pause menu, sound and haptics toggle, difficulty ramp, game-over with retry, persisted high score, particle and screen-shake feedback",
+            "passionate visual identity (distinct palette, readable characters/props — not grey boxes or stock geometry), " +
+                "immediate playable first frame (title or live scene, never blank), clear one-line goal, on-screen mobile controls, " +
+                "pause, juice (hitstop, shake, particles, floating score), rAF loop ~60fps, retry + score; feel hand-authored not generated",
             interactive = true
         ),
         CreationKind(
             CreationCategory.OPEN_WORLD, "open_world", "3D worlds, universes, solar systems & missions",
             "Helios Atlas",
             setOf("open_world", "openworld", "sandbox", "gta", "rpg", "3d", "world", "universe", "cosmos", "solar_system", "galaxy", "nebula", "planet", "space", "black_hole", "astrodynamics"),
-            "explorable 3D world with procedural CanvasTexture surfaces, atmospheric lighting/shaders, smooth orbit/pinch zoom + tap-to-inspect telemetry, time-warp or mission controls, minimap/jump selector, controls help, audio, pause and settings",
+            "immediate painted 3D scene on load, procedural CanvasTexture or PBR materials, atmospheric lighting/fog/shaders, smooth orbit/pinch zoom + tap-to-inspect, on-screen control legend, time-warp or mission controls, minimap or jump selector, pause/settings, audio, safe-area HUD, never a black WebGL void",
             interactive = true
         ),
         CreationKind(
@@ -59,13 +61,16 @@ object AioCreationCatalog {
             CreationCategory.MOTION_GRAPHIC, "motion", "Generative art, animation and visual toys",
             "Harmonic Wave",
             setOf("motion", "motion_art", "motion_graphic", "art", "animation", "generative", "visual"),
-            "interactive response to touch, a palette picker or randomize, pause, save frame, gentle performance scaling on slow devices"
+            "auto-playing on first frame with a clear visual thesis (not random particles or default cube grids), touch response, " +
+                "palette or variation control, pause, never a static image or effortless noise field pretending to be art",
+            interactive = true
         ),
         CreationKind(
-            CreationCategory.GEOMETRY, "geometry", "Math plots, geometry and science explorers",
+            CreationCategory.GEOMETRY, "geometry", "Math plots and science explorers (only when asked)",
             "Parametric Garden",
-            setOf("geometry", "math", "plot", "graph_plot", "science", "physics_demo"),
-            "live controls for every parameter, readable axes and units, reset, presets, a short explanation of what the viewer is seeing"
+            setOf("geometry", "math", "plot", "graph_plot", "science", "physics_demo", "maths explorer"),
+            "ONLY when the user explicitly wants math/science exploration: live parameter controls, readable axes, presets, short explanation — " +
+                "never use this kind as a fallback for games, art, or websites"
         ),
         CreationKind(
             CreationCategory.MUSIC_PLAYER, "music", "Players, synths, drum machines, audio tools",
@@ -104,10 +109,15 @@ object AioCreationCatalog {
             "6 to 10 slides with one idea each, swipe/tap/keyboard navigation, progress, overview grid, fullscreen, purposeful transitions, a closing call to action"
         ),
         CreationKind(
-            CreationCategory.WEBSITE, "website", "Landing pages, portfolios, sites, invitations",
+            CreationCategory.WEBSITE, "website", "Landing pages, portfolios, personal bios, invitations",
             "Launch Page",
-            setOf("website", "site", "landing", "landing_page", "portfolio", "webpage", "page", "invitation", "menu", "link_in_bio"),
-            "intentional art direction & editorial palette (avoid generic neon gradients), distinctive hero with strong typographic hierarchy, interactive feature tabs/gallery/cart or booking state, pricing or details, FAQ accordion, working validated form with in-page confirmation, footer, responsive across 360px mobile & 1120px desktop"
+            setOf(
+                "website", "site", "landing", "landing_page", "portfolio", "webpage", "page",
+                "invitation", "menu", "link_in_bio", "bio", "personal page", "about page", "profile page"
+            ),
+            "intentional art direction first (limited palette, distinctive type pairing, one signature motion or texture — never generic AI neon gradients or template card grids). " +
+                "For personal/bio/portfolio: quiet hierarchy, real voice, optional portrait, restrained interaction (details/accordion or copy button), safe-area padding, reduced-motion respect — do NOT force FAQ, pricing, nav bars, or forms. " +
+                "For marketing/landing only: hero, one clear CTA, optional sections, footer, 360px–1120px responsive"
         ),
         CreationKind(
             CreationCategory.DATA_VISUAL, "data_visual", "Charts, infographics, data stories",
@@ -303,10 +313,14 @@ object AioCreationCatalog {
         append("Build anything that can live on a mobile or tablet screen — deep multi-screen web apps with APK-grade device control, studio music players, editorial websites, interactive data tools, 3D worlds, shaders, native Android Kotlin/Compose specs — complete, production-caliber software, never bare demos or stub prototypes. Kinds (use the key in `kind`):\n")
         kinds.forEach { append("- ${it.key}: ${it.tagline}\n") }
         append("If a request fits none, pick the closest kind and push further; never refuse an ambitious prompt.\n\n")
-        append("UI CRAFT, ART DIRECTION & ANTI-SLOP STANDARD (CRITICAL):\n")
-        append("- Choose a domain-authentic design language instead of generic AI dark-neon gradients! For productivity, shopping, studio/editorial sites, music players, or utilities, prefer crisp daylight paper/studio surfaces (`#FFFFFF`, `#FAF9F6`, `#F4F4F6`), architectural dark (`#0F1115`) only when fitting, restrained 1px structural hairlines, generous 8px-grid breathing room, crisp typographic scale contrast, `font-variant-numeric: tabular-nums` on numbers/timers, and ONE purposeful accent color.\n")
-        append("- For websites & production apps: ship responsive navigation (bottom tab bar on <768px mobile + side rail/top nav on 1120px desktop), working search/filter/sort, interactive drawers/modals, real local persistence (`AIO.saveData` + `localStorage`), undoable deletes, CSV/JSON export (`AIO.files.save`), realistic domain content (zero Lorem Ipsum), and ZERO dead buttons.\n")
-        append("- Every button, tab, and control MUST render a crisp authored inline `<svg viewBox=\"0 0 24 24\">` icon (ZERO raw emoji UI icons) and respond cleanly with tactile feedback.\n\n")
+        append("VISUAL DIRECTION STANDARD (NON-NEGOTIABLE — THIS IS THE PRODUCT):\n")
+        append("- Default to ambitious, passionate, hand-authored looking work. The user would rather have fewer features than lifeless output.\n")
+        append("- FORBIDDEN as defaults: grey box geometry, wireframe cubes, random particle fields, generic neon-on-black templates, stock card grids, Lorem, \"Click to start\" on empty void, effortless low-energy layouts that look auto-generated.\n")
+        append("- Geometry/math explorers ONLY when the user explicitly asks for math/science plots — never as a fallback for games, motion, sites, or apps.\n")
+        append("- Art direction: limited palette, distinctive type or character silhouette, one signature moment (motion, texture, lighting, or layout). Editorial dark or paper light is fine when intentional — never default AI-slop gradients.\n")
+        append("- First frame must already look finished (title/hero/scene/HUD visible). Gallery thumbnail and phone screen should feel intentional, not prototype.\n")
+        append("- Personal/bio pages: voice and craft first — no forced FAQ/nav/pricing. Games: readable subjects + juice, not primitive shapes. Motion: a thesis, not noise.\n")
+        append("- Icons: inline SVG when controls need them; pure text pages may skip icon chrome. Reject emoji-as-UI.\n\n")
         append("NATIVE ANDROID ENGINEERING & APK CAPABILITY MODE:\n")
         append("- AIO web apps have the FULL power of a native Android APK through `window.AIO`! Proactively wire real `window.AIO` APIs (media scanning/playback, flashlight, sensors, notifications, alarms, timers, file export, photo picker, device diagnostics, haptics) whenever an app can touch hardware, storage, or background playback — always with graceful fallback when testing off-device.\n")
         append("- When the user explicitly asks for native Android source code (Kotlin, Jetpack Compose, Gradle, Android architecture) rather than an in-app runnable web app: emit production Kotlin 2.x + Material 3 + `ViewModel`/`StateFlow` + `enableEdgeToEdge()` + Compose `testTag`s across clean ```file:app/src/main/java/... blocks with zero deprecated APIs or TODO stubs.\n\n")

@@ -867,6 +867,13 @@ class AioToolExecutor(
                             projectIdOrSlug = projectId
                         )
                         val missingDeps = inspectReport?.missingExternalDependencies.orEmpty()
+                        // Full quality gate (structural + visual + game-loop heuristics)
+                        val qualityReport = AioAutonomousQualityEngine.auditArtifact(
+                            htmlContent = candidateHtml,
+                            category = runCatching {
+                                container.aioSandboxVfs.ensureProjectWorkspace(projectId).category
+                            }.getOrNull().orEmpty().ifBlank { "game" }
+                        )
                         val summaryText = buildString {
                             append("[PREVIEW_VERIFY compiler=").append(if (compileReport.passed) "PASS" else "FAIL")
                             append(" hash=").append(compileReport.contentHash.take(8))
@@ -879,6 +886,9 @@ class AioToolExecutor(
                             } else {
                                 append(" runtime_verified=false webview=UNAVAILABLE_OR_TIMEOUT")
                             }
+                            append(" quality=").append(if (qualityReport.passesAllGates) "PASS" else "FAIL")
+                            append(" structural=").append("%.1f".format(qualityReport.structuralScore))
+                            append(" visual=").append("%.1f".format(qualityReport.visualScore))
                             append("]:\n")
                             append(compileReport.toCompactSummary())
                             if (inspectReport != null) {
@@ -894,13 +904,31 @@ class AioToolExecutor(
                             } else {
                                 append("\nRuntime Diagnostics: Runtime WebView verification did NOT run (offscreen WebView unavailable or timed out).")
                             }
+                            if (!qualityReport.passesAllGates && qualityReport.issuesFound.isNotEmpty()) {
+                                append("\nQuality Gate Issues:\n")
+                                qualityReport.issuesFound.take(8).forEach { issue ->
+                                    append("- ").append(issue).append('\n')
+                                }
+                                qualityReport.recommendedFixPrompt?.let { fix ->
+                                    append("\nRecommended fix direction:\n").append(fix)
+                                }
+                            } else {
+                                append("\nQuality Gate: PASS (structural ${"%.1f".format(qualityReport.structuralScore)}, visual ${"%.1f".format(qualityReport.visualScore)}).")
+                            }
                             if (missingDeps.isNotEmpty()) {
                                 append("\nBlocked External Dependencies: ").append(missingDeps.joinToString(", "))
                             }
                         }
-                        val ok = compileReport.passed && inspectReport != null && !inspectReport.hasIssues && missingDeps.isEmpty()
+                        val ok = compileReport.passed &&
+                            inspectReport != null &&
+                            !inspectReport.hasIssues &&
+                            missingDeps.isEmpty() &&
+                            qualityReport.passesAllGates &&
+                            !(inspectReport.isBlankScreen)
                         val summaryLabel = when {
                             inspectReport == null -> "Static checks passed; runtime WebView verification did not run"
+                            !qualityReport.passesAllGates -> "Quality gate failed — improve craft before shipping"
+                            inspectReport.isBlankScreen -> "Blank first frame — paint a live scene immediately on load"
                             ok -> "Preview verified clean"
                             else -> "Preview found issues — inspect output"
                         }
@@ -1564,37 +1592,78 @@ class AioToolExecutor(
 
             "dusk_scaffold" -> {
                 val title = args.optString("title").trim().ifBlank { "AIO Project" }
-                val template = args.optString("template", "android").trim().ifBlank { "android" }
-                val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
-                val storage = args.optString("storage").trim().ifBlank {
-                    prefs?.defaultStorageBackend?.id ?: "dusk_local"
-                }
-                val createdPaths = container.aioSandboxVfs.scaffoldCleanProject(
-                    projectId = projectId,
-                    title = title,
-                    templateType = template,
-                    storageBackend = storage
-                )
-                createdPaths.forEach { rel ->
-                    val content = container.aioSandboxVfs.readFileContent(projectId, rel)
-                    if (content != null) {
-                        container.projectFileCacheRepository.cacheFile(projectId, rel, content, markRead = true)
+                val rawTemplate = args.optString("template").trim()
+                // Infer template from title when omitted — never default blindly to android Clean Architecture
+                val template = rawTemplate.ifBlank {
+                    when {
+                        Regex("""\b(?:game|arcade|platformer|3d|three)\b""", RegexOption.IGNORE_CASE)
+                            .containsMatchIn(title) -> "game"
+                        Regex("""\b(?:android|kotlin|compose|gradle)\b""", RegexOption.IGNORE_CASE)
+                            .containsMatchIn(title) -> "android"
+                        else -> "web"
                     }
                 }
-                val manifest = container.aioSandboxVfs.readManifest(projectId)
-                val fileLinks = createdPaths.map { rel ->
-                    val text = container.aioSandboxVfs.readFileContent(projectId, rel).orEmpty()
-                    val lines = text.lines().size
-                    val lang = RepoMapBuilder.inferLanguage(rel, text)
-                    "[[DUSK_FILE:$projectId:$rel|$lines|$lang]]"
-                }.joinToString("\n")
-                ToolExecResult(
-                    success = createdPaths.isNotEmpty(),
-                    summary = "Scaffolded $title (${createdPaths.size} modular files)",
-                    outputForModel = "[DUSK_SCAFFOLD OK project=$projectId template=$template storage=$storage files=${createdPaths.size}]:\n$fileLinks",
-                    patchedFilePath = manifest?.entryPath ?: createdPaths.firstOrNull(),
-                    patchedFilePaths = createdPaths
+                val existingFiles = runCatching {
+                    container.aioSandboxVfs.readTextFilesForCompile(projectId)
+                }.getOrDefault(emptyMap())
+                val projectIsEmpty = existingFiles.isEmpty() ||
+                    existingFiles.keys.all { it.startsWith(".aio/") || it.endsWith("ROADMAP.md") || it.endsWith("PLAN.md") }
+                // Gate: refuse scaffold on non-empty projects or pure single-shot game/web titles without multi-file signal
+                val multiFileHint = WorkModeResolver.shouldUseDuskScaffold(
+                    prompt = "$title $template ${args.optString("reason")}",
+                    projectIsEmpty = projectIsEmpty
                 )
+                val forceAllowed = template.equals("android", true) ||
+                    template.equals("kotlin", true) ||
+                    template.equals("compose", true) ||
+                    args.optBoolean("force", false)
+                if (!projectIsEmpty && !args.optBoolean("force", false)) {
+                    ToolExecResult(
+                        success = false,
+                        summary = "Scaffold refused — project already has files",
+                        outputForModel = "[DUSK_SCAFFOLD REFUSED]: Workspace is not empty (${existingFiles.size} file(s)). " +
+                            "Use write_file / write_files_batch / patch_* on existing paths, or pass force=true only if you intentionally reset structure."
+                    )
+                } else if (!multiFileHint && !forceAllowed && WorkModeResolver.prefersSingleShotCreation(title)) {
+                    ToolExecResult(
+                        success = false,
+                        summary = "Scaffold unnecessary for single-shot creation",
+                        outputForModel = "[DUSK_SCAFFOLD SKIPPED]: This looks like a single playable web/game/motion artifact. " +
+                            "Deliver one ```aio/html fence and verify with preview_verify instead of Clean Architecture scaffolding. " +
+                            "Use dusk_scaffold only for empty multi-file Android/Kotlin/backend work (or pass force=true)."
+                    )
+                } else {
+                    val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
+                    val storage = args.optString("storage").trim().ifBlank {
+                        prefs?.defaultStorageBackend?.id ?: "dusk_local"
+                    }
+                    val createdPaths = container.aioSandboxVfs.scaffoldCleanProject(
+                        projectId = projectId,
+                        title = title,
+                        templateType = template,
+                        storageBackend = storage
+                    )
+                    createdPaths.forEach { rel ->
+                        val content = container.aioSandboxVfs.readFileContent(projectId, rel)
+                        if (content != null) {
+                            container.projectFileCacheRepository.cacheFile(projectId, rel, content, markRead = true)
+                        }
+                    }
+                    val manifest = container.aioSandboxVfs.readManifest(projectId)
+                    val fileLinks = createdPaths.map { rel ->
+                        val text = container.aioSandboxVfs.readFileContent(projectId, rel).orEmpty()
+                        val lines = text.lines().size
+                        val lang = RepoMapBuilder.inferLanguage(rel, text)
+                        "[[DUSK_FILE:$projectId:$rel|$lines|$lang]]"
+                    }.joinToString("\n")
+                    ToolExecResult(
+                        success = createdPaths.isNotEmpty(),
+                        summary = "Scaffolded $title ($template, ${createdPaths.size} files)",
+                        outputForModel = "[DUSK_SCAFFOLD OK project=$projectId template=$template storage=$storage files=${createdPaths.size}]:\n$fileLinks",
+                        patchedFilePath = manifest?.entryPath ?: createdPaths.firstOrNull(),
+                        patchedFilePaths = createdPaths
+                    )
+                }
             }
 
             "delete_file" -> {

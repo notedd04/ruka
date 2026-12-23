@@ -331,6 +331,7 @@ object AioSkillRegistry {
                 lines += "- Hook: Frame 1 moves immediately with bold typography/vector silhouette."
                 lines += "- Vector & Libs: Prefer offline `aio.vector` (drawPath, morph, spring, rig) + optional `@lib gsap,flubber,rough,paper,two,rive,dotlottie,pixi`."
                 lines += "- Choreography: 4–6 distinct beats via `aio.timeline`, deliberate palette shifts, sound-synced `aio.sfx.fx`, Play/Pause/Scrub/Restart."
+                lines += "- Motion Craft: anticipate, overshoot and settle (`aio.vector.spring` or eased keys, no linear moves), offset secondary parts, one focal action per beat."
                 lines += "- Export: Declare `@aspect 16:9` (or `9:16` if vertical/reel) and `@fps 60`."
             }
             else -> {

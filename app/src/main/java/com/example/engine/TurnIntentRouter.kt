@@ -84,11 +84,11 @@ object TurnIntentRouter {
         return TurnIntent.CASUAL_CHAT
     }
 
-    fun prefersSingleHtmlOutput(prompt: String): Boolean {
-        val lower = prompt.lowercase()
-        return lower.contains("single html") ||
-            lower.contains("single-file") ||
-            lower.contains("single file") ||
-            lower.contains("one html file")
-    }
+    /**
+     * Prefer one runnable HTML/aio artifact.
+     * Delegates to [WorkModeResolver.prefersSingleShotCreation] so games, motion, 3D web,
+     * and explicit single-file requests share one policy (Phase C).
+     */
+    fun prefersSingleHtmlOutput(prompt: String): Boolean =
+        WorkModeResolver.prefersSingleShotCreation(prompt)
 }

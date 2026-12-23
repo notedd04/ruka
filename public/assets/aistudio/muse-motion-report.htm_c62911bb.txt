@@ -1,0 +1,102 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Muse Motion report</title>
+<link href="https://fonts.googleapis.com/css2?family=Shrikhand&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>body{margin:0;background:#111a5c;color:#fff;font:16px/1.6 Figtree,system-ui,sans-serif}main{max-width:900px;margin:auto;padding:20px}h1,h2{font-family:Shrikhand,Georgia,serif;font-weight:400;line-height:1.2}h2{margin-top:56px;color:#ffd166}
+canvas{border-radius:14px}textarea,pre{box-sizing:border-box;width:100%;background:#0a1040;color:#dfe6ff;border:0;border-radius:10px;padding:12px;font:12px/1.5 ui-monospace,monospace;overflow:auto}button{background:#ff5a47;color:#111a5c;font:600 15px Figtree,sans-serif;border:0;border-radius:20px;padding:8px 18px;margin-right:8px}</style>
+<main><h1>Muse Motion</h1><div id="hero"></div><p><button id="pp">Pause or play</button><span id="fps"></span></p>
+<p>A scene is plain JSON. Edit any example below and press Apply to see what changes.</p><div id="ex"></div>
+<h2>Using it in an app</h2><pre>import {createStage, layers} from './muse-motion.js';
+const stage = createStage(element, {layers: []});
+
+const id = stage.add({type: 'text', text: 'Go', motion: 'jump'});  // create
+stage.get(id).height;                                             // read
+stage.set(id, {height: 160, color: '#ffd166'}, 1, 'elastic');     // manipulate
+stage.remove(id);
+const saved = stage.toJSON();   // store it, or give it to an agent
+stage.load(saved);              // replay it
+stage.destroy();                // on unmount
+
+layers.mine = (ctx, props, time, age, draw) => { /* your own component */ };</pre></main>
+<script>const W=1000,H=560,TAU=Math.PI*2,cl=v=>Math.min(1,Math.max(0,v)),fr=v=>v-Math.floor(v);
+const rnd=n=>fr(Math.sin(n*91.7+13.1)*43758.5453);
+const eases={linear:p=>p,smooth:p=>p*p*(3-2*p),out:p=>1-(1-p)**3,back:p=>1+2.7*(p-1)**3+1.7*(p-1)**2,
+ elastic:p=>p===0||p===1?p:2**(-10*p)*Math.sin((p*10-.75)*TAU/3)+1,
+ bounce:p=>{const n=7.5625,d=2.75;if(p<1/d)return n*p*p;if(p<2/d)return n*(p-=1.5/d)*p+.75;if(p<2.5/d)return n*(p-=2.25/d)*p+.9375;return n*(p-=2.625/d)*p+.984375}};
+function mix(a,b,q){if(typeof a==='number')return a+(b-a)*q;if(Array.isArray(a)&&a.length===b.length)return a.map((v,i)=>mix(v,b[i],q));
+ if(/^#[0-9a-f]{6}$/i.test(a)&&/^#[0-9a-f]{6}$/i.test(b))return'#'+[1,3,5].map(i=>Math.round(cl(mix(parseInt(a.slice(i,i+2),16),parseInt(b.slice(i,i+2),16),q)/255)*255).toString(16).padStart(2,'0')).join('');return q<.5?a:b}
+// smooth curve through points, sampled once per frame
+function spline(p,n){const out=[],m=p.length-1;for(let i=0;i<=n;i++){const u=i/n*m,k=Math.min(m-1,u|0),t=u-k,[a,b,c,d]=[p[k-1]||p[k],p[k],p[k+1],p[k+2]||p[k+1]];
+ out.push([0,1].map(j=>.5*(2*b[j]+(c[j]-a[j])*t+(2*a[j]-5*b[j]+4*c[j]-d[j])*t*t+(3*b[j]-a[j]-3*c[j]+d[j])*t*t*t)))}return out}
+function leaf(x,len,wid){x.beginPath();x.moveTo(0,0);x.bezierCurveTo(len*.3,-wid,len*.8,-wid*.7,len,0);x.bezierCurveTo(len*.7,wid*.8,len*.25,wid,0,0);x.fill()}
+function ribbon(x,pts,width,prog){const n=Math.floor((pts.length-1)*prog);if(n<2)return;const L=[],R=[];
+ for(let i=0;i<=n;i++){const a=pts[Math.max(0,i-1)],b=pts[Math.min(n,i+1)],dx=b[0]-a[0],dy=b[1]-a[1],d=Math.hypot(dx,dy)||1,w=width/2*Math.sin(Math.PI*(.04+.92*i/n))**.7;
+  L.push([pts[i][0]-dy/d*w,pts[i][1]+dx/d*w]);R.push([pts[i][0]+dy/d*w,pts[i][1]-dx/d*w])}
+ x.beginPath();L.concat(R.reverse()).forEach((p,i)=>i?x.lineTo(...p):x.moveTo(...p));x.fill()}
+const sprites=new Map();
+function glyph(ch,font,color){const key=ch+font+color;let s=sprites.get(key);if(s)return s;if(sprites.size>300)sprites.clear();
+ const c=document.createElement('canvas'),g=c.getContext('2d');g.font=font;const size=parseFloat(font),w=g.measureText(ch).width;c.width=w+size;c.height=size*1.6;
+ g.font=font;g.fillStyle=color;g.fillText(ch,size/2,size*1.15);s={c,w,size};sprites.set(key,s);return s}
+const layers={
+ line(x,{points,width=30,color='#ffd166',bend=0,speed=1,strands=1,gap=18},t,age,draw){x.fillStyle=color;const base=spline(points,64);
+  for(let s=0;s<strands;s++){const pts=base.map(([a,b],i)=>[a,b+Math.sin(i/64*TAU*1.5-t*speed*3+s*.6)*bend*Math.sin(Math.PI*i/64)+(s-(strands-1)/2)*gap]);
+   ribbon(x,pts,width/(1+s*.35),cl(draw*1.25-s*.08))}},
+ text(x,{text='Muse',x:cx=500,y=300,size=120,color='#ffffff',motion='jump',height=90,rate=.8,font='Shrikhand, Georgia, serif'},t,age,draw){
+  const f=`${size}px ${font}`,g=Array.from(text).map(c=>glyph(c,f,color));let at=cx-g.reduce((n,s)=>n+s.w,0)/2;
+  g.forEach((s,i)=>{let dy=0,sy=1,rot=0;const e=cl(age*1.6-i*.09);
+   if(motion==='jump'){const c=fr(t*rate-i*.09);if(c<.65){const u=c/.65;dy=-4*u*(1-u)*height;sy=1+.22*Math.abs(1-2*u);rot=(u-.5)*.18*Math.sin(Math.PI*u)}else sy=1-.3*Math.sin(Math.PI*(c-.65)/.35)}
+   else if(motion==='wave'){dy=Math.sin(t*3-i*.55)*height*.35;rot=Math.cos(t*3-i*.55)*.12}
+   else if(motion==='drop')dy=-(1-eases.bounce(e))*420;
+   if(e>0){x.save();x.globalAlpha*=cl(e*3);x.translate(at+s.w/2,y+dy);x.rotate(rot);x.scale((2-sy)*eases.back(e),sy*eases.back(e));x.drawImage(s.c,-s.w/2-s.size/2,-s.size*1.15);x.restore()}at+=s.w})},
+ vine(x,{points,color='#8ee3c2',leaves=14,size=46,width=9},t,age,draw){x.fillStyle=color;const pts=spline(points,64);ribbon(x,pts,width,draw);
+  for(let i=1;i<=leaves;i++){const u=i/(leaves+1),g=eases.back(cl((draw-u)*6));if(g<=0)continue;const k=Math.round(u*64),a=pts[k-1],b=pts[k];
+   x.save();x.translate(...b);x.rotate(Math.atan2(b[1]-a[1],b[0]-a[0])+(i%2?1:-1)*(.9+Math.sin(t*2+i)*.18));x.scale(g,g);leaf(x,size*(.6+rnd(i)*.7),size*.32);x.restore()}},
+ flower(x,{x:cx=500,y=280,size=110,petals=9,color='#ff5a47',center='#ffd166',spin=.15},t,age){
+  for(let ring=0;ring<2;ring++){x.fillStyle=ring?center:color;for(let i=0;i<petals;i++){const g=eases.elastic(cl(age*.7-i*.04-ring*.3));x.save();x.translate(cx,y);x.rotate(i/petals*TAU+ring*.35+t*spin*(ring?-1:1));const k=g*(ring?.48:1)*(1+Math.sin(t*2+i)*.04);leaf(x,size*k,size*.34*k);x.restore()}}},
+ burst(x,{x:cx=500,y=280,count=34,radius=240,colors=['#ffd166','#ff5a47','#8ee3c2','#ffffff'],every=2.4},t,age){const p=fr(age/every),e=eases.out(p);
+  for(let i=0;i<count;i++){const a=rnd(i)*TAU,r=radius*(.35+rnd(i+50)*.65)*e;x.save();x.translate(cx+Math.cos(a)*r,y+Math.sin(a)*r+p*p*130);x.rotate(a+p*6*(rnd(i+9)-.5));x.scale(1-p*p,(1-p*p)*Math.cos(p*9+i));x.fillStyle=colors[i%colors.length];leaf(x,14+rnd(i+3)*26,9);x.restore()}},
+ wipe(x,{color='#ff5a47',length=1.4},t,age){const p=age/length;if(p>1)return;x.fillStyle=color;
+  for(let i=0;i<6;i++){const a=eases.smooth(cl(p*2-i*.07)),b=eases.smooth(cl(p*2-1-i*.07));if(a<=b)continue;const y=i*100+30,pts=[];
+   for(let k=0;k<=20;k++){const u=b+(a-b)*k/20;pts.push([-200+u*1400,y+Math.sin(u*5+i)*30])}ribbon(x,pts,170,1)}}};
+function createStage(el,scene={}){
+ const cv=document.createElement('canvas'),x=cv.getContext('2d',{alpha:false});cv.style.cssText='display:block;width:100%;aspect-ratio:1000/560';el.append(cv);
+ let data,t=0,raf=0,last=0,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches,visible=true,k=1,cost=0,ids=0;
+ function props(l){let p={...l};for(const key of l.keys||[]){const q=(t-key.at)/(key.dur||1);if(q<=0)continue;const e=(eases[key.ease]||eases.smooth)(cl(q));
+   for(const n in key)if(!['at','dur','ease'].includes(n))p[n]=p[n]===undefined?key[n]:mix(p[n],key[n],e)}return p}
+ function draw(){const t0=performance.now();x.setTransform(k,0,0,k,0,0);x.fillStyle=data.background;x.fillRect(0,0,W,H);
+  for(const l of data.layers){const age=t-(l.at||0);if(age<0||(l.dur&&age>l.dur))continue;const p=props(l);x.save();x.globalAlpha=cl(p.opacity??1);layers[p.type](x,p,t,age,eases.smooth(cl(age/(p.drawTime||1.6))));x.restore()}
+  cost=cost*.9+(performance.now()-t0)*.1}
+ const run=()=>{if(!raf&&playing&&visible)raf=requestAnimationFrame(tick)};
+ function tick(now){raf=0;t+=last?Math.min((now-last)/1000,.05):0;last=now;if(data.loop&&t>data.loop)t=0;draw();run()}
+ const halt=()=>{cancelAnimationFrame(raf);raf=0;last=0};
+ const check=l=>{if(!layers[l.type])throw Error('unknown layer type: '+l.type);if((l.type==='line'||l.type==='vine')&&!(l.points?.length>1))throw Error(l.type+' needs 2+ points');return{...structuredClone(l),id:l.id??'layer'+ ++ids}};
+ const find=id=>{const l=data.layers.find(l=>l.id===id);if(!l)throw Error('no layer '+id);return l};
+ const api={canvas:cv,
+  load(s){const next={background:s.background||'#1f2a8a',loop:s.loop||0,layers:(s.layers||[]).map(check)};data=next;t=0;draw();run();return api},
+  add(l){const n=check(l);data.layers.push(n);draw();return n.id},
+  get(id){return props(find(id))},
+  set(id,values,dur=.6,ease='smooth'){const l=find(id);if(playing)(l.keys||=[]).push({...values,at:t,dur,ease});else Object.assign(l,values);draw();return api},
+  remove(id){data.layers.splice(data.layers.indexOf(find(id)),1);draw();return api},
+  play(){playing=true;run();return api},pause(){playing=false;halt();return api},seek(s){t=s;draw();return api},
+  toJSON:()=>structuredClone(data),stats:()=>({msPerFrame:+cost.toFixed(2),layers:data.layers.length}),
+  destroy(){halt();io.disconnect();ro.disconnect();cv.remove()}};
+ const fit=()=>{const w=el.clientWidth||600,c=Math.round(w*Math.min(devicePixelRatio||1,1.5));k=c/W;cv.width=c;cv.height=Math.round(H*k);if(data)draw()};
+ const ro=new ResizeObserver(fit);ro.observe(el);fit();api.load(scene);
+ const io=new IntersectionObserver(([e])=>{visible=e.isIntersecting;visible?run():halt()});io.observe(cv);
+ document.fonts?.ready.then(()=>{sprites.clear();draw()});return api}
+
+const C='#ff5a47',Y='#ffd166',G='#8ee3c2';
+const line=[[60,420],[280,300],[500,450],[720,310],[940,400]],vine=[[40,540],[120,330],[60,180],[220,50]],vine2=[[960,540],[860,420],[950,220],[800,60]];
+const film={loop:14,layers:[{type:'line',points:line,color:C,width:90,bend:45,strands:3,gap:42},{type:'vine',points:vine,color:G,drawTime:3},{type:'vine',points:vine2,color:G,drawTime:3,at:.4},
+ {type:'flower',x:185,y:150,at:1.2},{type:'flower',x:830,y:170,size:80,color:Y,center:C,at:1.6},{type:'text',text:'Bloom!',y:290,size:150,at:.8,keys:[{at:6,dur:2,color:Y,height:150,ease:'elastic'}]},{type:'burst',y:250,at:2.4},
+ {type:'wipe',at:9},{type:'text',text:'and flow',motion:'wave',y:300,at:9.7,color:'#111a5c'}]};
+const EX=[['Lines that draw and bend','bend sets the wave, strands adds ribbons, keys morph the path over time.',{loop:8,layers:[{type:'line',points:line,color:Y,width:50,bend:80,strands:4,gap:30,keys:[{at:3,dur:2,ease:'elastic',points:[[60,150],[280,450],[500,100],[720,450],[940,150]],color:G}]}]}],
+['Jumping letters','height and rate control the hop. Letters stretch in the air and squash on landing. Try motion: wave or drop.',{layers:[{type:'text',text:'Jump!',y:400,size:180,color:Y,motion:'jump',height:190,rate:.7}]}],
+['Decoration','Vines, flowers and bursts layer over anything.',{loop:6,layers:[{type:'vine',points:[[50,480],[300,200],[600,500],[950,100]],leaves:24,size:70},{type:'flower',x:300,y:200,at:.8},{type:'flower',x:700,y:390,color:Y,center:C,at:1.3},{type:'burst',x:700,y:390,at:1.8}]}],
+['Transitions','A wipe is a layer too: place it on the timeline and change what sits under it.',{loop:4,background:'#0f7c78',layers:[{type:'text',text:'Before',motion:'drop',dur:1.7},{type:'text',text:'After',color:Y,at:1.7,motion:'drop'},{type:'wipe',at:1}]}]];
+const hero=createStage(document.getElementById('hero'),film);let on=!matchMedia('(prefers-reduced-motion: reduce)').matches;if(!on)hero.seek(5);
+document.getElementById('pp').onclick=()=>(on=!on)?hero.play():hero.pause();
+setInterval(()=>document.getElementById('fps').textContent=`Drawing costs about ${hero.stats().msPerFrame} ms per frame on this device`,1000);
+const el=(tag,p,o={})=>p.appendChild(Object.assign(document.createElement(tag),o));
+EX.forEach(([title,note,scene])=>{const s=el('section',document.getElementById('ex'));el('h2',s,{textContent:title});el('p',s,{textContent:note});const stage=createStage(el('div',s),scene);
+ const area=el('textarea',s,{rows:6,value:JSON.stringify(scene),spellcheck:false});area.setAttribute('aria-label',title+' scene JSON');const b=el('button',s,{textContent:'Apply'}),msg=el('span',s);
+ b.onclick=()=>{try{stage.load(JSON.parse(area.value)).play();msg.textContent='Applied'}catch(e){msg.textContent=e.message}}});
+</script></html>

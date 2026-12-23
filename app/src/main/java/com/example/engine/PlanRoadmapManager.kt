@@ -106,7 +106,7 @@ data class PlanOperationResult(
  *
  * - Owns disk-backed `docs/ROADMAP.md`, `docs/PLAN.md`, `.aio/work/Pn.md`, `findings.md`, `decisions.md`, and `.aio/activity.json`.
  * - Enforces all runtime guards:
- *   PS3: Plan mode requires >= 4 points and substantive `docs/PLAN.md`
+ *   PS3: Plan mode requires >= 2 concrete points (prefer 2–8, no filler) and substantive `docs/PLAN.md`
  *   PS4/PS5/PS6: Tail recitation + `.aio/work/Pn.md` point brief survives restarts/model switches
  *   PS8: Never pre-ticked on create; only P1 becomes `[/]` after approval
  *   PS9/PS11: Single active point `[/]`, sequential ordering, rejects skipping ahead
@@ -471,13 +471,14 @@ class PlanRoadmapManager(
             )
         }
 
-        // PS3: Plan mode requires at least 4 roadmap points and substantive PLAN.md
-        if (isPlanMode && pointsInput.size < 4) {
+        // Plan mode needs real steps, but forcing >=4 pads filler milestones for simple tasks.
+        // Industry Plan Mode (Cursor / Plan-and-Execute): as few steps as the task needs (typically 2–8).
+        if (isPlanMode && pointsInput.size < 2) {
             val rejected = current.copy(bookkeepingCalls = nextBookkeeping)
             saveStateSync(rejected)
             return@withContext PlanOperationResult(
                 ok = false,
-                message = "Rejected (PS3): Plan mode requires at least 4 points in plan.create (received ${pointsInput.size}).",
+                message = "Rejected: Plan mode requires at least 2 concrete points in plan.create (received ${pointsInput.size}). Prefer 2–8 steps; do not pad filler milestones.",
                 state = rejected
             )
         }
@@ -936,9 +937,15 @@ class PlanRoadmapManager(
                                 false to (it.localizedMessage ?: "Verification check failed")
                             }
                         } else {
-                            // Require explicit non-blank evidence if no runner was attached
-                            if (evidence.isNotBlank()) true to evidence.trim()
-                            else false to "Missing verification evidence or passing check for ${target.id} (${target.checkHint})."
+                            // Require real tool evidence (not empty / pure attestation)
+                            val proof = evidence.trim()
+                            when {
+                                proof.isBlank() ->
+                                    false to "Missing verification evidence or passing check for ${target.id} (${target.checkHint})."
+                                !WorkPlanFacade.isAcceptableDoneEvidence(proof) ->
+                                    false to "Rejected: evidence for ${target.id} is too weak or pure attestation. Cite tool output (e.g. dusk_check / preview_verify summary)."
+                                else -> true to proof
+                            }
                         }
 
                         if (!checkResult.first || checkResult.second.isBlank()) {

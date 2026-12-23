@@ -80,17 +80,17 @@ object AioStagedCreationEngine {
     fun stagesFor(category: ArtifactCategory, promptHint: String = ""): List<String> = when (category) {
         ArtifactCategory.GAME -> if (AioSkillRegistry.isGameEnginePrompt(promptHint)) {
             listOf(
-                "Designing engine loop",
-                "Scene & physics ECS",
-                "Mobile touch studio",
-                "Playtest & export"
+                "Core loop & timing",
+                "Scene, entities & physics",
+                "Touch controls & juice",
+                "Title, HUD & playtest"
             )
         } else {
             listOf(
-                "Sketching the world",
-                "Painting layers",
-                "Lighting the scene",
-                "Adding the HUD"
+                "Core loop & first frame",
+                "Player controls & feel",
+                "Juice, particles & audio",
+                "Title, HUD & retry flow"
             )
         }
         ArtifactCategory.THREE_D_MODEL -> if (AioSkillRegistry.isCosmicPrompt(promptHint)) {
@@ -98,14 +98,14 @@ object AioStagedCreationEngine {
                 "Mapping the cosmos",
                 "Sculpting celestial bodies",
                 "Lighting & shaders",
-                "Adding orbit HUD"
+                "Orbit controls & HUD"
             )
         } else {
             listOf(
-                "Sketching the world",
-                "Building 3D geometry",
-                "Lighting & shaders",
-                "Adding controls & HUD"
+                "World & first painted frame",
+                "Geometry & materials",
+                "Lighting, fog & shaders",
+                "Touch orbit & HUD"
             )
         }
         ArtifactCategory.ART_IMAGE -> if (CAMERA_PHOTO_HINTS.containsMatchIn(promptHint)) {
@@ -166,10 +166,10 @@ object AioStagedCreationEngine {
             "Lettering SFX"
         )
         ArtifactCategory.ANIMATION_MOTION -> listOf(
-            "Mapping motion arcs",
-            "Setting keyframes",
-            "Tweening timing",
-            "Rendering pass"
+            "Motion concept & first frame",
+            "Keyframes & easing",
+            "Touch response & palette",
+            "Loop polish & export"
         )
         ArtifactCategory.DIAGRAM -> listOf(
             "Mapping topology",
@@ -485,9 +485,16 @@ object AioStagedCreationEngine {
         }
         val anchorOverlap = if (anchors.isEmpty()) 1f else matchedAnchors.toFloat() / anchors.size.toFloat()
 
-        val emojiCount = primary?.project?.htmlContent?.let {
-            AioAutonomousQualityEngine.detectUiEmojis(it).size
-        } ?: 0
+        val htmlForAudit = primary?.project?.htmlContent.orEmpty()
+        val emojiCount = if (htmlForAudit.isNotBlank()) {
+            AioAutonomousQualityEngine.detectUiEmojis(htmlForAudit).size
+        } else 0
+        val qualityReport = if (htmlForAudit.isNotBlank()) {
+            AioAutonomousQualityEngine.auditArtifact(
+                htmlContent = htmlForAudit,
+                category = category.name.lowercase()
+            )
+        } else null
         val hasLazyTruncation = primary != null && (primary.isTruncatedFence || LAZY_TRUNCATION_REGEX.containsMatchIn(primary.rawSource))
 
         val reasons = mutableListOf<String>()
@@ -511,6 +518,20 @@ object AioStagedCreationEngine {
         }
         if (emojiCount >= 3) {
             reasons += "Contains $emojiCount raw Unicode emoji UI icons instead of crisp inline SVG"
+        }
+        // Enforce autonomous quality gates on the emitted artifact (structural + visual + game loop)
+        qualityReport?.let { report ->
+            if (!report.passesAllGates) {
+                report.issuesFound.take(6).forEach { issue ->
+                    if (issue !in reasons) reasons += issue
+                }
+                if (report.visualScore < 3.8f) {
+                    reasons += "Visual craft score ${"%.1f".format(report.visualScore)}/5 — raise first-frame density, SVG icons, and domain-authentic art direction"
+                }
+                if (report.structuralScore < 4.0f) {
+                    reasons += "Structural score ${"%.1f".format(report.structuralScore)}/5 — wire game loop, touch input, and sufficient JS behaviour"
+                }
+            }
         }
 
         return StageExecutionAudit(
@@ -611,6 +632,25 @@ object AioStagedCreationEngine {
             audit.missingStages.forEachIndexed { i, stage ->
                 append("${i + 1}. $stage — break down sub-steps, implement, and verify mobile 360px fit + controls.\n")
             }
+        }
+        // Category-specific hard requirements so enforcement is actionable, not vague
+        when (category) {
+            ArtifactCategory.GAME, ArtifactCategory.THREE_D_MODEL -> {
+                append("\nHARD PLAYABILITY REQUIREMENTS (must all be true in the final artifact):\n")
+                append("1. First painted frame shows a live title screen or playable scene — never a blank/solid/loading stub.\n")
+                append("2. requestAnimationFrame (or Three.js setAnimationLoop) drives the main loop at a 60fps target.\n")
+                append("3. Touch/pointer handlers work on a phone (dual-thumb or single-tap); include an on-screen control legend if needed.\n")
+                append("4. Pause, retry/game-over (or equivalent), and at least one juice effect (shake, particles, hit flash, or floating text).\n")
+                append("5. Safe-area HUD padding; crisp inline <svg> icons only (zero emoji UI).\n")
+            }
+            ArtifactCategory.ANIMATION_MOTION -> {
+                append("\nHARD MOTION REQUIREMENTS:\n")
+                append("1. Animation auto-plays on first frame (requestAnimationFrame or CSS/Web Animations).\n")
+                append("2. Touch/drag or pointer interaction changes the motion in a visible way.\n")
+                append("3. Pause/resume control; optional palette/randomize.\n")
+                append("4. Never ship a static image labeled as animation.\n")
+            }
+            else -> Unit
         }
         val anchors = extractDraftAnchorSymbols(drafts)
         if (anchors.isNotEmpty()) {

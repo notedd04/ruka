@@ -98,13 +98,13 @@ object AioThumbnailPipeline {
         }
         canvas.drawCircle(w * 0.24f, h * 0.72f, w * 0.45f, glowSecondary)
 
-        // Subtle architectural grid lines
+        // Subtle architectural grid lines (low opacity, professional drafting feel)
         val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = withAlpha(Color.WHITE, 16)
+            color = withAlpha(Color.WHITE, 14)
             strokeWidth = 1f
             style = Paint.Style.STROKE
         }
-        val step = w / 10f
+        val step = w / 12f
         var x = step
         while (x < w) {
             canvas.drawLine(x, 0f, x, h, gridPaint)
@@ -116,29 +116,59 @@ object AioThumbnailPipeline {
             y += step
         }
 
+        // Fine noise dots for paper/film texture (sparse, deterministic from hash)
+        val noisePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(Color.WHITE, 22)
+            style = Paint.Style.FILL
+        }
+        val seed = abs(contentHash.hashCode())
+        for (i in 0 until 48) {
+            val nx = ((seed * (i + 3) * 1103515245 + 12345) ushr 16) % w.toInt()
+            val ny = ((seed * (i + 7) * 1664525 + 1013904223) ushr 16) % h.toInt()
+            canvas.drawCircle(nx.toFloat(), ny.toFloat(), 1.1f, noisePaint)
+        }
+
         drawCategoryArtworkMotif(canvas, w, h, category, pal)
+
+        // Soft secondary halo ring for depth
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(pal.secondary, 55)
+            style = Paint.Style.STROKE
+            strokeWidth = (minOf(w, h) * 0.008f).coerceAtLeast(1.5f)
+        }
+        canvas.drawCircle(w * 0.52f, h * 0.42f, minOf(w, h) * 0.32f, ringPaint)
 
         // Bottom vignette for legible label typography
         val scrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, h * 0.52f, 0f, h, Color.TRANSPARENT, withAlpha(0xFF04060D.toInt(), 215), Shader.TileMode.CLAMP)
+            shader = LinearGradient(0f, h * 0.48f, 0f, h, Color.TRANSPARENT, withAlpha(0xFF04060D.toInt(), 230), Shader.TileMode.CLAMP)
         }
-        canvas.drawRect(0f, h * 0.52f, w, h, scrim)
+        canvas.drawRect(0f, h * 0.48f, w, h, scrim)
 
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = (w * 0.056f).coerceIn(22f, 38f)
+            textSize = (w * 0.054f).coerceIn(20f, 36f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setShadowLayer(4f, 0f, 2f, withAlpha(Color.BLACK, 160))
         }
-        val cleanTitle = artifactTitle.trim().ifBlank { "AIO Creation" }.take(30)
-        canvas.drawText(cleanTitle, w * 0.06f, h * 0.85f, titlePaint)
+        val cleanTitle = artifactTitle.trim().ifBlank { "AIO Creation" }.take(28)
+        canvas.drawText(cleanTitle, w * 0.055f, h * 0.84f, titlePaint)
 
         val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = withAlpha(Color.WHITE, 175)
-            textSize = (w * 0.028f).coerceIn(13f, 19f)
+            color = withAlpha(Color.WHITE, 185)
+            textSize = (w * 0.027f).coerceIn(12f, 18f)
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
         val cleanCategory = category.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }
-        canvas.drawText(cleanCategory, w * 0.06f, h * 0.92f, subPaint)
+        canvas.drawText(cleanCategory, w * 0.055f, h * 0.91f, subPaint)
+
+        // Tiny AIO mark
+        val markPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(pal.primary, 200)
+            textSize = (w * 0.022f).coerceIn(10f, 14f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
+        canvas.drawText("AIO", w * 0.94f, h * 0.91f, markPaint)
         return bitmap
     }
 
@@ -207,51 +237,71 @@ object AioThumbnailPipeline {
     ) {
         val cat = category.uppercase()
         val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = withAlpha(pal.secondary, 195)
+            color = withAlpha(pal.secondary, 210)
             style = Paint.Style.STROKE
-            strokeWidth = (minOf(w, h) * 0.012f).coerceAtLeast(2f)
+            strokeWidth = (minOf(w, h) * 0.011f).coerceAtLeast(2f)
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
         }
         val fillAccent = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = withAlpha(pal.primary, 130)
+            color = withAlpha(pal.primary, 145)
+            style = Paint.Style.FILL
+        }
+        val softFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = withAlpha(pal.secondary, 90)
             style = Paint.Style.FILL
         }
 
         val cx = w * 0.52f
-        val cy = h * 0.44f
-        val radius = minOf(w, h) * 0.24f
+        val cy = h * 0.42f
+        val radius = minOf(w, h) * 0.23f
 
         when {
             cat.contains("MUSIC") || cat.contains("AUDIO") -> {
-                val barCount = 11
-                val barW = (w * 0.54f) / (barCount * 1.8f)
-                val startX = w * 0.23f
+                // Equalizer bars + subtle waveform arc
+                val barCount = 13
+                val barW = (w * 0.52f) / (barCount * 1.75f)
+                val startX = w * 0.24f
                 for (i in 0 until barCount) {
-                    val amp = (0.28f + 0.62f * abs(sin((i + 1) * 0.72f))) * radius * 1.4f
-                    val bx = startX + i * barW * 1.8f
+                    val amp = (0.22f + 0.68f * abs(sin((i + 1) * 0.68f + 0.4f))) * radius * 1.55f
+                    val bx = startX + i * barW * 1.75f
+                    val paint = if (i % 2 == 0) fillAccent else Paint(fillAccent).apply {
+                        color = withAlpha(pal.secondary, 175)
+                    }
                     canvas.drawRoundRect(
                         bx, cy - amp / 2f, bx + barW, cy + amp / 2f,
-                        barW / 2f, barW / 2f,
-                        if (i % 2 == 0) fillAccent else Paint(fillAccent).apply { color = withAlpha(pal.secondary, 165) }
+                        barW / 2f, barW / 2f, paint
                     )
                 }
+                // Soft arc behind bars
+                canvas.drawArc(
+                    cx - radius * 1.35f, cy - radius * 0.9f,
+                    cx + radius * 1.35f, cy + radius * 0.9f,
+                    200f, 140f, false, stroke
+                )
             }
-            cat.contains("GAME") || cat.contains("WORLD") -> {
-                // Orbit ring + starship chevron silhouette
-                canvas.drawCircle(cx, cy, radius * 1.15f, stroke)
+            cat.contains("GAME") || cat.contains("WORLD") || cat.contains("OPEN") -> {
+                // Orbit rings + starship chevron
+                canvas.drawCircle(cx, cy, radius * 1.22f, stroke)
+                canvas.drawCircle(cx, cy, radius * 0.78f, Paint(stroke).apply {
+                    color = withAlpha(pal.primary, 120)
+                    strokeWidth = stroke.strokeWidth * 0.7f
+                })
                 val ship = Path().apply {
-                    moveTo(cx, cy - radius * 0.85f)
-                    lineTo(cx + radius * 0.65f, cy + radius * 0.55f)
-                    lineTo(cx, cy + radius * 0.22f)
-                    lineTo(cx - radius * 0.65f, cy + radius * 0.55f)
+                    moveTo(cx, cy - radius * 0.92f)
+                    lineTo(cx + radius * 0.68f, cy + radius * 0.58f)
+                    lineTo(cx, cy + radius * 0.18f)
+                    lineTo(cx - radius * 0.68f, cy + radius * 0.58f)
                     close()
                 }
                 canvas.drawPath(ship, fillAccent)
                 canvas.drawPath(ship, stroke)
+                // Tiny thruster dots
+                canvas.drawCircle(cx - radius * 0.28f, cy + radius * 0.42f, radius * 0.06f, softFill)
+                canvas.drawCircle(cx + radius * 0.28f, cy + radius * 0.42f, radius * 0.06f, softFill)
             }
-            cat.contains("THREE_D") || cat.contains("GEOMETRY") || cat.contains("SIMULATION") -> {
-                // Isometric wireframe cube
+            cat.contains("THREE_D") || cat.contains("GEOMETRY") || cat.contains("SIMULATION") || cat.contains("DATA") -> {
+                // Isometric hex + internal spokes
                 val poly = Path()
                 for (i in 0 until 6) {
                     val angle = Math.toRadians((i * 60 - 90).toDouble())
@@ -260,7 +310,7 @@ object AioThumbnailPipeline {
                     if (i == 0) poly.moveTo(px, py) else poly.lineTo(px, py)
                 }
                 poly.close()
-                canvas.drawPath(poly, fillAccent)
+                canvas.drawPath(poly, softFill)
                 canvas.drawPath(poly, stroke)
                 for (i in 0 until 3) {
                     val angle = Math.toRadians((i * 120 - 30).toDouble())
@@ -272,18 +322,90 @@ object AioThumbnailPipeline {
                     )
                 }
             }
+            cat.contains("VIDEO") || cat.contains("ANIMATION") || cat.contains("MOTION") -> {
+                // Film-strip frame + play triangle
+                val frame = Path().apply {
+                    addRoundRect(
+                        cx - radius * 1.1f, cy - radius * 0.75f,
+                        cx + radius * 1.1f, cy + radius * 0.75f,
+                        radius * 0.12f, radius * 0.12f, Path.Direction.CW
+                    )
+                }
+                canvas.drawPath(frame, softFill)
+                canvas.drawPath(frame, stroke)
+                // Play triangle
+                val play = Path().apply {
+                    moveTo(cx - radius * 0.28f, cy - radius * 0.38f)
+                    lineTo(cx + radius * 0.42f, cy)
+                    lineTo(cx - radius * 0.28f, cy + radius * 0.38f)
+                    close()
+                }
+                canvas.drawPath(play, fillAccent)
+                canvas.drawPath(play, stroke)
+            }
+            cat.contains("STORY") || cat.contains("NOVEL") || cat.contains("COMIC") || cat.contains("DOCUMENT") -> {
+                // Open book / page spread
+                val left = Path().apply {
+                    moveTo(cx - radius * 0.15f, cy - radius * 0.85f)
+                    lineTo(cx - radius * 1.05f, cy - radius * 0.7f)
+                    lineTo(cx - radius * 1.05f, cy + radius * 0.85f)
+                    lineTo(cx - radius * 0.15f, cy + radius * 0.7f)
+                    close()
+                }
+                val right = Path().apply {
+                    moveTo(cx + radius * 0.15f, cy - radius * 0.85f)
+                    lineTo(cx + radius * 1.05f, cy - radius * 0.7f)
+                    lineTo(cx + radius * 1.05f, cy + radius * 0.85f)
+                    lineTo(cx + radius * 0.15f, cy + radius * 0.7f)
+                    close()
+                }
+                canvas.drawPath(left, softFill)
+                canvas.drawPath(right, fillAccent)
+                canvas.drawPath(left, stroke)
+                canvas.drawPath(right, stroke)
+                // Spine
+                canvas.drawLine(cx, cy - radius * 0.85f, cx, cy + radius * 0.7f, stroke)
+            }
+            cat.contains("WEB") || cat.contains("APP") || cat.contains("DASHBOARD") || cat.contains("MINI") -> {
+                // Window chrome + content blocks
+                val win = Path().apply {
+                    addRoundRect(
+                        cx - radius * 1.15f, cy - radius * 0.9f,
+                        cx + radius * 1.15f, cy + radius * 0.9f,
+                        radius * 0.1f, radius * 0.1f, Path.Direction.CW
+                    )
+                }
+                canvas.drawPath(win, softFill)
+                canvas.drawPath(win, stroke)
+                // Title bar
+                canvas.drawRect(
+                    cx - radius * 1.15f, cy - radius * 0.9f,
+                    cx + radius * 1.15f, cy - radius * 0.55f,
+                    fillAccent
+                )
+                // Content lines
+                val linePaint = Paint(stroke).apply { strokeWidth = stroke.strokeWidth * 0.8f }
+                for (i in 0 until 3) {
+                    val ly = cy - radius * 0.25f + i * radius * 0.32f
+                    canvas.drawLine(cx - radius * 0.85f, ly, cx + radius * 0.85f, ly, linePaint)
+                }
+            }
             else -> {
-                // Concentric precision prism + aurora crest
-                canvas.drawCircle(cx, cy, radius * 1.05f, stroke)
-                canvas.drawCircle(cx, cy, radius * 0.68f, fillAccent)
+                // Concentric precision prism + diamond crest
+                canvas.drawCircle(cx, cy, radius * 1.12f, stroke)
+                canvas.drawCircle(cx, cy, radius * 0.72f, fillAccent)
                 val diamond = Path().apply {
-                    moveTo(cx, cy - radius * 0.9f)
-                    lineTo(cx + radius * 0.9f, cy)
-                    lineTo(cx, cy + radius * 0.9f)
-                    lineTo(cx - radius * 0.9f, cy)
+                    moveTo(cx, cy - radius * 0.95f)
+                    lineTo(cx + radius * 0.95f, cy)
+                    lineTo(cx, cy + radius * 0.95f)
+                    lineTo(cx - radius * 0.95f, cy)
                     close()
                 }
                 canvas.drawPath(diamond, stroke)
+                // Center accent
+                canvas.drawCircle(cx, cy, radius * 0.18f, Paint(fillAccent).apply {
+                    color = withAlpha(pal.secondary, 180)
+                })
             }
         }
     }

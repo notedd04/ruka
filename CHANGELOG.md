@@ -1,3 +1,61 @@
+## 0.3.0 — 2026-12-23 — AIO Platform v0.3: Muse Vector & Motion Stages, Deterministic Morphing, Lead Engineering Architecture & Quality Enforcement
+
+### Vector Motion & Animation Engines (built-in offline)
+- Integrated **Muse Vector** engine directly into `aio.vector` (and `aio.museVector`):
+  - Deterministic polyline morphing between arbitrary shapes with centroid matching and minimum-cost cyclic alignment.
+  - 4x6 stroke alphabet `aio.vector.word(text)` with corner smoothing and letter polyline decomposition.
+  - Parametric polar curves: `aio.vector.shapes` (`circle`, `flower`, `star`, `squircle`, `heart`, `spiral`).
+  - Spring progress physics: `aio.vector.springProgress(p)` damping curve.
+  - Interactive multi-beat morphing stage: `aio.vector.createMotion(canvas, beats)` with pointer disturbance, ripple rings, color iris floods, echo trails, and riding beads.
+- Integrated **Muse Motion 2** declarative stage into `aio.motionStage` (and `aio.museMotion`):
+  - Declarative JSON scene layers (`line`, `text`, `blob`, `vine`, `flower`, `burst`, `wipe`).
+  - Catmull-Rom spline sampling and variable-width ribbon stroke generation.
+  - Scene validator `aio.motionStage.validate(scene)` and interactive canvas player `aio.motionStage.createStage(container, scene)`.
+  - Registered `@lib muse-vector` and `@lib muse-motion` in `AioLibraryCatalog`.
+
+### Motion & Timeline Fixes
+- Applied motion patch to `AioKit.kt`:
+  - Added `rewind()` to `aio.timeline`: resets elapsed time, fires reverse updates, and clears internal progress flags.
+  - Fixed `timeline.seek()` and `timeline.restart()` to call `rewind()` so seeking or replaying never leaves stale property states.
+  - Added `alignPts()` to `aio.vector.morph()` to compute optimal cyclic shift and reversal on closed SVG paths, completely eliminating twisted/inverted morph crossovers.
+  - Updated `AioSkillRegistry.kt` motion director brief with physics anticipation, overshoot, secondary part offsets, and focal action rules.
+
+### Lead Engineering Architecture & Quality Enforcement
+- Added `WorkModeResolver.kt` and `WorkPlanModels.kt`:
+  - Enforces `SINGLE_SHOT` mode for playable HTML games, 3D scenes, motion graphics, and audio/canvas toys so users get an immediate runnable artifact without unnecessary multi-file scaffolding.
+  - Enforces `MULTI_FILE_DUSK` for modular native Android/Kotlin/Clean Architecture projects.
+  - Updated `TurnIntentRouter.kt` and `ChatViewModel.kt` to share this unified resolution policy.
+- Quality gate enforcement:
+  - `AioAutonomousQualityEngine` validates structural and visual scores, rAF loops, mobile touch targets, and inline SVG icons.
+  - `preview_verify` blocks deployment on blank first frames or quality gate failures, supplying specific actionable feedback.
+- Usability & representation:
+  - Gallery `InteractiveCreationCard` renders a centered Play affordance badge for games, 3D worlds, and motion artifacts.
+  - Relaxed `PlanRoadmapManager` to require 2–8 concrete steps instead of forcing artificial 4+ filler milestones.
+
+---
+
+## 0.2.1 — 2026-12-23 — Lead engineering: quality gate enforcement, game/animation usability, gallery representation
+
+### Quality gate enforcement (critical)
+- Wired `AioAutonomousQualityEngine.auditArtifact` into **stage execution audit** so failed structural/visual scores and game-loop/touch issues trigger enforcement passes instead of being ignored.
+- Wired full quality audit into **`preview_verify`** tool results: model now receives structural/visual scores, concrete issue list, and recommended fix direction; blank first frames and quality failures mark the tool as unsuccessful.
+
+### Game & animation creation process
+- Strengthened creation completeness briefs (first-frame paint, rAF loop, mobile controls, juice, motion auto-play).
+- Rewrote staged reasoning labels for games/3D/animation around playable milestones (loop → controls → juice → HUD).
+- Added hard playability requirements to strict enforcement prompts (rAF, touch, pause/retry, safe-area, SVG icons).
+
+### Representation & usability
+- Gallery `InteractiveCreationCard` shows a centered Play badge for games, 3D, and motion so interactive artifacts are not mistaken for static images.
+- Procedural thumbnail pipeline improved (richer motifs, grain, title shadow) as reliable fallback when WebView capture is blank.
+- README and project status aligned with AIO Mobile product identity (removed stale Ruka-only description).
+
+### Engineering notes
+- Quality helpers were previously only partially used (emoji detection); full `auditArtifact` is now on the critical finalization paths.
+- No Android SDK in this environment — compile and run unit tests on a machine with the project toolchain before shipping.
+
+---
+
 ## 3.2.0 — 2026-12-12 — Standalone APK Rendering Fix, Developer Model Lock, Engineering Craft & UI Polish, Signed Safe Release
 
 ### Standalone Exported APK Wrapper & Bundling

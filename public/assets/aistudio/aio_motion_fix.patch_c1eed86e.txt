@@ -1,0 +1,85 @@
+diff -ru ../../orig/app/src/main/java/com/example/engine/AioKit.kt app/src/main/java/com/example/engine/AioKit.kt
+--- ../../orig/app/src/main/java/com/example/engine/AioKit.kt	2026-12-23 15:50:12.436693418 +0000
++++ app/src/main/java/com/example/engine/AioKit.kt	2026-12-23 15:50:12.490992742 +0000
+@@ -389,6 +389,12 @@
+       });
+     }
+     function resetFlags() { list.forEach(function (tr) { tr._started = false; tr._done = false; }); }
++    function rewind() {
++      list.slice().sort(function (a, b) { return (b.at || 0) - (a.at || 0); }).forEach(function (tr) {
++        if (tr._started && tr.onUpdate) tr.onUpdate(0, 0);
++      });
++      resetFlags();
++    }
+     function tick(now) {
+       if (!playing) return; elapsed = now - tStart; applyAt(elapsed);
+       if (elapsed >= total) {
+@@ -397,10 +403,10 @@
+       } else raf = requestAnimationFrame(tick);
+     }
+     return {
+-      play: function () { if (playing) return this; playing = true; tStart = performance.now() - elapsed; raf = requestAnimationFrame(tick); return this; },
++      play: function () { if (playing) return this; if (total > 0 && elapsed >= total) { rewind(); elapsed = 0; } playing = true; tStart = performance.now() - elapsed; raf = requestAnimationFrame(tick); return this; },
+       pause: function () { playing = false; cancelAnimationFrame(raf); return this; },
+-      seek: function (ms) { elapsed = Math.max(0, Math.min(total, ms)); resetFlags(); applyAt(elapsed); return this; },
+-      restart: function () { resetFlags(); elapsed = 0; playing = false; return this.play(); },
++      seek: function (ms) { elapsed = Math.max(0, Math.min(total, +ms || 0)); rewind(); applyAt(elapsed); tStart = performance.now() - elapsed; return this; },
++      restart: function () { cancelAnimationFrame(raf); rewind(); elapsed = 0; playing = false; return this.play(); },
+       duration: function () { return total; }
+     };
+   };
+@@ -501,14 +507,30 @@
+   'use strict';
+   var aio = g.aio;
+   var NS = 'http://www.w3.org/2000/svg';
+-  function samplePath(d, n) {
++  function alignPts(a, b, closed) {
++    var n = a.length;
++    function mid(p) { var x = 0, y = 0; p.forEach(function (q) { x += q[0]; y += q[1]; }); return [x / p.length, y / p.length]; }
++    var ca = mid(a), cb = mid(b), best = b, low = Infinity;
++    [b, b.slice().reverse()].forEach(function (c) {
++      for (var s = 0; s < (closed ? n : 1); s++) {
++        var cost = 0;
++        for (var i = 0; i < n; i++) {
++          var q = c[(i + s) % n], dx = a[i][0] - ca[0] - q[0] + cb[0], dy = a[i][1] - ca[1] - q[1] + cb[1];
++          cost += dx * dx + dy * dy;
++        }
++        if (cost < low - 1e-9) { low = cost; best = c.slice(s).concat(c.slice(0, s)); }
++      }
++    });
++    return best;
++  }
++  function samplePath(d, n, closed) {
+     n = Math.max(8, n || 64);
+     var p = document.createElementNS(NS, 'path');
+     p.setAttribute('d', d);
+     var len = 0; try { len = p.getTotalLength(); } catch (e) { len = 0; }
+     var pts = [];
+     for (var i = 0; i < n; i++) {
+-      var pt = len > 0 ? p.getPointAtLength((i / (n - 1)) * len) : { x: 0, y: 0 };
++      var pt = len > 0 ? p.getPointAtLength((i / (closed ? n : n - 1)) * len) : { x: 0, y: 0 };
+       pts.push([pt.x, pt.y]);
+     }
+     return pts;
+@@ -544,8 +566,9 @@
+       });
+     },
+     morph: function (fromD, toD, samples) {
+-      var a = samplePath(fromD, samples || 64), b = samplePath(toD, samples || 64);
+       var close = /[Zz]\s*${'$'}/.test(fromD) || /[Zz]\s*${'$'}/.test(toD);
++      var both = /[Zz]\s*${'$'}/.test(fromD) && /[Zz]\s*${'$'}/.test(toD);
++      var a = samplePath(fromD, samples || 64, both), b = alignPts(a, samplePath(toD, samples || 64, both), both);
+       return function (t) {
+         var u = aio.clamp(isFinite(t) ? t : 0, 0, 1), out = [];
+         for (var i = 0; i < a.length; i++) out.push([a[i][0] + (b[i][0] - a[i][0]) * u, a[i][1] + (b[i][1] - a[i][1]) * u]);
+diff -ru ../../orig/app/src/main/java/com/example/engine/AioSkillRegistry.kt app/src/main/java/com/example/engine/AioSkillRegistry.kt
+--- ../../orig/app/src/main/java/com/example/engine/AioSkillRegistry.kt	2026-12-23 15:50:12.436953583 +0000
++++ app/src/main/java/com/example/engine/AioSkillRegistry.kt	2026-12-23 15:50:12.491354683 +0000
+@@ -331,6 +331,7 @@
+                 lines += "- Hook: Frame 1 moves immediately with bold typography/vector silhouette."
+                 lines += "- Vector & Libs: Prefer offline `aio.vector` (drawPath, morph, spring, rig) + optional `@lib gsap,flubber,rough,paper,two,rive,dotlottie,pixi`."
+                 lines += "- Choreography: 4–6 distinct beats via `aio.timeline`, deliberate palette shifts, sound-synced `aio.sfx.fx`, Play/Pause/Scrub/Restart."
++                lines += "- Motion Craft: anticipate, overshoot and settle (`aio.vector.spring` or eased keys, no linear moves), offset secondary parts, one focal action per beat."
+                 lines += "- Export: Declare `@aspect 16:9` (or `9:16` if vertical/reel) and `@fps 60`."
+             }
+             else -> {

@@ -92,68 +92,160 @@ object AioAutonomousQualityEngine {
 
     fun auditArtifact(htmlContent: String, category: String): QualityGateReport {
         val issues = mutableListOf<String>()
-        var score = 5.0f
+        var structural = 5.0f
+        var visual = 5.0f
+        val cat = category.lowercase()
 
+        // --- Structural gates ---
         if (!htmlContent.contains("<!DOCTYPE html>", true) && !htmlContent.contains("<html", true)) {
             issues += "Missing standard HTML5 root structure."
-            score -= 1.0f
+            structural -= 1.2f
         }
         if (htmlContent.contains("alert(") || htmlContent.contains("confirm(") || htmlContent.contains("prompt(")) {
             issues += "Contains blocking alert/confirm/prompt modals instead of in-app UI sheets."
-            score -= 0.5f
+            structural -= 0.6f
         }
         if (!htmlContent.contains("viewport", true)) {
             issues += "Missing mobile viewport meta tag."
-            score -= 0.8f
+            structural -= 0.9f
         }
         if (PLACEHOLDER_COPY_REGEX.containsMatchIn(htmlContent)) {
             issues += "Contains placeholder/stub copy (Lorem Ipsum or 'Coming soon')."
-            score -= 0.7f
+            structural -= 1.0f
+            visual -= 0.8f
         }
         val uiEmojis = detectUiEmojis(htmlContent)
         if (uiEmojis.isNotEmpty()) {
             issues += "Uses emojis as UI icons (${uiEmojis.take(4).joinToString(" ")}) instead of crisp inline <svg> vector icons."
-            score -= 0.9f
+            visual -= 1.1f
+            structural -= 0.4f
         }
         val hasButtons = UI_CONTAINER_REGEX.containsMatchIn(htmlContent) &&
             Regex("""<button\b|role=["']button""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)
         val svgIcons = countInlineSvgIcons(htmlContent)
-        if (hasButtons && svgIcons == 0) {
+        val editorialPage = cat in listOf("website", "story", "document", "presentation")
+        // Quiet editorial/bio pages may use text-only controls; games/apps still need SVG icons
+        if (hasButtons && svgIcons == 0 && !editorialPage) {
             issues += "Interactive controls lack crafted inline <svg> vector iconography."
-            score -= 0.45f
+            visual -= 0.7f
+        } else if (hasButtons && svgIcons < 2 && !editorialPage && cat !in listOf("document", "story")) {
+            visual -= 0.25f
         }
         val brokenHandlers = detectBrokenHandlers(htmlContent)
         if (brokenHandlers.isNotEmpty()) {
             issues += brokenHandlers.first()
-            score -= 0.7f
+            structural -= 0.8f
         }
         val totalScriptChars = SCRIPT_CONTENT_REGEX.findAll(htmlContent)
             .sumOf { it.groupValues[1].trim().length }
-        if (hasButtons && totalScriptChars < 60 && !category.equals("document", true)) {
-            issues += "Interactive UI controls lack wired JavaScript state and event logic."
-            score -= 0.8f
+        val minScript = when {
+            cat in listOf("game", "open_world", "motion", "music") -> 180
+            cat in listOf("app", "ai", "geometry", "data_visual") -> 120
+            editorialPage -> 40
+            else -> 60
+        }
+        if (hasButtons && totalScriptChars < minScript && cat != "document") {
+            issues += "Interactive UI lacks sufficient JavaScript state and event logic (need richer behaviour, not stubs)."
+            structural -= 0.9f
+        }
+        // Game / animation loop & input heuristics (usability of the playable artifact)
+        if (cat in listOf("game", "open_world", "motion", "simulation")) {
+            val hasRaf = htmlContent.contains("requestAnimationFrame", true) ||
+                htmlContent.contains("setAnimationLoop", true)
+            val hasTouchOrPointer = Regex(
+                """\b(?:touchstart|touchmove|pointerdown|pointermove|mousedown|keydown|addEventListener\s*\(\s*['"](?:touch|pointer|key))""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(htmlContent)
+            if (!hasRaf) {
+                issues += "Missing animation/game loop (requestAnimationFrame or Three.js setAnimationLoop) — scene will feel static."
+                structural -= 0.85f
+                visual -= 0.4f
+            }
+            if (!hasTouchOrPointer && cat != "motion") {
+                issues += "Missing mobile touch/pointer input handlers — unplayable on phone."
+                structural -= 0.7f
+            }
         }
         val htmlAudit = CodeSyntaxAuditor.auditHtmlGame(htmlContent)
         htmlAudit.issues.filter { it.severity == AuditSeverity.ERROR }.forEach { err ->
             issues += err.message
-            score -= 1.1f
+            structural -= 1.2f
         }
         if (!htmlContent.contains("var(--aio-vh", true) && !htmlContent.contains("100vh", true) && !htmlContent.contains("100dvh", true)) {
             issues += "Missing resilient viewport sizing variables (--aio-vh / 100dvh) for Android WebViews."
-            score -= 0.4f
+            structural -= 0.45f
         }
 
-        val finalScore = score.coerceIn(1.0f, 5.0f)
-        val passes = finalScore >= 4.0f && issues.isEmpty()
+        // --- Visual / design-quality heuristics ---
+        val styleBlockLen = Regex("""<style\b[^>]*>([\s\S]*?)</style>""", RegexOption.IGNORE_CASE)
+            .findAll(htmlContent).sumOf { it.groupValues[1].length }
+        // Editorial pages can be intentionally tight; games/apps still need denser CSS
+        val minCss = when {
+            cat in listOf("document", "story") -> 120
+            cat in listOf("website", "presentation") -> 180
+            else -> 280
+        }
+        if (styleBlockLen < minCss) {
+            issues += "CSS is too sparse for a polished visual surface (need intentional layout, type scale, and spacing)."
+            visual -= if (cat in listOf("website", "story", "document")) 0.35f else 0.7f
+        }
+        // Discourage pure generic neon dark gradients without editorial restraint
+        val neonHits = Regex(
+            """(?:#0[0-9a-f]{5}|#1[0-2][0-9a-f]{4}).*(?:#f[0-9a-f]{5}|#e[0-9a-f]{5}|linear-gradient)""",
+            RegexOption.IGNORE_CASE
+        ).findAll(htmlContent).count()
+        if (neonHits >= 3 && !htmlContent.contains("editorial", true) && cat !in listOf("game", "open_world", "motion")) {
+            visual -= 0.35f
+        }
+        // Prefer presence of at least one distinctive visual element
+        val hasCanvasOrSvgOrThree = htmlContent.contains("<canvas", true) ||
+            htmlContent.contains("<svg", true) ||
+            htmlContent.contains("three", true) ||
+            htmlContent.contains("WebGL", true)
+        if (!hasCanvasOrSvgOrThree && cat in listOf("game", "open_world", "motion", "geometry", "music")) {
+            issues += "Missing primary visual surface (canvas, SVG art, or Three.js scene)."
+            visual -= 0.9f
+        }
+        // Penalize effortless grey-box / default-geometry aesthetic (user bar: no lazy geometry)
+        if (cat in listOf("game", "open_world", "motion") && hasCanvasOrSvgOrThree) {
+            val greyBoxSignals = listOf(
+                "MeshBasicMaterial", "BoxGeometry", "PlaneGeometry",
+                "#808080", "#888888", "#999999", "fill:gray", "fill:grey",
+                "background:#333", "background:#222"
+            ).count { htmlContent.contains(it, ignoreCase = true) }
+            val hasCharacterOrArt = Regex(
+                """(?:sprite|texture|drawImage|fillText|arc\(|quadraticCurve|bezier|gradient|noise|particle)""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(htmlContent)
+            if (greyBoxSignals >= 2 && !hasCharacterOrArt) {
+                issues += "Looks like effortless default geometry (grey boxes/planes) — need distinctive subjects, palette, or crafted art."
+                visual -= 0.85f
+            }
+        }
+        // Typography hierarchy signal
+        val headingCount = Regex("""<h[1-3]\b""", RegexOption.IGNORE_CASE).findAll(htmlContent).count()
+        if (headingCount == 0 && cat !in listOf("music", "motion")) {
+            visual -= 0.3f
+        }
+
+        val finalStructural = structural.coerceIn(1.0f, 5.0f)
+        val finalVisual = visual.coerceIn(1.0f, 5.0f)
+        // Require both dimensions to clear the bar; empty issues list is ideal but not absolute if scores still high
+        val passes = finalStructural >= 4.0f && finalVisual >= 3.8f &&
+            issues.none { it.contains("placeholder", true) || it.contains("emoji", true) || it.contains("syntax", true) || it.contains("Missing standard") }
 
         val fixPrompt = if (!passes && issues.isNotEmpty()) {
-            "Refactor this ${category.lowercase()} to resolve quality issues: ${issues.joinToString("; ")}. Use Three.js only via bundled importmap or local vendor URLs, avoid JS reserved identifiers, replace emojis with authored inline <svg> vector icons, wire every button and desktop 1120px / mobile 360px responsive grid cleanly, and keep safe-area HUD padding."
+            "Refactor this ${category.lowercase()} to resolve quality issues: ${issues.joinToString("; ")}. " +
+                "Use Three.js only via bundled importmap or local vendor URLs, avoid JS reserved identifiers, " +
+                "replace emojis with authored inline <svg> vector icons, wire every button, deliver a distinctive " +
+                "editorial or domain-authentic visual language (avoid generic neon-dark gradients), ensure mobile 360px " +
+                "and desktop 1120px responsive grids, and keep safe-area HUD padding. Raise visual density and craft."
         } else null
 
         return QualityGateReport(
             passesAllGates = passes,
-            structuralScore = finalScore,
-            visualScore = finalScore,
+            structuralScore = finalStructural,
+            visualScore = finalVisual,
             issuesFound = issues,
             recommendedFixPrompt = fixPrompt,
             uiEmojiHits = uiEmojis,

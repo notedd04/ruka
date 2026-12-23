@@ -276,19 +276,19 @@ object AioToolRegistry {
         append("\n\nREAD & SYNTHESIS TOOLS (auto-executed silently — call them directly; NEVER ask the user permission or ask which line range to inspect):")
         append("\n  - web_search: {\"query\":\"...\"}")
         append("\n  - read_url: {\"url\":\"https://...\"}")
-        append("\n  - shell: {\"cmd\":\"dusk status\" or \"gci -r src\" or \"aio check\"} — Dusk 4 GB Virtual OS shell rooted at /projects/<slug>/ (supports cd across /projects/**, PowerShell cmdlets gci/gc/sls/sl/gl/ni/ri/cpi/mi/cls, POSIX ls/tree/cat/head/tail/sed -n/wc/find/rg/df/du/cp/mv/rm, and aio project|plan|attach|check + dusk doctor|status|df|du|tree|rollback).")
-        append("\n  - plan_create: {\"plan_title\":\"...\",\"plan_markdown\":\"detailed approach & files\",\"points\":[{\"id\":\"P1\",\"title\":\"...\",\"check\":\"aio check\",\"deliverable\":\"src/...\"}]} — Creates docs/ROADMAP.md & docs/PLAN.md (Plan mode requires >=4 unticked [ ] points & real PLAN.md).")
+        append("\n  - shell: {\"cmd\":\"ls src\" or \"aio check\"} — Project workspace shell at /projects/<slug>/ (POSIX + limited PowerShell; optional dusk status|df|tree). Prefer list_files / grep_project / read_file for routine inspection.")
+        append("\n  - plan_create: {\"plan_title\":\"...\",\"plan_markdown\":\"detailed approach & files\",\"points\":[{\"id\":\"P1\",\"title\":\"...\",\"check\":\"aio check\",\"deliverable\":\"src/...\"}]} — Creates docs/ROADMAP.md & docs/PLAN.md (Plan mode: 2–8 concrete steps only; no filler milestones; real PLAN.md).")
         append("\n  - plan_update: {\"id\":\"P1\",\"action\":\"status|reword|add|remove|reorder\",\"status\":\"done|blocked|skipped|in_progress\",\"title\":\"optional\",\"reason\":\"required for skip/remove/reorder\",\"evidence\":\"passing check output\"} — Mutates roadmap with engine validation.")
         append("\n  - plan_show: {} — Reads current phase, docs/ROADMAP.md, active point brief (.aio/work/Pn.md), and findings.")
         append("\n  - aio_attach: {\"path\":\"src/index.html\",\"note\":\"optional summary\"} — Emits a rich clickable aio://project/<id>/<path>@r<n> card in chat.")
-        append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|game|web\",\"storage\":\"github|google_drive|dusk_local\"} — Creates an empty modular Clean Architecture project skeleton in /projects/<slug>/ (zero premade app features) so you can author the real implementation via write_files_batch / write_file.")
+        append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|game|web\",\"storage\":\"github|google_drive|dusk_local\",\"force\":false} — Empty multi-file project skeleton only. Skip for single playable HTML/game/motion (use one ```aio fence + preview_verify). Default template inferred from title; android only when needed.")
         append("\n  - list_files: {\"prefix\":\"optional src/\",\"filter\":\"optional .js\"} — Lists project workspace files with line counts, sizes, and languages.")
         append("\n  - grep_project: {\"query\":\"symbol or regex\",\"regex\":false,\"max_hits\":60} — Searches all workspace files and returns exact path:line excerpts.")
         append("\n  - preview_verify: {\"timeout_ms\":5200} — Compiles, bundles, and renders the app in an offscreen mobile WebView returning runtime JS errors, blank-frame, collapsed-canvas, and overflow diagnostics.")
         append("\n  - dusk_check: {\"retry\":false} — Runs the structured Dusk project compiler & verifier (HTML/CSS/JS or Android/Kotlin), returning exact file:line findings, hash, and bundle readiness.")
         append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
         append("\n  - write_file: {\"path\":\"src/index.html\",\"content\":\"...\",\"expected_hash\":\"optional\",\"rewrite_reason\":\"required when replacing >45% of existing file\"} — Transactional atomic file writer with automatic .history/ snapshot & pre-commit syntax gate.")
-        append("\n  - write_files_batch: {\"files\":[{\"path\":\"...\",\"content\":\"...\",\"rewrite_reason\":\"optional\"}]} — Writes multiple small modular Clean Architecture files in one batch.")
+        append("\n  - write_files_batch: {\"files\":[{\"path\":\"...\",\"content\":\"...\",\"rewrite_reason\":\"optional\"}]} — Writes multiple workspace files in one batch (use for real multi-file projects, not single HTML games).")
         append("\n  - delete_file: {\"path\":\"...\",\"reason\":\"...\"} — Atomically deletes a workspace file after snapshotting to .history/ and logging to patch journal.")
         append("\n  - move_file: {\"source_path\":\"...\",\"dest_path\":\"...\",\"overwrite\":false} — Atomically moves/renames a workspace file with .history/ snapshot & cache sync.")
         append("\n  - rollback_file: {\"snapshot_id\":\"latest\"} — Instantly restores a prior snapshot from .history/.")
@@ -447,12 +447,13 @@ object AioToolRegistry {
         )
         addTool(
             "dusk_scaffold",
-            "Create a clean, empty modular project skeleton (android, game, or web) inside the Dusk 4 GB Virtual OS with zero premade app features, ready for you to author the complete application via write_files_batch / write_file.",
+            "Create an empty multi-file project skeleton (android|game|web) only when the workspace is empty and multi-file structure is required. Refused for single-shot games/web toys — use one runnable fence + preview_verify instead. Pass force=true to override.",
             JSONObject()
                 .put("title", strProp("Project title"))
-                .put("template", strProp("One of: android, game, web"))
-                .put("storage", strProp("Optional: github, google_drive, or dusk_local")),
-            listOf("title", "template")
+                .put("template", strProp("Optional: android, game, or web (inferred from title if omitted)"))
+                .put("storage", strProp("Optional: github, google_drive, or dusk_local"))
+                .put("force", JSONObject().put("type", "boolean").put("description", "Override empty/single-shot guards")),
+            listOf("title")
         )
         addTool(
             "list_files",

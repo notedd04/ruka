@@ -3930,29 +3930,25 @@ class ChatViewModel(
                 compactForWebSession = isWebGeminiTurn,
                 directorBrief = directorBrief
             )
-            val explicitMultiFileReq = latestUserMsg.contains("multi-file", true) ||
-                latestUserMsg.contains("android", true) ||
-                latestUserMsg.contains("kotlin", true) ||
-                latestUserMsg.contains("gradle", true) ||
-                latestUserMsg.contains("dusk", true) ||
-                latestUserMsg.contains("compose", true) ||
-                latestUserMsg.contains("discord", true) ||
-                latestUserMsg.contains("rpc", true) ||
-                latestUserMsg.contains("oauth", true) ||
-                latestUserMsg.contains("websocket", true) ||
-                latestUserMsg.contains("backend", true) ||
-                latestUserMsg.contains("server", true) ||
-                latestUserMsg.contains("service", true) ||
-                latestUserMsg.contains("database", true)
-            val explicitSingleHtmlReq = latestUserMsg.contains("single file", true) ||
-                latestUserMsg.contains("single-file", true) ||
-                latestUserMsg.contains("one html", true) ||
-                latestUserMsg.contains("html file", true) ||
-                latestUserMsg.contains("html page", true)
-            val preferSingleRunnableOutput = isCreationRequest && !isPlanRun && !isApprovedPlanRun &&
-                !explicitMultiFileReq &&
-                (com.example.engine.TurnIntentRouter.prefersSingleHtmlOutput(latestUserMsg) || explicitSingleHtmlReq) &&
-                !hasCachedActiveTarget
+            // Phase C: one routing policy for single-shot vs multi-file (games/motion default SINGLE_SHOT).
+            val workMode = com.example.engine.WorkModeResolver.resolve(
+                prompt = latestUserMsg,
+                planModeEnabled = isPlanRun,
+                planApproved = isApprovedPlanRun,
+                hasActiveProjectTarget = hasCachedActiveTarget,
+                isDeviceAction = turnIntent == com.example.engine.TurnIntent.DEVICE_ACTION ||
+                    promptIntent == PromptIntent.DEVICE_ACTION,
+                isCasual = classifiedIntent.intent == com.example.engine.UserIntent.CHAT ||
+                    promptIntent == PromptIntent.CASUAL_CHAT
+            )
+            val preferSingleRunnableOutput = isCreationRequest &&
+                !isPlanRun &&
+                !isApprovedPlanRun &&
+                !hasCachedActiveTarget &&
+                (
+                    workMode == com.example.engine.WorkMode.SINGLE_SHOT ||
+                        com.example.engine.WorkModeResolver.prefersSingleShotCreation(latestUserMsg)
+                    )
             val promptCtx = StreamPromptContext(
                 projectId = projectId,
                 attachments = attachments,
@@ -5977,15 +5973,23 @@ class ChatViewModel(
             val syntaxAlert = if (roundHasSyntaxError) {
                 "- CRITICAL: A tool or check above reported a syntax/validation error! Inspect the affected file and line numbers and fix it immediately before wrapping up.\n"
             } else ""
-            val completionHint = if (patchedFilePaths.isNotEmpty()) {
-                "- Otherwise, summarize what changed cleanly without rewriting the whole existing file."
-            } else {
-                "- Otherwise, fulfill the user's request directly now using the retrieved contents (never ask the user which range to read)."
-            }
             // PS4: Recite ROADMAP.md + active point brief at the VERY END of every turn
             val tailRecitation = runCatching {
                 container.planRoadmapManager.buildTailRecitation(projectId, consumeOwnerNotice = true)
             }.getOrDefault("")
+            // Plan-aware completion guidance: never invite premature wrap-up mid-roadmap.
+            // (Industry pattern: Plan-and-Execute keeps executor focused on the active step only.)
+            val hasActiveRoadmap = tailRecitation.isNotBlank() || isApprovedPlanRun || isPlanRun
+            val completionHint = when {
+                hasActiveRoadmap && roundHasSyntaxError ->
+                    "- Fix the reported error for the active plan step, then call plan_update when evidence is real — do not skip ahead."
+                hasActiveRoadmap ->
+                    "- Stay on the active plan step only. Prefer the next tool for this step; call plan_update only with verified evidence. Do not dump a full answer or skip remaining steps."
+                patchedFilePaths.isNotEmpty() ->
+                    "- Otherwise, summarize what changed cleanly without rewriting the whole existing file."
+                else ->
+                    "- If the retrieved contents are sufficient to finish this narrow task, complete it; otherwise emit the next necessary tool call (never ask the user which range to read)."
+            }
             if (roundToolResultParts.isNotEmpty()) {
                 val guidanceBody = buildString {
                     if (deferredWritesCount > 0) {

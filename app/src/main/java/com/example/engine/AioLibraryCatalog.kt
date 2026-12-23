@@ -118,6 +118,26 @@ object AioLibraryCatalog {
             isModule = true,
             usageHint = "Hardware-accelerated WebGL/WebGPU 2D sprite & particle engine (`import { Application, Sprite } from 'https://esm.sh/pixi.js'`).",
             aliases = setOf("pixijs", "pixi8")
+        ),
+        AioExternalLib(
+            id = "muse-vector",
+            displayName = "Muse Vector Engine",
+            category = "vector_motion",
+            urls = emptyList(),
+            isModule = false,
+            globalHint = "window.aio.vector",
+            usageHint = "Deterministic polyline vector morphing, 4x6 stroke alphabet, parametric shapes & spring physics (built-in offline `aio.vector`).",
+            aliases = setOf("musevector", "vector-morph")
+        ),
+        AioExternalLib(
+            id = "muse-motion",
+            displayName = "Muse Motion 2 Stage",
+            category = "vector_motion",
+            urls = emptyList(),
+            isModule = false,
+            globalHint = "window.aio.motionStage",
+            usageHint = "Declarative JSON scene layers, spline ribbon strokes, eases, and interactive canvas motion stage (built-in offline `aio.motionStage`).",
+            aliases = setOf("musemotion", "motion-stage")
         )
     )
 
