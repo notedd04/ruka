@@ -73,7 +73,8 @@ private class StreamIdleTimeoutException(
 
 class GeminiFirebaseAdapter(
     private val keyVault: EncryptedKeyVault? = null,
-    private val baseClient: OkHttpClient? = null
+    private val baseClient: OkHttpClient? = null,
+    private val apiKeyOverride: (() -> String)? = null
 ) : ProviderAdapter {
 
     override val providerId: ProviderId = ProviderId.GEMINI
@@ -104,7 +105,10 @@ class GeminiFirebaseAdapter(
         return ai ?: throw IllegalStateException("Firebase AI Logic is not initialized for this build.")
     }
 
-    private fun personalKey(): String = keyVault?.getKey(SecretProviderKey.GEMINI).orEmpty().trim()
+    private fun personalKey(): String {
+        if (apiKeyOverride != null) return apiKeyOverride.invoke().trim()
+        return keyVault?.getKey(SecretProviderKey.GEMINI).orEmpty().trim()
+    }
 
     fun accountKeyHash(): String = ProviderTelemetryUtils.hashAccountKey(personalKey().ifBlank { "firebase" })
 
@@ -546,10 +550,9 @@ class GeminiFirebaseAdapter(
             }
         }
 
-        // 3. Only fall back to curated Gemini catalog if REST /models returned empty
-        //    (e.g. Vertex AI Express AQ. keys whose listing endpoint requires IAM OAuth).
-        if (fetched.isEmpty()) {
-            restByokFallbackCatalog(isAqKey = isAq).forEach { curated ->
+        // 3. Fall back to Vertex Express catalog ONLY for AQ. keys whose listing endpoint requires IAM OAuth.
+        if (fetched.isEmpty() && isAq) {
+            restByokFallbackCatalog(isAqKey = true).forEach { curated ->
                 fetched.putIfAbsent(curated.id, curated)
             }
         }
@@ -574,7 +577,7 @@ class GeminiFirebaseAdapter(
             if (firebaseAi == null) {
                 if (byokKey.isNotBlank()) {
                     val restCatalog = discoverModelsViaRestKey(byokKey)
-                    lastVerifiedCount = restCatalog.size
+                    lastVerifiedCount = restCatalog.count { it.providerBadge.contains("Live") }
                     discoveredCatalog = restCatalog
                     return@withContext Result.success(restCatalog)
                 }
@@ -591,44 +594,44 @@ class GeminiFirebaseAdapter(
                 tokenResult?.token?.isNotBlank() == true
             }.getOrDefault(false)
 
-            var verifiedCount = 0
-            val probedCatalog = geminiCatalog.map { candidate ->
+            val configuredCatalog = geminiCatalog.map { candidate ->
                 if (ModelCapability.LIVE_VOICE in candidate.capabilities) {
                     val liveReady = runCatching { firebaseAi.liveModel(candidate.id) }.isSuccess
-                    if (liveReady) verifiedCount++
                     candidate.copy(
                         isAvailable = liveReady,
                         providerBadge = "Firebase AI Live",
                         notes = if (liveReady) {
-                            "Firebase AI Logic Live session bound & ready."
+                            "Configured for Firebase AI Live (verified on connect)."
                         } else {
                             "Live session currently unavailable; Continuous VAD fallback ready."
                         }
                     )
                 } else {
                     val configured = runCatching { firebaseAi.generativeModel(candidate.id) }.isSuccess
-                    if (configured) verifiedCount++
                     candidate.copy(
                         isAvailable = configured,
-                        providerBadge = if (configured) "Firebase AI Logic" else "Unavailable",
-                        notes = candidate.notes.ifBlank { "Configured via Firebase AI Logic (zero-quota discovery)." }
+                        providerBadge = if (configured) "Firebase AI" else "Unavailable",
+                        notes = candidate.notes.ifBlank { "Configured via Firebase AI Logic (verified on first turn)." }
                     )
                 }
             }
 
             // If user ALSO connected a personal Gemini key (AQ. or AIza), merge live REST-discovered models too
             val mergedMap = LinkedHashMap<String, CatalogModel>()
+            var liveCount = 0
             if (byokKey.isNotBlank()) {
-                discoverModelsViaRestKey(byokKey).forEach { m -> mergedMap[m.id] = m }
+                val restModels = discoverModelsViaRestKey(byokKey)
+                liveCount = restModels.count { it.providerBadge.contains("Live") }
+                restModels.forEach { m -> mergedMap[m.id] = m }
             }
-            probedCatalog.forEach { m ->
+            configuredCatalog.forEach { m ->
                 val existing = mergedMap[m.id]
-                if (existing == null || m.isAvailable) {
-                    mergedMap[m.id] = if (existing != null && !m.isAvailable) existing else m
+                if (existing == null) {
+                    mergedMap[m.id] = m
                 }
             }
 
-            lastVerifiedCount = verifiedCount.coerceAtLeast(if (byokKey.isNotBlank()) mergedMap.size else 0)
+            lastVerifiedCount = liveCount
             val sorted = mergedMap.values.sortedWith(
                 compareByDescending<CatalogModel> { modelRank(it.id) }
                     .thenByDescending { it.isAvailable }
@@ -687,6 +690,8 @@ class GeminiFirebaseAdapter(
         val reasoningAcc = StringBuilder()
         val citations = mutableListOf<GroundingCitation>()
         val capturedToolCalls = mutableListOf<StructuredToolCall>()
+        val seenToolCallIds = hashSetOf<String>()
+        var finishReasonStr = ""
         var searchEntryHtml: String? = null
         var thoughtTokens = 0
         var promptTokens = 0
@@ -694,6 +699,7 @@ class GeminiFirebaseAdapter(
         var outputTokens = 0
 
         fun resolvedThinkingLevelName(targetId: String): String {
+            if (request.forceDisableReasoning) return "MINIMAL"
             val lower = targetId.lowercase()
             val override = request.thinkingLevelOverride?.trim()?.uppercase().orEmpty()
             return when {
@@ -718,7 +724,7 @@ class GeminiFirebaseAdapter(
 
         val firebaseFunctionDeclarations = rememberFunctionDeclarations(request.toolsSchemaJson)
 
-        fun buildFirebaseModel(targetId: String): com.google.firebase.ai.GenerativeModel {
+        fun buildFirebaseModel(targetId: String, allowSearchWithTools: Boolean = true): com.google.firebase.ai.GenerativeModel {
             val level = thinkingLevelFor(targetId)
             val isGemini4 = targetId.startsWith("gemini-4", ignoreCase = true)
             val config = generationConfig {
@@ -731,10 +737,13 @@ class GeminiFirebaseAdapter(
                     }
                 }
             }
-            val tools = when {
-                firebaseFunctionDeclarations.isNotEmpty() -> listOf(Tool.functionDeclarations(firebaseFunctionDeclarations))
-                useSearch -> listOf(Tool.googleSearch())
-                else -> emptyList()
+            val tools = buildList {
+                if (firebaseFunctionDeclarations.isNotEmpty()) {
+                    add(Tool.functionDeclarations(firebaseFunctionDeclarations))
+                }
+                if (useSearch && (firebaseFunctionDeclarations.isEmpty() || allowSearchWithTools)) {
+                    add(Tool.googleSearch())
+                }
             }
             return firebaseAi.generativeModel(
                 modelName = targetId,
@@ -748,48 +757,87 @@ class GeminiFirebaseAdapter(
 
         val sanitizedTurns = sanitizeTurnsForGemini(request.messages, request.attachments.isNotEmpty())
         if (sanitizedTurns.isEmpty()) {
-            emit(NormalizedStreamEvent.Error("Cannot send an empty prompt to Gemini."))
+            emit(NormalizedStreamEvent.Error("Cannot send an empty prompt to Gemini.", errorKind = ProviderErrorKind.BAD_REQUEST))
             return@flow
+        }
+
+        fun buildTurnContent(turn: ChatTurn, isLastTurn: Boolean): com.google.firebase.ai.type.Content {
+            val roleName = when {
+                turn.role.equals("assistant", ignoreCase = true) || turn.role.equals("model", ignoreCase = true) -> "model"
+                turn.role.equals("tool", ignoreCase = true) || turn.toolResults.isNotEmpty() -> "function"
+                else -> "user"
+            }
+            return content(role = roleName) {
+                if (roleName == "function" && turn.toolResults.isNotEmpty()) {
+                    turn.toolResults.forEach { tr ->
+                        val respJson = runCatching {
+                            val obj = JSONObject()
+                            obj.put("output", tr.content)
+                            obj.put("is_error", tr.isError)
+                            kotlinx.serialization.json.Json.parseToJsonElement(obj.toString())
+                        }.getOrNull()
+                        if (respJson is kotlinx.serialization.json.JsonObject) {
+                            part(com.google.firebase.ai.type.FunctionResponsePart(tr.name.ifBlank { "tool" }, respJson))
+                        } else {
+                            text("[Tool ${tr.name} result]: ${tr.content}")
+                        }
+                    }
+                    if (turn.content.isNotBlank()) text(turn.content)
+                } else if (roleName == "model" && turn.toolCalls.isNotEmpty()) {
+                    if (turn.content.isNotBlank()) text(turn.content)
+                    turn.toolCalls.forEach { tc ->
+                        val argsEl = runCatching {
+                            kotlinx.serialization.json.Json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" })
+                        }.getOrNull()
+                        if (argsEl is kotlinx.serialization.json.JsonObject) {
+                            part(com.google.firebase.ai.type.FunctionCallPart(tc.name, argsEl))
+                        }
+                    }
+                } else {
+                    if (isLastTurn && roleName == "user") {
+                        var addedContent = false
+                        request.attachments.forEach { att ->
+                            when {
+                                att.bitmap != null -> {
+                                    image(att.bitmap)
+                                    addedContent = true
+                                }
+                                att.bytes != null && att.bytes.size <= 19 * 1024 * 1024 -> {
+                                    inlineData(att.bytes, att.mimeType)
+                                    addedContent = true
+                                }
+                                !att.textSnippet.isNullOrBlank() -> {
+                                    text("[Attached File: ${att.name}]\n${att.textSnippet}")
+                                    addedContent = true
+                                }
+                            }
+                        }
+                        if (turn.content.isNotBlank()) {
+                            text(turn.content)
+                            addedContent = true
+                        }
+                        if (!addedContent) {
+                            text("(See attached context.)")
+                        }
+                    } else {
+                        text(turn.content.ifBlank { " " })
+                    }
+                }
+            }
         }
 
         suspend fun runFirebaseAttempt(
             targetId: String,
             firstChunkTimeoutMs: Long,
-            idleChunkTimeoutMs: Long
+            idleChunkTimeoutMs: Long,
+            allowSearchWithTools: Boolean = true
         ) {
-            val model = buildFirebaseModel(targetId)
-            val historyContents = sanitizedTurns.dropLast(1).map { turn ->
-                content(role = if (turn.role == "assistant") "model" else "user") {
-                    text(turn.content)
-                }
+            val model = buildFirebaseModel(targetId, allowSearchWithTools = allowSearchWithTools)
+            val allContents = sanitizedTurns.mapIndexed { idx, turn ->
+                buildTurnContent(turn, isLastTurn = idx == sanitizedTurns.lastIndex)
             }
-            val lastTurnText = sanitizedTurns.lastOrNull()?.content.orEmpty()
-            val promptContent = content("user") {
-                var addedContent = false
-                request.attachments.forEach { att ->
-                    when {
-                        att.bitmap != null -> {
-                            image(att.bitmap)
-                            addedContent = true
-                        }
-                        att.bytes != null && att.bytes.size <= 19 * 1024 * 1024 -> {
-                            inlineData(att.bytes, att.mimeType)
-                            addedContent = true
-                        }
-                        !att.textSnippet.isNullOrBlank() -> {
-                            text("[Attached File: ${att.name}]\n${att.textSnippet}")
-                            addedContent = true
-                        }
-                    }
-                }
-                if (lastTurnText.isNotBlank()) {
-                    text(lastTurnText)
-                    addedContent = true
-                }
-                if (!addedContent) {
-                    text("(See attached context.)")
-                }
-            }
+            val historyContents = allContents.dropLast(1)
+            val promptContent = allContents.last()
 
             val attemptStartMs = System.currentTimeMillis()
             val lastActivityMs = AtomicLong(attemptStartMs)
@@ -798,12 +846,11 @@ class GeminiFirebaseAdapter(
 
             coroutineScope {
                 val collectJob = launch {
-                    // Preserve alternating user/model turn roles even when the final user turn has attachments
-                    val stream = if (historyContents.isNotEmpty()) {
+                    val stream = if (historyContents.isNotEmpty() && promptContent.role == "user") {
                         val chat = model.startChat(history = historyContents)
                         chat.sendMessageStream(promptContent)
                     } else {
-                        model.generateContentStream(promptContent)
+                        model.generateContentStream(allContents)
                     }
 
                     stream.collect { chunk ->
@@ -823,17 +870,24 @@ class GeminiFirebaseAdapter(
                                 val map = call.args
                                 JSONObject(map as Map<String, Any?>).toString()
                             }.getOrDefault("{}")
-                            val callId = runCatching { call.id }.getOrNull().orEmpty()
-                            val stc = StructuredToolCall(
-                                id = callId.ifBlank { "${call.name}_${capturedToolCalls.size + idx}" },
-                                name = call.name,
-                                argumentsJson = argsStr
-                            )
-                            if (capturedToolCalls.none { it.name == stc.name && it.argumentsJson == stc.argumentsJson }) {
-                                capturedToolCalls.add(stc)
+                            val rawCallId = runCatching { call.id }.getOrNull().orEmpty()
+                            val callId = rawCallId.ifBlank { "${call.name}_${capturedToolCalls.size + idx}" }
+                            val dedupeKey = if (rawCallId.isNotBlank()) rawCallId else "${call.name}:$argsStr:#$idx"
+                            if (seenToolCallIds.add(dedupeKey)) {
+                                capturedToolCalls.add(
+                                    StructuredToolCall(
+                                        id = callId,
+                                        name = call.name,
+                                        argumentsJson = argsStr
+                                    )
+                                )
                             }
                         }
                         val candidate = chunk.candidates.firstOrNull()
+                        candidate?.finishReason?.let { fr ->
+                            val name = fr.name.trim()
+                            if (name.isNotBlank()) finishReasonStr = name
+                        }
                         val grounding = candidate?.groundingMetadata
                         if (grounding != null) {
                             grounding.searchEntryPoint?.renderedContent?.let { searchEntryHtml = it }
@@ -968,6 +1022,7 @@ class GeminiFirebaseAdapter(
                     reasoningTrace = reasoningAcc.toString().trim(),
                     citations = citations,
                     searchEntryHtml = searchEntryHtml,
+                    stopReason = finishReasonStr,
                     estimatedTokens = (outputTokens + thoughtTokens).takeIf { it > 0 }
                         ?: ((accumulated.length / 4) + thoughtTokens),
                     toolCalls = capturedToolCalls.toList(),
@@ -1036,9 +1091,18 @@ class GeminiFirebaseAdapter(
             isTokenOrAppCheckError -> "Firebase App Check attestation rejected (403). Add a personal Gemini key or retry."
             else -> rawErr.ifBlank { "Firebase AI Logic inference failed for $modelId." }
         }
+        val errKind = when {
+            isRateLimitErr -> ProviderErrorKind.RATE_LIMIT
+            isTokenOrAppCheckError -> ProviderErrorKind.AUTH_EXPIRED
+            isTimeoutErr -> ProviderErrorKind.TIMEOUT
+            statusCode == 404 -> ProviderErrorKind.MODEL_NOT_FOUND
+            statusCode in 500..599 -> ProviderErrorKind.UNAVAILABLE
+            else -> ProviderErrorKind.UNKNOWN
+        }
         emit(
             NormalizedStreamEvent.Error(
                 message = errMsg,
+                errorKind = errKind,
                 isRateLimit = isRateLimitErr,
                 isUnavailable = isTimeoutErr || statusCode in listOf(404, 500, 502, 503, 504),
                 statusCode = statusCode,
@@ -1068,41 +1132,74 @@ class GeminiFirebaseAdapter(
             val contentsArr = JSONArray()
             sanitizedTurns.forEachIndexed { idx, turn ->
                 val parts = JSONArray()
-                if (idx == sanitizedTurns.lastIndex && turn.role == "user") {
-                    request.attachments.forEach { att ->
-                        when {
-                            att.bitmap != null -> {
-                                val bos = ByteArrayOutputStream()
-                                att.bitmap.compress(Bitmap.CompressFormat.JPEG, 88, bos)
-                                parts.put(JSONObject().apply {
-                                    put("inlineData", JSONObject().apply {
-                                        put("mimeType", "image/jpeg")
-                                        put("data", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP))
-                                    })
+                val geminiRole = when {
+                    turn.role.equals("assistant", ignoreCase = true) || turn.role.equals("model", ignoreCase = true) -> "model"
+                    turn.role.equals("tool", ignoreCase = true) || turn.toolResults.isNotEmpty() -> "function"
+                    else -> "user"
+                }
+                if (geminiRole == "function" && turn.toolResults.isNotEmpty()) {
+                    turn.toolResults.forEach { tr ->
+                        parts.put(JSONObject().apply {
+                            put("functionResponse", JSONObject().apply {
+                                put("name", tr.name.ifBlank { "tool" })
+                                put("response", JSONObject().apply {
+                                    put("output", tr.content)
+                                    put("is_error", tr.isError)
                                 })
-                            }
-                            att.bytes != null && att.bytes.size <= 12 * 1024 * 1024 -> {
-                                parts.put(JSONObject().apply {
-                                    put("inlineData", JSONObject().apply {
-                                        put("mimeType", att.mimeType)
-                                        put("data", Base64.encodeToString(att.bytes, Base64.NO_WRAP))
+                            })
+                        })
+                    }
+                    if (turn.content.isNotBlank()) parts.put(JSONObject().put("text", turn.content))
+                } else if (geminiRole == "model" && turn.toolCalls.isNotEmpty()) {
+                    if (turn.content.isNotBlank()) parts.put(JSONObject().put("text", turn.content))
+                    turn.toolCalls.forEach { tc ->
+                        val fcPart = JSONObject().apply {
+                            val argsObj = runCatching { JSONObject(tc.argumentsJson.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+                            put("functionCall", JSONObject().apply {
+                                put("name", tc.name)
+                                put("args", argsObj)
+                            })
+                            tc.thoughtSignature?.takeIf { it.isNotBlank() }?.let { put("thoughtSignature", it) }
+                        }
+                        parts.put(fcPart)
+                    }
+                } else {
+                    if (idx == sanitizedTurns.lastIndex && geminiRole == "user") {
+                        request.attachments.forEach { att ->
+                            when {
+                                att.bitmap != null -> {
+                                    val bos = ByteArrayOutputStream()
+                                    att.bitmap.compress(Bitmap.CompressFormat.JPEG, 88, bos)
+                                    parts.put(JSONObject().apply {
+                                        put("inlineData", JSONObject().apply {
+                                            put("mimeType", "image/jpeg")
+                                            put("data", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP))
+                                        })
                                     })
-                                })
-                            }
-                            !att.textSnippet.isNullOrBlank() -> {
-                                parts.put(JSONObject().put("text", "[Attached File: ${att.name}]\n${att.textSnippet}"))
+                                }
+                                att.bytes != null && att.bytes.size <= 12 * 1024 * 1024 -> {
+                                    parts.put(JSONObject().apply {
+                                        put("inlineData", JSONObject().apply {
+                                            put("mimeType", att.mimeType)
+                                            put("data", Base64.encodeToString(att.bytes, Base64.NO_WRAP))
+                                        })
+                                    })
+                                }
+                                !att.textSnippet.isNullOrBlank() -> {
+                                    parts.put(JSONObject().put("text", "[Attached File: ${att.name}]\n${att.textSnippet}"))
+                                }
                             }
                         }
                     }
-                }
-                if (turn.content.isNotBlank()) {
-                    parts.put(JSONObject().put("text", turn.content))
+                    if (turn.content.isNotBlank()) {
+                        parts.put(JSONObject().put("text", turn.content))
+                    }
                 }
                 if (parts.length() == 0) {
                     parts.put(JSONObject().put("text", "(See attached context.)"))
                 }
                 contentsArr.put(JSONObject().apply {
-                    put("role", if (turn.role == "assistant") "model" else "user")
+                    put("role", geminiRole)
                     put("parts", parts)
                 })
             }
@@ -1112,6 +1209,7 @@ class GeminiFirebaseAdapter(
             val isGemini4 = cleanModelLower.startsWith("gemini-4")
             val overrideLevel = request.thinkingLevelOverride?.trim()?.uppercase().orEmpty()
             val resolvedRestThinkingLevel = when {
+                request.forceDisableReasoning -> "MINIMAL"
                 cleanModelLower == "gemini-3.5-flash-lite" -> "MINIMAL"
                 overrideLevel in setOf("LOW", "MEDIUM", "HIGH") &&
                     (isGemini4 || cleanModelLower == "gemini-3.8-flash") -> overrideLevel
@@ -1130,16 +1228,23 @@ class GeminiFirebaseAdapter(
                     })
                 }
                 val functionDecls = com.example.engine.AioToolRegistry.toGeminiFunctionDeclarationsJson(request.toolsSchemaJson)
+                val toolsArr = JSONArray()
                 if (functionDecls.length() > 0) {
-                    put("tools", JSONArray().put(JSONObject().put("function_declarations", functionDecls)))
-                } else if (useSearch) {
-                    put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+                    toolsArr.put(JSONObject().put("function_declarations", functionDecls))
                 }
-                val wantsThoughts = resolvedRestThinkingLevel.isNotEmpty() ||
-                    request.enableHighThinking ||
-                    cleanModelLower.contains("gemini-3") ||
-                    cleanModelLower.contains("gemini-4") ||
-                    cleanModelLower.contains("thinking")
+                if (useSearch) {
+                    toolsArr.put(JSONObject().put("google_search", JSONObject()))
+                }
+                if (toolsArr.length() > 0) {
+                    put("tools", toolsArr)
+                }
+                val wantsThoughts = !request.forceDisableReasoning && (
+                    resolvedRestThinkingLevel.isNotEmpty() ||
+                        request.enableHighThinking ||
+                        cleanModelLower.contains("gemini-3") ||
+                        cleanModelLower.contains("gemini-4") ||
+                        cleanModelLower.contains("thinking")
+                    )
                 val genConfig = JSONObject().apply {
                     if (!isGemini4) {
                         request.temperature?.let { temp -> put("temperature", temp.toDouble()) }
@@ -1198,6 +1303,7 @@ class GeminiFirebaseAdapter(
 
                     var activePayload = payload
                     var strippedThinking = false
+                    var strippedSearchWithTools = false
                     var transientRetried = false
 
                     val fullText = StringBuilder()
@@ -1205,6 +1311,7 @@ class GeminiFirebaseAdapter(
                     val citations = mutableListOf<GroundingCitation>()
                     val toolCalls = mutableListOf<StructuredToolCall>()
                     val usageCounters = IntArray(4) // [prompt, cached, output, thoughts]
+                    val finishReasonBuf = StringBuilder()
                     var retryNextEndpoint = false
 
                     while (true) {
@@ -1215,6 +1322,29 @@ class GeminiFirebaseAdapter(
                                 if (!resp.isSuccessful) {
                                     val errBody = resp.body?.string().orEmpty()
                                     val readable = extractGoogleApiError(errBody).ifBlank { resp.message }
+                                    if (resp.code == 400 && !strippedSearchWithTools &&
+                                        (errBody.contains("google_search", ignoreCase = true) ||
+                                            errBody.contains("Tool use with function calling", ignoreCase = true) ||
+                                            errBody.contains("Search Grounding", ignoreCase = true))
+                                    ) {
+                                        val existingTools = activePayload.optJSONArray("tools")
+                                        if (existingTools != null && existingTools.length() > 1) {
+                                            strippedSearchWithTools = true
+                                            val cloned = JSONObject(activePayload.toString())
+                                            val filtered = JSONArray()
+                                            val origTools = cloned.optJSONArray("tools")
+                                            if (origTools != null) {
+                                                for (ti in 0 until origTools.length()) {
+                                                    val item = origTools.optJSONObject(ti) ?: continue
+                                                    if (!item.has("google_search")) filtered.put(item)
+                                                }
+                                            }
+                                            if (filtered.length() > 0) cloned.put("tools", filtered) else cloned.remove("tools")
+                                            activePayload = cloned
+                                            retrySameWithoutThinking = true
+                                            return@use
+                                        }
+                                    }
                                     if (resp.code == 400 && !strippedThinking &&
                                         (errBody.contains("thinkingConfig", ignoreCase = true) ||
                                             errBody.contains("includeThoughts", ignoreCase = true) ||
@@ -1287,7 +1417,7 @@ class GeminiFirebaseAdapter(
                                         if (line.startsWith("data:")) {
                                             val data = line.removePrefix("data:").trim()
                                             if (data.isBlank() || data == "[DONE]") continue
-                                            val err = parseGeminiChunkJson(data, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
+                                            val err = parseGeminiChunkJson(data, fullText, fullReasoning, citations, toolCalls, usageCounters, finishReasonBuf) { d, r ->
                                                 emitDelta(d, r)
                                             }
                                             if (err != null) {
@@ -1306,7 +1436,7 @@ class GeminiFirebaseAdapter(
                                             val arr = JSONArray(raw)
                                             for (i in 0 until arr.length()) {
                                                 val obj = arr.optJSONObject(i) ?: continue
-                                                val err = parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
+                                                val err = parseGeminiChunkJson(obj.toString(), fullText, fullReasoning, citations, toolCalls, usageCounters, finishReasonBuf) { d, r ->
                                                     emitDelta(d, r)
                                                 }
                                                 if (err != null) {
@@ -1315,7 +1445,7 @@ class GeminiFirebaseAdapter(
                                                 }
                                             }
                                         } else if (raw.startsWith("{")) {
-                                            streamErrorMsg = parseGeminiChunkJson(raw, fullText, fullReasoning, citations, toolCalls, usageCounters) { d, r ->
+                                            streamErrorMsg = parseGeminiChunkJson(raw, fullText, fullReasoning, citations, toolCalls, usageCounters, finishReasonBuf) { d, r ->
                                                 emitDelta(d, r)
                                             }
                                         }
@@ -1355,6 +1485,7 @@ class GeminiFirebaseAdapter(
                                 estimatedTokens = (usageCounters[2] + usageCounters[3]).takeIf { it > 0 }
                                     ?: ((finalAnswer.length + fullReasoning.length) / 4).coerceAtLeast(1),
                                 toolCalls = toolCalls.toList(),
+                                stopReason = finishReasonBuf.toString(),
                                 actualModelId = targetModel,
                                 providerId = ProviderId.GEMINI.id,
                                 routePath = routeLabel,
@@ -1428,6 +1559,7 @@ class GeminiFirebaseAdapter(
         citations: MutableList<GroundingCitation>,
         toolCalls: MutableList<StructuredToolCall>,
         usageCounters: IntArray,
+        finishReasonBuf: StringBuilder? = null,
         emitDelta: suspend (String, String) -> Unit
     ): String? {
         val json = runCatching { JSONObject(data) }.getOrNull() ?: return null
@@ -1465,13 +1597,19 @@ class GeminiFirebaseAdapter(
                     val fnName = fc.optString("name").trim()
                     if (fnName.isNotBlank()) {
                         val fnArgs = fc.optJSONObject("args")?.toString() ?: "{}"
+                        val explicitId = fc.optString("id", "").takeIf { it.isNotBlank() && it != "null" }
                         val stc = StructuredToolCall(
-                            id = "${fnName}_${toolCalls.size}",
+                            id = explicitId ?: "${fnName}_${toolCalls.size}",
                             name = fnName,
                             argumentsJson = fnArgs,
                             thoughtSignature = partThoughtSig
                         )
-                        if (toolCalls.none { it.name == stc.name && it.argumentsJson == stc.argumentsJson }) {
+                        val alreadySeen = if (explicitId != null) {
+                            toolCalls.any { it.id == explicitId }
+                        } else {
+                            false
+                        }
+                        if (!alreadySeen) {
                             toolCalls.add(stc)
                         }
                     }
@@ -1479,6 +1617,10 @@ class GeminiFirebaseAdapter(
             }
         }
         val finishReason = c0.optString("finishReason", "").trim().uppercase()
+        if (finishReason.isNotBlank() && finishReason != "NULL" && finishReasonBuf != null) {
+            finishReasonBuf.setLength(0)
+            finishReasonBuf.append(finishReason)
+        }
         if (finishReason in setOf("SAFETY", "RECITATION", "PROHIBITED_CONTENT", "SPII", "BLOCKLIST", "MALFORMED_FUNCTION_CALL") &&
             fullText.isEmpty() && toolCalls.isEmpty()
         ) {
@@ -1558,6 +1700,13 @@ class GeminiFirebaseAdapter(
             }
             "object" -> {
                 val subProps = prop.optJSONObject("properties")
+                val subReqArr = prop.optJSONArray("required")
+                val subReqSet = hashSetOf<String>()
+                if (subReqArr != null) {
+                    for (ri in 0 until subReqArr.length()) {
+                        subReqArr.optString(ri).takeIf { it.isNotBlank() }?.let { subReqSet.add(it) }
+                    }
+                }
                 val subMap = linkedMapOf<String, Schema>()
                 val subOpt = mutableListOf<String>()
                 if (subProps != null) {
@@ -1567,7 +1716,9 @@ class GeminiFirebaseAdapter(
                         val sp = subProps.optJSONObject(k) ?: continue
                         val sDesc = sp.optString("description").ifBlank { k }
                         subMap[k] = jsonPropToFirebaseSchema(sp, sDesc)
-                        subOpt.add(k)
+                        if (k !in subReqSet) {
+                            subOpt.add(k)
+                        }
                     }
                 }
                 Schema.obj(
@@ -1811,7 +1962,10 @@ class GeminiFirebaseAdapter(
 
     private fun isFirebaseAiReady(): Boolean {
         return try {
-            com.google.firebase.FirebaseApp.getInstance() != null
+            com.google.firebase.FirebaseApp.getInstance()
+            true
+        } catch (_: IllegalStateException) {
+            false
         } catch (_: Exception) {
             false
         }
@@ -2135,28 +2289,32 @@ class GeminiFirebaseAdapter(
         fun sanitizeTurnsForGemini(messages: List<ChatTurn>, hasAttachments: Boolean): List<ChatTurn> {
             val cleaned = mutableListOf<ChatTurn>()
             messages.forEachIndexed { idx, turn ->
-                val role = if (turn.role.equals("assistant", ignoreCase = true) ||
-                    turn.role.equals("model", ignoreCase = true)
-                ) "assistant" else "user"
+                val isToolTurn = turn.role.equals("tool", ignoreCase = true) || turn.toolResults.isNotEmpty()
+                val role = when {
+                    isToolTurn -> "tool"
+                    turn.role.equals("assistant", ignoreCase = true) || turn.role.equals("model", ignoreCase = true) -> "assistant"
+                    else -> "user"
+                }
                 val isFinalUser = idx == messages.lastIndex && role == "user"
-                if (turn.content.isBlank() && !(isFinalUser && hasAttachments)) {
+                val hasStructured = turn.toolCalls.isNotEmpty() || turn.toolResults.isNotEmpty()
+                if (turn.content.isBlank() && !hasStructured && !(isFinalUser && hasAttachments)) {
                     return@forEachIndexed
                 }
                 val last = cleaned.lastOrNull()
-                if (last != null && last.role == role) {
+                if (last != null && last.role == role && !hasStructured && last.toolCalls.isEmpty() && last.toolResults.isEmpty()) {
                     val combined = listOf(last.content, turn.content)
                         .filter { it.isNotBlank() }
                         .joinToString("\n\n")
                     cleaned[cleaned.lastIndex] = last.copy(content = combined)
                 } else {
-                    cleaned.add(ChatTurn(role = role, content = turn.content))
+                    cleaned.add(turn.copy(role = role))
                 }
             }
             val startsWithUser = cleaned.dropWhile { it.role != "user" }.toMutableList()
             if (startsWithUser.isEmpty()) {
                 return if (hasAttachments) listOf(ChatTurn(role = "user", content = "")) else emptyList()
             }
-            if (startsWithUser.last().role != "user") {
+            if (startsWithUser.last().role == "assistant") {
                 startsWithUser.add(ChatTurn(role = "user", content = if (hasAttachments) "" else "Continue."))
             }
             return startsWithUser

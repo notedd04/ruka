@@ -34,11 +34,13 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.StatFs
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.AlarmClock
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Base64
 import android.view.HapticFeedbackConstants
 import android.view.PixelCopy
@@ -379,15 +381,30 @@ class GameWindowActivity : ComponentActivity() {
         }
     }
 
+    private data class PendingWebPermissionPrompt(
+        val request: PermissionRequest,
+        val resources: List<String>,
+        val originLabel: String
+    )
+
+    private data class PendingDownloadPrompt(
+        val url: String,
+        val fileName: String,
+        val host: String,
+        val mimeType: String?,
+        val userAgent: String?
+    )
+
+    private data class PendingExternalLinkPrompt(
+        val uri: Uri,
+        val scheme: String
+    )
+
     companion object {
         private const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
-        private val CORS_HEADERS = mapOf(
-            "Access-Control-Allow-Origin" to "*",
-            "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
-            "Access-Control-Allow-Headers" to "*"
-        )
+        private val ALLOWED_EXTERNAL_SCHEMES = setOf("http", "https", "mailto", "tel", "sms")
 
         private fun decodeDataUrlBytes(dataUrl: String): ByteArray? {
             val commaIdx = dataUrl.indexOf(',')
@@ -457,6 +474,9 @@ class GameWindowActivity : ComponentActivity() {
             method == "notifySetAlarm" || method == "notifySetTimer" -> perms.any { it in setOf("alarm", "alarms", "notify", "notifications") }
             method == "notifyShow" -> perms.any { it in setOf("notify", "notifications") }
             method == "deviceFlashlight" -> perms.any { it in setOf("camera", "flashlight", "torch", "device") }
+            method.startsWith("storage") -> perms.any { it in setOf("storage", "files", "device", "cleanup") }
+            method.startsWith("apps") -> perms.any { it in setOf("apps", "permissions", "device") }
+            method.startsWith("device") -> perms.any { it in setOf("device", "audio", "battery", "brightness", "camera", "flashlight", "torch") }
             method == "pickImage" || method.startsWith("files") -> perms.any { it in setOf("files", "storage", "photos", "media") }
             else -> true
         }
@@ -730,6 +750,98 @@ class GameWindowActivity : ComponentActivity() {
                 val diag = runCatching { JSONObject(buildDeviceDiagnosticsJson()) }.getOrNull() ?: JSONObject()
                 postBridgeReply(replyProxy, id, true, diag)
             }
+            "deviceGetBattery" -> {
+                postBridgeReply(replyProxy, id, true, buildBatteryInfoJson())
+            }
+            "deviceGetVolume" -> {
+                val vol = runCatching {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching JSONObject()
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    JSONObject()
+                        .put("current", cur)
+                        .put("max", max)
+                        .put("percent", ((cur * 100f) / max).roundToInt())
+                        .put("muted", if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) am.isStreamMute(AudioManager.STREAM_MUSIC) else cur == 0)
+                }.getOrDefault(JSONObject())
+                postBridgeReply(replyProxy, id, true, vol)
+            }
+            "deviceSetVolume" -> {
+                val pct = args.optInt("percent", -1)
+                val out = runCatching {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching -1
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    if (pct < 0) {
+                        return@runCatching ((am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f) / max).roundToInt()
+                    }
+                    val target = ((pct.coerceIn(0, 100) / 100f) * max).roundToInt().coerceIn(0, max)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                    ((target * 100f) / max).roundToInt()
+                }.getOrDefault(-1)
+                postBridgeReply(replyProxy, id, true, out)
+            }
+            "deviceGetBrightness" -> {
+                var cur = -1f
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    cur = window.attributes.screenBrightness
+                } else {
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    runOnUiThread {
+                        cur = runCatching { window.attributes.screenBrightness }.getOrDefault(-1f)
+                        latch.countDown()
+                    }
+                    runCatching { latch.await(400L, java.util.concurrent.TimeUnit.MILLISECONDS) }
+                }
+                val sys = runCatching {
+                    Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
+                }.getOrDefault(0.5f)
+                val out = JSONObject()
+                    .put("windowLevel", if (cur >= 0f) cur.toDouble() else JSONObject.NULL)
+                    .put("systemLevel", sys.coerceIn(0f, 1f).toDouble())
+                    .put("isAutoWindow", cur < 0f)
+                postBridgeReply(replyProxy, id, true, out)
+            }
+            "deviceSetBrightness" -> {
+                val raw = args.optDouble("level", -1.0).toFloat()
+                runOnUiThread {
+                    val lp = window.attributes
+                    lp.screenBrightness = if (raw < 0f) WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE else raw.coerceIn(0.05f, 1f)
+                    window.attributes = lp
+                }
+                postBridgeReply(replyProxy, id, true, if (raw < 0f) -1.0 else raw.coerceIn(0.05f, 1f).toDouble())
+            }
+            "storageGetStats" -> {
+                postBridgeReply(replyProxy, id, true, buildStorageStatsJson())
+            }
+            "storageClearAppCache" -> {
+                postBridgeReply(replyProxy, id, true, clearOwnAppCacheJson())
+            }
+            "storageOpenSystemStorage" -> {
+                runOnUiThread {
+                    val opened = runCatching {
+                        startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+                    }.isSuccess
+                    if (!opened) runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                }
+                postBridgeReply(replyProxy, id, true, true)
+            }
+            "appsListInstalled" -> {
+                postBridgeReply(replyProxy, id, true, buildInstalledAppsJson())
+            }
+            "appsGetPermissions" -> {
+                val pkg = args.optString("packageName", "").trim()
+                postBridgeReply(replyProxy, id, true, buildAppPermissionsJson(pkg))
+            }
+            "appsOpenSettings" -> {
+                val pkg = args.optString("packageName", "").trim().ifBlank { packageName }
+                runOnUiThread {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", pkg, null)
+                    }
+                    runCatching { startActivity(intent) }
+                }
+                postBridgeReply(replyProxy, id, true, true)
+            }
             "notifyShow" -> {
                 val t = args.optString("title", "").trim().ifBlank { currentTitle }
                 val b = args.optString("body", "").trim()
@@ -947,6 +1059,181 @@ class GameWindowActivity : ComponentActivity() {
             .put("sdkInt", Build.VERSION.SDK_INT)
             .put("availableMemMb", mi.availMem / (1024L * 1024L))
             .toString()
+    }
+
+    private fun buildBatteryInfoJson(): JSONObject {
+        val batStatus = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = batStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.takeIf { it > 0 } ?: 100
+        val pct = if (level >= 0) ((level * 100f) / scale).roundToInt() else -1
+        val status = batStatus?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val tempTenths = batStatus?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        val voltageMv = batStatus?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+        val health = when (batStatus?.getIntExtra(BatteryManager.EXTRA_HEALTH, -1) ?: -1) {
+            BatteryManager.BATTERY_HEALTH_GOOD -> "good"
+            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "overheat"
+            BatteryManager.BATTERY_HEALTH_DEAD -> "dead"
+            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "over_voltage"
+            BatteryManager.BATTERY_HEALTH_COLD -> "cold"
+            else -> "unknown"
+        }
+        val plugged = when (batStatus?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) {
+            BatteryManager.BATTERY_PLUGGED_AC -> "ac"
+            BatteryManager.BATTERY_PLUGGED_USB -> "usb"
+            BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
+            else -> "none"
+        }
+        return JSONObject()
+            .put("percent", pct)
+            .put("isCharging", charging)
+            .put("plugged", plugged)
+            .put("temperatureC", tempTenths / 10.0)
+            .put("voltageMv", voltageMv)
+            .put("health", health)
+            .put("technology", batStatus?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY) ?: "unknown")
+    }
+
+    private fun dirSizeBytes(dir: java.io.File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        return runCatching {
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
+    }
+
+    private fun isSafeExternalCacheAvailable(): Boolean =
+        runCatching { Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED }.getOrDefault(false)
+
+    private fun isProtectedCacheChild(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.contains("webview") || lower.contains("chromium") || lower.contains("gpu") || lower == "http"
+    }
+
+    private fun buildStorageStatsJson(): JSONObject {
+        val stat = runCatching { StatFs(Environment.getDataDirectory().path) }.getOrNull()
+        val total = stat?.totalBytes ?: 0L
+        val available = stat?.availableBytes ?: 0L
+        val used = (total - available).coerceAtLeast(0L)
+        val internalCache = dirSizeBytes(cacheDir)
+        val externalCache = if (isSafeExternalCacheAvailable()) dirSizeBytes(externalCacheDir) else 0L
+        val appFiles = dirSizeBytes(filesDir)
+        return JSONObject()
+            .put("totalBytes", total)
+            .put("availableBytes", available)
+            .put("usedBytes", used)
+            .put("usedPercent", if (total > 0L) ((used * 100.0) / total).roundToInt() else 0)
+            .put("appCacheBytes", internalCache + externalCache)
+            .put("internalCacheBytes", internalCache)
+            .put("externalCacheBytes", externalCache)
+            .put("appFilesBytes", appFiles)
+            .put("cleanupScope", "app_owned_cache")
+    }
+
+    private fun clearOwnAppCacheJson(): JSONObject {
+        val extAvailable = isSafeExternalCacheAvailable()
+        val before = dirSizeBytes(cacheDir) + if (extAvailable) dirSizeBytes(externalCacheDir) else 0L
+        runCatching {
+            cacheDir.listFiles()?.forEach { child ->
+                if (!isProtectedCacheChild(child.name)) {
+                    child.deleteRecursively()
+                }
+            }
+            if (extAvailable) {
+                externalCacheDir?.listFiles()?.forEach { child ->
+                    if (!isProtectedCacheChild(child.name)) {
+                        child.deleteRecursively()
+                    }
+                }
+            }
+        }
+        val after = dirSizeBytes(cacheDir) + if (extAvailable) dirSizeBytes(externalCacheDir) else 0L
+        return JSONObject()
+            .put("freedBytes", (before - after).coerceAtLeast(0L))
+            .put("remainingCacheBytes", after)
+            .put("cleanupScope", "app_owned_cache")
+    }
+
+    private fun buildInstalledAppsJson(): org.json.JSONArray {
+        val out = org.json.JSONArray()
+        val pm = packageManager
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launchIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launchIntent, 0)
+            }
+        }.getOrDefault(emptyList())
+        val seen = linkedSetOf<String>()
+        resolved.take(80).forEach { ri ->
+            val pkg = ri.activityInfo?.packageName ?: return@forEach
+            if (!seen.add(pkg)) return@forEach
+            val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg)
+            val info = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
+                }
+            }.getOrNull()
+            val req = info?.requestedPermissions
+            val flags = info?.requestedPermissionsFlags
+            val reqCount = req?.size ?: 0
+            var grantedCount = 0
+            if (req != null && flags != null) {
+                for (i in req.indices) {
+                    if (i < flags.size && (flags[i] and android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0) {
+                        grantedCount++
+                    }
+                }
+            }
+            out.put(
+                JSONObject()
+                    .put("label", label)
+                    .put("packageName", pkg)
+                    .put("versionName", info?.versionName ?: "")
+                    .put("targetSdk", info?.applicationInfo?.targetSdkVersion ?: 0)
+                    .put("requestedPermissionCount", reqCount)
+                    .put("grantedPermissionCount", grantedCount)
+            )
+        }
+        return out
+    }
+
+    private fun buildAppPermissionsJson(pkg: String): JSONObject {
+        val targetPkg = pkg.ifBlank { packageName }
+        val pm = packageManager
+        val info = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(targetPkg, PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(targetPkg, PackageManager.GET_PERMISSIONS)
+            }
+        }.getOrNull() ?: return JSONObject().put("packageName", targetPkg).put("error", "Package not visible via launcher queries")
+        val permsArr = org.json.JSONArray()
+        val req = info.requestedPermissions
+        val flags = info.requestedPermissionsFlags
+        if (req != null) {
+            req.forEachIndexed { idx, perm ->
+                val granted = flags != null && idx < flags.size &&
+                    (flags[idx] and android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+                permsArr.put(
+                    JSONObject()
+                        .put("name", perm)
+                        .put("shortName", perm.substringAfterLast('.'))
+                        .put("granted", granted)
+                )
+            }
+        }
+        return JSONObject()
+            .put("packageName", targetPkg)
+            .put("versionName", info.versionName ?: "")
+            .put("targetSdk", info.applicationInfo?.targetSdkVersion ?: 0)
+            .put("permissions", permsArr)
     }
 
     private fun postAppNotification(title: String, body: String) {
@@ -1463,6 +1750,9 @@ class GameWindowActivity : ComponentActivity() {
                 var jsPromptText by remember { mutableStateOf<String?>(null) }
                 var jsPromptDraft by remember { mutableStateOf("") }
                 var jsPromptResult by remember { mutableStateOf<JsPromptResult?>(null) }
+                var pendingWebPermission by remember { mutableStateOf<PendingWebPermissionPrompt?>(null) }
+                var pendingDownloadConfirm by remember { mutableStateOf<PendingDownloadPrompt?>(null) }
+                var pendingExternalLink by remember { mutableStateOf<PendingExternalLinkPrompt?>(null) }
                 var reloadCounter by remember(loadKey) { mutableStateOf(0) }
 
                 LaunchedEffect(snapshotToast) {
@@ -1758,7 +2048,7 @@ class GameWindowActivity : ComponentActivity() {
                                     }
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
-                                    settings.javaScriptCanOpenWindowsAutomatically = true
+                                    settings.javaScriptCanOpenWindowsAutomatically = false
                                     settings.setSupportMultipleWindows(false)
                                     // Keep true 1:1 device-width CSS pixels instead of Chromium's 980px desktop overview zoom-out
                                     settings.loadWithOverviewMode = false
@@ -1770,11 +2060,18 @@ class GameWindowActivity : ComponentActivity() {
                                     settings.setSupportZoom(false)
                                     settings.builtInZoomControls = false
                                     settings.displayZoomControls = false
-                                    settings.mediaPlaybackRequiresUserGesture = false
+                                    settings.mediaPlaybackRequiresUserGesture = isRemoteUrl
                                     settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                    settings.allowFileAccess = true
-                                    settings.allowContentAccess = true
-                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowFileAccessFromFileURLs = false
+                                    @Suppress("DEPRECATION")
+                                    settings.allowUniversalAccessFromFileURLs = false
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        settings.safeBrowsingEnabled = true
+                                    }
                                     @Suppress("DEPRECATION")
                                     settings.databaseEnabled = true
 
@@ -1812,21 +2109,14 @@ class GameWindowActivity : ComponentActivity() {
                                             }
                                             url.startsWith("http://", ignoreCase = true) ||
                                                 url.startsWith("https://", ignoreCase = true) -> {
-                                                runCatching {
-                                                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                                                    val req = DownloadManager.Request(Uri.parse(url)).apply {
-                                                        if (!mimetype.isNullOrBlank()) setMimeType(mimetype)
-                                                        if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
-                                                        setTitle(cleanName)
-                                                        setDescription("Downloading from $currentTitle")
-                                                        setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                                        setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, cleanName)
-                                                    }
-                                                    dm.enqueue(req)
-                                                    snapshotToast = "Downloading $cleanName"
-                                                }.onFailure {
-                                                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                                                }
+                                                val dlHost = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+                                                pendingDownloadConfirm = PendingDownloadPrompt(
+                                                    url = url,
+                                                    fileName = cleanName,
+                                                    host = dlHost.ifBlank { "remote host" },
+                                                    mimeType = mimetype,
+                                                    userAgent = userAgent
+                                                )
                                             }
                                         }
                                     }
@@ -1909,32 +2199,59 @@ class GameWindowActivity : ComponentActivity() {
 
                                         override fun onPermissionRequest(request: PermissionRequest?) {
                                             if (request == null) return
-                                            val grantedResources = mutableListOf<String>()
+                                            val reqOrigin = request.origin
+                                            val originHost = reqOrigin?.host?.lowercase().orEmpty()
+                                            val originScheme = reqOrigin?.scheme?.lowercase().orEmpty()
+                                            val activeSlug = currentProjectSlug?.trim()?.takeIf { it.isNotBlank() }
+                                            val originAllowed = if (isRemoteUrl) {
+                                                val loadedHost = runCatching { Uri.parse(gamePath).host?.lowercase().orEmpty() }.getOrDefault("")
+                                                originScheme == "https" && loadedHost.isNotBlank() && originHost == loadedHost
+                                            } else if (activeSlug != null) {
+                                                originScheme == "https" && originHost == "p-$activeSlug.aio.local"
+                                            } else {
+                                                WebViewBridgeSecurity.isAllowedBridgeOrigin(reqOrigin)
+                                            }
+                                            if (!originAllowed) {
+                                                runOnUiThread { request.deny() }
+                                                return
+                                            }
+
+                                            val declared = currentDeclaredPermissions
+                                            val eligibleResources = mutableListOf<String>()
                                             request.resources?.forEach { res ->
                                                 when (res) {
                                                     PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
-                                                        if (ContextCompat.checkSelfPermission(
+                                                        val declaredMic = activeSlug == null ||
+                                                            declared.any { it in setOf("mic", "microphone", "record_audio", "audio") }
+                                                        if (declaredMic && ContextCompat.checkSelfPermission(
                                                                 this@GameWindowActivity,
                                                                 android.Manifest.permission.RECORD_AUDIO
                                                             ) == PackageManager.PERMISSION_GRANTED
                                                         ) {
-                                                            grantedResources.add(res)
+                                                            eligibleResources.add(res)
                                                         }
                                                     }
                                                     PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
-                                                        if (ContextCompat.checkSelfPermission(
+                                                        val declaredCam = activeSlug == null ||
+                                                            declared.any { it in setOf("camera", "video") }
+                                                        if (declaredCam && ContextCompat.checkSelfPermission(
                                                                 this@GameWindowActivity,
                                                                 android.Manifest.permission.CAMERA
                                                             ) == PackageManager.PERMISSION_GRANTED
                                                         ) {
-                                                            grantedResources.add(res)
+                                                            eligibleResources.add(res)
                                                         }
                                                     }
                                                 }
                                             }
                                             runOnUiThread {
-                                                if (grantedResources.isNotEmpty()) {
-                                                    request.grant(grantedResources.toTypedArray())
+                                                if (eligibleResources.isNotEmpty()) {
+                                                    pendingWebPermission?.request?.deny()
+                                                    pendingWebPermission = PendingWebPermissionPrompt(
+                                                        request = request,
+                                                        resources = eligibleResources,
+                                                        originLabel = reqOrigin?.toString().orEmpty().ifBlank { "App sandbox" }
+                                                    )
                                                 } else {
                                                     request.deny()
                                                 }
@@ -2016,20 +2333,27 @@ class GameWindowActivity : ComponentActivity() {
                                                 return if (scheme == "http" || scheme == "https" || scheme == "about") {
                                                     false
                                                 } else {
-                                                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, targetUri)) }
+                                                    if (scheme in ALLOWED_EXTERNAL_SCHEMES) {
+                                                        pendingExternalLink = PendingExternalLinkPrompt(targetUri, scheme)
+                                                    }
                                                     true
                                                 }
                                             }
                                             if (request.isForMainFrame) {
                                                 val urlStr = targetUri.toString()
-                                                val isLocalSandbox = urlStr.startsWith(LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL) ||
-                                                    WebViewBridgeSecurity.isAllowedBridgeOrigin(targetUri) ||
+                                                val activeSlug = currentProjectSlug?.trim()?.takeIf { it.isNotBlank() }
+                                                val targetHostSlug = ProjectWebViewLoader.resolveHostSlug(targetUri)
+                                                val isSameProjectOrigin = if (activeSlug != null) {
+                                                    targetHostSlug != null && targetHostSlug.equals(activeSlug, ignoreCase = true)
+                                                } else {
+                                                    urlStr.startsWith(LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL) ||
+                                                        WebViewBridgeSecurity.isAllowedBridgeOrigin(targetUri)
+                                                }
+                                                val isLocalSandbox = isSameProjectOrigin ||
                                                     scheme == "about" || scheme == "data" || scheme == "blob"
                                                 if (!isLocalSandbox) {
-                                                    if (scheme == "http" || scheme == "https") {
-                                                        runCatching {
-                                                            startActivity(Intent(Intent.ACTION_VIEW, targetUri))
-                                                        }
+                                                    if (scheme in ALLOWED_EXTERNAL_SCHEMES) {
+                                                        pendingExternalLink = PendingExternalLinkPrompt(targetUri, scheme)
                                                     }
                                                     return true
                                                 }
@@ -2046,7 +2370,7 @@ class GameWindowActivity : ComponentActivity() {
                                             if (hostSlug != null || currentProjectSlug != null) {
                                                 val served = projectLoader.interceptRequest(
                                                     request = request,
-                                                    expectedProjectSlug = hostSlug ?: currentProjectSlug,
+                                                    expectedProjectSlug = currentProjectSlug,
                                                     expectedRevision = currentProjectRevision,
                                                     mainEntryHtmlTransform = { rawEntry ->
                                                         injectWindowRuntimeBridge(
@@ -2060,13 +2384,14 @@ class GameWindowActivity : ComponentActivity() {
                                                 )
                                                 if (served != null) return served
                                             }
+                                            val scopedCorsHeaders = ProjectWebViewLoader.corsHeadersForSlug(currentProjectSlug)
                                             if (request?.method.equals("OPTIONS", ignoreCase = true)) {
                                                 return WebResourceResponse(
                                                     "text/plain",
                                                     "UTF-8",
                                                     204,
                                                     "No Content",
-                                                    CORS_HEADERS,
+                                                    scopedCorsHeaders,
                                                     ByteArrayInputStream(ByteArray(0))
                                                 )
                                             }
@@ -2077,7 +2402,7 @@ class GameWindowActivity : ComponentActivity() {
                                                     "UTF-8",
                                                     200,
                                                     "OK",
-                                                    CORS_HEADERS,
+                                                    scopedCorsHeaders,
                                                     ByteArrayInputStream(ByteArray(0))
                                                 )
                                             }
@@ -2091,7 +2416,7 @@ class GameWindowActivity : ComponentActivity() {
                                                         "UTF-8",
                                                         200,
                                                         "OK",
-                                                        CORS_HEADERS,
+                                                        scopedCorsHeaders,
                                                         stream
                                                     )
                                                 }
@@ -3062,6 +3387,88 @@ class GameWindowActivity : ComponentActivity() {
                             }
                         )
                     }
+
+                    pendingWebPermission?.let { perm ->
+                        val capLabels = perm.resources.map { res ->
+                            when (res) {
+                                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "Microphone"
+                                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "Camera"
+                                else -> res
+                            }
+                        }.distinct().joinToString(" and ")
+                        AlertDialog(
+                            onDismissRequest = {
+                                perm.request.deny()
+                                pendingWebPermission = null
+                            },
+                            title = { Text("Allow $capLabels Access?", fontFamily = SpaceGroteskFamily) },
+                            text = { Text("${perm.originLabel} is requesting access to $capLabels.") },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    perm.request.grant(perm.resources.toTypedArray())
+                                    pendingWebPermission = null
+                                }) { Text("Allow") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    perm.request.deny()
+                                    pendingWebPermission = null
+                                }) { Text("Deny") }
+                            }
+                        )
+                    }
+
+                    pendingDownloadConfirm?.let { dl ->
+                        AlertDialog(
+                            onDismissRequest = { pendingDownloadConfirm = null },
+                            title = { Text("Download File?", fontFamily = SpaceGroteskFamily) },
+                            text = {
+                                Text("Save ${dl.fileName} from ${dl.host}${dl.mimeType?.let { " ($it)" }.orEmpty()}?")
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    pendingDownloadConfirm = null
+                                    runCatching {
+                                        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                                        val req = DownloadManager.Request(Uri.parse(dl.url)).apply {
+                                            if (!dl.mimeType.isNullOrBlank()) setMimeType(dl.mimeType)
+                                            if (!dl.userAgent.isNullOrBlank()) addRequestHeader("User-Agent", dl.userAgent)
+                                            setTitle(dl.fileName)
+                                            setDescription("Downloading from $currentTitle")
+                                            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, dl.fileName)
+                                        }
+                                        dm.enqueue(req)
+                                        snapshotToast = "Downloading ${dl.fileName}"
+                                    }.onFailure {
+                                        snapshotToast = "Unable to start download"
+                                    }
+                                }) { Text("Download") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { pendingDownloadConfirm = null }) { Text("Cancel") }
+                            }
+                        )
+                    }
+
+                    pendingExternalLink?.let { ext ->
+                        AlertDialog(
+                            onDismissRequest = { pendingExternalLink = null },
+                            title = { Text("Open External Link?", fontFamily = SpaceGroteskFamily) },
+                            text = {
+                                Text("Leave AIO sandbox and open (${ext.scheme}):\n${ext.uri}")
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    pendingExternalLink = null
+                                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, ext.uri)) }
+                                }) { Text("Open") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { pendingExternalLink = null }) { Text("Cancel") }
+                            }
+                        )
+                    }
                     }
                 }
             }
@@ -3401,6 +3808,21 @@ class GameWindowActivity : ComponentActivity() {
                 adjustVolume: function(dir) {
                   return callNative('deviceAdjustVolume', { direction: String(dir || 'up') });
                 },
+                getVolume: function() {
+                  return callNative('deviceGetVolume', {});
+                },
+                setVolume: function(percent) {
+                  return callNative('deviceSetVolume', { percent: Math.round(Number(percent || 0)) });
+                },
+                getBattery: function() {
+                  return callNative('deviceGetBattery', {});
+                },
+                getBrightness: function() {
+                  return callNative('deviceGetBrightness', {});
+                },
+                setBrightness: function(level01) {
+                  return callNative('deviceSetBrightness', { level: Number(level01) });
+                },
                 getDiagnostics: function() {
                   callNative('deviceGetDiagnostics', {}).then(function(d){ if (d) _diagnosticsCache = d; });
                   return _diagnosticsCache || {};
@@ -3408,6 +3830,30 @@ class GameWindowActivity : ComponentActivity() {
                 haptic: aioApi.haptic,
                 setOrientation: aioApi.setOrientation,
                 keepScreenOn: aioApi.keepScreenOn
+              };
+
+              aioApi.storage = {
+                getStats: function() {
+                  return callNative('storageGetStats', {});
+                },
+                clearAppCache: function() {
+                  return callNative('storageClearAppCache', {});
+                },
+                openSystemStorage: function() {
+                  return callNative('storageOpenSystemStorage', {});
+                }
+              };
+
+              aioApi.apps = {
+                listInstalled: function() {
+                  return callNative('appsListInstalled', {});
+                },
+                getPermissions: function(packageName) {
+                  return callNative('appsGetPermissions', { packageName: String(packageName || '') });
+                },
+                openSettings: function(packageName) {
+                  return callNative('appsOpenSettings', { packageName: String(packageName || '') });
+                }
               };
 
               aioApi.notify = {

@@ -434,10 +434,17 @@ class AioSandboxVfs(
         """.trimIndent()
     }
 
+    @Volatile
+    private var compilerStateConfigured = false
+
     val duskRoot: File
         get() = File(context.filesDir, "dusk").apply {
             mkdirs()
-            File(this, ".dusk").mkdirs()
+            val dotDusk = File(this, ".dusk").apply { mkdirs() }
+            if (!compilerStateConfigured) {
+                compilerStateConfigured = true
+                DuskProjectCompiler.configureStateDir(dotDusk)
+            }
             File(this, "projects").mkdirs()
             File(this, "home/dusk").mkdirs()
             File(this, "usr/share/dusk/schema").mkdirs()
@@ -499,8 +506,9 @@ class AioSandboxVfs(
                 if (!dest.exists()) {
                     if (!oldProjDir.renameTo(dest)) {
                         runCatching {
-                            oldProjDir.copyRecursively(dest, overwrite = false)
-                            oldProjDir.deleteRecursively()
+                            if (oldProjDir.copyRecursively(dest, overwrite = false)) {
+                                oldProjDir.deleteRecursively()
+                            }
                         }
                     }
                     migratedAny = true
@@ -1356,6 +1364,212 @@ class AioSandboxVfs(
         )
     }
 
+    suspend fun deleteFileInVfs(
+        projectId: String,
+        rawPath: String,
+        reason: String? = null
+    ): VfsWriteOutcome = withContext(Dispatchers.IO) {
+        val root = projectDir(projectId)
+        val cleanInput = stripResPrefix(rawPath).trim().removePrefix("./").removePrefix("/")
+        if (cleanInput.isBlank() || cleanInput.contains("..")) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = rawPath,
+                errorCode = "invalid_path",
+                message = "Refused unsafe or empty path: $rawPath"
+            )
+        }
+        val relPath = if (resolveSafePath(root, cleanInput)?.exists() == true) {
+            cleanInput
+        } else {
+            normalizeToVfsRelativePath(rawPath)
+        }
+        if (relPath == MANIFEST_FILENAME || relPath == LEGACY_MANIFEST_FILENAME) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = relPath,
+                errorCode = "manifest_guard",
+                message = "Cannot delete $MANIFEST_FILENAME directly."
+            )
+        }
+        val target = resolveSafePath(root, relPath)
+            ?: return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = relPath,
+                errorCode = "invalid_path",
+                message = "Refused path outside project sandbox: $rawPath"
+            )
+        if (!target.exists() || !target.isFile) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = relPath,
+                errorCode = "not_found",
+                message = "File \"$relPath\" does not exist in project sandbox."
+            )
+        }
+        val priorContent = runCatching { target.readText(Charsets.UTF_8) }.getOrDefault("")
+        val snapId = if (priorContent.isNotEmpty()) {
+            snapshotBeforeWrite(
+                projectId = projectId,
+                relativePath = relPath,
+                content = priorContent,
+                reason = reason?.takeIf { it.isNotBlank() } ?: "delete_file:$relPath"
+            ).id
+        } else ""
+        if (!target.delete()) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = relPath,
+                errorCode = "delete_failed",
+                message = "Could not remove $relPath from disk."
+            )
+        }
+        val manifest = ensureProjectWorkspace(projectId)
+        val updatedManifest = manifest.copy(
+            currentRevision = manifest.currentRevision + 1,
+            patchCount = manifest.patchCount + 1,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        writeManifestToDisk(root, updatedManifest)
+        runCatching { upsertManifestInIndex(updatedManifest) }
+        computeQuotaStatus(pruneIfNeeded = false)
+        VfsWriteOutcome(
+            success = true,
+            relativePath = relPath,
+            snapshotId = snapId,
+            revision = updatedManifest.currentRevision,
+            message = "Deleted $relPath (snapshot=${snapId.ifBlank { "none" }})."
+        )
+    }
+
+    suspend fun moveFileInVfs(
+        projectId: String,
+        rawSource: String,
+        rawDest: String,
+        overwrite: Boolean = false,
+        reason: String? = null
+    ): VfsWriteOutcome = withContext(Dispatchers.IO) {
+        val root = projectDir(projectId)
+        val cleanSrc = stripResPrefix(rawSource).trim().removePrefix("./").removePrefix("/")
+        val cleanDst = stripResPrefix(rawDest).trim().removePrefix("./").removePrefix("/")
+        if (cleanSrc.isBlank() || cleanSrc.contains("..") || cleanDst.isBlank() || cleanDst.contains("..")) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = rawDest,
+                errorCode = "invalid_path",
+                message = "Refused unsafe or empty move path ($rawSource -> $rawDest)."
+            )
+        }
+        val srcRel = if (resolveSafePath(root, cleanSrc)?.exists() == true) {
+            cleanSrc
+        } else {
+            normalizeToVfsRelativePath(rawSource)
+        }
+        val dstRel = normalizeToVfsRelativePath(rawDest)
+        if (srcRel == MANIFEST_FILENAME || srcRel == LEGACY_MANIFEST_FILENAME ||
+            dstRel == MANIFEST_FILENAME || dstRel == LEGACY_MANIFEST_FILENAME
+        ) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = dstRel,
+                errorCode = "manifest_guard",
+                message = "Cannot move $MANIFEST_FILENAME."
+            )
+        }
+        val srcFile = resolveSafePath(root, srcRel)
+            ?: return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = srcRel,
+                errorCode = "invalid_path",
+                message = "Refused source path outside project sandbox: $rawSource"
+            )
+        val dstFile = resolveSafePath(root, dstRel)
+            ?: return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = dstRel,
+                errorCode = "invalid_path",
+                message = "Refused destination path outside project sandbox: $rawDest"
+            )
+        if (!srcFile.exists() || !srcFile.isFile) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = srcRel,
+                errorCode = "not_found",
+                message = "Source file \"$srcRel\" does not exist in project sandbox."
+            )
+        }
+        if (srcRel == dstRel) {
+            val content = runCatching { srcFile.readText(Charsets.UTF_8) }.getOrDefault("")
+            return@withContext VfsWriteOutcome(
+                success = true,
+                relativePath = dstRel,
+                newHash = ProjectFileCacheRepository.sha256Hex(content),
+                message = "Source and destination are identical ($dstRel); no move needed."
+            )
+        }
+        if (dstFile.exists() && !overwrite) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = dstRel,
+                errorCode = "already_exists",
+                message = "Destination \"$dstRel\" already exists. Pass overwrite=true to replace it."
+            )
+        }
+        val srcText = runCatching { srcFile.readText(Charsets.UTF_8) }.getOrDefault("")
+        val snapId = if (srcText.isNotEmpty()) {
+            snapshotBeforeWrite(
+                projectId = projectId,
+                relativePath = srcRel,
+                content = srcText,
+                reason = reason?.takeIf { it.isNotBlank() } ?: "move_file:$srcRel->$dstRel"
+            ).id
+        } else ""
+        if (dstFile.exists() && overwrite) {
+            val overwrittenText = runCatching { dstFile.readText(Charsets.UTF_8) }.getOrDefault("")
+            if (overwrittenText.isNotEmpty()) {
+                snapshotBeforeWrite(
+                    projectId = projectId,
+                    relativePath = dstRel,
+                    content = overwrittenText,
+                    reason = reason?.takeIf { it.isNotBlank() } ?: "move_overwrite:$dstRel"
+                )
+            }
+        }
+        dstFile.parentFile?.mkdirs()
+        try {
+            java.nio.file.Files.move(
+                srcFile.toPath(),
+                dstFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (e: Exception) {
+            return@withContext VfsWriteOutcome(
+                success = false,
+                relativePath = dstRel,
+                errorCode = "move_failed",
+                message = "Failed to move $srcRel -> $dstRel: ${e.message ?: "io error"}"
+            )
+        }
+        val manifest = ensureProjectWorkspace(projectId)
+        val updatedManifest = manifest.copy(
+            currentRevision = manifest.currentRevision + 1,
+            patchCount = manifest.patchCount + 1,
+            entryPath = if (manifest.normalizedMainPath() == srcRel) dstRel else manifest.entryPath,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        writeManifestToDisk(root, updatedManifest)
+        runCatching { upsertManifestInIndex(updatedManifest) }
+        computeQuotaStatus(pruneIfNeeded = false)
+        VfsWriteOutcome(
+            success = true,
+            relativePath = dstRel,
+            newHash = ProjectFileCacheRepository.sha256Hex(srcText),
+            snapshotId = snapId,
+            revision = updatedManifest.currentRevision,
+            message = "Moved $srcRel -> $dstRel (snapshot=${snapId.ifBlank { "none" }})."
+        )
+    }
+
     /**
      * Auto-migrates a legacy single-file creation blob into a multi-file `/projects/<slug>/` folder
      * with `project.aio`, extracting inline CSS & JS into `src/styles/main.css` and `src/app/main.js`,
@@ -1410,7 +1624,9 @@ class AioSandboxVfs(
             if (scriptMatches.size == 1 && scriptMatches.first().groupValues[2].trim().length >= 12) {
                 val attrs = scriptMatches.first().groupValues[1]
                 val jsBody = scriptMatches.first().groupValues[2].trim()
-                val isModule = attrs.contains("module", ignoreCase = true) || jsBody.contains("import ", ignoreCase = false)
+                val isModule = attrs.contains("module", ignoreCase = true) ||
+                    Regex("""(?:^|\n)\s*(?:import\s+(?:[\w*{}\s,]+\s+from\s+)?["']|export\s+(?:default|const|let|var|function|class|\{))""")
+                        .containsMatchIn(jsBody)
                 syncSourceFileToVfs(projectId, "src/app/main.js", jsBody, cleanTitle)
                 val tag = if (isModule) """<script type="module" src="./app/main.js"></script>""" else """<script src="./app/main.js"></script>"""
                 rewrittenHtml = rewrittenHtml.replace(scriptMatches.first().value, tag)
@@ -1450,11 +1666,12 @@ class AioSandboxVfs(
             }
             root.walkTopDown()
                 .filter { file ->
+                    val rel = file.relativeTo(root).path.replace('\\', '/')
                     file.isFile &&
                         file.name != MANIFEST_FILENAME &&
-                        !file.path.contains("${File.separator}.history${File.separator}") &&
-                        !file.path.contains("${File.separator}.aio${File.separator}") &&
-                        !file.path.contains("${File.separator}dist${File.separator}") &&
+                        !rel.startsWith(".history/") &&
+                        !rel.startsWith(".aio/") &&
+                        !rel.startsWith("dist/") &&
                         !file.name.startsWith(".dusk")
                 }
                 .forEach { file ->
@@ -1536,12 +1753,30 @@ class AioSandboxVfs(
     suspend fun importProjectAiop(bytes: ByteArray): Result<VfsManifest> = withContext(Dispatchers.IO) {
         runCatching {
             val entries = linkedMapOf<String, ByteArray>()
+            val maxEntries = 2_000
+            val maxTotalBytes = 64L * 1024L * 1024L
+            var totalRead = 0L
+            val buf = ByteArray(8192)
             ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
                 var entry = zis.nextEntry
                 while (entry != null) {
+                    if (entries.size >= maxEntries) {
+                        throw IllegalArgumentException("Archive exceeds maximum entry limit ($maxEntries).")
+                    }
                     val name = entry.name.replace('\\', '/').trimStart('/')
-                    if (!entry.isDirectory && !name.contains("..") && name.isNotBlank()) {
-                        entries[name] = zis.readBytes()
+                    val hasTraversal = name.split('/').any { it == ".." }
+                    if (!entry.isDirectory && !hasTraversal && !name.contains('\u0000') && name.isNotBlank()) {
+                        val entryOut = ByteArrayOutputStream()
+                        var n = zis.read(buf)
+                        while (n > 0) {
+                            totalRead += n.toLong()
+                            if (totalRead > maxTotalBytes) {
+                                throw IllegalArgumentException("Archive exceeds maximum uncompressed size (64 MB).")
+                            }
+                            entryOut.write(buf, 0, n)
+                            n = zis.read(buf)
+                        }
+                        entries[name] = entryOut.toByteArray()
                     }
                     zis.closeEntry()
                     entry = zis.nextEntry
@@ -1681,6 +1916,15 @@ class AioSandboxVfs(
             kotlin.code.style=official
             android.nonTransitiveRClass=true
         """.trimIndent(),
+        "gradle/wrapper/gradle-wrapper.properties" to """
+            distributionBase=GRADLE_USER_HOME
+            distributionPath=wrapper/dists
+            distributionUrl=https\://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+            networkTimeout=10000
+            validateDistributionUrl=true
+            zipStoreBase=GRADLE_USER_HOME
+            zipStorePath=wrapper/dists
+        """.trimIndent(),
         "build.gradle.kts" to """
             plugins {
                 id("com.android.application") version "8.7.2" apply false
@@ -1724,6 +1968,7 @@ class AioSandboxVfs(
         "app/src/main/AndroidManifest.xml" to """
             <?xml version="1.0" encoding="utf-8"?>
             <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <uses-permission android:name="android.permission.INTERNET" />
                 <application
                     android:allowBackup="true"
                     android:label="$title"

@@ -118,11 +118,16 @@ class AioToolAndSanitizerTest {
         val createAction = AioToolRegistry.parseInvocation("""{"type":"codespace_action","action":"create","repo":"octo/aio-workspace"}""")
         val deleteAction = AioToolRegistry.parseInvocation("""{"type":"codespace_action","action":"delete","name":"box-1"}""")
 
-        assertEquals(ToolCategory.READ, ensureCall?.category)
-        assertEquals(ToolCategory.READ, execCall?.category)
-        assertEquals(ToolCategory.READ, startAction?.category)
-        assertEquals(ToolCategory.READ, createAction?.category)
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, ensureCall?.category)
+        assertTrue(ensureCall != null && AioToolRegistry.isAutonomousSandboxWrite(ensureCall))
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, execCall?.category)
+        assertTrue(execCall != null && AioToolRegistry.isAutonomousSandboxWrite(execCall))
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, startAction?.category)
+        assertTrue(startAction != null && AioToolRegistry.isAutonomousSandboxWrite(startAction))
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, createAction?.category)
+        assertTrue(createAction != null && AioToolRegistry.isAutonomousSandboxWrite(createAction))
         assertEquals(ToolCategory.WRITE_OR_EXTERNAL, deleteAction?.category)
+        assertFalse(deleteAction != null && AioToolRegistry.isAutonomousSandboxWrite(deleteAction))
 
         val toolsJson = AioToolRegistry.toOpenAiToolsJsonArray(
             ToolEnvironmentCapabilities(

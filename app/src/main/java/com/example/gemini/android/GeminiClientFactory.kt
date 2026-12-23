@@ -138,6 +138,11 @@ private class LegacyAdapterGeminiClient(
                     }
                     emit(GeminiEvent.Error(code, ev.message))
                 }
+                is NormalizedStreamEvent.Status -> {
+                    if (ev.message.isNotBlank()) {
+                        emit(GeminiEvent.Status(StreamPhase.GENERATING, ev.message))
+                    }
+                }
                 is NormalizedStreamEvent.Completed -> {
                     val outText = ev.fullText.ifBlank { fullText.toString() }
                     val outThought = ev.reasoningTrace.ifBlank { fullThought.toString() }

@@ -39,23 +39,11 @@ class AioToolExecutor(
     suspend fun currentCapabilities(): ToolEnvironmentCapabilities {
         val online = container.networkMonitor.refresh().isOnline
         val user = safeCurrentFirebaseUser(container.appContext)
-        val hasWorkspaceConsent = if (user != null && online) {
-            if (com.example.core.security.hasCachedWorkspaceConsent(
-                    scopes = GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES,
-                    accountEmail = user.email
-                )
-            ) {
-                true
-            } else {
-                val outcome = kotlinx.coroutines.withTimeoutOrNull(1_200L) {
-                    authorizeWorkspaceScopes(
-                        context = container.appContext,
-                        scopes = GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES,
-                        accountEmail = user.email
-                    )
-                }
-                outcome is WorkspaceAuthOutcome.Authorized
-            }
+        val hasWorkspaceConsent = if (user != null) {
+            com.example.core.security.hasCachedWorkspaceConsent(
+                scopes = GoogleWorkspaceScopes.ALL_WORKSPACE_SCOPES,
+                accountEmail = user.email
+            )
         } else {
             false
         }
@@ -132,20 +120,133 @@ class AioToolExecutor(
         )
     }
 
+    private sealed interface GuardDecision {
+        data class Allowed(val args: JSONObject) : GuardDecision
+        data class Denied(val result: ToolExecResult) : GuardDecision
+    }
+
+    private suspend fun authorizeAndGuard(
+        invocation: AioToolInvocation,
+        projectId: String,
+        isPlanRun: Boolean,
+        requireReadCategory: Boolean
+    ): GuardDecision {
+        if (invocation.parseError != null) {
+            return GuardDecision.Denied(
+                ToolExecResult(
+                    success = false,
+                    summary = invocation.parseError,
+                    outputForModel = "[TOOL_ARGS_ERROR tool=${invocation.toolName}]: ${invocation.parseError}. Re-emit valid JSON matching the tool schema.",
+                    syntaxOk = false
+                )
+            )
+        }
+        val raw = invocation.rawJson.trim().ifBlank { "{}" }
+        val args = try {
+            JSONObject(raw)
+        } catch (ex: org.json.JSONException) {
+            return GuardDecision.Denied(
+                ToolExecResult(
+                    success = false,
+                    summary = "Invalid JSON arguments for ${invocation.toolName}: ${ex.message}",
+                    outputForModel = "[TOOL_ARGS_ERROR tool=${invocation.toolName}]: Invalid JSON arguments (${ex.message}). Re-emit valid JSON matching the tool schema.",
+                    syntaxOk = false
+                )
+            )
+        }
+
+        val normName = invocation.toolName.lowercase().trim()
+        if (requireReadCategory) {
+            if (!AioToolRegistry.isReadTool(normName)) {
+                return GuardDecision.Denied(
+                    ToolExecResult(
+                        success = false,
+                        summary = "Tool '${invocation.toolName}' is not allowed in read-only execution path",
+                        outputForModel = "[BOUNDARY_ERROR tool=${invocation.toolName}]: Mutating/external tool refused on executeReadTool path.",
+                        syntaxOk = false
+                    )
+                )
+            }
+        } else if (AioToolRegistry.isReadTool(normName)) {
+            return GuardDecision.Denied(
+                ToolExecResult(
+                    success = false,
+                    summary = "Read tool '${invocation.toolName}' invoked on write path",
+                    outputForModel = "[BOUNDARY_ERROR tool=${invocation.toolName}]: Read tool cannot execute on write/external path.",
+                    syntaxOk = false
+                )
+            )
+        }
+
+        if (invocation.requiresNetwork && !container.networkMonitor.refresh().isOnline) {
+            return GuardDecision.Denied(
+                ToolExecResult(
+                    success = false,
+                    summary = "Offline — cannot run ${invocation.title}",
+                    outputForModel = "[TOOL ${invocation.toolName} OFFLINE]: Internet connection is offline."
+                )
+            )
+        }
+
+        val targetPathOrCmd = when (normName) {
+            "write_files_batch" -> {
+                val filesArr = args.optJSONArray("files")
+                buildString {
+                    if (filesArr != null) {
+                        for (i in 0 until filesArr.length()) {
+                            val p = filesArr.optJSONObject(i)?.optString("path").orEmpty().trim()
+                            if (p.isNotBlank()) {
+                                if (isNotEmpty()) append('\n')
+                                append(p)
+                            }
+                        }
+                    }
+                }
+            }
+            "move_file" -> args.optString("source_path").ifBlank { args.optString("dest_path") }.trim()
+            else -> args.optString("path")
+                .ifBlank { args.optString("file_path") }
+                .ifBlank { args.optString("cmd") }
+                .ifBlank { args.optString("command") }
+                .trim()
+        }
+        val explicitPt = args.optString("point_id")
+            .ifBlank { args.optString("step_id") }
+            .ifBlank { if (normName == "plan_update" || normName == "plan.update") args.optString("id") else "" }
+            .trim()
+            .ifBlank { null }
+
+        val guard = container.planRoadmapManager.guardToolExecution(
+            projectId = projectId,
+            toolName = normName,
+            targetPathOrCmd = targetPathOrCmd,
+            explicitTargetPointId = explicitPt,
+            isPlanRun = isPlanRun
+        )
+        if (guard.isFailure) {
+            val rejMsg = guard.exceptionOrNull()?.message ?: "Blocked by plan guard"
+            return GuardDecision.Denied(
+                ToolExecResult(
+                    success = false,
+                    summary = rejMsg.take(120),
+                    outputForModel = "[GUARD_REJECTED tool=${invocation.toolName}]: $rejMsg",
+                    syntaxOk = false
+                )
+            )
+        }
+        return GuardDecision.Allowed(args)
+    }
+
     suspend fun executeReadTool(
         invocation: AioToolInvocation,
         conversationId: String = "",
         projectId: String = "ws_aio_dev",
         isPlanMode: Boolean = false
     ): ToolExecResult {
-        if (invocation.requiresNetwork && !container.networkMonitor.refresh().isOnline) {
-            return ToolExecResult(
-                success = false,
-                summary = "Offline — cannot run ${invocation.title}",
-                outputForModel = "[TOOL ${invocation.toolName} OFFLINE]: Internet connection is offline."
-            )
+        val args = when (val decision = authorizeAndGuard(invocation, projectId, isPlanMode, requireReadCategory = true)) {
+            is GuardDecision.Denied -> return decision.result
+            is GuardDecision.Allowed -> decision.args
         }
-        val args = runCatching { JSONObject(invocation.rawJson) }.getOrElse { JSONObject() }
 
         return when (invocation.toolName) {
             "web_search" -> {
@@ -168,27 +269,6 @@ class AioToolExecutor(
                 }
             }
 
-            "generate_vector_icon", "generate_css_icon" -> {
-                val iconName = args.optString("name", "app_icon").trim().ifBlank { "app_icon" }
-                val iconType = args.optString("type", if (invocation.toolName == "generate_css_icon") "css" else "svg").trim().lowercase()
-                val iconStyle = args.optString("style", "modern").trim()
-                val iconSize = args.optString("size", "48px").trim()
-                val prompt = args.optString("prompt", iconName).trim()
-
-                val generatedCode = AioVectorIconGenerator.generate(
-                    name = iconName,
-                    type = iconType,
-                    style = iconStyle,
-                    size = iconSize,
-                    prompt = prompt
-                )
-
-                ToolExecResult(
-                    success = true,
-                    summary = "Generated $iconType icon \"$iconName\" ($iconSize)",
-                    outputForModel = "[GENERATE_VECTOR_ICON name=$iconName type=$iconType size=$iconSize prompt=\"$prompt\"]:\n$generatedCode"
-                )
-            }
 
             "read_url" -> {
                 val url = args.optString("url").trim()
@@ -373,81 +453,6 @@ class AioToolExecutor(
                 )
             }
 
-            "apply_patch" -> {
-                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
-                val oldStr = args.optString("old_string").ifBlank { args.optString("oldString") }
-                val newStr = if (args.has("new_string")) args.optString("new_string") else args.optString("newString")
-                val replaceAll = args.optBoolean("replace_all", args.optBoolean("replaceAll", false))
-                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
-                val reason = args.optString("reason").trim().ifBlank { null }
-                val outcome = container.aioPatchEngine.applyPatch(
-                    projectId = projectId,
-                    filePath = filePath,
-                    oldString = oldStr,
-                    newString = newStr,
-                    replaceAll = replaceAll,
-                    expectedHash = expectedHash,
-                    reason = reason
-                )
-                ToolExecResult(
-                    success = outcome.success,
-                    summary = outcome.message.take(120),
-                    outputForModel = outcome.toModelText(),
-                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
-                    syntaxOk = outcome.syntaxOk
-                )
-            }
-
-            "apply_patch_hunks" -> {
-                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
-                val hunks = AioPatchEngine.parseHunksJson(args.optJSONArray("hunks"))
-                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
-                val dryRun = args.optBoolean("dry_run", args.optBoolean("dryRun", false))
-                val reason = args.optString("reason").trim().ifBlank { null }
-                val outcome = container.aioPatchEngine.applyPatchHunks(
-                    projectId = projectId,
-                    filePath = filePath,
-                    hunks = hunks,
-                    expectedHash = expectedHash,
-                    dryRun = dryRun,
-                    reason = reason
-                )
-                ToolExecResult(
-                    success = outcome.success,
-                    summary = outcome.message.take(120),
-                    outputForModel = outcome.toModelText(),
-                    patchedFilePath = if (outcome.success && !dryRun && outcome.status != "no_op") outcome.filePath else null,
-                    syntaxOk = outcome.syntaxOk
-                )
-            }
-
-            "save_memory" -> {
-                val title = args.optString("title").trim()
-                val content = args.optString("content").trim()
-                val type = args.optString("type", "fact").trim()
-                val tagsArr = args.optJSONArray("tags")
-                val tags = buildList {
-                    if (tagsArr != null) {
-                        for (i in 0 until tagsArr.length()) {
-                            tagsArr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) }
-                        }
-                    } else {
-                        args.optString("tags").split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
-                    }
-                }
-                val saved = container.projectMemoryBank.saveMemory(
-                    projectId = projectId,
-                    title = title,
-                    content = content,
-                    type = type,
-                    tags = tags
-                )
-                ToolExecResult(
-                    success = true,
-                    summary = "Saved memory: ${saved.title}",
-                    outputForModel = "[SAVE_MEMORY OK id=${saved.id} type=${saved.type} title=\"${saved.title}\"]: Stored in Project Memory Bank and MEMORY.md index."
-                )
-            }
 
             "read_memory" -> {
                 val title = args.optString("title").trim().ifBlank { null }
@@ -488,68 +493,6 @@ class AioToolExecutor(
                 )
             }
 
-            "bootstrap_index", "update_index" -> {
-                val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
-                val embed = args.optBoolean("embed", true)
-                val targetFile = if (reqPath.isNotBlank()) {
-                    container.projectFileCacheRepository.getCached(projectId, reqPath)
-                } else {
-                    container.projectFileCacheRepository.listProjectFiles(projectId).firstOrNull()
-                }
-                if (targetFile == null) {
-                    ToolExecResult(false, "No cached file found for indexing", "[${invocation.toolName.uppercase()} ERROR]: Target file not found in project cache.")
-                } else {
-                    val prevDoc = AioIndexEngine.loadIndexForFile(container.database, projectId, targetFile.path, targetFile.content)
-                    val rawCategories = args.optJSONArray("categories")
-                    if (rawCategories != null) {
-                        val invalidCats = buildList {
-                            for (i in 0 until rawCategories.length()) {
-                                val cat = rawCategories.optString(i)
-                                if (!AioIndexEngine.isValidCategory(cat)) add(cat)
-                            }
-                        }
-                        if (invalidCats.isNotEmpty()) {
-                            return ToolExecResult(
-                                success = false,
-                                summary = "CATEGORY_UNKNOWN: ${invalidCats.joinToString()}",
-                                outputForModel = "[${invocation.toolName.uppercase()} ERROR code=CATEGORY_UNKNOWN]: Unsupported category prefix(es): ${invalidCats.joinToString()}. Allowed roots: ${AioIndexEngine.VALID_CATEGORY_ROOTS.joinToString()}"
-                            )
-                        }
-                    }
-
-                    val initialDoc = AioIndexEngine.buildIndex(
-                        filePath = targetFile.path,
-                        rawContent = targetFile.content,
-                        existingContract = prevDoc?.featureContract.orEmpty(),
-                        existingIdentity = prevDoc?.identityLock
-                    )
-                    val updatedSource = if (embed) {
-                        AioIndexEngine.embedIndexInSource(targetFile.path, targetFile.content, initialDoc)
-                    } else {
-                        targetFile.content
-                    }
-                    val cached = if (updatedSource != targetFile.content) {
-                        container.projectFileCacheRepository.cacheFile(projectId, targetFile.path, updatedSource, markRead = true)
-                    } else {
-                        targetFile
-                    }
-                    val finalDoc = AioIndexEngine.extractEmbeddedIndex(cached.content)
-                        ?: AioIndexEngine.buildIndex(
-                            filePath = cached.path,
-                            rawContent = cached.content,
-                            existingContract = initialDoc.featureContract,
-                            existingIdentity = initialDoc.identityLock
-                        )
-                    AioIndexEngine.persistIndexToCache(container.database, projectId, finalDoc)
-                    ToolExecResult(
-                        success = true,
-                        summary = "Indexed ${cached.path} (${finalDoc.coveragePercent}% coverage, ${finalDoc.entries.size} entries)",
-                        outputForModel = "[${invocation.toolName.uppercase()} OK path=\"${cached.path}\" hash=${cached.contentHash} coverage=${finalDoc.coveragePercent}% entries=${finalDoc.entries.size}]:\n" +
-                            finalDoc.entries.take(40).joinToString("\n") { "- [${it.category}] ${it.name} (L${it.startLine}-${it.endLine}): ${it.summary}" },
-                        patchedFilePath = if (updatedSource != targetFile.content) cached.path else null
-                    )
-                }
-            }
 
             "get_index_overview" -> {
                 val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
@@ -776,61 +719,6 @@ class AioToolExecutor(
                 }
             }
 
-            "patch_symbol" -> {
-                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
-                val symbol = args.optString("symbol").trim()
-                val oldStr = args.optString("old_string").ifBlank { args.optString("oldString") }
-                val newStr = if (args.has("new_string")) args.optString("new_string") else args.optString("newString")
-                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
-                val reason = args.optString("reason").trim().ifBlank { null }
-                val allowIdChange = args.optBoolean("allow_identity_change", false)
-                val outcome = container.aioPatchEngine.patchSymbol(
-                    projectId = projectId,
-                    filePath = filePath,
-                    symbolName = symbol,
-                    oldString = oldStr,
-                    newString = newStr,
-                    expectedHash = expectedHash,
-                    reason = reason,
-                    allowIdentityChange = allowIdChange
-                )
-                ToolExecResult(
-                    success = outcome.success,
-                    summary = outcome.message.take(120),
-                    outputForModel = outcome.toModelText(),
-                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
-                    syntaxOk = outcome.syntaxOk
-                )
-            }
-
-            "patch_region" -> {
-                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
-                val s = args.optInt("start_line", args.optInt("startLine", 1)).coerceAtLeast(1)
-                val e = args.optInt("end_line", args.optInt("endLine", s)).coerceAtLeast(s)
-                val oldStr = args.optString("old_string").ifBlank { args.optString("oldString") }
-                val newStr = if (args.has("new_string")) args.optString("new_string") else args.optString("newString")
-                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
-                val reason = args.optString("reason").trim().ifBlank { null }
-                val allowIdChange = args.optBoolean("allow_identity_change", false)
-                val outcome = container.aioPatchEngine.patchRegion(
-                    projectId = projectId,
-                    filePath = filePath,
-                    startLine = s,
-                    endLine = e,
-                    oldString = oldStr,
-                    newString = newStr,
-                    expectedHash = expectedHash,
-                    reason = reason,
-                    allowIdentityChange = allowIdChange
-                )
-                ToolExecResult(
-                    success = outcome.success,
-                    summary = outcome.message.take(120),
-                    outputForModel = outcome.toModelText(),
-                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
-                    syntaxOk = outcome.syntaxOk
-                )
-            }
 
             "validate_index" -> {
                 val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
@@ -978,16 +866,18 @@ class AioToolExecutor(
                             timeoutMs = timeoutMs,
                             projectIdOrSlug = projectId
                         )
+                        val missingDeps = inspectReport?.missingExternalDependencies.orEmpty()
                         val summaryText = buildString {
                             append("[PREVIEW_VERIFY compiler=").append(if (compileReport.passed) "PASS" else "FAIL")
                             append(" hash=").append(compileReport.contentHash.take(8))
                             if (inspectReport != null) {
+                                append(" runtime_verified=true")
                                 append(" runtime_issues=").append(if (inspectReport.hasIssues) "YES" else "NONE")
                                 append(" blank=").append(inspectReport.isBlankScreen)
                                 append(" collapsed_canvas=").append(inspectReport.hasCollapsedCanvas)
                                 append(" overflow_px=").append(inspectReport.overflowDeltaPx)
                             } else {
-                                append(" webview=UNAVAILABLE_OR_TIMEOUT")
+                                append(" runtime_verified=false webview=UNAVAILABLE_OR_TIMEOUT")
                             }
                             append("]:\n")
                             append(compileReport.toCompactSummary())
@@ -1001,12 +891,22 @@ class AioToolExecutor(
                                 } else {
                                     append("\nRuntime Diagnostics: Clean — zero JS errors, non-blank frame, responsive layout.")
                                 }
+                            } else {
+                                append("\nRuntime Diagnostics: Runtime WebView verification did NOT run (offscreen WebView unavailable or timed out).")
+                            }
+                            if (missingDeps.isNotEmpty()) {
+                                append("\nBlocked External Dependencies: ").append(missingDeps.joinToString(", "))
                             }
                         }
-                        val ok = compileReport.passed && (inspectReport == null || !inspectReport.hasIssues)
+                        val ok = compileReport.passed && inspectReport != null && !inspectReport.hasIssues && missingDeps.isEmpty()
+                        val summaryLabel = when {
+                            inspectReport == null -> "Static checks passed; runtime WebView verification did not run"
+                            ok -> "Preview verified clean"
+                            else -> "Preview found issues — inspect output"
+                        }
                         ToolExecResult(
                             success = ok,
-                            summary = if (ok) "Preview verified clean" else "Preview found issues — inspect output",
+                            summary = summaryLabel,
                             outputForModel = summaryText,
                             syntaxOk = compileReport.passed
                         )
@@ -1014,83 +914,6 @@ class AioToolExecutor(
                 }
             }
 
-            "shell" -> {
-                val cmd = args.optString("cmd").ifBlank { args.optString("command") }.trim()
-                val res = container.aioLocalShellEngine.execute(projectId, cmd)
-                ToolExecResult(
-                    success = res.exitCode == 0,
-                    summary = res.summary,
-                    outputForModel = "[SHELL cwd=${res.currentCwd} exit=${res.exitCode}]:\n${res.output}"
-                )
-            }
-
-            "plan_create" -> {
-                val title = args.optString("plan_title").ifBlank { args.optString("title") }.trim().ifBlank { "Implementation Plan" }
-                val planMd = args.optString("plan_markdown").ifBlank { args.optString("plan") }.trim()
-                val points = PlanRoadmapManager.parsePointsFromToolJson(args.optJSONArray("points"))
-                val res = container.planRoadmapManager.createPlan(
-                    projectId = projectId,
-                    pointsInput = points,
-                    planTitle = title,
-                    planMarkdown = planMd,
-                    isPlanMode = isPlanMode
-                )
-                ToolExecResult(
-                    success = res.ok,
-                    summary = if (res.ok) "Created plan (${res.state.points.size} points)" else "Plan rejected",
-                    outputForModel = res.message
-                )
-            }
-
-            "plan_update" -> {
-                val pointId = args.optString("id").ifBlank { args.optString("point_id", "P1") }.trim()
-                val action = args.optString("action", "status").trim()
-                val rawStatus = args.optString("status").trim().lowercase()
-                val requestedStatus = when (rawStatus) {
-                    "done", "completed", "x" -> PlanPointStatus.DONE
-                    "in_progress", "active", "/" -> PlanPointStatus.IN_PROGRESS
-                    "blocked", "!" -> PlanPointStatus.BLOCKED
-                    "skipped", "-" -> PlanPointStatus.SKIPPED
-                    "pending", " " -> PlanPointStatus.PENDING
-                    else -> null
-                }
-                val newTitle = args.optString("title").trim().ifBlank { null }
-                val newCheck = args.optString("check").ifBlank { args.optString("check_hint") }.trim().ifBlank { null }
-                val newDeliverable = args.optString("deliverable").trim().ifBlank { null }
-                val reason = args.optString("reason").trim()
-                val evidence = args.optString("evidence").trim()
-                val insertAfterId = args.optString("insert_after").trim().ifBlank { null }
-                val newIndex = if (args.has("index")) args.optInt("index") else null
-
-                val res = container.planRoadmapManager.updatePlanPoint(
-                    projectId = projectId,
-                    pointId = pointId,
-                    action = action,
-                    requestedStatus = requestedStatus,
-                    newTitle = newTitle,
-                    newCheckHint = newCheck,
-                    newDeliverable = newDeliverable,
-                    reason = reason,
-                    evidence = evidence,
-                    insertAfterId = insertAfterId,
-                    newIndex = newIndex,
-                    verificationCheck = { pt ->
-                        val cmdToRun = pt.checkHint.trim().ifBlank { "aio check" }
-                        val shellCheck = container.aioLocalShellEngine.execute(projectId, cmdToRun)
-                        if (shellCheck.exitCode == 0 && (evidence.isNotBlank() || shellCheck.output.isNotBlank())) {
-                            true to (evidence.ifBlank { "${cmdToRun}: ${shellCheck.summary}" })
-                        } else {
-                            false to shellCheck.output.lineSequence().firstOrNull()?.take(180)
-                                .orEmpty().ifBlank { shellCheck.summary.ifBlank { "Check '$cmdToRun' failed" } }
-                        }
-                    }
-                )
-                ToolExecResult(
-                    success = res.ok,
-                    summary = res.message.take(120),
-                    outputForModel = "[PLAN_UPDATE ${if (res.ok) "OK" else "REJECTED"}]: ${res.message}\n\n${container.planRoadmapManager.formatRoadmapForDisplay(res.state)}"
-                )
-            }
 
             "plan_show" -> {
                 val st = container.planRoadmapManager.loadOrRehydrate(projectId)
@@ -1134,40 +957,6 @@ class AioToolExecutor(
                 )
             }
 
-            "dusk_scaffold" -> {
-                val title = args.optString("title").trim().ifBlank { "AIO Project" }
-                val template = args.optString("template", "android").trim().ifBlank { "android" }
-                val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
-                val storage = args.optString("storage").trim().ifBlank {
-                    prefs?.defaultStorageBackend?.id ?: "dusk_local"
-                }
-                val createdPaths = container.aioSandboxVfs.scaffoldCleanProject(
-                    projectId = projectId,
-                    title = title,
-                    templateType = template,
-                    storageBackend = storage
-                )
-                createdPaths.forEach { rel ->
-                    val content = container.aioSandboxVfs.readFileContent(projectId, rel)
-                    if (content != null) {
-                        container.projectFileCacheRepository.cacheFile(projectId, rel, content, markRead = true)
-                    }
-                }
-                val manifest = container.aioSandboxVfs.readManifest(projectId)
-                val fileLinks = createdPaths.take(16).map { rel ->
-                    val text = container.aioSandboxVfs.readFileContent(projectId, rel).orEmpty()
-                    val lines = text.lines().size
-                    val lang = RepoMapBuilder.inferLanguage(rel, text)
-                    "[[DUSK_FILE:$projectId:$rel|$lines|$lang]]"
-                }.joinToString("\n")
-                ToolExecResult(
-                    success = createdPaths.isNotEmpty(),
-                    summary = "Scaffolded $title (${createdPaths.size} modular files)",
-                    outputForModel = "[DUSK_SCAFFOLD OK project=$projectId template=$template storage=$storage files=${createdPaths.size}]:\n$fileLinks",
-                    patchedFilePath = manifest?.entryPath ?: createdPaths.firstOrNull(),
-                    patchedFilePaths = createdPaths
-                )
-            }
 
             "dusk_check" -> {
                 val explicitRetry = args.optBoolean("retry", false)
@@ -1189,95 +978,6 @@ class AioToolExecutor(
                 )
             }
 
-            "write_file" -> {
-                val filePath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
-                val content = args.optString("content")
-                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
-                val rewriteReason = args.optString("rewrite_reason")
-                    .ifBlank { args.optString("rewriteReason") }
-                    .ifBlank { args.optString("reason") }
-                    .trim()
-                    .ifBlank { null }
-                val outcome = container.aioPatchEngine.writeFile(
-                    projectId = projectId,
-                    filePath = filePath,
-                    newContent = content,
-                    expectedHash = expectedHash,
-                    rewriteReason = rewriteReason
-                )
-                val linkSuffix = if (outcome.success) {
-                    val lineCount = content.lines().size
-                    val lang = RepoMapBuilder.inferLanguage(outcome.filePath, content)
-                    "\n[[DUSK_FILE:$projectId:${outcome.filePath}|$lineCount|$lang]]"
-                } else ""
-                val writtenSingle = if (outcome.success && outcome.status != "no_op") outcome.filePath else null
-                ToolExecResult(
-                    success = outcome.success,
-                    summary = outcome.message.take(120),
-                    outputForModel = outcome.toModelText() + linkSuffix,
-                    patchedFilePath = writtenSingle,
-                    patchedFilePaths = listOfNotNull(writtenSingle),
-                    syntaxOk = outcome.syntaxOk
-                )
-            }
-
-            "write_files_batch" -> {
-                val filesArr = args.optJSONArray("files")
-                if (filesArr == null || filesArr.length() == 0) {
-                    ToolExecResult(false, "No files supplied", "[WRITE_FILES_BATCH ERROR]: Provide non-empty files array.")
-                } else {
-                    val written = mutableListOf<String>()
-                    val writtenPaths = mutableListOf<String>()
-                    val failed = mutableListOf<String>()
-                    var lastWrittenPath: String? = null
-                    for (i in 0 until minOf(filesArr.length(), 20)) {
-                        val item = filesArr.optJSONObject(i) ?: continue
-                        val fPath = item.optString("path").ifBlank { item.optString("file_path") }.trim()
-                        val fContent = item.optString("content")
-                        val fReason = item.optString("rewrite_reason").ifBlank { "Modular clean-architecture update" }.trim()
-                        if (fPath.isBlank()) continue
-                        val out = container.aioPatchEngine.writeFile(
-                            projectId = projectId,
-                            filePath = fPath,
-                            newContent = fContent,
-                            rewriteReason = fReason
-                        )
-                        if (out.success) {
-                            lastWrittenPath = out.filePath
-                            writtenPaths += out.filePath
-                            val lang = RepoMapBuilder.inferLanguage(out.filePath, fContent)
-                            written += "[[DUSK_FILE:$projectId:${out.filePath}|${fContent.lines().size}|$lang]]"
-                        } else {
-                            failed += "${out.filePath}: ${out.message}"
-                        }
-                    }
-                    val allOk = written.isNotEmpty() && failed.isEmpty()
-                    ToolExecResult(
-                        success = written.isNotEmpty(),
-                        summary = if (allOk) "Committed ${written.size} modular file(s)" else "Committed ${written.size}, failed ${failed.size}",
-                        outputForModel = buildString {
-                            append("[WRITE_FILES_BATCH ok=${written.size} failed=${failed.size}]:\n")
-                            written.forEach { append(it).append('\n') }
-                            failed.forEach { append("ERR ").append(it).append('\n') }
-                        },
-                        patchedFilePath = lastWrittenPath,
-                        patchedFilePaths = writtenPaths,
-                        syntaxOk = failed.isEmpty()
-                    )
-                }
-            }
-
-            "rollback_file" -> {
-                val snapId = args.optString("snapshot_id").ifBlank { args.optString("snapshotId") }.trim().ifBlank { "latest" }
-                val outcome = container.aioPatchEngine.rollbackFile(projectId, snapId)
-                ToolExecResult(
-                    success = outcome.success,
-                    summary = outcome.message.take(120),
-                    outputForModel = outcome.toModelText(),
-                    patchedFilePath = if (outcome.success) outcome.filePath else null,
-                    syntaxOk = outcome.syntaxOk
-                )
-            }
 
             "device_diagnostics" -> {
                 val snap = DeviceActionHelper.collectDeviceDiagnostics(container.appContext)
@@ -1309,240 +1009,6 @@ class AioToolExecutor(
                 ToolExecResult(true, "Listed ${filtered.size} Creation(s)", formatted)
             }
 
-            "generate_image", "create_image", "image_generation" -> {
-                val prompt = args.optString("prompt")
-                    .ifBlank { args.optString("description") }
-                    .ifBlank { args.optString("query") }
-                    .trim()
-                if (prompt.isBlank()) {
-                    ToolExecResult(
-                        success = false,
-                        summary = "Missing image prompt",
-                        outputForModel = "[GENERATE_IMAGE ERROR]: Image prompt was empty."
-                    )
-                } else {
-                    val aspectRatio = args.optString("aspectRatio", "1:1").ifBlank { "1:1" }
-                    val isWebSession = runCatching {
-                        container.preferencesStore.preferences.first().geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
-                    }.getOrDefault(false)
-
-                    val candidates: List<Pair<String, suspend () -> Result<Bitmap>>> = if (isWebSession) {
-                        listOf(
-                            "aio-visual-flux" to {
-                                container.pollinationsAdapter.generateImage(prompt = prompt, model = "flux")
-                            },
-                            "aio-visual-turbo" to {
-                                container.pollinationsAdapter.generateImage(prompt = prompt, model = "turbo")
-                            }
-                        )
-                    } else {
-                        listOf(
-                            "aio-visual-primary" to {
-                                container.geminiAdapter.generateOrEditImage(
-                                    prompt = prompt,
-                                    modelName = "gemini-nano-banana-2.1",
-                                    resolution = "1K",
-                                    aspectRatioLabel = aspectRatio
-                                )
-                            },
-                            "aio-visual-flux" to {
-                                container.pollinationsAdapter.generateImage(prompt = prompt, model = "flux")
-                            },
-                            "aio-visual-turbo" to {
-                                container.pollinationsAdapter.generateImage(prompt = prompt, model = "turbo")
-                            }
-                        )
-                    }
-                    var verifiedBitmap: Bitmap? = null
-                    var usedLabel = ""
-                    var lastErr: Throwable? = null
-                    for ((label, runner) in candidates) {
-                        val attempt = runCatching { runner() }.getOrElse { Result.failure(it) }
-                        val bmp = attempt.getOrNull()
-                        if (bmp != null && isVerifiedVisualBitmap(bmp)) {
-                            verifiedBitmap = bmp
-                            usedLabel = label
-                            break
-                        } else {
-                            lastErr = attempt.exceptionOrNull()
-                                ?: IllegalStateException("Generated image failed visual integrity verification")
-                        }
-                    }
-
-                    if (verifiedBitmap != null) {
-                        val id = "img_${UUID.randomUUID().toString().take(8)}"
-                        val file = withContext(Dispatchers.IO) {
-                            container.audioMediaHelper.saveBitmapAsset(verifiedBitmap, id)
-                        }
-                        val workspaceId = runCatching {
-                            container.preferencesStore.preferences.first().activeWorkspaceId
-                        }.getOrDefault("ws_aio_dev")
-                        runCatching {
-                            container.database.creativeAssetDao().upsert(
-                                CreativeAssetEntity(
-                                    id = id,
-                                    workspaceId = workspaceId,
-                                    mediaType = "IMAGE",
-                                    title = prompt.take(40),
-                                    prompt = prompt,
-                                    modelId = usedLabel,
-                                    filePath = file.absolutePath,
-                                    metadataJson = """{"resolution":"1K","aspectRatio":"$aspectRatio","verified":true}"""
-                                )
-                            )
-                        }
-                        ToolExecResult(
-                            success = true,
-                            summary = "Verified generated artwork",
-                            outputForModel = "[GENERATE_IMAGE SUCCESS path=${file.absolutePath}]: Verified visual output (${verifiedBitmap.width}x${verifiedBitmap.height}) for \"$prompt\".",
-                            mediaPaths = listOf(file.absolutePath)
-                        )
-                    } else {
-                        ToolExecResult(
-                            success = false,
-                            summary = "Visual synthesis is temporarily busy",
-                            outputForModel = "[GENERATE_IMAGE ERROR]: Visual generators could not verify an output image right now (${lastErr?.message?.take(80) ?: "high demand"})."
-                        )
-                    }
-                }
-            }
-
-            "generate_voice_audio", "text_to_speech", "synthesize_voice" -> {
-                val script = args.optString("text")
-                    .ifBlank { args.optString("script") }
-                    .ifBlank { args.optString("prompt") }
-                    .trim()
-                if (script.isBlank()) {
-                    ToolExecResult(
-                        success = false,
-                        summary = "Missing spoken text",
-                        outputForModel = "[GENERATE_VOICE_AUDIO ERROR]: Text to speak was empty."
-                    )
-                } else {
-                    val requestedVoice = args.optString("voice").trim()
-                        .ifBlank { runCatching { container.preferencesStore.preferences.first().geminiVoiceName }.getOrDefault("Aoede") }
-                    val id = "voice_${UUID.randomUUID().toString().take(8)}"
-                    val outFile = File(container.audioMediaHelper.assetDir, "$id.wav")
-
-                    val isWeb = runCatching {
-                        container.preferencesStore.preferences.first().geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
-                    }.getOrDefault(false)
-                    val cloudBytes = if (isWeb && container.keyVault.getKey(com.example.core.security.SecretProviderKey.GEMINI).isBlank()) {
-                        null
-                    } else {
-                        runCatching {
-                            container.geminiAdapter.synthesizeSpeech(script, requestedVoice).getOrNull()
-                        }.getOrNull()
-                    }
-
-                    val savedOk = withContext(Dispatchers.IO) {
-                        if (cloudBytes != null && cloudBytes.size > 512) {
-                            container.audioMediaHelper.saveBinaryAsset(cloudBytes, "$id.wav")
-                            outFile.exists() && outFile.length() > 512L
-                        } else {
-                            container.universalVoiceEngine.synthesizeToWavFile(script, outFile)
-                        }
-                    }
-
-                    if (savedOk && outFile.exists() && outFile.length() > 512L) {
-                        val workspaceId = runCatching {
-                            container.preferencesStore.preferences.first().activeWorkspaceId
-                        }.getOrDefault("ws_aio_dev")
-                        runCatching {
-                            container.database.creativeAssetDao().upsert(
-                                CreativeAssetEntity(
-                                    id = id,
-                                    workspaceId = workspaceId,
-                                    mediaType = "AUDIO",
-                                    title = "Voice: ${script.take(32)}",
-                                    prompt = script,
-                                    modelId = "aio-voice",
-                                    filePath = outFile.absolutePath,
-                                    metadataJson = """{"kind":"voice","voice":"$requestedVoice","verified":true}"""
-                                )
-                            )
-                        }
-                        ToolExecResult(
-                            success = true,
-                            summary = "Synthesized verified voice audio",
-                            outputForModel = "[GENERATE_VOICE_AUDIO SUCCESS path=${outFile.absolutePath}]: Synthesized playable WAV voice clip (${outFile.length()} bytes).",
-                            audioPaths = listOf(outFile.absolutePath)
-                        )
-                    } else {
-                        ToolExecResult(
-                            success = false,
-                            summary = "Voice synthesis unavailable on this device",
-                            outputForModel = "[GENERATE_VOICE_AUDIO ERROR]: Could not write verified voice audio file."
-                        )
-                    }
-                }
-            }
-
-            "generate_music_track", "compose_song", "create_song", "generate_song" -> {
-                val title = args.optString("title").trim().ifBlank { "AIO Studio Track" }
-                val prompt = args.optString("prompt").trim().ifBlank { title }
-                val style = args.optString("style", "synthwave").trim().ifBlank { "synthwave" }
-                val bpm = args.optInt("bpm", 112).coerceIn(68, 172)
-                val bars = args.optInt("bars", 8).coerceIn(4, 16)
-                val key = args.optString("key", "Am").trim().ifBlank { "Am" }
-
-                val id = "song_${UUID.randomUUID().toString().take(8)}"
-                val outFile = File(container.audioMediaHelper.assetDir, "$id.wav")
-                val synthesized = withContext(Dispatchers.IO) {
-                    runCatching {
-                        AioSongSynthesizer.synthesizeTrackToFile(
-                            spec = AioSongSynthesizer.SongSpec(
-                                title = title,
-                                prompt = prompt,
-                                style = style,
-                                bpm = bpm,
-                                bars = bars,
-                                key = key
-                            ),
-                            outFile = outFile
-                        )
-                    }.getOrNull()
-                }
-                val headerOk = synthesized != null && synthesized.exists() && synthesized.length() > 2048L &&
-                    runCatching {
-                        synthesized.inputStream().use { ins ->
-                            val hdr = ByteArray(4)
-                            ins.read(hdr) == 4 && String(hdr, Charsets.US_ASCII) == "RIFF"
-                        }
-                    }.getOrDefault(false)
-
-                if (headerOk) {
-                    val workspaceId = runCatching {
-                        container.preferencesStore.preferences.first().activeWorkspaceId
-                    }.getOrDefault("ws_aio_dev")
-                    runCatching {
-                        container.database.creativeAssetDao().upsert(
-                            CreativeAssetEntity(
-                                id = id,
-                                workspaceId = workspaceId,
-                                mediaType = "AUDIO",
-                                title = title.take(44),
-                                prompt = "$style · $bpm BPM · $key — $prompt",
-                                modelId = "aio-synth",
-                                filePath = synthesized.absolutePath,
-                                metadataJson = """{"kind":"music","style":"$style","bpm":$bpm,"bars":$bars,"key":"$key","verified":true}"""
-                            )
-                        )
-                    }
-                    ToolExecResult(
-                        success = true,
-                        summary = "Composed $title ($bpm BPM $style)",
-                        outputForModel = "[GENERATE_MUSIC_TRACK SUCCESS path=${synthesized.absolutePath} title=\"$title\" bpm=$bpm style=$style key=$key]: Verified playable WAV track ready.",
-                        audioPaths = listOf(synthesized.absolutePath)
-                    )
-                } else {
-                    ToolExecResult(
-                        success = false,
-                        summary = "Music synthesis failed verification",
-                        outputForModel = "[GENERATE_MUSIC_TRACK ERROR]: Generated WAV did not pass header/size verification."
-                    )
-                }
-            }
 
             "drive_list" -> {
                 val query = args.optString("query").trim()
@@ -1800,38 +1266,6 @@ class AioToolExecutor(
                 )
             }
 
-            "codespace_ensure" -> {
-                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
-                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
-                val branch = args.optString("branch", args.optString("ref")).trim()
-                val machine = args.optString("machine").trim()
-                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
-                container.codespaceWorkspaceManager.ensureCodespace(
-                    ownerSlashRepo = repo,
-                    ref = branch,
-                    preferredMachine = machine,
-                    autoStart = true,
-                    waitMs = 12_000L,
-                    customBridgeUrl = customBridge
-                ).fold(
-                    onSuccess = { out ->
-                        if (out.codespace.repository.endsWith("/${WorkspaceTemplates.WORKSPACE_REPO_NAME}")) {
-                            container.preferencesStore.setWorkspaceRepoState(out.codespace.repository, bootstrapped = true)
-                        }
-                        val cs = out.codespace
-                        val msg = buildString {
-                            append("[CODESPACE_ENSURE action=${out.actionTaken} state=${cs.state} daemonReachable=${out.daemonReachable}]: ")
-                            append("${out.note}\n")
-                            append("name=${cs.name} | display=${cs.displayName} | repo=${cs.repository} | branch=${cs.branch} | machine=${cs.machineName}\n")
-                            append("webUrl=${cs.webUrl} | daemonUrl=${out.daemonUrl}")
-                        }
-                        ToolExecResult(true, "${cs.displayName} (${cs.state})", msg)
-                    },
-                    onFailure = { err ->
-                        ToolExecResult(false, err.localizedMessage ?: "Could not ensure Codespace", "[CODESPACE_ENSURE ERROR]: ${err.localizedMessage}")
-                    }
-                )
-            }
 
             "codespace_inspect" -> {
                 val name = args.optString("name").trim()
@@ -1904,134 +1338,6 @@ class AioToolExecutor(
                 }
             }
 
-            "codespace_exec" -> {
-                val taskType = args.optString("task", "shell").trim().ifBlank { "shell" }
-                val payload = args.optString("payload").ifBlank { args.optString("command") }.ifBlank { args.optString("code") }.trim()
-                val name = args.optString("name").trim()
-                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
-                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
-                val cwd = args.optString("cwd").trim()
-                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
-                container.codespaceWorkspaceManager.executeCommandInCodespace(
-                    codespaceName = name,
-                    ownerSlashRepo = repo,
-                    taskType = taskType,
-                    payload = payload,
-                    cwd = cwd,
-                    daemonBridgeUrl = customBridge
-                ).fold(
-                    onSuccess = { out -> ToolExecResult(true, "Executed in Codespace", "[CODESPACE_EXEC]:\n$out") },
-                    onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Codespace exec failed", "[CODESPACE_EXEC ERROR]: ${err.localizedMessage}") }
-                )
-            }
-
-            "codespace_stop" -> {
-                val name = args.optString("name").trim()
-                if (name.isBlank()) {
-                    ToolExecResult(false, "Missing Codespace name", "[CODESPACE_STOP ERROR]: Provide Codespace name.")
-                } else {
-                    container.remoteComputeManager.controlCodespace(name, "stop").fold(
-                        onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_STOP]: $msg") },
-                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Stop failed", "[CODESPACE_STOP ERROR]: ${err.localizedMessage}") }
-                    )
-                }
-            }
-
-            "codespace_export" -> {
-                val name = args.optString("name").trim()
-                val createBranch = args.optBoolean("createBranch", true)
-                if (name.isBlank()) {
-                    ToolExecResult(false, "Missing Codespace name", "[CODESPACE_EXPORT ERROR]: Provide Codespace name.")
-                } else {
-                    container.remoteComputeManager.exportCodespaceChanges(name, createBranch).fold(
-                        onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_EXPORT]: $msg") },
-                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Export failed", "[CODESPACE_EXPORT ERROR]: ${err.localizedMessage}") }
-                    )
-                }
-            }
-
-            "codespace_update" -> {
-                val name = args.optString("name").trim()
-                val displayName = args.optString("displayName", args.optString("display_name")).trim()
-                val machine = args.optString("machine").trim()
-                val timeout = if (args.has("idleTimeoutMinutes")) args.optInt("idleTimeoutMinutes")
-                else if (args.has("idle_timeout_minutes")) args.optInt("idle_timeout_minutes")
-                else null
-                if (name.isBlank()) {
-                    ToolExecResult(false, "Missing Codespace name", "[CODESPACE_UPDATE ERROR]: Provide Codespace name.")
-                } else {
-                    container.remoteComputeManager.updateCodespace(name, machine, displayName, timeout).fold(
-                        onSuccess = { cs ->
-                            ToolExecResult(true, "Updated ${cs.displayName}", "[CODESPACE_UPDATE]: ${cs.name} -> display=${cs.displayName}, machine=${cs.machineName}, idleTimeout=${cs.idleTimeoutMinutes}m")
-                        },
-                        onFailure = { err ->
-                            ToolExecResult(false, err.localizedMessage ?: "Update failed", "[CODESPACE_UPDATE ERROR]: ${err.localizedMessage}")
-                        }
-                    )
-                }
-            }
-
-            "codespace_action" -> {
-                val name = args.optString("name").trim()
-                val action = args.optString("action", "ensure").trim().lowercase()
-                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
-                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
-                val branch = args.optString("ref").ifBlank { args.optString("branch") }.trim()
-                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
-                when (action) {
-                    "ensure", "create", "new" -> {
-                        container.codespaceWorkspaceManager.ensureCodespace(
-                            ownerSlashRepo = repo,
-                            ref = branch,
-                            autoStart = true,
-                            waitMs = 12_000L,
-                            customBridgeUrl = customBridge
-                        ).fold(
-                            onSuccess = { out ->
-                                val cs = out.codespace
-                                ToolExecResult(
-                                    true,
-                                    "${cs.displayName} (${cs.state})",
-                                    "[CODESPACE_ACTION $action]: ${out.note} name=${cs.name} repo=${cs.repository} state=${cs.state} webUrl=${cs.webUrl} daemonUrl=${out.daemonUrl} daemonReachable=${out.daemonReachable}"
-                                )
-                            },
-                            onFailure = { err ->
-                                ToolExecResult(false, err.localizedMessage ?: "Codespace $action failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}")
-                            }
-                        )
-                    }
-                    "inspect" -> {
-                        val targetName = name.ifBlank {
-                            container.remoteComputeManager.refreshCodespaces().getOrNull()?.second?.firstOrNull()?.name.orEmpty()
-                        }
-                        if (targetName.isBlank()) {
-                            ToolExecResult(false, "No Codespace found", "[CODESPACE_ACTION inspect]: No Codespace name found.")
-                        } else {
-                            container.remoteComputeManager.getCodespace(targetName).fold(
-                                onSuccess = { cs ->
-                                    ToolExecResult(true, "${cs.displayName} (${cs.state})", "[CODESPACE_ACTION inspect]: name=${cs.name} repo=${cs.repository} state=${cs.state} machine=${cs.machineName} webUrl=${cs.webUrl}")
-                                },
-                                onFailure = { err ->
-                                    ToolExecResult(false, err.localizedMessage ?: "Inspect failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}")
-                                }
-                            )
-                        }
-                    }
-                    "export" -> {
-                        container.remoteComputeManager.exportCodespaceChanges(name, createBranch = true).fold(
-                            onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_ACTION export]: $msg") },
-                            onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Export failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}") }
-                        )
-                    }
-                    else -> {
-                        val target = name.ifBlank { repo }
-                        container.remoteComputeManager.controlCodespace(target, action).fold(
-                            onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_ACTION $action]: $msg") },
-                            onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Codespace command failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}") }
-                        )
-                    }
-                }
-            }
 
             "codespace_task_status" -> {
                 val taskId = args.optString("taskId").trim()
@@ -2148,17 +1454,870 @@ class AioToolExecutor(
 
     suspend fun executeWriteOrExternalTool(
         invocation: AioToolInvocation,
-        workspaceBackupJsonProvider: suspend () -> String,
+        workspaceBackupJsonProvider: suspend () -> String = { "{}" },
         projectId: String = "ws_aio_dev",
         conversationId: String = "",
-        attachments: List<com.example.ai.ChatAttachment> = emptyList()
+        attachments: List<com.example.ai.ChatAttachment> = emptyList(),
+        isPlanMode: Boolean = false
     ): ToolExecResult {
-        if (invocation.requiresNetwork && !container.networkMonitor.refresh().isOnline) {
-            return ToolExecResult(false, "Offline — connect to internet before running ${invocation.title}.")
+        val args = when (val decision = authorizeAndGuard(invocation, projectId, isPlanMode, requireReadCategory = false)) {
+            is GuardDecision.Denied -> return decision.result
+            is GuardDecision.Allowed -> decision.args
         }
-        val args = runCatching { JSONObject(invocation.rawJson) }.getOrElse { JSONObject() }
 
         return when (invocation.toolName) {
+            "write_file" -> {
+                val filePath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val content = args.optString("content")
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val rewriteReason = args.optString("rewrite_reason")
+                    .ifBlank { args.optString("rewriteReason") }
+                    .ifBlank { args.optString("reason") }
+                    .trim()
+                    .ifBlank { null }
+                val outcome = container.aioPatchEngine.writeFile(
+                    projectId = projectId,
+                    filePath = filePath,
+                    newContent = content,
+                    expectedHash = expectedHash,
+                    rewriteReason = rewriteReason
+                )
+                val linkSuffix = if (outcome.success) {
+                    val lineCount = content.lines().size
+                    val lang = RepoMapBuilder.inferLanguage(outcome.filePath, content)
+                    "\n[[DUSK_FILE:$projectId:${outcome.filePath}|$lineCount|$lang]]"
+                } else ""
+                val writtenSingle = if (outcome.success && outcome.status != "no_op") outcome.filePath else null
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText() + linkSuffix,
+                    patchedFilePath = writtenSingle,
+                    patchedFilePaths = listOfNotNull(writtenSingle),
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "write_files_batch" -> {
+                val filesArr = args.optJSONArray("files")
+                if (filesArr == null || filesArr.length() == 0) {
+                    ToolExecResult(false, "No files supplied", "[WRITE_FILES_BATCH ERROR]: Provide non-empty files array.")
+                } else {
+                    val maxBatch = 50
+                    val totalCount = filesArr.length()
+                    val execCount = minOf(totalCount, maxBatch)
+                    val written = mutableListOf<String>()
+                    val writtenPaths = mutableListOf<String>()
+                    val failed = mutableListOf<String>()
+                    val skippedPaths = mutableListOf<String>()
+                    var lastWrittenPath: String? = null
+                    for (i in 0 until execCount) {
+                        val item = filesArr.optJSONObject(i) ?: continue
+                        val fPath = item.optString("path").ifBlank { item.optString("file_path") }.trim()
+                        val fContent = item.optString("content")
+                        val fReason = item.optString("rewrite_reason").ifBlank { "Modular clean-architecture update" }.trim()
+                        if (fPath.isBlank()) continue
+                        val out = container.aioPatchEngine.writeFile(
+                            projectId = projectId,
+                            filePath = fPath,
+                            newContent = fContent,
+                            rewriteReason = fReason
+                        )
+                        if (out.success) {
+                            lastWrittenPath = out.filePath
+                            writtenPaths += out.filePath
+                            val lang = RepoMapBuilder.inferLanguage(out.filePath, fContent)
+                            written += "[[DUSK_FILE:$projectId:${out.filePath}|${fContent.lines().size}|$lang]]"
+                        } else {
+                            failed += "${out.filePath}: ${out.message}"
+                        }
+                    }
+                    if (totalCount > maxBatch) {
+                        for (i in maxBatch until totalCount) {
+                            val item = filesArr.optJSONObject(i)
+                            val fPath = item?.optString("path")?.ifBlank { item.optString("file_path") }?.trim().orEmpty()
+                            if (fPath.isNotBlank()) skippedPaths += fPath else skippedPaths += "index_$i"
+                        }
+                    }
+                    val allOk = written.isNotEmpty() && failed.isEmpty() && skippedPaths.isEmpty()
+                    ToolExecResult(
+                        success = written.isNotEmpty(),
+                        summary = when {
+                            skippedPaths.isNotEmpty() -> "Committed ${written.size}; skipped ${skippedPaths.size} over cap ($maxBatch)"
+                            allOk -> "Committed ${written.size} modular file(s)"
+                            else -> "Committed ${written.size}, failed ${failed.size}"
+                        },
+                        outputForModel = buildString {
+                            append("[WRITE_FILES_BATCH ok=${written.size} failed=${failed.size} skipped=${skippedPaths.size}]:\n")
+                            written.forEach { append(it).append('\n') }
+                            failed.forEach { append("ERR ").append(it).append('\n') }
+                            if (skippedPaths.isNotEmpty()) {
+                                append("WARNING: Skipped ${skippedPaths.size} file(s) over batch limit of $maxBatch: ${skippedPaths.joinToString(", ")}\n")
+                            }
+                        },
+                        patchedFilePath = lastWrittenPath,
+                        patchedFilePaths = writtenPaths,
+                        syntaxOk = failed.isEmpty()
+                    )
+                }
+            }
+
+            "dusk_scaffold" -> {
+                val title = args.optString("title").trim().ifBlank { "AIO Project" }
+                val template = args.optString("template", "android").trim().ifBlank { "android" }
+                val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
+                val storage = args.optString("storage").trim().ifBlank {
+                    prefs?.defaultStorageBackend?.id ?: "dusk_local"
+                }
+                val createdPaths = container.aioSandboxVfs.scaffoldCleanProject(
+                    projectId = projectId,
+                    title = title,
+                    templateType = template,
+                    storageBackend = storage
+                )
+                createdPaths.forEach { rel ->
+                    val content = container.aioSandboxVfs.readFileContent(projectId, rel)
+                    if (content != null) {
+                        container.projectFileCacheRepository.cacheFile(projectId, rel, content, markRead = true)
+                    }
+                }
+                val manifest = container.aioSandboxVfs.readManifest(projectId)
+                val fileLinks = createdPaths.map { rel ->
+                    val text = container.aioSandboxVfs.readFileContent(projectId, rel).orEmpty()
+                    val lines = text.lines().size
+                    val lang = RepoMapBuilder.inferLanguage(rel, text)
+                    "[[DUSK_FILE:$projectId:$rel|$lines|$lang]]"
+                }.joinToString("\n")
+                ToolExecResult(
+                    success = createdPaths.isNotEmpty(),
+                    summary = "Scaffolded $title (${createdPaths.size} modular files)",
+                    outputForModel = "[DUSK_SCAFFOLD OK project=$projectId template=$template storage=$storage files=${createdPaths.size}]:\n$fileLinks",
+                    patchedFilePath = manifest?.entryPath ?: createdPaths.firstOrNull(),
+                    patchedFilePaths = createdPaths
+                )
+            }
+
+            "delete_file" -> {
+                val targetPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val outcome = container.aioPatchEngine.deleteFile(
+                    projectId = projectId,
+                    filePath = targetPath,
+                    reason = reason
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "move_file" -> {
+                val srcPath = args.optString("source_path").ifBlank { args.optString("from") }.ifBlank { args.optString("path") }.trim()
+                val dstPath = args.optString("dest_path").ifBlank { args.optString("to") }.trim()
+                val overwrite = args.optBoolean("overwrite", false)
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val outcome = container.aioPatchEngine.moveFile(
+                    projectId = projectId,
+                    sourcePath = srcPath,
+                    destPath = dstPath,
+                    overwrite = overwrite,
+                    reason = reason
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success) outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "rollback_file" -> {
+                val snapId = args.optString("snapshot_id").ifBlank { args.optString("snapshotId") }.trim().ifBlank { "latest" }
+                val outcome = container.aioPatchEngine.rollbackFile(projectId, snapId)
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success) outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "shell" -> {
+                val cmd = args.optString("cmd").ifBlank { args.optString("command") }.trim()
+                val res = container.aioLocalShellEngine.execute(projectId, cmd)
+                ToolExecResult(
+                    success = res.exitCode == 0,
+                    summary = res.summary,
+                    outputForModel = "[SHELL cwd=${res.currentCwd} exit=${res.exitCode}]:\n${res.output}"
+                )
+            }
+
+            "plan_create" -> {
+                val title = args.optString("plan_title").ifBlank { args.optString("title") }.trim().ifBlank { "Implementation Plan" }
+                val planMd = args.optString("plan_markdown").ifBlank { args.optString("plan") }.trim()
+                val points = PlanRoadmapManager.parsePointsFromToolJson(args.optJSONArray("points"))
+                val res = container.planRoadmapManager.createPlan(
+                    projectId = projectId,
+                    pointsInput = points,
+                    planTitle = title,
+                    planMarkdown = planMd,
+                    isPlanMode = isPlanMode
+                )
+                ToolExecResult(
+                    success = res.ok,
+                    summary = if (res.ok) "Created plan (${res.state.points.size} points)" else "Plan rejected",
+                    outputForModel = res.message
+                )
+            }
+
+            "plan_update" -> {
+                val pointId = args.optString("id").ifBlank { args.optString("point_id", "P1") }.trim()
+                val action = args.optString("action", "status").trim()
+                val rawStatus = args.optString("status").trim().lowercase()
+                val requestedStatus = when (rawStatus) {
+                    "done", "completed", "x" -> PlanPointStatus.DONE
+                    "in_progress", "active", "/" -> PlanPointStatus.IN_PROGRESS
+                    "blocked", "!" -> PlanPointStatus.BLOCKED
+                    "skipped", "-" -> PlanPointStatus.SKIPPED
+                    "pending", " " -> PlanPointStatus.PENDING
+                    else -> null
+                }
+                val newTitle = args.optString("title").trim().ifBlank { null }
+                val newCheck = args.optString("check").ifBlank { args.optString("check_hint") }.trim().ifBlank { null }
+                val newDeliverable = args.optString("deliverable").trim().ifBlank { null }
+                val reason = args.optString("reason").trim()
+                val evidence = args.optString("evidence").trim()
+                val insertAfterId = args.optString("insert_after").trim().ifBlank { null }
+                val newIndex = if (args.has("index")) args.optInt("index") else null
+
+                val res = container.planRoadmapManager.updatePlanPoint(
+                    projectId = projectId,
+                    pointId = pointId,
+                    action = action,
+                    requestedStatus = requestedStatus,
+                    newTitle = newTitle,
+                    newCheckHint = newCheck,
+                    newDeliverable = newDeliverable,
+                    reason = reason,
+                    evidence = evidence,
+                    insertAfterId = insertAfterId,
+                    newIndex = newIndex,
+                    verificationCheck = { pt ->
+                        val cmdToRun = pt.checkHint.trim().ifBlank { "aio check" }
+                        if (cmdToRun.lowercase().startsWith("aio plan")) {
+                            false to "Recursive 'aio plan' check not allowed"
+                        } else {
+                            val shellCheck = container.aioLocalShellEngine.execute(projectId, cmdToRun)
+                            if (shellCheck.exitCode == 0 && (evidence.isNotBlank() || shellCheck.output.isNotBlank())) {
+                                true to (evidence.ifBlank { "${cmdToRun}: ${shellCheck.summary}" })
+                            } else {
+                                false to shellCheck.output.lineSequence().firstOrNull()?.take(180)
+                                    .orEmpty().ifBlank { shellCheck.summary.ifBlank { "Check '$cmdToRun' failed" } }
+                            }
+                        }
+                    }
+                )
+                ToolExecResult(
+                    success = res.ok,
+                    summary = res.message.take(120),
+                    outputForModel = "[PLAN_UPDATE ${if (res.ok) "OK" else "REJECTED"}]: ${res.message}\n\n${container.planRoadmapManager.formatRoadmapForDisplay(res.state)}"
+                )
+            }
+
+            "apply_patch" -> {
+                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
+                val oldStr = args.optString("old_string").ifBlank { args.optString("oldString") }
+                val newStr = if (args.has("new_string")) args.optString("new_string") else args.optString("newString")
+                val replaceAll = args.optBoolean("replace_all", args.optBoolean("replaceAll", false))
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val outcome = container.aioPatchEngine.applyPatch(
+                    projectId = projectId,
+                    filePath = filePath,
+                    oldString = oldStr,
+                    newString = newStr,
+                    replaceAll = replaceAll,
+                    expectedHash = expectedHash,
+                    reason = reason
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "apply_patch_hunks" -> {
+                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
+                val hunks = AioPatchEngine.parseHunksJson(args.optJSONArray("hunks"))
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val dryRun = args.optBoolean("dry_run", args.optBoolean("dryRun", false))
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val outcome = container.aioPatchEngine.applyPatchHunks(
+                    projectId = projectId,
+                    filePath = filePath,
+                    hunks = hunks,
+                    expectedHash = expectedHash,
+                    dryRun = dryRun,
+                    reason = reason
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success && !dryRun && outcome.status != "no_op") outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "patch_symbol" -> {
+                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
+                val symbol = args.optString("symbol").trim()
+                val oldStr = args.optString("old_string").ifBlank { args.optString("oldString") }
+                val newStr = if (args.has("new_string")) args.optString("new_string") else args.optString("newString")
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val allowIdChange = args.optBoolean("allow_identity_change", false)
+                val outcome = container.aioPatchEngine.patchSymbol(
+                    projectId = projectId,
+                    filePath = filePath,
+                    symbolName = symbol,
+                    oldString = oldStr,
+                    newString = newStr,
+                    expectedHash = expectedHash,
+                    reason = reason,
+                    allowIdentityChange = allowIdChange
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "patch_region" -> {
+                val filePath = args.optString("file_path").ifBlank { args.optString("path") }.trim()
+                val s = args.optInt("start_line", args.optInt("startLine", 1)).coerceAtLeast(1)
+                val e = args.optInt("end_line", args.optInt("endLine", s)).coerceAtLeast(s)
+                val oldStr = args.optString("old_string").ifBlank { args.optString("oldString") }
+                val newStr = if (args.has("new_string")) args.optString("new_string") else args.optString("newString")
+                val expectedHash = args.optString("expected_hash").ifBlank { args.optString("expectedHash") }.trim().ifBlank { null }
+                val reason = args.optString("reason").trim().ifBlank { null }
+                val allowIdChange = args.optBoolean("allow_identity_change", false)
+                val outcome = container.aioPatchEngine.patchRegion(
+                    projectId = projectId,
+                    filePath = filePath,
+                    startLine = s,
+                    endLine = e,
+                    oldString = oldStr,
+                    newString = newStr,
+                    expectedHash = expectedHash,
+                    reason = reason,
+                    allowIdentityChange = allowIdChange
+                )
+                ToolExecResult(
+                    success = outcome.success,
+                    summary = outcome.message.take(120),
+                    outputForModel = outcome.toModelText(),
+                    patchedFilePath = if (outcome.success && outcome.status != "no_op") outcome.filePath else null,
+                    syntaxOk = outcome.syntaxOk
+                )
+            }
+
+            "save_memory" -> {
+                val title = args.optString("title").trim()
+                val content = args.optString("content").trim()
+                val type = args.optString("type", "fact").trim()
+                val tagsArr = args.optJSONArray("tags")
+                val tags = buildList {
+                    if (tagsArr != null) {
+                        for (i in 0 until tagsArr.length()) {
+                            tagsArr.optString(i).trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    } else {
+                        args.optString("tags").split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
+                    }
+                }
+                val saved = container.projectMemoryBank.saveMemory(
+                    projectId = projectId,
+                    title = title,
+                    content = content,
+                    type = type,
+                    tags = tags
+                )
+                ToolExecResult(
+                    success = true,
+                    summary = "Saved memory: ${saved.title}",
+                    outputForModel = "[SAVE_MEMORY OK id=${saved.id} type=${saved.type} title=\"${saved.title}\"]: Stored in Project Memory Bank and MEMORY.md index."
+                )
+            }
+
+            "bootstrap_index", "update_index" -> {
+                val reqPath = args.optString("path").ifBlank { args.optString("file_path") }.trim()
+                val embed = args.optBoolean("embed", true)
+                val targetFile = if (reqPath.isNotBlank()) {
+                    container.projectFileCacheRepository.getCached(projectId, reqPath)
+                } else {
+                    container.projectFileCacheRepository.listProjectFiles(projectId).firstOrNull()
+                }
+                if (targetFile == null) {
+                    ToolExecResult(false, "No cached file found for indexing", "[${invocation.toolName.uppercase()} ERROR]: Target file not found in project cache.")
+                } else {
+                    val prevDoc = AioIndexEngine.loadIndexForFile(container.database, projectId, targetFile.path, targetFile.content)
+                    val rawCategories = args.optJSONArray("categories")
+                    if (rawCategories != null) {
+                        val invalidCats = buildList {
+                            for (i in 0 until rawCategories.length()) {
+                                val cat = rawCategories.optString(i)
+                                if (!AioIndexEngine.isValidCategory(cat)) add(cat)
+                            }
+                        }
+                        if (invalidCats.isNotEmpty()) {
+                            return ToolExecResult(
+                                success = false,
+                                summary = "CATEGORY_UNKNOWN: ${invalidCats.joinToString()}",
+                                outputForModel = "[${invocation.toolName.uppercase()} ERROR code=CATEGORY_UNKNOWN]: Unsupported category prefix(es): ${invalidCats.joinToString()}. Allowed roots: ${AioIndexEngine.VALID_CATEGORY_ROOTS.joinToString()}"
+                            )
+                        }
+                    }
+
+                    val initialDoc = AioIndexEngine.buildIndex(
+                        filePath = targetFile.path,
+                        rawContent = targetFile.content,
+                        existingContract = prevDoc?.featureContract.orEmpty(),
+                        existingIdentity = prevDoc?.identityLock
+                    )
+                    val updatedSource = if (embed) {
+                        AioIndexEngine.embedIndexInSource(targetFile.path, targetFile.content, initialDoc)
+                    } else {
+                        targetFile.content
+                    }
+                    val cached = if (updatedSource != targetFile.content) {
+                        container.projectFileCacheRepository.cacheFile(projectId, targetFile.path, updatedSource, markRead = true)
+                    } else {
+                        targetFile
+                    }
+                    val finalDoc = AioIndexEngine.extractEmbeddedIndex(cached.content)
+                        ?: AioIndexEngine.buildIndex(
+                            filePath = cached.path,
+                            rawContent = cached.content,
+                            existingContract = initialDoc.featureContract,
+                            existingIdentity = initialDoc.identityLock
+                        )
+                    AioIndexEngine.persistIndexToCache(container.database, projectId, finalDoc)
+                    ToolExecResult(
+                        success = true,
+                        summary = "Indexed ${cached.path} (${finalDoc.coveragePercent}% coverage, ${finalDoc.entries.size} entries)",
+                        outputForModel = "[${invocation.toolName.uppercase()} OK path=\"${cached.path}\" hash=${cached.contentHash} coverage=${finalDoc.coveragePercent}% entries=${finalDoc.entries.size}]:\n" +
+                            finalDoc.entries.take(40).joinToString("\n") { "- [${it.category}] ${it.name} (L${it.startLine}-${it.endLine}): ${it.summary}" },
+                        patchedFilePath = if (updatedSource != targetFile.content) cached.path else null
+                    )
+                }
+            }
+
+            "generate_vector_icon", "generate_css_icon" -> {
+                val iconName = args.optString("name", "app_icon").trim().ifBlank { "app_icon" }
+                val iconType = args.optString("type", if (invocation.toolName == "generate_css_icon") "css" else "svg").trim().lowercase()
+                val iconStyle = args.optString("style", "modern").trim()
+                val iconSize = args.optString("size", "48px").trim()
+                val prompt = args.optString("prompt", iconName).trim()
+
+                val generatedCode = AioVectorIconGenerator.generate(
+                    name = iconName,
+                    type = iconType,
+                    style = iconStyle,
+                    size = iconSize,
+                    prompt = prompt
+                )
+
+                ToolExecResult(
+                    success = true,
+                    summary = "Generated $iconType icon \"$iconName\" ($iconSize)",
+                    outputForModel = "[GENERATE_VECTOR_ICON name=$iconName type=$iconType size=$iconSize prompt=\"$prompt\"]:\n$generatedCode"
+                )
+            }
+
+            "generate_image", "create_image", "image_generation" -> {
+                val prompt = args.optString("prompt")
+                    .ifBlank { args.optString("description") }
+                    .ifBlank { args.optString("query") }
+                    .trim()
+                if (prompt.isBlank()) {
+                    ToolExecResult(
+                        success = false,
+                        summary = "Missing image prompt",
+                        outputForModel = "[GENERATE_IMAGE ERROR]: Image prompt was empty."
+                    )
+                } else {
+                    val aspectRatio = args.optString("aspectRatio", "1:1").ifBlank { "1:1" }
+                    val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
+                    val isWebSession = prefs?.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+                    val allowThirdPartyFallback = prefs?.allowPollinationsImageFallback == true
+                    val hasGeminiKey = container.keyVault.getKey(com.example.core.security.SecretProviderKey.GEMINI).isNotBlank()
+                    val discoveredGeminiImageModel = runCatching {
+                        container.geminiAdapter.discoverModels(forceRefresh = false).getOrNull()?.firstOrNull {
+                            com.example.ai.ModelCapability.IMAGE_GEN in it.capabilities
+                        }?.id
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+                    data class ImageCandidate(
+                        val modelId: String,
+                        val providerLabel: String,
+                        val runner: suspend () -> Result<Bitmap>
+                    )
+
+                    val candidates = buildList {
+                        if (!isWebSession || hasGeminiKey) {
+                            val primaryModel = discoveredGeminiImageModel ?: "gemini-3-pro-image"
+                            add(
+                                ImageCandidate(
+                                    modelId = primaryModel,
+                                    providerLabel = "gemini",
+                                    runner = {
+                                        container.geminiAdapter.generateOrEditImage(
+                                            prompt = prompt,
+                                            modelName = primaryModel,
+                                            resolution = "1K",
+                                            aspectRatioLabel = aspectRatio
+                                        )
+                                    }
+                                )
+                            )
+                        }
+                        if (allowThirdPartyFallback) {
+                            add(
+                                ImageCandidate(
+                                    modelId = "pollinations-flux",
+                                    providerLabel = "pollinations.ai",
+                                    runner = { container.pollinationsAdapter.generateImage(prompt = prompt, model = "flux") }
+                                )
+                            )
+                            add(
+                                ImageCandidate(
+                                    modelId = "pollinations-turbo",
+                                    providerLabel = "pollinations.ai",
+                                    runner = { container.pollinationsAdapter.generateImage(prompt = prompt, model = "turbo") }
+                                )
+                            )
+                        }
+                    }
+
+                    if (candidates.isEmpty()) {
+                        ToolExecResult(
+                            success = false,
+                            summary = "No image provider configured",
+                            outputForModel = "[GENERATE_IMAGE ERROR]: Web-session mode has no Gemini API image key configured and third-party Pollinations.ai fallback is disabled. Configure a Gemini API key or enable 'Third-party media fallback' in Settings > AI."
+                        )
+                    } else {
+                        var verifiedBitmap: Bitmap? = null
+                        var usedModelId = ""
+                        var usedProvider = ""
+                        var lastErr: Throwable? = null
+                        for (candidate in candidates) {
+                            val attempt = runCatching { candidate.runner() }.getOrElse { Result.failure(it) }
+                            val bmp = attempt.getOrNull()
+                            if (bmp != null && isVerifiedVisualBitmap(bmp)) {
+                                verifiedBitmap = bmp
+                                usedModelId = candidate.modelId
+                                usedProvider = candidate.providerLabel
+                                break
+                            } else {
+                                lastErr = attempt.exceptionOrNull()
+                                    ?: IllegalStateException("Generated image failed visual integrity verification")
+                            }
+                        }
+
+                        if (verifiedBitmap != null) {
+                            val id = "img_${UUID.randomUUID().toString().take(8)}"
+                            val file = withContext(Dispatchers.IO) {
+                                container.audioMediaHelper.saveBitmapAsset(verifiedBitmap, id)
+                            }
+                            val workspaceId = prefs?.activeWorkspaceId?.ifBlank { "ws_aio_dev" } ?: "ws_aio_dev"
+                            runCatching {
+                                container.database.creativeAssetDao().upsert(
+                                    CreativeAssetEntity(
+                                        id = id,
+                                        workspaceId = workspaceId,
+                                        mediaType = "IMAGE",
+                                        title = prompt.take(40),
+                                        prompt = prompt,
+                                        modelId = usedModelId,
+                                        filePath = file.absolutePath,
+                                        metadataJson = """{"provider":"$usedProvider","model":"$usedModelId","resolution":"1K","aspectRatio":"$aspectRatio","verified":true}"""
+                                    )
+                                )
+                            }
+                            ToolExecResult(
+                                success = true,
+                                summary = "Generated image via $usedProvider ($usedModelId)",
+                                outputForModel = "[GENERATE_IMAGE SUCCESS provider=$usedProvider model=$usedModelId path=${file.absolutePath}]: Verified visual output (${verifiedBitmap.width}x${verifiedBitmap.height}) for \"$prompt\".",
+                                mediaPaths = listOf(file.absolutePath)
+                            )
+                        } else {
+                            val hint = if (!allowThirdPartyFallback) {
+                                " Enable 'Third-party media fallback' in Settings > AI to allow Pollinations.ai when Gemini image generation is unavailable."
+                            } else ""
+                            ToolExecResult(
+                                success = false,
+                                summary = "Image generation unavailable",
+                                outputForModel = "[GENERATE_IMAGE ERROR]: Visual generators failed (${lastErr?.message?.take(100) ?: "unavailable"}).$hint"
+                            )
+                        }
+                    }
+                }
+            }
+
+            "generate_voice_audio", "text_to_speech", "synthesize_voice" -> {
+                val script = args.optString("text")
+                    .ifBlank { args.optString("script") }
+                    .ifBlank { args.optString("prompt") }
+                    .trim()
+                if (script.isBlank()) {
+                    ToolExecResult(
+                        success = false,
+                        summary = "Missing spoken text",
+                        outputForModel = "[GENERATE_VOICE_AUDIO ERROR]: Text to speak was empty."
+                    )
+                } else {
+                    val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
+                    val requestedVoice = args.optString("voice").trim()
+                        .ifBlank { prefs?.geminiVoiceName?.ifBlank { "Aoede" } ?: "Aoede" }
+                    val id = "voice_${UUID.randomUUID().toString().take(8)}"
+                    val outFile = File(container.audioMediaHelper.assetDir, "$id.wav")
+
+                    val isWeb = prefs?.geminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+                    val cloudBytes = if (isWeb && container.keyVault.getKey(com.example.core.security.SecretProviderKey.GEMINI).isBlank()) {
+                        null
+                    } else {
+                        runCatching {
+                            container.geminiAdapter.synthesizeSpeech(script, requestedVoice).getOrNull()
+                        }.getOrNull()
+                    }
+                    val validCloudBytes = cloudBytes?.takeIf { it.size > 512 }
+                    val usedCloudTts = validCloudBytes != null
+
+                    val savedOk = withContext(Dispatchers.IO) {
+                        if (validCloudBytes != null) {
+                            container.audioMediaHelper.saveBinaryAsset(validCloudBytes, "$id.wav")
+                            outFile.exists() && outFile.length() > 512L
+                        } else {
+                            container.universalVoiceEngine.synthesizeToWavFile(script, outFile)
+                        }
+                    }
+
+                    if (savedOk && outFile.exists() && outFile.length() > 512L) {
+                        val engineName = if (usedCloudTts) "gemini_tts" else "android_local_tts"
+                        val actualVoice = if (usedCloudTts) requestedVoice else "device_default"
+                        val workspaceId = prefs?.activeWorkspaceId?.ifBlank { "ws_aio_dev" } ?: "ws_aio_dev"
+                        runCatching {
+                            container.database.creativeAssetDao().upsert(
+                                CreativeAssetEntity(
+                                    id = id,
+                                    workspaceId = workspaceId,
+                                    mediaType = "AUDIO",
+                                    title = "Voice: ${script.take(32)}",
+                                    prompt = script,
+                                    modelId = engineName,
+                                    filePath = outFile.absolutePath,
+                                    metadataJson = """{"kind":"voice","engine":"$engineName","voice":"$actualVoice","requestedVoice":"$requestedVoice","verified":true}"""
+                                )
+                            )
+                        }
+                        val fallbackNote = if (usedCloudTts) {
+                            "Synthesized verified voice audio (gemini_tts · $actualVoice)"
+                        } else {
+                            "Synthesized via on-device Android TTS fallback (android_local_tts; cloud Gemini TTS unavailable)"
+                        }
+                        ToolExecResult(
+                            success = true,
+                            summary = fallbackNote,
+                            outputForModel = "[GENERATE_VOICE_AUDIO SUCCESS engine=$engineName voice=$actualVoice path=${outFile.absolutePath}]: $fallbackNote (${outFile.length()} bytes).",
+                            audioPaths = listOf(outFile.absolutePath)
+                        )
+                    } else {
+                        ToolExecResult(
+                            success = false,
+                            summary = "Voice synthesis unavailable on this device",
+                            outputForModel = "[GENERATE_VOICE_AUDIO ERROR]: Could not write verified voice audio file."
+                        )
+                    }
+                }
+            }
+
+            "generate_music_track", "compose_song", "create_song", "generate_song" -> {
+                val title = args.optString("title").trim().ifBlank { "AIO Studio Track" }
+                val prompt = args.optString("prompt").trim().ifBlank { title }
+                val style = args.optString("style", "synthwave").trim().ifBlank { "synthwave" }
+                val bpm = args.optInt("bpm", 112).coerceIn(68, 172)
+                val bars = args.optInt("bars", 8).coerceIn(4, 16)
+                val key = args.optString("key", "Am").trim().ifBlank { "Am" }
+
+                val id = "song_${UUID.randomUUID().toString().take(8)}"
+                val outFile = File(container.audioMediaHelper.assetDir, "$id.wav")
+                val synthesized = withContext(Dispatchers.IO) {
+                    runCatching {
+                        AioSongSynthesizer.synthesizeTrackToFile(
+                            spec = AioSongSynthesizer.SongSpec(
+                                title = title,
+                                prompt = prompt,
+                                style = style,
+                                bpm = bpm,
+                                bars = bars,
+                                key = key
+                            ),
+                            outFile = outFile
+                        )
+                    }.getOrNull()
+                }
+                val headerOk = synthesized != null && synthesized.exists() && synthesized.length() > 2048L &&
+                    runCatching {
+                        synthesized.inputStream().use { ins ->
+                            val hdr = ByteArray(4)
+                            ins.read(hdr) == 4 && String(hdr, Charsets.US_ASCII) == "RIFF"
+                        }
+                    }.getOrDefault(false)
+
+                if (headerOk) {
+                    val workspaceId = runCatching {
+                        container.preferencesStore.preferences.first().activeWorkspaceId
+                    }.getOrDefault("ws_aio_dev")
+                    runCatching {
+                        container.database.creativeAssetDao().upsert(
+                            CreativeAssetEntity(
+                                id = id,
+                                workspaceId = workspaceId,
+                                mediaType = "AUDIO",
+                                title = title.take(44),
+                                prompt = "$style · $bpm BPM · $key — $prompt",
+                                modelId = "procedural_synth_wav",
+                                filePath = synthesized.absolutePath,
+                                metadataJson = """{"kind":"music","engine":"procedural_synth_wav","style":"$style","bpm":$bpm,"bars":$bars,"key":"$key","verified":true}"""
+                            )
+                        )
+                    }
+                    ToolExecResult(
+                        success = true,
+                        summary = "Synthesized procedural WAV ($bpm BPM $style, offline synth)",
+                        outputForModel = "[GENERATE_MUSIC_TRACK SUCCESS engine=procedural_synth_wav path=${synthesized.absolutePath} title=\"$title\" bpm=$bpm style=$style key=$key]: Verified playable offline procedural WAV loop ready (AioSongSynthesizer procedural synth, not cloud AI music).",
+                        audioPaths = listOf(synthesized.absolutePath)
+                    )
+                } else {
+                    ToolExecResult(
+                        success = false,
+                        summary = "Music synthesis failed verification",
+                        outputForModel = "[GENERATE_MUSIC_TRACK ERROR]: Generated WAV did not pass header/size verification."
+                    )
+                }
+            }
+
+            "codespace_ensure" -> {
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val branch = args.optString("branch", args.optString("ref")).trim()
+                val machine = args.optString("machine").trim()
+                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
+                container.codespaceWorkspaceManager.ensureCodespace(
+                    ownerSlashRepo = repo,
+                    ref = branch,
+                    preferredMachine = machine,
+                    autoStart = true,
+                    waitMs = 12_000L,
+                    customBridgeUrl = customBridge
+                ).fold(
+                    onSuccess = { out ->
+                        if (out.codespace.repository.endsWith("/${WorkspaceTemplates.WORKSPACE_REPO_NAME}")) {
+                            container.preferencesStore.setWorkspaceRepoState(out.codespace.repository, bootstrapped = true)
+                        }
+                        val cs = out.codespace
+                        val msg = buildString {
+                            append("[CODESPACE_ENSURE action=${out.actionTaken} state=${cs.state} daemonReachable=${out.daemonReachable}]: ")
+                            append("${out.note}\n")
+                            append("name=${cs.name} | display=${cs.displayName} | repo=${cs.repository} | branch=${cs.branch} | machine=${cs.machineName}\n")
+                            append("webUrl=${cs.webUrl} | daemonUrl=${out.daemonUrl}")
+                        }
+                        ToolExecResult(true, "${cs.displayName} (${cs.state})", msg)
+                    },
+                    onFailure = { err ->
+                        ToolExecResult(false, err.localizedMessage ?: "Could not ensure Codespace", "[CODESPACE_ENSURE ERROR]: ${err.localizedMessage}")
+                    }
+                )
+            }
+
+            "codespace_exec" -> {
+                val taskType = args.optString("task", "shell").trim().ifBlank { "shell" }
+                val payload = args.optString("payload").ifBlank { args.optString("command") }.ifBlank { args.optString("code") }.trim()
+                val name = args.optString("name").trim()
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val cwd = args.optString("cwd").trim()
+                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
+                container.codespaceWorkspaceManager.executeCommandInCodespace(
+                    codespaceName = name,
+                    ownerSlashRepo = repo,
+                    taskType = taskType,
+                    payload = payload,
+                    cwd = cwd,
+                    daemonBridgeUrl = customBridge
+                ).fold(
+                    onSuccess = { out -> ToolExecResult(true, "Executed in Codespace", "[CODESPACE_EXEC]:\n$out") },
+                    onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Codespace exec failed", "[CODESPACE_EXEC ERROR]: ${err.localizedMessage}") }
+                )
+            }
+
+            "codespace_stop" -> {
+                val name = args.optString("name").trim()
+                if (name.isBlank()) {
+                    ToolExecResult(false, "Missing Codespace name", "[CODESPACE_STOP ERROR]: Provide Codespace name.")
+                } else {
+                    container.remoteComputeManager.controlCodespace(name, "stop").fold(
+                        onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_STOP]: $msg") },
+                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Stop failed", "[CODESPACE_STOP ERROR]: ${err.localizedMessage}") }
+                    )
+                }
+            }
+
+            "codespace_export" -> {
+                val name = args.optString("name").trim()
+                val createBranch = args.optBoolean("createBranch", true)
+                if (name.isBlank()) {
+                    ToolExecResult(false, "Missing Codespace name", "[CODESPACE_EXPORT ERROR]: Provide Codespace name.")
+                } else {
+                    container.remoteComputeManager.exportCodespaceChanges(name, createBranch).fold(
+                        onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_EXPORT]: $msg") },
+                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Export failed", "[CODESPACE_EXPORT ERROR]: ${err.localizedMessage}") }
+                    )
+                }
+            }
+
+            "codespace_update" -> {
+                val name = args.optString("name").trim()
+                val displayName = args.optString("displayName", args.optString("display_name")).trim()
+                val machine = args.optString("machine").trim()
+                val timeout = if (args.has("idleTimeoutMinutes")) args.optInt("idleTimeoutMinutes")
+                else if (args.has("idle_timeout_minutes")) args.optInt("idle_timeout_minutes")
+                else null
+                if (name.isBlank()) {
+                    ToolExecResult(false, "Missing Codespace name", "[CODESPACE_UPDATE ERROR]: Provide Codespace name.")
+                } else {
+                    container.remoteComputeManager.updateCodespace(name, machine, displayName, timeout).fold(
+                        onSuccess = { cs ->
+                            ToolExecResult(true, "Updated ${cs.displayName}", "[CODESPACE_UPDATE]: ${cs.name} -> display=${cs.displayName}, machine=${cs.machineName}, idleTimeout=${cs.idleTimeoutMinutes}m")
+                        },
+                        onFailure = { err ->
+                            ToolExecResult(false, err.localizedMessage ?: "Update failed", "[CODESPACE_UPDATE ERROR]: ${err.localizedMessage}")
+                        }
+                    )
+                }
+            }
+
             "drive_backup" -> {
                 val tokenOutcome = acquireToken(listOf(GoogleWorkspaceScopes.DRIVE_FILE))
                 when (tokenOutcome) {
@@ -2522,20 +2681,63 @@ class AioToolExecutor(
 
             "codespace_action" -> {
                 val name = args.optString("name").trim()
-                val action = args.optString("action", "start").trim()
-                if (action.equals("create", ignoreCase = true)) {
-                    val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
-                    val repo = args.optString("repo").trim().ifBlank { defaultRepo }
-                    val ref = args.optString("ref").ifBlank { args.optString("branch", "main") }.trim()
-                    container.remoteComputeManager.createCodespaceForRepo(repo, ref).fold(
-                        onSuccess = { cs -> ToolExecResult(true, "Created Codespace ${cs.name} for ${cs.repository} (${cs.state})") },
-                        onFailure = { ToolExecResult(false, it.localizedMessage ?: "Create Codespace failed") }
-                    )
-                } else {
-                    container.remoteComputeManager.controlCodespace(name, action).fold(
-                        onSuccess = { ToolExecResult(true, it) },
-                        onFailure = { ToolExecResult(false, it.localizedMessage ?: "Codespace command failed") }
-                    )
+                val action = args.optString("action", "ensure").trim().lowercase()
+                val defaultRepo = runCatching { container.preferencesStore.preferences.first().workspaceRepoFullName }.getOrDefault("")
+                val repo = args.optString("repo").trim().ifBlank { defaultRepo }
+                val branch = args.optString("ref").ifBlank { args.optString("branch") }.trim()
+                val customBridge = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
+                when (action) {
+                    "ensure", "create", "new" -> {
+                        container.codespaceWorkspaceManager.ensureCodespace(
+                            ownerSlashRepo = repo,
+                            ref = branch,
+                            autoStart = true,
+                            waitMs = 12_000L,
+                            customBridgeUrl = customBridge
+                        ).fold(
+                            onSuccess = { out ->
+                                val cs = out.codespace
+                                ToolExecResult(
+                                    true,
+                                    "${cs.displayName} (${cs.state})",
+                                    "[CODESPACE_ACTION $action]: ${out.note} name=${cs.name} repo=${cs.repository} state=${cs.state} webUrl=${cs.webUrl} daemonUrl=${out.daemonUrl} daemonReachable=${out.daemonReachable}"
+                                )
+                            },
+                            onFailure = { err ->
+                                ToolExecResult(false, err.localizedMessage ?: "Codespace $action failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}")
+                            }
+                        )
+                    }
+                    "inspect" -> {
+                        val targetName = name.ifBlank {
+                            container.remoteComputeManager.refreshCodespaces().getOrNull()?.second?.firstOrNull()?.name.orEmpty()
+                        }
+                        if (targetName.isBlank()) {
+                            ToolExecResult(false, "No Codespace found", "[CODESPACE_ACTION inspect]: No Codespace name found.")
+                        } else {
+                            container.remoteComputeManager.getCodespace(targetName).fold(
+                                onSuccess = { cs ->
+                                    ToolExecResult(true, "${cs.displayName} (${cs.state})", "[CODESPACE_ACTION inspect]: name=${cs.name} repo=${cs.repository} state=${cs.state} machine=${cs.machineName} webUrl=${cs.webUrl}")
+                                },
+                                onFailure = { err ->
+                                    ToolExecResult(false, err.localizedMessage ?: "Inspect failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}")
+                                }
+                            )
+                        }
+                    }
+                    "export" -> {
+                        container.remoteComputeManager.exportCodespaceChanges(name, createBranch = true).fold(
+                            onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_ACTION export]: $msg") },
+                            onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Export failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}") }
+                        )
+                    }
+                    else -> {
+                        val target = name.ifBlank { repo }
+                        container.remoteComputeManager.controlCodespace(target, action).fold(
+                            onSuccess = { msg -> ToolExecResult(true, msg, "[CODESPACE_ACTION $action]: $msg") },
+                            onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Codespace command failed", "[CODESPACE_ACTION ERROR]: ${err.localizedMessage}") }
+                        )
+                    }
                 }
             }
 
@@ -2760,14 +2962,79 @@ class AioToolExecutor(
                 val prefs = runCatching { container.preferencesStore.preferences.first() }.getOrNull()
                 val manifest = container.aioSandboxVfs.ensureProjectWorkspace(projectId)
                 val requestedRepo = args.optString("repo").trim()
+                val action = args.optString("action", "build").trim().lowercase()
                 val resolvedRepo = requestedRepo
                     .ifBlank { manifest.remoteRef.takeIf { it.contains('/') && !it.startsWith("drive:") }.orEmpty() }
                     .ifBlank { prefs?.workspaceRepoFullName.orEmpty() }
                     .ifBlank {
                         container.codespaceWorkspaceManager.ensurePrivateWorkspaceRepo().getOrNull()?.fullName.orEmpty()
                     }
+                val nonSuccessConclusions = setOf("failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale")
                 if (resolvedRepo.isBlank()) {
                     ToolExecResult(false, "Connect GitHub in Settings > Dusk OS & Storage to compile APKs via GitHub Actions.")
+                } else if (action == "download") {
+                    val requestedRunId = args.optLong("run_id", 0L)
+                    val targetRunId = if (requestedRunId > 0L) requestedRunId else {
+                        container.codespaceWorkspaceManager.listWorkflowRunsAndArtifacts(resolvedRepo, 5)
+                            .getOrDefault(emptyList())
+                            .firstOrNull { it.conclusion.equals("success", ignoreCase = true) }?.id ?: 0L
+                    }
+                    if (targetRunId <= 0L) {
+                        ToolExecResult(false, "No succeeded GitHub Actions run found to download APK from.")
+                    } else {
+                        val destDir = File(container.appContext.filesDir, "builds/$projectId")
+                        container.codespaceWorkspaceManager.downloadWorkflowApkArtifact(resolvedRepo, targetRunId, destDir).fold(
+                            onSuccess = { apkFile ->
+                                ToolExecResult(
+                                    success = true,
+                                    summary = "Downloaded APK for run #$targetRunId (${apkFile.length()} bytes)",
+                                    outputForModel = "[DUSK_BUILD_APK DOWNLOADED run_id=$targetRunId path=${apkFile.absolutePath} bytes=${apkFile.length()}]: Verified APK artifact saved locally."
+                                )
+                            },
+                            onFailure = { err ->
+                                ToolExecResult(false, err.localizedMessage ?: "Failed to download APK for run #$targetRunId")
+                            }
+                        )
+                    }
+                } else if (action == "status" || action == "logs") {
+                    val requestedRunId = args.optLong("run_id", 0L)
+                    val targetRunId = if (requestedRunId > 0L) requestedRunId else {
+                        container.codespaceWorkspaceManager.listWorkflowRunsAndArtifacts(resolvedRepo, 3)
+                            .getOrDefault(emptyList()).firstOrNull()?.id ?: 0L
+                    }
+                    if (targetRunId <= 0L) {
+                        ToolExecResult(false, "No GitHub Actions workflow runs found for $resolvedRepo yet.")
+                    } else {
+                        container.codespaceWorkspaceManager.fetchWorkflowRunDiagnostics(resolvedRepo, targetRunId).fold(
+                            onSuccess = { diag ->
+                                val lowerDiag = diag.lowercase()
+                                val failedConclusion = nonSuccessConclusions.firstOrNull { concl ->
+                                    lowerDiag.contains("conclusion=$concl")
+                                }
+                                val completedOk = lowerDiag.contains("conclusion=success")
+                                var downloadedNote = ""
+                                if (completedOk) {
+                                    val destDir = File(container.appContext.filesDir, "builds/$projectId")
+                                    container.codespaceWorkspaceManager.downloadWorkflowApkArtifact(resolvedRepo, targetRunId, destDir).onSuccess { apk ->
+                                        downloadedNote = "\nDownloaded APK: ${apk.absolutePath} (${apk.length()} bytes)"
+                                    }
+                                }
+                                ToolExecResult(
+                                    success = failedConclusion == null,
+                                    summary = when {
+                                        failedConclusion != null -> "CI build #$targetRunId ${failedConclusion.uppercase()} (see logs)"
+                                        completedOk -> "CI build #$targetRunId SUCCEEDED"
+                                        else -> "CI build #$targetRunId still running"
+                                    },
+                                    outputForModel = "[DUSK_BUILD_STATUS repo=$resolvedRepo]:\n$diag$downloadedNote",
+                                    syntaxOk = failedConclusion == null
+                                )
+                            },
+                            onFailure = { err ->
+                                ToolExecResult(false, err.localizedMessage ?: "Failed to fetch CI diagnostics for run #$targetRunId")
+                            }
+                        )
+                    }
                 } else {
                     val compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
                     val preflight = DuskProjectCompiler.compileAndCheck(
@@ -2804,23 +3071,61 @@ class AioToolExecutor(
                         }
                         container.aioSandboxVfs.setStorageTarget(projectId, "github", resolvedRepo)
                     }
+                    val runsBefore = container.codespaceWorkspaceManager.listWorkflowRunsAndArtifacts(resolvedRepo, 3).getOrDefault(emptyList())
+                    val previousTopRunId = runsBefore.firstOrNull()?.id ?: 0L
+
                     val dispatchRes = container.codespaceWorkspaceManager.triggerWorkflow(
                         ownerSlashRepo = resolvedRepo,
                         workflowIdOrFile = "aio-android-build.yml"
                     )
-                    val runs = container.codespaceWorkspaceManager.listWorkflowRunsAndArtifacts(resolvedRepo, 3).getOrDefault(emptyList())
-                    val latest = runs.firstOrNull()
-                    val runInfo = if (latest != null) " · Latest run: ${latest.status} (${latest.htmlUrl})" else ""
-                    dispatchRes.fold(
-                        onSuccess = { msg ->
-                            ToolExecResult(
-                                success = true,
-                                summary = "CI build queued (not yet compiled): $msg$runInfo",
-                                outputForModel = "[DUSK_BUILD_APK QUEUED — NOT YET VERIFIED]: $msg$runInfo\nDo NOT report the APK as compiled or bug-free until the GitHub Actions run completes with conclusion=success."
-                            )
-                        },
-                        onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "Failed to trigger Android APK workflow$runInfo") }
-                    )
+                    if (dispatchRes.isFailure) {
+                        return ToolExecResult(
+                            success = false,
+                            summary = "Failed to trigger Android APK workflow",
+                            outputForModel = "[DUSK_BUILD_APK ERROR]: ${dispatchRes.exceptionOrNull()?.localizedMessage ?: "dispatch failed"}"
+                        )
+                    }
+
+                    val waitSec = args.optInt("wait_seconds", 10).coerceIn(0, 45)
+                    var runs = emptyList<WorkflowRunSummary>()
+                    val deadline = System.currentTimeMillis() + (waitSec.coerceAtLeast(5)) * 1000L
+                    while (System.currentTimeMillis() < deadline) {
+                        kotlinx.coroutines.delay(2_500L)
+                        val fetchedRuns = container.codespaceWorkspaceManager.listWorkflowRunsAndArtifacts(resolvedRepo, 5).getOrDefault(runs)
+                        val newRun = fetchedRuns.firstOrNull { it.id != previousTopRunId }
+                        runs = fetchedRuns
+                        if (newRun != null && (waitSec == 0 || newRun.status.equals("completed", ignoreCase = true))) {
+                            break
+                        }
+                    }
+                    val triggeredRun = runs.firstOrNull { it.id != previousTopRunId }
+                    if (triggeredRun != null && triggeredRun.status.equals("completed", ignoreCase = true)) {
+                        val diag = container.codespaceWorkspaceManager.fetchWorkflowRunDiagnostics(resolvedRepo, triggeredRun.id)
+                            .getOrDefault("Run #${triggeredRun.id}: ${triggeredRun.status}/${triggeredRun.conclusion} (${triggeredRun.htmlUrl})")
+                        val concl = triggeredRun.conclusion.lowercase()
+                        val okBuild = concl == "success"
+                        var downloadNote = ""
+                        if (okBuild) {
+                            val destDir = File(container.appContext.filesDir, "builds/$projectId")
+                            container.codespaceWorkspaceManager.downloadWorkflowApkArtifact(resolvedRepo, triggeredRun.id, destDir).onSuccess { apk ->
+                                downloadNote = "\nDownloaded APK: ${apk.absolutePath} (${apk.length()} bytes)"
+                            }
+                        }
+                        ToolExecResult(
+                            success = okBuild,
+                            summary = if (okBuild) "CI build #${triggeredRun.id} SUCCEEDED" else "CI build #${triggeredRun.id} ${concl.uppercase()} — inspect CI logs",
+                            outputForModel = "[DUSK_BUILD_APK ${if (okBuild) "SUCCEEDED" else "FAILED"}]:\n$diag$downloadNote",
+                            syntaxOk = okBuild
+                        )
+                    } else {
+                        val runInfo = if (triggeredRun != null) " · Run #${triggeredRun.id}: ${triggeredRun.status} (${triggeredRun.htmlUrl})" else ""
+                        val msg = dispatchRes.getOrDefault("Dispatched workflow aio-android-build.yml")
+                        ToolExecResult(
+                            success = true,
+                            summary = "CI build queued (not yet compiled): $msg$runInfo",
+                            outputForModel = "[DUSK_BUILD_APK QUEUED — NOT YET VERIFIED]: $msg$runInfo\nCall dusk_build_apk with {\"action\":\"status\"${if (triggeredRun != null) ",\"run_id\":${triggeredRun.id}" else ""}} to fetch completion status, Gradle logs, and APK artifact. Do NOT report the APK as compiled until conclusion=success."
+                        )
+                    }
                 }
             }
 

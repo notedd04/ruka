@@ -836,6 +836,11 @@ class StudiosViewModel(
                                     _devReasoning.value = reasoningAcc.toString()
                                 }
                             }
+                            is NormalizedStreamEvent.Status -> {
+                                if (ev.message.isNotBlank() && acc.isEmpty()) {
+                                    _devAiResponse.value = ev.message
+                                }
+                            }
                             is NormalizedStreamEvent.Error -> {
                                 _devAiResponse.value = "Error: ${ev.message}"
                             }
@@ -1148,6 +1153,7 @@ class StudiosViewModel(
                             }
                             _researchCitations.value = (webCites + ev.citations).distinctBy { it.url }
                         }
+                        is NormalizedStreamEvent.Status -> Unit
                         is NormalizedStreamEvent.Error -> _researchReport.value = "Research Error: ${ev.message}"
                     }
                 }

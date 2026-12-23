@@ -139,8 +139,6 @@ name: AIO Dusk Android APK Build
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master ]
 
 permissions:
   contents: read
@@ -148,7 +146,7 @@ permissions:
 jobs:
   build_android_apk:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -159,21 +157,27 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.10.2"
 
-      - name: Compile Debug APK & Run Unit Tests
+      - name: Build Debug APK & Run Unit Tests
         run: |
-          gradle assembleDebug testDebugUnitTest --no-daemon
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug testDebugUnitTest --no-daemon --stacktrace
+          else
+            gradle assembleDebug testDebugUnitTest --no-daemon --stacktrace
+          fi
 
       - name: Upload Built APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: dusk-android-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
 """.trimStart()
 
     val AUTONOMOUS_WORKER_PY = """
@@ -704,23 +708,52 @@ if __name__ == "__main__":
 """.trimStart()
 
     val SERVER_PY = """
+import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from .autonomous_worker import ROOT, read_json, run_task, write_json
 
-app = FastAPI(title="AIO Autonomous Codespace Runner", version="1.1.0")
+app = FastAPI(title="AIO Autonomous Codespace Runner", version="1.2.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+_security = HTTPBearer(auto_error=False)
+_EXPECTED_TOKEN = os.environ.get("AIO_DAEMON_TOKEN", "").strip()
+_TASK_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,80}")
+
+
+def require_daemon_auth(
+    creds: Optional[HTTPAuthorizationCredentials] = Depends(_security),
+) -> None:
+    if not _EXPECTED_TOKEN:
+        raise HTTPException(status_code=503, detail="AIO_DAEMON_TOKEN not configured on daemon")
+    if creds is None or creds.scheme.lower() != "bearer":
+        raise HTTPException(status_code=401, detail="Missing bearer token")
+    ok = hmac.compare_digest(
+        creds.credentials.encode("utf-8"),
+        _EXPECTED_TOKEN.encode("utf-8"),
+    )
+    if not ok:
+        raise HTTPException(status_code=401, detail="Invalid bearer token")
+
+
+def _validate_task_id(task_id: str) -> str:
+    clean = task_id.strip()
+    if not _TASK_ID_PATTERN.fullmatch(clean) or ".." in clean:
+        raise HTTPException(status_code=400, detail="Invalid task_id")
+    return clean
 
 
 class TaskLaunchRequest(BaseModel):
@@ -753,10 +786,10 @@ def _safe_workspace_path(rel_path: str) -> Path:
 
 @app.get("/health")
 def health() -> Dict[str, Any]:
-    return {"status": "ok", "runtime": "codespace_daemon", "workspace": str(ROOT)}
+    return {"status": "ok", "runtime": "codespace_daemon"}
 
 
-@app.get("/status")
+@app.get("/status", dependencies=[Depends(require_daemon_auth)])
 def status() -> Dict[str, Any]:
     tasks_dir = ROOT / "tasks"
     active_tasks = []
@@ -778,7 +811,7 @@ def status() -> Dict[str, Any]:
     }
 
 
-@app.get("/files/read")
+@app.get("/files/read", dependencies=[Depends(require_daemon_auth)])
 def read_workspace_file(path: str = Query(...)) -> Dict[str, Any]:
     target = _safe_workspace_path(path)
     if not target.exists() or not target.is_file():
@@ -786,7 +819,7 @@ def read_workspace_file(path: str = Query(...)) -> Dict[str, Any]:
     return {"path": str(target.relative_to(ROOT)), "content": target.read_text(encoding="utf-8", errors="ignore")[:32000]}
 
 
-@app.post("/files/write")
+@app.post("/files/write", dependencies=[Depends(require_daemon_auth)])
 def write_workspace_file(req: FileWriteRequest) -> Dict[str, Any]:
     target = _safe_workspace_path(req.path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -794,7 +827,7 @@ def write_workspace_file(req: FileWriteRequest) -> Dict[str, Any]:
     return {"ok": True, "path": str(target.relative_to(ROOT)), "bytes": len(req.content.encode("utf-8"))}
 
 
-@app.post("/run")
+@app.post("/run", dependencies=[Depends(require_daemon_auth)])
 def run_command(req: BridgeRunRequest) -> Dict[str, Any]:
     target_cwd = _safe_workspace_path(req.cwd) if req.cwd.strip() else ROOT
     cmd = [sys.executable, "-c", req.payload] if req.task.strip().lower() == "python" else ["bash", "-lc", req.payload]
@@ -807,14 +840,15 @@ def run_command(req: BridgeRunRequest) -> Dict[str, Any]:
     }
 
 
-@app.post("/tasks")
+@app.post("/tasks", dependencies=[Depends(require_daemon_auth)])
 def start_task(req: TaskLaunchRequest) -> Dict[str, Any]:
-    task_dir = ROOT / "tasks" / req.taskId
+    safe_task_id = _validate_task_id(req.taskId)
+    task_dir = ROOT / "tasks" / safe_task_id
     write_json(task_dir / "spec.json", req.model_dump())
     state_path = task_dir / "state.json"
     if not state_path.exists():
         write_json(state_path, {
-            "taskId": req.taskId,
+            "taskId": safe_task_id,
             "seq": 1,
             "phase": "QUEUED",
             "runnerMode": "CODESPACE_DAEMON",
@@ -826,22 +860,23 @@ def start_task(req: TaskLaunchRequest) -> Dict[str, Any]:
             "artifactPath": "",
             "error": "",
         })
-    threading.Thread(target=run_task, args=(req.taskId, "CODESPACE_DAEMON"), daemon=True).start()
-    return {"accepted": True, "taskId": req.taskId, "runnerMode": "CODESPACE_DAEMON"}
+    threading.Thread(target=run_task, args=(safe_task_id, "CODESPACE_DAEMON"), daemon=True).start()
+    return {"accepted": True, "taskId": safe_task_id, "runnerMode": "CODESPACE_DAEMON"}
 
 
-@app.get("/tasks/{task_id}/delta")
+@app.get("/tasks/{task_id}/delta", dependencies=[Depends(require_daemon_auth)])
 def get_delta(
     task_id: str,
     sinceSeq: int = Query(default=0),
     if_none_match: Optional[str] = Header(default=None),
 ) -> Any:
-    state_path = ROOT / "tasks" / task_id / "state.json"
+    safe_task_id = _validate_task_id(task_id)
+    state_path = ROOT / "tasks" / safe_task_id / "state.json"
     state = read_json(state_path, None)
     if state is None:
         raise HTTPException(status_code=404, detail="Task not found")
     seq = int(state.get("seq", 0))
-    etag = f'"{task_id}-{seq}"'
+    etag = f'"{safe_task_id}-{seq}"'
     if (if_none_match and if_none_match.strip() == etag) or seq <= sinceSeq:
         return Response(status_code=304, headers={"ETag": etag})
     return Response(
@@ -851,18 +886,20 @@ def get_delta(
     )
 
 
-@app.get("/tasks/{task_id}/screenshot/{name}")
+@app.get("/tasks/{task_id}/screenshot/{name}", dependencies=[Depends(require_daemon_auth)])
 def get_screenshot(task_id: str, name: str) -> FileResponse:
+    safe_task_id = _validate_task_id(task_id)
     safe_name = Path(name).name
-    path = ROOT / "tasks" / task_id / "screenshots" / safe_name
+    path = ROOT / "tasks" / safe_task_id / "screenshots" / safe_name
     if not path.exists():
         raise HTTPException(status_code=404, detail="Screenshot not found")
     return FileResponse(path, media_type="image/png")
 
 
-@app.get("/tasks/{task_id}/artifact")
+@app.get("/tasks/{task_id}/artifact", dependencies=[Depends(require_daemon_auth)])
 def get_artifact(task_id: str, name: str = Query(default="")) -> FileResponse:
-    dist_dir = ROOT / "tasks" / task_id / "dist"
+    safe_task_id = _validate_task_id(task_id)
+    dist_dir = ROOT / "tasks" / safe_task_id / "dist"
     target = (dist_dir / Path(name).name) if name else next(dist_dir.glob("*"), None)
     if not target or not target.exists():
         raise HTTPException(status_code=404, detail="Artifact not found")

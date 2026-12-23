@@ -1,7 +1,8 @@
 package com.example
 
+import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,28 +23,32 @@ import org.robolectric.annotation.Config
 class TrdV12UiComponentsTest {
 
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
     fun `dot matrix draft card renders 4 stage plan design build check without fake percentage`() {
-        composeRule.setContent {
-            ThemeProvider(
-                themeProfile = ThemeProfile.COBALT_OBSIDIAN,
-                moreVisualsEnabled = false,
-                renderAmbientBackdrop = false
-            ) {
-                DotMatrixDraftCard(
-                    progressPercent = 48,
-                    draftTitle = "Orbital Physics",
-                    kindLabel = "GAME",
-                    roadmapState = AgenticRoadmapState(
-                        phase = AgenticPhase.DESIGN,
-                        progressPercent = 52,
-                        focusingOnStep = "Wiring physics collision loop"
+        composeRule.mainClock.autoAdvance = false
+        composeRule.activity.runOnUiThread {
+            composeRule.activity.setContent {
+                ThemeProvider(
+                    themeProfile = ThemeProfile.COBALT_OBSIDIAN,
+                    moreVisualsEnabled = false,
+                    renderAmbientBackdrop = false
+                ) {
+                    DotMatrixDraftCard(
+                        progressPercent = 48,
+                        draftTitle = "Orbital Physics",
+                        kindLabel = "GAME",
+                        roadmapState = AgenticRoadmapState(
+                            phase = AgenticPhase.DESIGN,
+                            progressPercent = 52,
+                            focusingOnStep = "Wiring physics collision loop"
+                        )
                     )
-                )
+                }
             }
         }
+        composeRule.mainClock.advanceTimeByFrame()
 
         composeRule.onNodeWithTag("creation_draft_card").assertIsDisplayed()
         composeRule.onNodeWithTag("creation_draft_stage_pill").assertIsDisplayed()
@@ -59,24 +64,28 @@ class TrdV12UiComponentsTest {
 
     @Test
     fun `dot matrix draft card renders revise mode when editing existing project`() {
-        composeRule.setContent {
-            ThemeProvider(
-                themeProfile = ThemeProfile.COBALT_OBSIDIAN,
-                moreVisualsEnabled = false,
-                renderAmbientBackdrop = false
-            ) {
-                DotMatrixDraftCard(
-                    progressPercent = 64,
-                    draftTitle = "Orbital Physics",
-                    kindLabel = "GAME",
-                    roadmapState = AgenticRoadmapState(
-                        phase = AgenticPhase.BUILD,
-                        isRevision = true,
-                        focusingOnStep = "Patching score multiplier"
+        composeRule.mainClock.autoAdvance = false
+        composeRule.activity.runOnUiThread {
+            composeRule.activity.setContent {
+                ThemeProvider(
+                    themeProfile = ThemeProfile.COBALT_OBSIDIAN,
+                    moreVisualsEnabled = false,
+                    renderAmbientBackdrop = false
+                ) {
+                    DotMatrixDraftCard(
+                        progressPercent = 64,
+                        draftTitle = "Orbital Physics",
+                        kindLabel = "GAME",
+                        roadmapState = AgenticRoadmapState(
+                            phase = AgenticPhase.BUILD,
+                            isRevision = true,
+                            focusingOnStep = "Patching score multiplier"
+                        )
                     )
-                )
+                }
             }
         }
+        composeRule.mainClock.advanceTimeByFrame()
 
         composeRule.onNodeWithTag("creation_draft_stage_pill").assertIsDisplayed()
         composeRule.onNodeWithText("REVISE").assertIsDisplayed()
@@ -87,33 +96,37 @@ class TrdV12UiComponentsTest {
 
     @Test
     fun `reasoning status header toggles inline monospace accordion without modal and shows timer`() {
-        composeRule.setContent {
-            ThemeProvider(
-                themeProfile = ThemeProfile.COBALT_OBSIDIAN,
-                moreVisualsEnabled = false,
-                renderAmbientBackdrop = false
-            ) {
-                ReasoningStatusHeader(
-                    reasoningTrace = "Step 1: Checking local files\nStep 2: Patching manifest",
-                    streamingContent = "",
-                    isStreaming = false,
-                    activeToolStatus = null,
-                    elapsedSeconds = 12
-                )
+        composeRule.mainClock.autoAdvance = false
+        composeRule.activity.runOnUiThread {
+            composeRule.activity.setContent {
+                ThemeProvider(
+                    themeProfile = ThemeProfile.COBALT_OBSIDIAN,
+                    moreVisualsEnabled = false,
+                    renderAmbientBackdrop = false
+                ) {
+                    ReasoningStatusHeader(
+                        reasoningTrace = "Step 1: Checking local files\nStep 2: Patching manifest",
+                        streamingContent = "",
+                        isStreaming = false,
+                        activeToolStatus = null,
+                        elapsedSeconds = 12
+                    )
+                }
             }
         }
+        composeRule.mainClock.advanceTimeByFrame()
 
         composeRule.onNodeWithTag("reasoning_status_toggle").assertIsDisplayed()
         composeRule.onNodeWithTag("reasoning_inline_accordion").assertDoesNotExist()
 
         composeRule.onNodeWithTag("reasoning_status_toggle").performClick()
-        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(300L)
 
         composeRule.onNodeWithTag("reasoning_inline_accordion").assertIsDisplayed()
         composeRule.onNodeWithTag("reasoning_trace_panel").assertIsDisplayed()
 
         composeRule.onNodeWithTag("reasoning_status_toggle").performClick()
-        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(300L)
         composeRule.onNodeWithTag("reasoning_inline_accordion").assertDoesNotExist()
     }
 }

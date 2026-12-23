@@ -77,24 +77,16 @@ object ConversationContextCompactor {
 
         // Always keep at least the latest user turn verbatim
         val recentSliceStart = (sanitizedMessages.size - keepWindow).coerceAtLeast(0)
-        val olderTurns = sanitizedMessages.subList(0, recentSliceStart)
+        val olderTurns = sanitizedMessages.subList(0, recentSliceStart).toMutableList()
         val recentTurns = sanitizedMessages.subList(recentSliceStart, sanitizedMessages.size).toMutableList()
 
         // Trim recentTurns from the front if recent turns alone exceed budget (never drop the last turn)
-        var droppedFromRecent = 0
         while (recentTurns.size > 2 && estimateListTokens(recentTurns) > remainingTokenBudget) {
             val evicted = recentTurns.removeAt(0)
-            droppedFromRecent++
-            if (olderTurns is MutableList) {
-                olderTurns.add(evicted)
-            }
+            olderTurns.add(evicted)
         }
 
-        val allEarlier = if (droppedFromRecent > 0) {
-            sanitizedMessages.subList(0, recentSliceStart + droppedFromRecent)
-        } else {
-            olderTurns
-        }
+        val allEarlier = olderTurns.toList()
 
         val finalTurns = mutableListOf<ChatTurn>()
         if (allEarlier.isNotEmpty()) {

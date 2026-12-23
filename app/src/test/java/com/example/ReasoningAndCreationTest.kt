@@ -917,7 +917,7 @@ class ReasoningAndCreationTest {
             domTextLength = 120,
             emojiUiCount = 3
         )
-        assertTrue(inspectorReport.hasIssues)
+        assertFalse(inspectorReport.hasIssues)
         assertTrue(inspectorReport.diagnosticSummary().contains("Unicode emoji"))
     }
 

@@ -103,29 +103,33 @@ class DreamingConsolidationWorker(
                 }
             }
 
-            // 2. Extract durable user constraints / decisions from recent conversation turns
+            // 2. Extract durable user constraints / decisions only from project/plan sessions with explicit constraint phrasing
             if (conversationId.isNotBlank()) {
-                val msgs = db.messageDao().listByConversation(conversationId).takeLast(12)
-                val userConstraints = msgs
-                    .filter { it.role == "user" && it.content.length in 16..360 }
-                    .filter { m ->
-                        val lower = m.content.lowercase()
-                        "always " in lower || "never " in lower || "use " in lower ||
-                            "prefer " in lower || "preserve " in lower || "remember " in lower ||
-                            "theme" in lower || "palette" in lower || "architecture" in lower
-                    }
-                    .takeLast(3)
-
-                if (userConstraints.isNotEmpty()) {
-                    val convTitle = "Session preferences & constraints"
-                    val body = userConstraints.joinToString("\n") { "- ${it.content.replace('\n', ' ').trim().take(200)}" }
-                    memoryBank.saveMemory(
-                        projectId = projectId,
-                        title = convTitle,
-                        content = body,
-                        type = "decision",
-                        tags = listOf("preferences", "session")
+                val hasProjectActivity = recentPatches.isNotEmpty() ||
+                    container.aioSandboxVfs.readManifest(projectId) != null ||
+                    runCatching { container.planRoadmapManager.loadOrRehydrate(projectId).points.isNotEmpty() }.getOrDefault(false)
+                if (hasProjectActivity) {
+                    val msgs = db.messageDao().listByConversation(conversationId).takeLast(12)
+                    val explicitDirectiveRegex = Regex(
+                        """^\s*(?:please\s+)?(?:always|never|preserve|prefer|remember that)\b|\b(?:always preserve|never remove|prefer using)\b""",
+                        RegexOption.IGNORE_CASE
                     )
+                    val userConstraints = msgs
+                        .filter { it.role == "user" && it.content.length in 16..360 }
+                        .filter { m -> explicitDirectiveRegex.containsMatchIn(m.content) }
+                        .takeLast(3)
+
+                    if (userConstraints.isNotEmpty()) {
+                        val convTitle = "Session preferences & constraints"
+                        val body = userConstraints.joinToString("\n") { "- ${it.content.replace('\n', ' ').trim().take(200)}" }
+                        memoryBank.saveMemory(
+                            projectId = projectId,
+                            title = convTitle,
+                            content = body,
+                            type = "decision",
+                            tags = listOf("preferences", "session")
+                        )
+                    }
                 }
             }
 

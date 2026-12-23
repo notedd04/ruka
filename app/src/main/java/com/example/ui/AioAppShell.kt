@@ -390,6 +390,8 @@ fun AioAppShell(
     val planModeEnabled by chatViewModel.planModeEnabled.collectAsStateWithLifecycle()
     val pendingPlanProposal by chatViewModel.pendingPlanProposal.collectAsStateWithLifecycle()
     val firstProjectStoragePromptVisible by chatViewModel.firstProjectStoragePromptVisible.collectAsStateWithLifecycle()
+    val restoredComposerDraft by chatViewModel.restoredComposerDraft.collectAsStateWithLifecycle()
+    val activeStepExecution by chatViewModel.activeStepExecution.collectAsStateWithLifecycle()
 
     var showDuskSheet by rememberSaveable { mutableStateOf(false) }
     var duskInitialProjectId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -473,6 +475,8 @@ fun AioAppShell(
     val rateLimitAskPrompt by chatViewModel.rateLimitAskPrompt.collectAsStateWithLifecycle()
     val emptyReplyPrompt by chatViewModel.emptyReplyPrompt.collectAsStateWithLifecycle()
     val recoverableJournal by chatViewModel.recoverableJournal.collectAsStateWithLifecycle()
+    val activeAgentEvents by chatViewModel.activeAgentEvents.collectAsStateWithLifecycle()
+    val interruptedRuns by chatViewModel.interruptedRuns.collectAsStateWithLifecycle()
     val activeSyncCursor by mainViewModel.activeSyncCursor.collectAsStateWithLifecycle()
     val pendingFixPrompt by PendingCreationFixBus.pendingPrompt.collectAsStateWithLifecycle()
     val pendingFixRequest by PendingCreationFixBus.pendingRequest.collectAsStateWithLifecycle()
@@ -712,6 +716,24 @@ fun AioAppShell(
                                 },
                                 onExportMarkdown = { c, msgs -> chatViewModel.exportConversationMarkdown(c, msgs) },
                                 onDismissError = { chatViewModel.clearError() },
+                                onRetryError = {
+                                    val blockedId = roadmapState?.blockedPointId
+                                    if (!blockedId.isNullOrBlank()) {
+                                        chatViewModel.retryBlockedPoint(
+                                            pointId = blockedId,
+                                            workspaceId = preferences.activeWorkspaceId,
+                                            workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                            knowledgeContextSummary = workspaceKnowledgeSummary,
+                                            catalog = catalog
+                                        )
+                                    } else {
+                                        chatViewModel.regenerateLastResponse(
+                                            workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                            knowledgeContextSummary = workspaceKnowledgeSummary,
+                                            catalog = catalog
+                                        )
+                                    }
+                                },
                                 onApproveTool = { msgId, invId -> chatViewModel.approveToolConfirmation(msgId, invId) },
                                 onSkipTool = { msgId, invId -> chatViewModel.skipToolConfirmation(msgId, invId) },
                                 starredCreationIds = starredCreationIds,
@@ -812,6 +834,10 @@ fun AioAppShell(
                                         catalog = catalog
                                     )
                                 },
+                                onDismissPlanProposal = { chatViewModel.dismissPlanProposal() },
+                                restoredComposerDraft = restoredComposerDraft,
+                                onConsumeRestoredDraft = { chatViewModel.consumeRestoredComposerDraft() },
+                                activeStepExecution = activeStepExecution,
                                 firstProjectStoragePromptVisible = firstProjectStoragePromptVisible,
                                 defaultStorageBackend = preferences.defaultStorageBackend,
                                 onSelectFirstProjectStorage = { backend -> chatViewModel.confirmFirstProjectStorage(backend) },
@@ -831,10 +857,22 @@ fun AioAppShell(
                                     chatViewModel.editPlanPoint(pointId, newTitle, newCheckHint)
                                 },
                                 onRetryBlockedPoint = { pointId ->
-                                    chatViewModel.retryBlockedPoint(pointId)
+                                    chatViewModel.retryBlockedPoint(
+                                        pointId = pointId,
+                                        workspaceId = preferences.activeWorkspaceId,
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
                                 },
                                 onSkipBlockedPoint = { pointId ->
-                                    chatViewModel.skipBlockedPoint(pointId)
+                                    chatViewModel.skipBlockedPoint(
+                                        pointId = pointId,
+                                        workspaceId = preferences.activeWorkspaceId,
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
                                 },
                                 onRevertPlanChange = {
                                     chatViewModel.revertPlanChange()
@@ -864,6 +902,27 @@ fun AioAppShell(
                                 onSyncRemoteChats = { chatViewModel.syncRemoteChats() },
                                 geminiConnectionMode = preferences.geminiConnectionMode,
                                 activeWebAccountId = preferences.activeWebAccountId,
+                                dockedCallTray = if (voiceCallState.isOpen && voiceCallState.isMinimized) {
+                                    {
+                                        com.example.ui.components.FloatingCallTray(
+                                            state = voiceCallState,
+                                            owningChatTitle = voiceCallState.boundConversationTitle?.takeIf { it.isNotBlank() }
+                                                ?: conversations.firstOrNull { it.id == activeConvId }?.title?.ifBlank { "Current chat" }
+                                                ?: "Current chat",
+                                            reducedMotionEnabled = preferences.reducedMotionEnabled,
+                                            leftHandedTrayEnabled = preferences.leftHandedTrayEnabled,
+                                            onExpandToFullCall = { chatViewModel.setVoiceCallMinimized(false) },
+                                            onToggleMute = { chatViewModel.toggleMuteVoice() },
+                                            onEndCall = { chatViewModel.stopVoiceCall() },
+                                            onCycleAudioRoute = { chatViewModel.cycleVoiceAudioRoute() },
+                                            onInterruptSpeaking = { chatViewModel.interruptVoiceAndListen() },
+                                            onSendTypedMessage = { text ->
+                                                chatViewModel.sendTypedMessageInActiveVoiceCall(text)
+                                            },
+                                            onJumpToChat = { navigateTo("chat") }
+                                        )
+                                    }
+                                } else null,
                                 recoverableJournal = recoverableJournal,
                                 onContinueRecoveredJournal = { chatViewModel.continueRecoveredJournal() },
                                 onRetryRecoveredJournal = {
@@ -874,6 +933,17 @@ fun AioAppShell(
                                     )
                                 },
                                 onDismissRecoveredJournal = { chatViewModel.dismissRecoveredJournal() },
+                                agentEvents = activeAgentEvents,
+                                interruptedRuns = interruptedRuns,
+                                onResumeInterruptedRun = { run ->
+                                    chatViewModel.resumeInterruptedRun(
+                                        item = run,
+                                        workspaceSystemPrompt = activeWorkspace?.systemInstructions.orEmpty(),
+                                        knowledgeContextSummary = workspaceKnowledgeSummary,
+                                        catalog = catalog
+                                    )
+                                },
+                                onDismissInterruptedRun = { runId -> chatViewModel.dismissInterruptedRun(runId) },
                                 onDeleteConversationWithRemote = { convId, alsoDeleteRemote ->
                                     chatViewModel.deleteConversationWithRemote(convId, alsoDeleteRemote)
                                 }
@@ -1187,7 +1257,7 @@ fun AioAppShell(
                             Icon(
                                 imageVector = Icons.Outlined.CloudOff,
                                 contentDescription = stringResource(R.string.cd_offline_status),
-                                tint = Color(0xFFFCA5A5),
+                                tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
@@ -1248,33 +1318,33 @@ fun AioAppShell(
                     }
                 }
             }
-        }
 
-        if (voiceCallState.isOpen && voiceCallState.isMinimized) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(bottom = if (currentRoute == "chat") 150.dp else 86.dp)
-            ) {
-                com.example.ui.components.FloatingCallTray(
-                    state = voiceCallState,
-                    owningChatTitle = voiceCallState.boundConversationTitle?.takeIf { it.isNotBlank() }
-                        ?: conversations.firstOrNull { it.id == activeConvId }?.title?.ifBlank { "Current chat" }
-                        ?: "Current chat",
-                    reducedMotionEnabled = preferences.reducedMotionEnabled,
-                    leftHandedTrayEnabled = preferences.leftHandedTrayEnabled,
-                    onExpandToFullCall = { chatViewModel.setVoiceCallMinimized(false) },
-                    onToggleMute = { chatViewModel.toggleMuteVoice() },
-                    onEndCall = { chatViewModel.stopVoiceCall() },
-                    onCycleAudioRoute = { chatViewModel.cycleVoiceAudioRoute() },
-                    onInterruptSpeaking = { chatViewModel.interruptVoiceAndListen() },
-                    onSendTypedMessage = { text ->
-                        chatViewModel.sendTypedMessageInActiveVoiceCall(text)
-                    },
-                    onJumpToChat = { navigateTo("chat") }
-                )
+            if (voiceCallState.isOpen && voiceCallState.isMinimized && currentRoute != "chat") {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(bottom = if (showBottomNav) 84.dp else 12.dp)
+                ) {
+                    com.example.ui.components.FloatingCallTray(
+                        state = voiceCallState,
+                        owningChatTitle = voiceCallState.boundConversationTitle?.takeIf { it.isNotBlank() }
+                            ?: conversations.firstOrNull { it.id == activeConvId }?.title?.ifBlank { "Current chat" }
+                            ?: "Current chat",
+                        reducedMotionEnabled = preferences.reducedMotionEnabled,
+                        leftHandedTrayEnabled = preferences.leftHandedTrayEnabled,
+                        onExpandToFullCall = { chatViewModel.setVoiceCallMinimized(false) },
+                        onToggleMute = { chatViewModel.toggleMuteVoice() },
+                        onEndCall = { chatViewModel.stopVoiceCall() },
+                        onCycleAudioRoute = { chatViewModel.cycleVoiceAudioRoute() },
+                        onInterruptSpeaking = { chatViewModel.interruptVoiceAndListen() },
+                        onSendTypedMessage = { text ->
+                            chatViewModel.sendTypedMessageInActiveVoiceCall(text)
+                        },
+                        onJumpToChat = { navigateTo("chat") }
+                    )
+                }
             }
         }
 

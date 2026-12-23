@@ -16,6 +16,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 data class ProjectPreflightResult(
     val ok: Boolean,
@@ -55,12 +56,23 @@ class ProjectWebViewLoader(
     private val context: Context,
     private val vfs: AioSandboxVfs = AioSandboxVfs(context)
 ) {
+    private val pathIndexCache = ConcurrentHashMap<String, Map<String, String>>()
+
     companion object {
-        private val CORS_HEADERS = mapOf(
-            "Access-Control-Allow-Origin" to "*",
-            "Access-Control-Allow-Methods" to "GET, POST, OPTIONS",
-            "Access-Control-Allow-Headers" to "*"
-        )
+        fun corsHeadersForOrigin(origin: String?): Map<String, String> = buildMap {
+            if (!origin.isNullOrBlank()) {
+                put("Access-Control-Allow-Origin", origin)
+            }
+            put("Vary", "Origin")
+            put("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            put("Access-Control-Allow-Headers", "*")
+        }
+
+        fun corsHeadersForSlug(slug: String?): Map<String, String> {
+            val clean = slug?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
+            val origin = clean?.let { "https://p-$it.aio.local" }
+            return corsHeadersForOrigin(origin)
+        }
 
         fun mimeTypeForPath(path: String): String {
             val clean = path.substringBefore('?').substringBefore('#').lowercase(Locale.US)
@@ -269,9 +281,22 @@ class ProjectWebViewLoader(
     ): WebResourceResponse? {
         val reqUri = request?.url ?: return null
         val method = request.method?.uppercase(Locale.US) ?: "GET"
+        val hostSlug = resolveHostSlug(reqUri)
+        val expectedSlug = expectedProjectSlug?.trim()?.takeIf { it.isNotBlank() }
+        val corsHeaders = corsHeadersForSlug(expectedSlug ?: hostSlug)
+
+        if (expectedSlug != null && hostSlug != null && !hostSlug.equals(expectedSlug, ignoreCase = true)) {
+            onDiagnosticError?.invoke("Blocked cross-project request to p-$hostSlug.aio.local from project $expectedSlug")
+            return textErrorResponse(
+                403,
+                "Forbidden",
+                "403 Forbidden: cross-project access from $expectedSlug to $hostSlug is blocked",
+                corsHeaders
+            )
+        }
 
         if (method == "OPTIONS") {
-            return WebResourceResponse("text/plain", "UTF-8", 204, "No Content", CORS_HEADERS, ByteArrayInputStream(ByteArray(0)))
+            return WebResourceResponse("text/plain", "UTF-8", 204, "No Content", corsHeaders, ByteArrayInputStream(ByteArray(0)))
         }
 
         // Handle bundled vendor libraries (e.g. Three.js offline assets)
@@ -280,15 +305,15 @@ class ProjectWebViewLoader(
             val mime = mimeTypeForPath(bundledPath)
             val stream = runCatching { context.applicationContext.assets.open(bundledPath) }.getOrNull()
             if (stream != null) {
-                return WebResourceResponse(mime, "UTF-8", 200, "OK", CORS_HEADERS, stream)
+                return WebResourceResponse(mime, "UTF-8", 200, "OK", corsHeaders, stream)
             }
         }
 
-        val hostSlug = resolveHostSlug(reqUri) ?: return null
-        val targetSlug = expectedProjectSlug?.takeIf { it.isNotBlank() } ?: hostSlug
+        val effectiveHostSlug = hostSlug ?: return null
+        val targetSlug = expectedSlug ?: effectiveHostSlug
         val projectRoot = File(vfs.workRoot, targetSlug)
         if (!projectRoot.exists()) {
-            return textErrorResponse(404, "Not Found", "Project root missing: /projects/$targetSlug/")
+            return textErrorResponse(404, "Not Found", "Project root missing: /projects/$targetSlug/", corsHeaders)
         }
 
         val rawPath = reqUri.encodedPath.orEmpty()
@@ -304,23 +329,30 @@ class ProjectWebViewLoader(
                 manifest = manifest,
                 relPath = entry,
                 revision = manifest?.currentRevision ?: expectedRevision,
+                corsHeaders = corsHeaders,
                 rangeHeader = request.requestHeaders?.entries?.firstOrNull { it.key.equals("Range", true) }?.value,
                 mainEntryHtmlTransform = mainEntryHtmlTransform,
                 onDiagnosticError = onDiagnosticError
             )
         }
 
-        // Check path traversal explicitly (LD7)
-        if (decodedPath.contains("..") || rawPath.contains("%2e%2e", ignoreCase = true) || normalizedSub.startsWith("/")) {
+        // Check path traversal explicitly (LD7), including backslashes, null bytes, and double-encoding
+        if (decodedPath.contains("..") ||
+            decodedPath.contains('\\') ||
+            decodedPath.contains('\u0000') ||
+            rawPath.contains("%2e%2e", ignoreCase = true) ||
+            rawPath.contains("%252e", ignoreCase = true) ||
+            normalizedSub.startsWith("/")
+        ) {
             onDiagnosticError?.invoke("Blocked path traversal attempt: $decodedPath")
-            return textErrorResponse(403, "Forbidden", "403 Forbidden: path traversal outside project root is blocked ($decodedPath)")
+            return textErrorResponse(403, "Forbidden", "403 Forbidden: path traversal outside project root is blocked ($decodedPath)", corsHeaders)
         }
 
         val manifest = vfs.readManifestFileCompat(projectRoot)
         if ((normalizedSub.equals("favicon.ico", true) || normalizedSub.equals("favicon.png", true)) &&
             !File(projectRoot, normalizedSub).exists()
         ) {
-            return WebResourceResponse("image/x-icon", "UTF-8", 200, "OK", CORS_HEADERS, ByteArrayInputStream(ByteArray(0)))
+            return WebResourceResponse("image/x-icon", "UTF-8", 200, "OK", corsHeaders, ByteArrayInputStream(ByteArray(0)))
         }
 
         val rangeHeader = request.requestHeaders?.entries?.firstOrNull { it.key.equals("Range", true) }?.value
@@ -329,10 +361,31 @@ class ProjectWebViewLoader(
             manifest = manifest,
             relPath = normalizedSub,
             revision = manifest?.currentRevision ?: expectedRevision,
+            corsHeaders = corsHeaders,
             rangeHeader = rangeHeader,
             mainEntryHtmlTransform = mainEntryHtmlTransform,
             onDiagnosticError = onDiagnosticError
         )
+    }
+
+    private fun getOrBuildPathIndex(projectRoot: File, revision: Int): Map<String, String> {
+        val cacheKey = "${projectRoot.absolutePath}::$revision"
+        pathIndexCache[cacheKey]?.let { return it }
+        val built = buildMap {
+            projectRoot.walkTopDown()
+                .filter { f ->
+                    if (!f.isFile) return@filter false
+                    val r = f.relativeTo(projectRoot).path.replace('\\', '/')
+                    !r.startsWith(".history/")
+                }
+                .forEach { f ->
+                    val r = f.relativeTo(projectRoot).path.replace('\\', '/')
+                    put(r.lowercase(Locale.US), r)
+                }
+        }
+        if (pathIndexCache.size > 32) pathIndexCache.clear()
+        pathIndexCache[cacheKey] = built
+        return built
     }
 
     private fun serveRelativePath(
@@ -340,6 +393,7 @@ class ProjectWebViewLoader(
         manifest: VfsManifest?,
         relPath: String,
         revision: Int,
+        corsHeaders: Map<String, String>,
         rangeHeader: String?,
         mainEntryHtmlTransform: ((String) -> String)?,
         onDiagnosticError: ((String) -> Unit)?
@@ -348,7 +402,7 @@ class ProjectWebViewLoader(
         val candidate = vfs.resolveSafePath(projectRoot, cleanRel)
             ?: run {
                 onDiagnosticError?.invoke("Forbidden path outside project sandbox: $cleanRel")
-                return textErrorResponse(403, "Forbidden", "403 Forbidden: $cleanRel")
+                return textErrorResponse(403, "Forbidden", "403 Forbidden: $cleanRel", corsHeaders)
             }
 
         var resolvedFile: File? = when {
@@ -378,22 +432,18 @@ class ProjectWebViewLoader(
         }
 
         if (resolvedFile == null) {
-            // Exact case check & near-miss error (LD3)
-            val nearMiss = projectRoot.walkTopDown()
-                .filter { it.isFile && !it.path.contains("${File.separator}.history${File.separator}") }
-                .firstOrNull { f ->
-                    val r = f.relativeTo(projectRoot).path.replace('\\', '/')
-                    r.equals(cleanRel, ignoreCase = true) || r.equals("src/$cleanRel", ignoreCase = true)
-                }
-            if (nearMiss != null) {
-                val actualRel = nearMiss.relativeTo(projectRoot).path.replace('\\', '/')
+            // Exact case check & near-miss error via cached index (no repeated disk walks on 404)
+            val index = getOrBuildPathIndex(projectRoot, revision)
+            val actualRel = index[cleanRel.lowercase(Locale.US)]
+                ?: index["src/$cleanRel".lowercase(Locale.US)]
+            if (actualRel != null) {
                 val msg = "Case-sensitivity mismatch: you wrote '$cleanRel', the file is '$actualRel'"
                 onDiagnosticError?.invoke(msg)
-                return textErrorResponse(404, "Not Found", msg)
+                return textErrorResponse(404, "Not Found", msg, corsHeaders)
             }
             val msg = "404 Not Found: '$cleanRel' does not exist in /projects/${projectRoot.name}/"
             onDiagnosticError?.invoke(msg)
-            return textErrorResponse(404, "Not Found", msg)
+            return textErrorResponse(404, "Not Found", msg, corsHeaders)
         }
 
         val mime = mimeTypeForPath(resolvedFile.name)
@@ -408,7 +458,7 @@ class ProjectWebViewLoader(
             val rawHtml = runCatching { resolvedFile.readText(Charsets.UTF_8) }.getOrDefault("")
             val transformed = mainEntryHtmlTransform(rawHtml).toByteArray(Charsets.UTF_8)
             val headers = buildMap {
-                putAll(CORS_HEADERS)
+                putAll(corsHeaders)
                 put("ETag", etag)
                 put("Cache-Control", "no-cache")
                 put("Accept-Ranges", "bytes")
@@ -426,14 +476,19 @@ class ProjectWebViewLoader(
                     "UTF-8",
                     416,
                     "Range Not Satisfiable",
-                    CORS_HEADERS + mapOf("Content-Range" to "bytes */$totalLength"),
+                    corsHeaders + mapOf("Content-Range" to "bytes */$totalLength"),
                     ByteArrayInputStream(ByteArray(0))
                 )
             val fis = FileInputStream(resolvedFile)
-            skipFully(fis, range.start)
+            try {
+                skipFully(fis, range.start)
+            } catch (t: Throwable) {
+                runCatching { fis.close() }
+                throw t
+            }
             val bounded = BoundedFileRangeInputStream(fis, range.contentLength)
             val headers = buildMap {
-                putAll(CORS_HEADERS)
+                putAll(corsHeaders)
                 put("ETag", etag)
                 put("Cache-Control", "no-cache")
                 put("Accept-Ranges", "bytes")
@@ -445,7 +500,7 @@ class ProjectWebViewLoader(
         }
 
         val headers = buildMap {
-            putAll(CORS_HEADERS)
+            putAll(corsHeaders)
             put("ETag", etag)
             put("Cache-Control", "no-cache")
             put("Accept-Ranges", "bytes")
@@ -468,14 +523,19 @@ class ProjectWebViewLoader(
         }
     }
 
-    private fun textErrorResponse(status: Int, reason: String, body: String): WebResourceResponse {
+    private fun textErrorResponse(
+        status: Int,
+        reason: String,
+        body: String,
+        corsHeaders: Map<String, String> = corsHeadersForSlug(null)
+    ): WebResourceResponse {
         val bytes = body.toByteArray(Charsets.UTF_8)
         return WebResourceResponse(
             "text/plain",
             "UTF-8",
             status,
             reason,
-            CORS_HEADERS + mapOf("Cache-Control" to "no-store", "Content-Length" to bytes.size.toString()),
+            corsHeaders + mapOf("Cache-Control" to "no-store", "Content-Length" to bytes.size.toString()),
             ByteArrayInputStream(bytes)
         )
     }

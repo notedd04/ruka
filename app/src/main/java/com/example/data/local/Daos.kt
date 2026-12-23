@@ -312,8 +312,8 @@ interface LocalSourceArtifactDao {
 
 @Dao
 interface FileCacheDao {
-    @Query("SELECT * FROM file_cache WHERE path = :path LIMIT 1")
-    suspend fun getByPath(path: String): FileCacheEntity?
+    @Query("SELECT * FROM file_cache WHERE projectId = :projectId AND path = :path LIMIT 1")
+    suspend fun getByProjectAndPath(projectId: String, path: String): FileCacheEntity?
 
     @Query("SELECT * FROM file_cache WHERE projectId = :projectId ORDER BY lastModifiedAt DESC")
     suspend fun listByProject(projectId: String): List<FileCacheEntity>
@@ -327,11 +327,11 @@ interface FileCacheDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: FileCacheEntity)
 
-    @Query("UPDATE file_cache SET lastReadAt = :readAt WHERE path = :path")
-    suspend fun touchReadAt(path: String, readAt: Long)
+    @Query("UPDATE file_cache SET lastReadAt = :readAt WHERE projectId = :projectId AND path = :path")
+    suspend fun touchReadAt(projectId: String, path: String, readAt: Long)
 
-    @Query("DELETE FROM file_cache WHERE path = :path")
-    suspend fun deleteByPath(path: String)
+    @Query("DELETE FROM file_cache WHERE projectId = :projectId AND path = :path")
+    suspend fun deleteByProjectAndPath(projectId: String, path: String)
 
     @Query("DELETE FROM file_cache WHERE projectId = :projectId")
     suspend fun deleteByProject(projectId: String)
@@ -644,6 +644,9 @@ interface RemoteChatBindingDao {
 
     @Query("DELETE FROM remote_chat_bindings WHERE localConversationId = :convId")
     suspend fun deleteForConversation(convId: String)
+
+    @Query("DELETE FROM remote_chat_bindings WHERE localConversationId = :convId AND accountId = :accountId")
+    suspend fun deleteForConversationAndAccount(convId: String, accountId: String)
 }
 
 @Dao
@@ -758,6 +761,9 @@ interface AgentPersistenceDao {
 
     @Query("SELECT * FROM agent_events WHERE runId = :runId ORDER BY createdAtMillis ASC")
     suspend fun listEventsForRun(runId: String): List<AgentEventEntity>
+
+    @Query("SELECT * FROM agent_events WHERE conversationId = :conversationId ORDER BY createdAtMillis ASC")
+    fun observeEventsForConversation(conversationId: String): Flow<List<AgentEventEntity>>
 }
 
 

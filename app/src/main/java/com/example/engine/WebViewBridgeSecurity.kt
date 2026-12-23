@@ -49,6 +49,7 @@ object WebViewBridgeSecurity {
         val args = when (val rawArgs = obj.opt("args")) {
             is JSONObject -> rawArgs
             is String -> if (rawArgs.isBlank()) JSONObject() else runCatching { JSONObject(rawArgs) }.getOrDefault(JSONObject())
+            null -> JSONObject()
             else -> JSONObject()
         }
         return ParsedBridgeMessage(id = id, method = method, args = args)

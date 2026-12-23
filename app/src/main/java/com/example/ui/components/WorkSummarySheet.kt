@@ -50,7 +50,8 @@ import com.example.engine.AgentEvent
 fun WorkSummarySheet(
     events: List<AgentEvent>,
     thinkingTrace: String,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    planPoints: List<com.example.engine.PlanPoint> = emptyList()
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -60,6 +61,12 @@ fun WorkSummarySheet(
     val files = remember(events) { events.filterIsInstance<AgentEvent.FileChanged>() }
     val checks = remember(events) { events.filterIsInstance<AgentEvent.CheckResult>() }
     val tools = remember(events) { events.filterIsInstance<AgentEvent.ToolResult>() }
+    val thinkingDeltas = remember(events) { events.filterIsInstance<AgentEvent.ThinkingDelta>() }
+    val effectiveThinking = remember(thinkingTrace, thinkingDeltas) {
+        thinkingTrace.ifBlank {
+            thinkingDeltas.joinToString("\n\n") { it.delta.trim() }.trim()
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -98,9 +105,21 @@ fun WorkSummarySheet(
             ) {
                 when (selectedTab) {
                     0 -> {
-                        if (steps.isEmpty() && tools.isEmpty()) {
+                        if (steps.isEmpty() && tools.isEmpty() && planPoints.isEmpty()) {
                             item { EmptySummaryHint("No steps recorded yet.") }
                         } else {
+                            items(planPoints) { pt ->
+                                SummaryRowCard(
+                                    title = "${pt.id} · ${pt.title}",
+                                    subtitle = pt.evidence.ifBlank { pt.deliverable.ifBlank { pt.checkHint } },
+                                    status = when (pt.status) {
+                                        com.example.engine.PlanPointStatus.DONE -> "COMPLETED"
+                                        com.example.engine.PlanPointStatus.BLOCKED -> "FAILED"
+                                        com.example.engine.PlanPointStatus.SKIPPED -> "OK"
+                                        else -> pt.status.name
+                                    }
+                                )
+                            }
                             items(steps) { step ->
                                 SummaryRowCard(
                                     title = "${step.stepId} · ${step.title}",
@@ -190,7 +209,7 @@ fun WorkSummarySheet(
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Text(
-                                        text = thinkingTrace.ifBlank { "No reasoning trace captured for this turn." },
+                                        text = effectiveThinking.ifBlank { "No reasoning trace captured for this turn." },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )

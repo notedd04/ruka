@@ -134,7 +134,10 @@ class AioCreationCatalogTest {
         val project = LegacyHtmlNormalizer.buildLegacyBundle("auto", "", "", sampleAio)
         assertEquals(CreationCategory.QUIZ_FORM, project.category)
         assertEquals("Capital Quiz", project.title)
-        assertEquals(setOf("Score.kt"), project.nativeFiles.keys)
+        assertTrue(project.nativeFiles.containsKey("Score.kt"))
+        assertTrue(project.nativeFiles.containsKey("AioMultiplayerTransport.kt"))
+        assertTrue(project.nativeFiles.containsKey("CapitalQuizBridge.kt"))
+        assertTrue(project.nativeFiles.containsKey("CapitalQuizFacade.java"))
         assertTrue(project.htmlContent.contains("QUESTIONS"))
     }
 

@@ -175,4 +175,39 @@ class V01ReliabilitySweepTest {
             db.close()
         }
     }
+
+    @Test
+    fun `dusk compiler catches unclosed delimiters and strings while allowing Kotlin raw strings`() {
+        val validRaw = mapOf(
+            "app/src/main/java/com/demo/MainActivity.kt" to """
+                package com.demo
+                class MainActivity {
+                    val json = ${"\"\"\""}{"msg": "unclosed { ( [ in raw string is valid"}${"\"\"\""}
+                }
+            """.trimIndent(),
+            "app/build.gradle.kts" to "android {\n}\n",
+            "app/src/main/AndroidManifest.xml" to """<manifest package="com.demo"><application/></manifest>"""
+        )
+        val okReport = DuskProjectCompiler.compileAndCheck("v01_raw_ok", validRaw, isExplicitUserRetry = true)
+        assertTrue("Valid Kotlin raw string must pass: ${okReport.toCompactSummary()}", okReport.passed)
+
+        val badDelims = mapOf(
+            "app/src/main/java/com/demo/Broken.kt" to "package com.demo\nfun f(x: Int {\n    val items = listOf(1, 2\n    val a = arr[0\n}\n",
+            "app/build.gradle.kts" to "android {\n}\n",
+            "app/src/main/AndroidManifest.xml" to """<manifest package="com.demo"><application/></manifest>"""
+        )
+        val badReport = DuskProjectCompiler.compileAndCheck("v01_bad_delim", badDelims, isExplicitUserRetry = true)
+        assertFalse("Unclosed paren/bracket must fail", badReport.passed)
+        assertTrue(badReport.findings.any { it.message.contains("parenthesis") })
+        assertTrue(badReport.findings.any { it.message.contains("bracket") })
+
+        val badString = mapOf(
+            "app/src/main/java/com/demo/BadStr.kt" to "package com.demo\nval s = \"hello\n",
+            "app/build.gradle.kts" to "android {\n}\n",
+            "app/src/main/AndroidManifest.xml" to """<manifest package="com.demo"><application/></manifest>"""
+        )
+        val strReport = DuskProjectCompiler.compileAndCheck("v01_bad_str", badString, isExplicitUserRetry = true)
+        assertFalse("Unclosed string literal must fail", strReport.passed)
+        assertTrue(strReport.findings.any { it.message.contains("string literal") })
+    }
 }

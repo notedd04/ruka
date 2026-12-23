@@ -92,6 +92,134 @@ object AioSkillRegistry {
             """.trimIndent()
         ),
         AioDomainSkill(
+            id = "motion_director",
+            title = "Motion Graphics, Showreel & Timeline Director",
+            category = ArtifactCategory.ANIMATION_MOTION,
+            keywords = Regex(
+                """\b(?:motion\s*graphics?|showreel|reel|launch\s*video|product\s*video|title\s*sequence|intro\s*animation|kinetic\s*type|kinetic\s*typography|roast\s*battle|roller\s*coaster|style\s*shift|storyboard|cutscene|trailer|promo\s*video|timeline\s*animation|choreograph(?:y|ed)?|transition(?:s)?|lyric\s*video)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            instructions = """
+                - Build a true **multi-beat directed sequence** using `aio.timeline([{at, dur, ease, onStart, onUpdate}], {loop, onDone})` with explicit Play/Pause/Scrub/Restart controls, beat counter, and aspect toggle (`16:9` / `9:16`).
+                - Plan 4–6 distinct visual beats (Hook 0–2s → Escalation → Signature Morph/Style Shift → Peak Climax → Clean End Card/CTA) using bold kinetic typography, masked reveals, parallax layers, camera whip-pans/zooms, and rhythm-matched cuts.
+                - Use intentional palette shifts per beat (e.g., daylight editorial → ink blueprint → crisp pixel → high-contrast climax) with zero muddy neon gradients or static text fades.
+                - Sync procedural WebAudio hits (`aio.sfx.fx`) to every beat transition and camera impact, and honor `prefers-reduced-motion` cleanly.
+                - Keep frame 1 visually arresting with immediate motion and crisp safe-area HUD padding (`env(safe-area-inset-top/bottom)`).
+            """.trimIndent()
+        ),
+        AioDomainSkill(
+            id = "pixel_and_rig_art",
+            title = "Procedural Pixel Art & Layered 2D Character Rigs",
+            category = ArtifactCategory.GAME,
+            keywords = Regex(
+                """\b(?:pixel\s*art|pixel(?:ated)?|8-?bit|16-?bit|retro\s*sprite|sprite\s*sheet|chiptune|fighter|fighting\s*game|brawler|beat\s*em\s*up|platformer|metroidvania|boss\s*fight|character\s*rig|2d\s*rig|animation\s*cycle|side\s*scroller|arcade\s*fighter)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            instructions = """
+                - Generate **real procedural offscreen `<canvas>` sprite sheets** or **layered 2D articulated rigs** (torso, head, limbs, weapon, cape/hair secondary motion) with crisp palette ramps (highlight, mid, shadow, rim) — NEVER plain rectangles or untextured circles for characters.
+                - Apply `.aio-pixel` (`image-rendering: pixelated; crisp-edges`) and integer virtual resolution scaling for authentic pixel-art scenes with multi-plane parallax backdrops and atmospheric foreground silhouettes.
+                - Author distinct animated states: `idle`, `run/move`, `anticipation`, `attack/action`, `hurt/recoil`, `victory/KO` with squash-and-stretch, smear arcs on swings, and grounded contact shadows.
+                - Pair every character silhouette against its background using strong value contrast so combat and movement read effortlessly on a 360px phone screen.
+                - Cache procedurally drawn tiles and sprite frames once at boot so gameplay stays locked at 60fps.
+            """.trimIndent()
+        ),
+        AioDomainSkill(
+            id = "game_juice_and_audio",
+            title = "Peak Game Feel, Juice & Parametric WebAudio",
+            category = ArtifactCategory.GAME,
+            keywords = Regex(
+                """\b(?:juice|juicy|game\s*feel|peak\s*game|banger|addictive|satisfying|combo(?:s)?|hit\s*stop|screen\s*shake|particles?|procedural\s*audio|sfx|sound\s*effects|boss\s*rush|rogue(?:like|lite)|survivor|bullet\s*hell|vampire\s*survivors|action\s*game|arcade|shooter|racer|drift)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            instructions = """
+                - Wire `aio.juice` on every meaningful collision and pickup: `hitstop(35–75)` freeze frames on heavy blows, directional `shake()` / `offset(mag)`, crisp white `flash()`, radial `burst(x,y,n)` particles, `pop(el)` HUD bumps, and rising `floatText(x,y,'+100')` callouts.
+                - Synthesize punchy tactile sound via `aio.sfx.fx({freq, slide, dur, wave, noise, decay, filter, combo, pitchVar})` with combo pitch escalation and subtle randomization so repeated hits never sound robotic; pair with `aio.haptic(...)` and a persisted mute toggle.
+                - Build tight responsive controls: input buffering, coyote time / forgiving hitboxes for platformers and dodges, progressive speed/wave ramp, crisp telegraphing before enemy attacks, and unmistakable win/combo feedback.
+                - Use declarative HTML hooks (`data-aio-sfx`, `data-aio-haptic`, `data-aio-juice="pop"`) on interactive HUD buttons so UI chrome feels alive too.
+                - Show live animated title action behind a crisp `"Tap to Start"` button, instant zero-latency retry, and persisted high score/best combo via `aio.store` / `AIO.saveData`.
+            """.trimIndent()
+        ),
+        AioDomainSkill(
+            id = "multiplayer_room_code",
+            title = "Multiplayer, Party & Room-Code Networking",
+            category = ArtifactCategory.GAME,
+            keywords = Regex(
+                """\b(?:multiplayer|multi-player|play\s+with\s+friends|with\s+friends|co-?op|coop|pvp|versus|1v1|2p|two\s*player|4\s*player|party\s*game|split\s*screen|pass\s*(?:and|&)\s*play|room\s*code|lobby|matchmak(?:e|ing)|online\s*game|lan\s*game|netcode)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            instructions = """
+                - Declare `@multiplayer room` (or `local` for couch/pass-and-play) and wire `aio.net` (`createRoom`, `joinRoom`, `send`, `on`, `players`, `leave`, `mode`) cleanly so the UI exposes a genuine Host/Join room-code lobby **plus** instant `"Play Solo vs Bots"` and `"Local 2P"` options so it is ALWAYS playable immediately.
+                - Report the honest transport mode badge in the lobby (`native-bridge` when backed by exported Kotlin `AioMultiplayerTransport`, `broadcast-local` across local tabs/WebViews, or `solo-bot` when offline) — NEVER fake an online connection!
+                - Keep state updates lightweight and deterministic (small JSON action packets, host-authoritative scoring/round timer, player slot colors & names, disconnect/rematch handling, clean end-of-round scoreboard).
+                - Author reusable host hooks cleanly so exporting via `AioNativeLibraryGenerator` automatically ships `AioMultiplayerTransport.kt`, `Bridge.kt`, and `Facade.java` ready to swap in Playroom, WebRTC/PeerJS, Nearby Connections, or Colyseus.
+                - Enforce 48px+ touch targets on lobby buttons, room-code copy/share (`AIO.share`), and ready toggles for easy thumb play.
+            """.trimIndent()
+        ),
+        AioDomainSkill(
+            id = "store_ready_polish",
+            title = "Store-Ready Publish & Monetization Hygiene",
+            category = ArtifactCategory.GAME,
+            keywords = Regex(
+                """\b(?:sell|monetize|publish|release|store\s*ready|itch\.?io|itch|crazygames|crazy\s*games|poki|steam|play\s*store|google\s*play|app\s*store|apk|commercial|export\s*game|ship\s*it|prep\s*to\s*sell)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            instructions = """
+                - Declare `@target itch|crazygames|poki|android` in the header so AIO compiles store metadata and evaluates publish readiness (`AioNativeLibraryGenerator.evaluatePublishReadiness`).
+                - Enforce store-safe hygiene: wrap ALL `localStorage` access in `try/catch` (or use `aio.store`), avoid external CDN fetches when targeting `poki`, include a crisp visible mute button, pause menu, credits/controls sheet, and instant retry.
+                - Keep initial assets self-contained and compact (procedural canvas/WebAudio + inline SVG icons; target `<8 MB` for Poki, `<50 MB` for CrazyGames), and lock crisp responsive aspect handling (`@aspect 16:9|9:16|auto`, `viewport-fit=cover`).
+                - Wire clean monetization/share hook placeholders as explicit no-op/local adapter calls (`aio.store` for unlocks/skins/cosmetics, `data-aio-share` for viral challenge cards) without fake checkout popups or deceptive ads.
+                - Include `<native lang="kotlin">` hooks only when requested or targeting `@target android` so Android exports bundle typed Kotlin/Java bridge code cleanly.
+            """.trimIndent()
+        ),
+        AioDomainSkill(
+            id = "vector_motion_and_rigs",
+            title = "Vector Animation, SVG Morphing, Rigs & Curated Libs",
+            category = ArtifactCategory.ANIMATION_MOTION,
+            keywords = Regex(
+                """\b(?:vector\s*anim(?:ation)?|svg\s*(?:morph|anim(?:ation)?|draw|logo)|morph(?:ing)?|path\s*morph|gsap|morphsvg|drawsvg|splittext|anime\.?js|flubber|rive|lottie|dotlottie|rough\.?js|paper\.?js|two\.?js|pixi\.?js|vector\s*rig|bone\s*rig|ik\s*rig|stroke\s*reveal|bezier|spring\s*physics)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            instructions = """
+                - Use AIO's **100% offline `aio.vector`** engine first: `drawPath(el, ms, opts)` stroke draw-on, `morph(fromD, toD)` / `animateMorph` for arbitrary SVG path interpolation, `spring({stiffness, damping})` damped physics, and `rig(joints)` with parent-child bone transforms and `sway()` secondary motion.
+                - When online power adds major craft (and target is not `poki`), optionally declare verified `@lib` packages: `gsap` (3.13 + free `MorphSVGPlugin`, `DrawSVGPlugin`, `SplitText`, `ScrollTrigger`), `anime` (v4), `flubber` (0.4), `rive`, `dotlottie`, `rough`, `paper`, `two`, or `pixi` (v8). Always guard CDN calls with graceful offline fallback!
+                - Pair crisp `viewBox` SVG geometry or DPR-scaled Canvas2D with `aio.timeline` beat choreography, Play/Pause/Scrub/Speed/Loop controls, and clean SVG/PNG snapshot export (`AIO.files.save`).
+                - Never substitute static PNGs or boxy placeholders for expressive curves, easing overshoot, squash-and-stretch, or follow-through.
+                - Honor `prefers-reduced-motion` cleanly and maintain crisp contrast across both light paper and dark studio canvases.
+            """.trimIndent()
+        ),
+        AioDomainSkill(
+            id = "horror_and_hybrid_3d",
+            title = "Seamless 2D↔3D Transitions, HD-2D & Horror Atmosphere",
+            category = ArtifactCategory.GAME,
+            keywords = Regex(
+                """\b(?:horror|scary|creepy|psychological\s*horror|survival\s*horror|backrooms|corridor|flashlight|fog|spatial\s*audio|hrtf|binaural|reverb|occlusion|2d\s*(?:to|<->|and)\s*3d|hybrid\s*2d|hd-?2d|2\.5d|octopath|paper\s*mario|ortho(?:graphic)?\s*(?:to)?\s*persp(?:ective)?|3d\s*platformer|first\s*person|fps|dungeon\s*crawler)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            instructions = """
+                - Use **`aio.stage3d.createHybridCamera(THREE, w, h)`** for seamless orthographic ↔ perspective projection-matrix lerping (`transition('ortho'|'persp', ms)`) instead of jarring hard cuts between 2D and 3D views.
+                - Use **`aio.stage3d.hd2dSprite(THREE, texture)`** (`alphaTest`, crisp nearest filtering, shadow participation) to blend sharp 2D pixel/vector characters seamlessly inside lit 3D worlds with parallax depth.
+                - Use **`aio.stage3d.horrorRig(THREE, scene)`** for oppressive `FogExp2`, low murky tinted ambient light, flickering overhead `SpotLight`, and a follow-aimed flashlight cone (plus real torch option via `window.AIO.device.flashlight` on Android!).
+                - Wire **`aio.spatial`** (offline WebAudio): `setRoom('smallroom|corridor|cavern|metal')` procedural `ConvolverNode` impulse reverb, `createSource` HRTF 3D positioning + `setOcclusion(0..1)` low-pass wall muffling, and adaptive `heartbeat(bpm, intensity)` / `drone(fear01)` scaled by threat distance.
+                - Keep horror readable on phones: strong silhouette rim/flashlight contrast (never pure unreadable black), touch-first twin controls or swipe-look, subtle film vignette/grain, mute toggle, and instant retry.
+            """.trimIndent()
+        ),
+        AioDomainSkill(
+            id = "android_system_utilities",
+            title = "Deep Android System Utilities, Storage, Permissions & Hardware",
+            category = ArtifactCategory.APP_SOFTWARE,
+            keywords = Regex(
+                """\b(?:storage\s*clean(?:er|up)?|cache\s*clean(?:er|up)?|junk\s*clean|disk\s*usage|permission\s*(?:inspector|manager|audit)|installed\s*apps?|app\s*manager|torch|flashlight|battery\s*(?:monitor|health|stats)|volume\s*(?:control|booster|mixer)|brightness|device\s*(?:manager|info|diagnostics|control)|system\s*monitor|file\s*manager|sensor\s*(?:dashboard|lab)|compass|level\s*tool|android\s*control)\b""",
+                RegexOption.IGNORE_CASE
+            ),
+            instructions = """
+                - Wire real Play-policy-compliant `window.AIO` APIs (always with honest off-device preview fallback): `AIO.storage.getStats()` (total/available/used + app cache bytes), `AIO.storage.clearAppCache()` (safely clears app-owned caches and reports freed bytes), `AIO.storage.openSystemStorage()` (launches Android storage manager for other apps).
+                - For app/permission inspection: use `AIO.apps.listInstalled()` (launchable apps via `<queries>` — NO `QUERY_ALL_PACKAGES`), `AIO.apps.getPermissions(packageName)`, and `AIO.apps.openSettings(packageName)` to open native App Info directly.
+                - For hardware controls: use `AIO.device.flashlight(bool)`, `AIO.device.getBattery()` (percent, charging, temp C, voltage mV, health), `AIO.device.getVolume()` / `setVolume(0..100)`, `AIO.device.getBrightness()` / `setBrightness(0.05..1 | -1)`, `AIO.sensors.start(...)`, and `AIO.device.getDiagnostics()`.
+                - Confirm destructive cleanup actions with `aio.confirm(...)`, show real reclaimed bytes via `aio.toast(...)`, format metrics with `tabular-nums`, and keep every control >=48px touch target.
+                - Export cleanly via `AioNativeLibraryGenerator` so the Kotlin/Java bridge exposes identical typed methods (`getStorageStats`, `clearAppCache`, `listInstalledApps`, `getBattery`, `setVolume`, `setBrightness`).
+            """.trimIndent()
+        ),
+        AioDomainSkill(
             id = "game_craft",
             title = "Polished Mobile-First Game Craft",
             category = ArtifactCategory.GAME,
@@ -110,17 +238,25 @@ object AioSkillRegistry {
      * Returns up to [maxSkills] best-matching engineering skills for [prompt],
      * keeping prompt injection lean and directly relevant.
      */
-    fun matchSkills(prompt: String, maxSkills: Int = 2): List<AioDomainSkill> {
+    fun matchSkills(prompt: String, maxSkills: Int = 3): List<AioDomainSkill> {
         val text = prompt.trim()
         if (text.isBlank()) return emptyList()
         val lower = text.lowercase()
         val scored = SKILLS.mapNotNull { skill ->
             val hits = skill.keywords.findAll(lower).count()
             if (hits == 0) return@mapNotNull null
-            // Boost highly specific visionary skills so "game engine" picks mobile_game_engine before generic game_craft
+            // Boost highly specific visionary skills so targeted requests win over generic game_craft
             val specificityBoost = when (skill.id) {
+                "mobile_game_engine" -> 9
+                "horror_and_hybrid_3d" -> 9
+                "vector_motion_and_rigs" -> 9
+                "android_system_utilities" -> 9
+                "motion_director" -> 8
+                "multiplayer_room_code" -> 8
+                "pixel_and_rig_art" -> 7
+                "store_ready_polish" -> 7
                 "cosmos_3d" -> 6
-                "mobile_game_engine" -> 8
+                "game_juice_and_audio" -> 6
                 "music_studio" -> 5
                 "simulation_lab" -> 3
                 "production_app" -> 2
@@ -129,26 +265,93 @@ object AioSkillRegistry {
             skill to (hits * 10 + specificityBoost)
         }.sortedByDescending { it.second }
 
-        return scored.map { it.first }.take(maxSkills.coerceIn(1, 3))
+        return scored.map { it.first }.take(maxSkills.coerceIn(1, 4))
     }
 
     /**
      * Formats matched skills into a compact, zero-fluff engineering brief ready for system prompts.
+     * In Web Session mode, preserves up to 5 distilled bullets (~950 chars per skill) so art direction,
+     * juice, choreography, and controls are never truncated away.
      */
-    fun formatSkillsBlock(skills: List<AioDomainSkill>, compactForWebSession: Boolean = false): String {
-        if (skills.isEmpty()) return ""
+    fun formatSkillsBlock(
+        skills: List<AioDomainSkill>,
+        compactForWebSession: Boolean = false,
+        directorBrief: String = ""
+    ): String {
+        if (skills.isEmpty() && directorBrief.isBlank()) return ""
         return buildString {
-            append("ACTIVE DOMAIN SKILLS (apply directly with zero placeholder shortcuts):\n")
-            skills.forEach { skill ->
-                append("## ").append(skill.title).append('\n')
-                val body = if (compactForWebSession) {
-                    skill.instructions.lines().take(3).joinToString("\n")
-                } else {
-                    skill.instructions
+            if (directorBrief.isNotBlank()) {
+                append(directorBrief.trim()).append("\n\n")
+            }
+            if (skills.isNotEmpty()) {
+                append("ACTIVE DOMAIN SKILLS (apply directly with zero placeholder shortcuts):\n")
+                skills.forEach { skill ->
+                    append("## ").append(skill.title).append('\n')
+                    val body = if (compactForWebSession) {
+                        val bullets = skill.instructions.lines()
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .take(5)
+                            .joinToString("\n")
+                        if (bullets.length <= 950) bullets else bullets.take(947) + "..."
+                    } else {
+                        skill.instructions
+                    }
+                    append(body).append("\n\n")
                 }
-                append(body).append("\n\n")
             }
         }.trimEnd()
+    }
+
+    /**
+     * Auto-expands short game, motion, multiplayer, or store-ready prompts into a compact
+     * creative direction brief so terse requests still produce peak, shippable creations.
+     */
+    fun buildDirectorBrief(prompt: String): String {
+        val text = prompt.trim()
+        if (text.isBlank()) return ""
+        val isMotion = isMotionDirectorPrompt(text)
+        val isVector = isVectorMotionPrompt(text)
+        val isHorrorHybrid = isHorrorOrHybrid3dPrompt(text)
+        val isSystemUtil = isAndroidSystemUtilityPrompt(text)
+        val isMp = isMultiplayerPrompt(text)
+        val isStore = isStoreReadyPrompt(text)
+        val isGame = isGamePrompt(text)
+        if (!isMotion && !isVector && !isHorrorHybrid && !isSystemUtil && !isMp && !isStore && !isGame) return ""
+
+        val lines = mutableListOf<String>()
+        lines += "CREATIVE DIRECTOR BRIEF (auto-expanded from user intent — execute boldly):"
+        when {
+            isSystemUtil -> {
+                lines += "- Bridge First: Wire real `window.AIO.storage`, `window.AIO.apps`, and `window.AIO.device` APIs with honest off-device fallbacks."
+                lines += "- Policy Safe: Scope cache cleanup to app-owned cache + system storage intent; inspect launchable apps only (no QUERY_ALL_PACKAGES)."
+                lines += "- Craft & Controls: Crisp editorial surface, `tabular-nums` live telemetry, >=48px targets, `aio.confirm` before cleanup."
+            }
+            isVector || isMotion -> {
+                lines += "- Hook: Frame 1 moves immediately with bold typography/vector silhouette."
+                lines += "- Vector & Libs: Prefer offline `aio.vector` (drawPath, morph, spring, rig) + optional `@lib gsap,flubber,rough,paper,two,rive,dotlottie,pixi`."
+                lines += "- Choreography: 4–6 distinct beats via `aio.timeline`, deliberate palette shifts, sound-synced `aio.sfx.fx`, Play/Pause/Scrub/Restart."
+                lines += "- Export: Declare `@aspect 16:9` (or `9:16` if vertical/reel) and `@fps 60`."
+            }
+            else -> {
+                lines += "- Hook: Animated live stage behind a crisp `Tap to Start` button with unmistakable first-10s objective."
+                lines += "- Art Direction: Cohesive palette + value contrast, procedural textures/sprites/rigs (`.aio-pixel` if pixel), zero flat box slop."
+                if (isHorrorHybrid) {
+                    lines += "- 2D↔3D & Horror: Use `aio.stage3d` (`createHybridCamera` matrix lerp, `hd2dSprite`, `horrorRig` fog/flashlight) + `aio.spatial` HRTF reverb/occlusion/heartbeat."
+                }
+                lines += "- Juice & Audio: Use `aio.juice` (hitstop, shake, flash, particles, floatText) + `aio.sfx.fx` combo pitch + `aio.haptic` + `data-aio-*`."
+                val modeLine = if (isMp) {
+                    "- Mode & Controls: Declare `@multiplayer room` with `aio.net` room-code lobby + honest mode badge + instant Solo-vs-Bots & Local 2P fallback."
+                } else {
+                    "- Mode & Controls: Touch-first 48px+ controls, forgiving hitboxes, pause/mute/retry, best score saved via `aio.store`."
+                }
+                lines += modeLine
+                if (isStore) {
+                    lines += "- Publish Target: Declare `@target itch|crazygames|poki|android`, try/catch storage, zero dead buttons, self-contained assets."
+                }
+            }
+        }
+        return lines.joinToString("\n")
     }
 
     /**
@@ -168,4 +371,26 @@ object AioSkillRegistry {
      */
     fun isMusicStudioPrompt(prompt: String): Boolean =
         SKILLS.firstOrNull { it.id == "music_studio" }?.keywords?.containsMatchIn(prompt) == true
+
+    fun isMotionDirectorPrompt(prompt: String): Boolean =
+        SKILLS.firstOrNull { it.id == "motion_director" }?.keywords?.containsMatchIn(prompt) == true
+
+    fun isVectorMotionPrompt(prompt: String): Boolean =
+        SKILLS.firstOrNull { it.id == "vector_motion_and_rigs" }?.keywords?.containsMatchIn(prompt) == true
+
+    fun isHorrorOrHybrid3dPrompt(prompt: String): Boolean =
+        SKILLS.firstOrNull { it.id == "horror_and_hybrid_3d" }?.keywords?.containsMatchIn(prompt) == true
+
+    fun isAndroidSystemUtilityPrompt(prompt: String): Boolean =
+        SKILLS.firstOrNull { it.id == "android_system_utilities" }?.keywords?.containsMatchIn(prompt) == true
+
+    fun isMultiplayerPrompt(prompt: String): Boolean =
+        SKILLS.firstOrNull { it.id == "multiplayer_room_code" }?.keywords?.containsMatchIn(prompt) == true
+
+    fun isStoreReadyPrompt(prompt: String): Boolean =
+        SKILLS.firstOrNull { it.id == "store_ready_polish" }?.keywords?.containsMatchIn(prompt) == true
+
+    fun isGamePrompt(prompt: String): Boolean =
+        listOf("game_craft", "pixel_and_rig_art", "game_juice_and_audio", "mobile_game_engine", "horror_and_hybrid_3d")
+            .any { id -> SKILLS.firstOrNull { it.id == id }?.keywords?.containsMatchIn(prompt) == true }
 }

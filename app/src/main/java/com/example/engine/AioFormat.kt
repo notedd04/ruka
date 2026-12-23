@@ -17,7 +17,19 @@ data class AioCompiled(
     /** Problems that stop the creation working (ERROR) or merely weaken it (NOTE), errors first. */
     val lint: List<AioLintFinding> = emptyList(),
     /** Optional preferred screen orientation declared via `@orientation landscape|portrait|auto`. */
-    val orientation: String? = null
+    val orientation: String? = null,
+    /** Optional multiplayer mode declared via `@multiplayer local|room|p2p|colyseus|off`. */
+    val multiplayer: String? = null,
+    /** Optional distribution target declared via `@target web|itch|crazygames|poki|android|apk`. */
+    val target: String? = null,
+    /** Optional aspect ratio hint declared via `@aspect 16:9|9:16|auto`. */
+    val aspect: String? = null,
+    /** Optional target FPS declared via `@fps 30|60|120`. */
+    val fps: Int? = null,
+    /** Optional export preset declared via `@export html|zip|apk|kotlin`. */
+    val exportFormat: String? = null,
+    /** Optional curated external libraries declared via `@lib gsap,flubber,rough,...`. */
+    val libs: List<String> = emptyList()
 )
 
 /**
@@ -40,7 +52,7 @@ data class AioCompiled(
  */
 object AioFormat {
 
-    private const val DIRECTIVE_NAMES = "kind|title|subtitle|base|use|theme|palette|font|orientation"
+    private const val DIRECTIVE_NAMES = "kind|title|subtitle|base|use|lib|theme|palette|font|orientation|multiplayer|target|aspect|fps|export"
     private val START = Regex("(?:^|\\n)[ \\t]*@(?:$DIRECTIVE_NAMES)\\b", RegexOption.IGNORE_CASE)
     private val EARLY_DIRECTIVE = Regex("@(?:$DIRECTIVE_NAMES)\\b", RegexOption.IGNORE_CASE)
     private val INLINE_KIND_WITH_TAGS = Regex("@kind[ \\t]+[^\\n@<>]+(?=.*<(?:ui|style|logic|data|native)\\b)", RegexOption.IGNORE_CASE)
@@ -111,16 +123,27 @@ object AioFormat {
             }
             val bodyStart = open.range.last + 1
             val closeIdx = text.indexOf("</$tag>", bodyStart, ignoreCase = true)
-            val nextOpen = OPEN.find(text, bodyStart)
+            // Only let a nested open tag bound an unclosed block if it is the same tag starting on a new line
+            // (so <style> inside <ui> or JS template strings inside <logic> never truncate the enclosing block).
+            val nextSameLineStart = Regex("""(?:^|\n)[ \t]*<$tag\b[^>]*>""", RegexOption.IGNORE_CASE)
+                .find(text, bodyStart)
+            val nextTopLevel = if (closeIdx < 0) {
+                Regex("""(?:^|\n)[ \t]*<(ui|style|logic|data|native)\b[^>]*>""", RegexOption.IGNORE_CASE)
+                    .find(text, bodyStart)
+            } else null
             val body: String
-            if (closeIdx >= 0 && (nextOpen == null || closeIdx < nextOpen.range.first)) {
+            if (closeIdx >= 0 && (nextSameLineStart == null || closeIdx < nextSameLineStart.range.first)) {
                 body = text.substring(bodyStart, closeIdx)
                 i = closeIdx + tag.length + 3
-            } else if (nextOpen != null) {
+            } else if (closeIdx >= 0 && nextSameLineStart != null) {
+                diagnostics += "A <$tag> block is not closed."
+                body = text.substring(bodyStart, nextSameLineStart.range.first)
+                i = nextSameLineStart.range.first
+            } else if (nextTopLevel != null) {
                 // Bound unclosed block before the next top-level tag so <ui>/<logic> blocks are never swallowed
                 diagnostics += "A <$tag> block is not closed."
-                body = text.substring(bodyStart, nextOpen.range.first)
-                i = nextOpen.range.first
+                body = text.substring(bodyStart, nextTopLevel.range.first)
+                i = nextTopLevel.range.first
             } else {
                 diagnostics += "A <$tag> block is not closed."
                 body = text.substring(bodyStart)
@@ -177,7 +200,27 @@ object AioFormat {
                 diagnostics += "Unknown @orientation: $it (expected landscape, portrait, or auto)."
             }
         }?.takeIf { it in setOf("landscape", "portrait", "auto") }
-        val kit = AioKit.bundleFor(declaredUse, uiHtml + "\n" + scripts.joinToString("\n"))
+        val declaredMultiplayer = meta["multiplayer"]?.lowercase()?.takeIf { it.isNotBlank() }?.also {
+            if (it !in setOf("local", "room", "p2p", "colyseus", "off")) {
+                diagnostics += "Unknown @multiplayer: $it (expected local, room, p2p, colyseus, or off)."
+            }
+        }?.takeIf { it in setOf("local", "room", "p2p", "colyseus", "off") }
+        val declaredTarget = meta["target"]?.lowercase()?.takeIf { it.isNotBlank() }
+        val declaredAspect = meta["aspect"]?.lowercase()?.takeIf { it.isNotBlank() }
+        val declaredFps = meta["fps"]?.trim()?.toIntOrNull()?.coerceIn(24, 120)
+        val declaredExport = meta["export"]?.lowercase()?.takeIf { it.isNotBlank() }
+        val declaredLibs = (meta["lib"] ?: "").split(',', ' ').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        AioLibraryCatalog.unknown(declaredLibs).forEach { diagnostics += "Unknown @lib entry: " + it + "." }
+        val isPokiTarget = declaredTarget == "poki"
+        if (isPokiTarget && AioLibraryCatalog.hasExternalLibs(declaredLibs)) {
+            diagnostics += "Target 'poki' skips external @lib CDN scripts; keep animations on offline aio.vector / aio.spatial / aio.stage3d."
+        }
+        val effectiveUse = buildList {
+            addAll(declaredUse)
+            if (declaredMultiplayer != null && declaredMultiplayer != "off") add("net")
+            if ("three" in declaredLibs || "3d" in declaredLibs) add("three")
+        }.distinct()
+        val kit = AioKit.bundleFor(effectiveUse, uiHtml + "\n" + scripts.joinToString("\n"))
         val parseFindings = diagnostics.map {
             val fatal = it.contains("not closed") || it.contains("not valid JSON") || it.contains("No <ui>") || it.contains("needs a name")
             AioLintFinding(if (fatal) LintSeverity.ERROR else LintSeverity.NOTE, it)
@@ -198,6 +241,21 @@ object AioFormat {
             if (declaredOrientation != null) {
                 append("<meta name=\"aio-orientation\" content=\"").append(declaredOrientation).append("\">\n")
             }
+            if (declaredMultiplayer != null) {
+                append("<meta name=\"aio-multiplayer\" content=\"").append(escapeHtml(declaredMultiplayer)).append("\">\n")
+            }
+            if (declaredTarget != null) {
+                append("<meta name=\"aio-target\" content=\"").append(escapeHtml(declaredTarget)).append("\">\n")
+            }
+            if (declaredAspect != null) {
+                append("<meta name=\"aio-aspect\" content=\"").append(escapeHtml(declaredAspect)).append("\">\n")
+            }
+            if (declaredFps != null) {
+                append("<meta name=\"aio-fps\" content=\"").append(declaredFps).append("\">\n")
+            }
+            if (declaredLibs.isNotEmpty()) {
+                append("<meta name=\"aio-libs\" content=\"").append(escapeHtml(declaredLibs.joinToString(","))).append("\">\n")
+            }
             append("<title>").append(escapeHtml(title ?: "AIO Creation")).append("</title>\n")
             if (!meta["base"].equals("off", ignoreCase = true)) {
                 append("<style>\n").append(BASE_CSS)
@@ -211,11 +269,17 @@ object AioFormat {
             }
             val overrides = listOfNotNull(paletteCss ?: meta["theme"]?.lowercase()?.let { THEMES[it] }, meta["font"]?.lowercase()?.let { FONTS[it] }).joinToString(";")
             if (overrides.isNotEmpty()) append("<style>\n:root{").append(overrides).append("}\n</style>\n")
-            if (css.isNotBlank()) append("<style>\n").append(css.toString().trim()).append("\n</style>\n")
-            val wantsThreeCdn = ("three" in declaredUse || "3d" in declaredUse) &&
+            if (css.isNotBlank()) {
+                val safeCss = css.toString().trim().replace(Regex("</style", RegexOption.IGNORE_CASE), "<\\/style")
+                append("<style>\n").append(safeCss).append("\n</style>\n")
+            }
+            val libHeadTags = AioLibraryCatalog.buildHeadTags(declaredLibs, uiHtml, offlineStrict = isPokiTarget)
+            if (libHeadTags.isNotEmpty()) append(libHeadTags)
+            val wantsThreeCdn = ("three" in effectiveUse || "3d" in effectiveUse) &&
                 !uiHtml.contains("three.min.js", ignoreCase = true) &&
-                !uiHtml.contains("three@", ignoreCase = true)
-            if (wantsThreeCdn) {
+                !uiHtml.contains("three@", ignoreCase = true) &&
+                !libHeadTags.contains("\"three\"", ignoreCase = true)
+            if (wantsThreeCdn && !isPokiTarget) {
                 append("<script src=\"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js\" crossorigin=\"anonymous\"></script>\n")
             }
             append("</head>\n<body>\n").append(uiHtml).append('\n')
@@ -229,7 +293,22 @@ object AioFormat {
             }
             append("</body>\n</html>\n")
         }
-        return AioCompiled(meta["kind"], title, meta["subtitle"], html, natives, lint.map { it.message }, lint, declaredOrientation)
+        return AioCompiled(
+            kind = meta["kind"],
+            title = title,
+            subtitle = meta["subtitle"],
+            html = html,
+            natives = natives,
+            diagnostics = lint.map { it.message },
+            lint = lint,
+            orientation = declaredOrientation,
+            multiplayer = declaredMultiplayer,
+            target = declaredTarget,
+            aspect = declaredAspect,
+            fps = declaredFps,
+            exportFormat = declaredExport,
+            libs = declaredLibs
+        )
     }
 
     private val THEMES: Map<String, String> = mapOf(
@@ -270,6 +349,14 @@ button{font:inherit;color:var(--text);min-height:44px;min-width:44px;border:1px 
 button:active{transform:scale(.96)}
 button.primary,button.active,button[aria-pressed="true"]{background:var(--cobalt);border-color:rgba(159,232,255,.42);color:var(--on-accent,#fff);font-weight:600;box-shadow:0 0 18px rgba(61,107,255,.28)}
 :focus-visible{outline:2px solid var(--ice);outline-offset:2px}
+.aio-stage{position:relative;width:100%;height:100%;height:var(--aio-vh,100dvh);overflow:hidden;touch-action:none}
+.aio-hud-top{position:fixed;top:0;left:0;right:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:max(12px,var(--aio-safe-top,env(safe-area-inset-top,12px))) 14px 8px;pointer-events:none}
+.aio-hud-bottom{position:fixed;bottom:0;left:0;right:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 14px max(12px,var(--aio-safe-bottom,env(safe-area-inset-bottom,12px)));pointer-events:none}
+.aio-hud-top>*,.aio-hud-bottom>*{pointer-events:auto}
+.aio-btn-touch{min-width:48px;min-height:48px;display:inline-flex;align-items:center;justify-content:center;touch-action:manipulation;user-select:none}
+.aio-glass{background:rgba(14,20,36,.72);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.12);border-radius:16px}
+.aio-pixel{image-rendering:pixelated;image-rendering:crisp-edges}
+.aio-tabular{font-variant-numeric:tabular-nums}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.001s!important;transition-duration:.001s!important;scroll-behavior:auto!important}}
 """
 }

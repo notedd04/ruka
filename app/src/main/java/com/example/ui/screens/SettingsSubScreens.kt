@@ -252,6 +252,9 @@ fun CalmSettingsHomeList(
 
         // Group 2: AI
         item {
+            val settingsCtx = LocalContext.current
+            val settingsContainer = remember(settingsCtx) { AioContainer.getInstance(settingsCtx) }
+            val toggleScope = rememberCoroutineScope()
             CalmSettingsGroup(header = "AI") {
                 CalmSettingsRow(
                     title = "Default model",
@@ -279,6 +282,23 @@ fun CalmSettingsHomeList(
                             checked = preferences.autoApproveActions,
                             onCheckedChange = onSetAutoApprove,
                             modifier = Modifier.testTag("settings_toggle_auto_approve")
+                        )
+                    }
+                )
+                CalmRowDivider()
+                CalmSettingsRow(
+                    title = "Third-party media fallback",
+                    subtitle = "Allow Pollinations.ai when no Gemini image key is set",
+                    icon = Icons.Rounded.AutoAwesome,
+                    trailing = {
+                        Switch(
+                            checked = preferences.allowPollinationsImageFallback,
+                            onCheckedChange = { enabled ->
+                                toggleScope.launch {
+                                    settingsContainer.preferencesStore.setAllowPollinationsImageFallback(enabled)
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_toggle_pollinations_fallback")
                         )
                     }
                 )

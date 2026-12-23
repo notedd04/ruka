@@ -341,7 +341,6 @@ object CreationLibraryHelper {
                 if (looksLikeCreationFence(cleanLang, source)) {
                     val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
                         .find(source)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                        .ifBlank { if (cleanLang in HTML_LANGS) "Interactive App" else "AIO Creation" }
                     val project = LegacyHtmlNormalizer.buildLegacyBundle(
                         kindRaw = "auto",
                         title = extractedTitle,
@@ -392,7 +391,6 @@ object CreationLibraryHelper {
                 if (looksLikeCreationFence(langHint, source)) {
                     val extractedTitle = Regex("<title>([^<]+)</title>", RegexOption.IGNORE_CASE)
                         .find(source)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                        .ifBlank { if (span.isAio) "AIO Creation" else "Interactive App" }
                     val project = LegacyHtmlNormalizer.buildLegacyBundle(
                         kindRaw = "auto",
                         title = extractedTitle,

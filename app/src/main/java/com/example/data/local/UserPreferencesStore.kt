@@ -18,6 +18,11 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "aio_mobile_prefs")
 
+object AioDefaults {
+    const val DEFAULT_WORKSPACE_ID = "ws_aio_dev"
+    const val DEFAULT_PROJECT_ID = "ws_aio_dev"
+}
+
 enum class VoiceNaturalnessMode(val label: String, val description: String) {
     AUTO_NEURAL_DEVICE(
         label = "Device Neural",

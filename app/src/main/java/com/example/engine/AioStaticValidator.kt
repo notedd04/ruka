@@ -142,7 +142,11 @@ object AioStaticValidator {
                     lineNumber = extractLineNumber(finding.message)
                 )
             }
-            checkBalancedTagPair(markup, "style", STYLE_OPEN_REGEX, STYLE_CLOSE_REGEX)?.let { issues += it }
+            val styleMarkup = markup
+                .replace(Regex("""<!--[\s\S]*?-->"""), " ")
+                .replace(Regex("""<script\b[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""<textarea\b[^>]*>[\s\S]*?</textarea>""", RegexOption.IGNORE_CASE), " ")
+            checkBalancedTagPair(styleMarkup, "style", STYLE_OPEN_REGEX, STYLE_CLOSE_REGEX)?.let { issues += it }
             val cleanedMarkup = stripNonMarkupRegions(markup)
             checkBalancedTagPair(cleanedMarkup, "svg", SVG_OPEN_REGEX, SVG_CLOSE_REGEX)?.let { issues += it }
             if (HTML_OPEN_REGEX.containsMatchIn(cleanedMarkup) && !HTML_CLOSE_REGEX.containsMatchIn(cleanedMarkup)) {

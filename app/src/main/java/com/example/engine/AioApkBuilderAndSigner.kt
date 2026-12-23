@@ -59,7 +59,9 @@ object AioApkBuilderAndSigner {
     private const val PLACEHOLDER_PACKAGE = "com.aistudio.aiowrap.slot00000000"
     private const val PLACEHOLDER_LABEL = "AIO App Template"
     private const val KEYSTORE_ALIAS = "aio_app_signer_v1"
-    private val KEYSTORE_PASS = "aio-signer-key-v1".toCharArray()
+    private val LEGACY_KEYSTORE_PASS = "aio-signer-key-v1".toCharArray()
+    private const val KEYSTORE_VAULT_ALIAS = "apk_signer_keystore_pass"
+    private val THREE_JS_REGEX = Regex("""\bTHREE\s*\.\s*(Scene|WebGLRenderer|PerspectiveCamera)|from\s+['"]three(?:/addons/[^'"]*)?['"]|three(?:\.module)?(?:\.min)?\.js""")
     private const val APK_SIG_BLOCK_V2_ID = 0x7109871a
     private const val APK_SIG_MAGIC_LO = 0x20676953204b5041L // "APK Sig "
     private const val APK_SIG_MAGIC_HI = 0x3234206b636f6c42L // "Block 42"
@@ -81,7 +83,7 @@ object AioApkBuilderAndSigner {
         runCatching {
             val baseBytes = context.assets.open(BASE_TEMPLATE_ASSET).use { it.readBytes() }
             val signingDir = File(context.filesDir, "keystore").apply { mkdirs() }
-            val identity = loadOrCreateAioSigningIdentity(File(signingDir, "aio_app_signing.p12"))
+            val identity = loadOrCreateAioSigningIdentity(File(signingDir, "aio_app_signing.p12"), context)
 
             val targetPkg = buildSafePackageName(title, contentHash)
             val cleanLabel = title.trim().ifBlank { "AIO App" }.take(28)
@@ -119,7 +121,7 @@ object AioApkBuilderAndSigner {
 
             // Bundle offline Three.js runtime assets inside standalone APKs whenever referenced
             if (normalizedHtml.contains("vendor/three", ignoreCase = true) ||
-                normalizedHtml.contains("THREE", ignoreCase = false)
+                THREE_JS_REGEX.containsMatchIn(normalizedHtml)
             ) {
                 listVendorAssetPaths(context).forEach { relPath ->
                     runCatching {
@@ -153,7 +155,7 @@ object AioApkBuilderAndSigner {
                 sizeBytes = outFile.length(),
                 sha256CertFingerprint = identity.sha256Fingerprint,
                 signatureVerified = true,
-                verificationNote = verified.second
+                verificationNote = "${verified.second} · WebView Wrapper APK (HTML/JS only — use Cloud CI for Kotlin/Compose)"
             )
         }
     }
@@ -166,7 +168,11 @@ object AioApkBuilderAndSigner {
     fun detectRequiredPermissions(sourceCode: String): List<String> {
         if (sourceCode.isBlank()) return emptyList()
         val permissions = linkedSetOf<String>()
-        val lower = sourceCode.lowercase()
+        val commentStripped = sourceCode
+            .replace(Regex("""<!--[\s\S]*?-->"""), " ")
+            .replace(Regex("""/\*[\s\S]*?\*/"""), " ")
+            .replace(Regex("""(?m)//[^\n]*"""), " ")
+        val lower = commentStripped.lowercase()
 
         if (lower.contains("aio.camera") ||
             lower.contains("requestpermission('camera'") ||
@@ -220,7 +226,7 @@ object AioApkBuilderAndSigner {
 
     fun getOrReadAioFingerprint(context: Context): String {
         val dir = File(context.filesDir, "keystore").apply { mkdirs() }
-        return loadOrCreateAioSigningIdentity(File(dir, "aio_app_signing.p12")).sha256Fingerprint
+        return loadOrCreateAioSigningIdentity(File(dir, "aio_app_signing.p12"), context).sha256Fingerprint
     }
 
     fun launchSystemApkInstaller(context: Context, apkFile: File): Boolean {
@@ -264,18 +270,49 @@ object AioApkBuilderAndSigner {
         return "com.aistudio.aioapp.${cleanSlug}$cleanHash"
     }
 
-    fun loadOrCreateAioSigningIdentity(keystoreFile: File): SigningIdentity {
+    private fun resolveOrCreateKeystorePassword(keystoreFile: File, context: Context?): CharArray {
+        val vault = context?.let { runCatching { com.example.core.security.EncryptedKeyVault(it.applicationContext) }.getOrNull() }
+        val fromVault = vault?.getCustomKey(KEYSTORE_VAULT_ALIAS)?.takeIf { it.isNotBlank() }
+        if (fromVault != null) return fromVault.toCharArray()
+
+        val sidecar = File(keystoreFile.parentFile ?: File("."), ".${keystoreFile.nameWithoutExtension}.pass")
+        if (sidecar.exists()) {
+            val saved = runCatching { sidecar.readText(Charsets.UTF_8).trim() }.getOrDefault("")
+            if (saved.isNotBlank()) return saved.toCharArray()
+        }
+
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%"
+        val rng = java.security.SecureRandom()
+        val generated = CharArray(24) { alphabet[rng.nextInt(alphabet.length)] }
+        val genStr = String(generated)
+        if (vault != null) {
+            vault.saveCustomKey(KEYSTORE_VAULT_ALIAS, genStr)
+            if (vault.getCustomKey(KEYSTORE_VAULT_ALIAS).isNotBlank()) {
+                return generated
+            }
+        }
+        runCatching {
+            sidecar.parentFile?.mkdirs()
+            sidecar.writeText(genStr, Charsets.UTF_8)
+        }
+        return generated
+    }
+
+    fun loadOrCreateAioSigningIdentity(keystoreFile: File, context: Context? = null): SigningIdentity {
         val ks = KeyStore.getInstance("PKCS12")
+        val primaryPass = resolveOrCreateKeystorePassword(keystoreFile, context)
         if (keystoreFile.exists() && keystoreFile.length() > 64L) {
-            val loaded = runCatching {
-                FileInputStream(keystoreFile).use { ks.load(it, KEYSTORE_PASS) }
-                val pk = ks.getKey(KEYSTORE_ALIAS, KEYSTORE_PASS) as? PrivateKey
-                val cert = ks.getCertificate(KEYSTORE_ALIAS) as? X509Certificate
-                if (pk != null && cert != null) {
-                    SigningIdentity(pk, cert, sha256Hex(cert.encoded))
-                } else null
-            }.getOrNull()
-            if (loaded != null) return loaded
+            for (candidatePass in listOf(primaryPass, LEGACY_KEYSTORE_PASS)) {
+                val loaded = runCatching {
+                    FileInputStream(keystoreFile).use { ks.load(it, candidatePass) }
+                    val pk = ks.getKey(KEYSTORE_ALIAS, candidatePass) as? PrivateKey
+                    val cert = ks.getCertificate(KEYSTORE_ALIAS) as? X509Certificate
+                    if (pk != null && cert != null) {
+                        SigningIdentity(pk, cert, sha256Hex(cert.encoded))
+                    } else null
+                }.getOrNull()
+                if (loaded != null) return loaded
+            }
         }
 
         val kpg = KeyPairGenerator.getInstance("RSA")
@@ -291,9 +328,9 @@ object AioApkBuilderAndSigner {
             .generateCertificate(ByteArrayInputStream(certDer)) as X509Certificate
 
         ks.load(null, null)
-        ks.setKeyEntry(KEYSTORE_ALIAS, keyPair.private, KEYSTORE_PASS, arrayOf(cert))
+        ks.setKeyEntry(KEYSTORE_ALIAS, keyPair.private, primaryPass, arrayOf(cert))
         keystoreFile.parentFile?.mkdirs()
-        FileOutputStream(keystoreFile).use { ks.store(it, KEYSTORE_PASS) }
+        FileOutputStream(keystoreFile).use { ks.store(it, primaryPass) }
 
         return SigningIdentity(keyPair.private, cert, sha256Hex(cert.encoded))
     }

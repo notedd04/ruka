@@ -164,7 +164,7 @@ class ProjectFileCacheRepository(
         val normalized = normalizeNewlines(content)
         val hash = sha256Hex(normalized)
         val lines = normalized.lines()
-        val existing = db.fileCacheDao().getByPath(cleanPath)
+        val existing = db.fileCacheDao().getByProjectAndPath(projectId, cleanPath)
 
         if (existing != null && existing.contentHash == hash && existing.structureSummary.isNotBlank()) {
             val updated = existing.copy(
@@ -193,7 +193,7 @@ class ProjectFileCacheRepository(
 
     suspend fun getCached(projectId: String, path: String): FileCacheEntity? = withContext(Dispatchers.IO) {
         val clean = path.trim()
-        db.fileCacheDao().getByPath(clean)?.let { return@withContext it }
+        db.fileCacheDao().getByProjectAndPath(projectId, clean)?.let { return@withContext it }
 
         val projectFiles = db.fileCacheDao().listByProject(projectId)
         projectFiles.firstOrNull {
@@ -201,8 +201,11 @@ class ProjectFileCacheRepository(
                 it.path.substringAfterLast('/').equals(clean.substringAfterLast('/'), ignoreCase = true)
         }?.let { return@withContext it }
 
-        // Fall back to DevFileEntity or LocalSourceArtifactEntity if not yet cached
-        val devMatch = db.devFileDao().listAll().firstOrNull {
+        // Fall back to DevFileEntity or LocalSourceArtifactEntity belonging to this project/workspace if not yet cached
+        val allDev = db.devFileDao().listAll()
+        val devMatch = allDev.filter {
+            it.projectId == projectId || it.workspaceId == projectId || it.projectId.isBlank()
+        }.firstOrNull {
             it.path.equals(clean, ignoreCase = true) ||
                 it.id.equals(clean, ignoreCase = true) ||
                 it.path.substringAfterLast('/').equals(clean.substringAfterLast('/'), ignoreCase = true)
@@ -237,7 +240,7 @@ class ProjectFileCacheRepository(
             .forEach { dev ->
                 val normalizedDev = normalizeNewlines(dev.content)
                 val devHash = sha256Hex(normalizedDev)
-                val existing = db.fileCacheDao().getByPath(dev.path)
+                val existing = db.fileCacheDao().getByProjectAndPath(projectId, dev.path)
                 if (existing == null || (existing.lastModifiedAt < dev.updatedAtMillis && existing.contentHash != devHash)) {
                     cacheFile(projectId, dev.path, normalizedDev, nowMillis = dev.updatedAtMillis)
                 }
@@ -251,7 +254,7 @@ class ProjectFileCacheRepository(
             val sorted = group.sortedBy { it.lastModifiedAt }
             sorted.firstOrNull()?.let { seenArtifactHashes.putIfAbsent(hash, it.path) }
             sorted.drop(1).forEach { dup ->
-                db.fileCacheDao().deleteByPath(dup.path)
+                db.fileCacheDao().deleteByProjectAndPath(projectId, dup.path)
             }
         }
 
@@ -282,7 +285,7 @@ class ProjectFileCacheRepository(
             val targetPath = existingByHash?.path
                 ?: matchingDev?.path
                 ?: canonicalCreationPath(activeCreation.title, activeCreation.language, activeCreation.contentHash)
-            val existing = db.fileCacheDao().getByPath(targetPath)
+            val existing = db.fileCacheDao().getByProjectAndPath(projectId, targetPath)
             // Only overwrite cache if cache doesn't already hold a newer patched version!
             if (existing == null) {
                 cacheFile(projectId, targetPath, normalizedActive)
@@ -318,7 +321,7 @@ class ProjectFileCacheRepository(
             )
 
         val now = System.currentTimeMillis()
-        db.fileCacheDao().touchReadAt(entity.path, now)
+        db.fileCacheDao().touchReadAt(projectId, entity.path, now)
         val lines = entity.content.lines()
         val totalLines = lines.size.coerceAtLeast(1)
 

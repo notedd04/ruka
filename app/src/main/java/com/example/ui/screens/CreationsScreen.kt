@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.InstallMobile
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.VideogameAsset
 import com.example.engine.DuskBackgroundBuildStatus
 import com.example.engine.FindingSeverity
@@ -351,6 +353,7 @@ fun CreationsScreen(
     val thumbRevision by CreationThumbnailStore.thumbnailRevision.collectAsStateWithLifecycle()
 
     var selectedFilter by rememberSaveable { mutableStateOf(CreationFilter.ALL) }
+    var viewGridMode by rememberSaveable { mutableStateOf(false) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -858,6 +861,18 @@ fun CreationsScreen(
                     }
                 }
                 IconButton(
+                    onClick = { viewGridMode = !viewGridMode },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("creations_view_mode_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (viewGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                        contentDescription = if (viewGridMode) "Switch to list view" else "Switch to grid view",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
                     onClick = {
                         searchOpen = !searchOpen
                         if (!searchOpen) searchQuery = ""
@@ -883,7 +898,10 @@ fun CreationsScreen(
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(48.dp)
+                        ) {
                             Icon(Icons.Outlined.Close, contentDescription = "Clear search")
                         }
                     }
@@ -898,6 +916,15 @@ fun CreationsScreen(
         }
 
         // Single horizontal filter pill strip
+        val bucketCounts = remember(allItems) {
+            CreationFilter.entries.associateWith { bucket ->
+                when (bucket) {
+                    CreationFilter.ALL -> allItems.size
+                    CreationFilter.STARRED -> allItems.count { it.starred }
+                    else -> allItems.count { it.filterBucket == bucket }
+                }
+            }
+        }
         LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -907,6 +934,8 @@ fun CreationsScreen(
         ) {
             items(CreationFilter.entries, key = { it.name }) { bucket ->
                 val selected = selectedFilter == bucket
+                val count = bucketCounts[bucket] ?: 0
+                val chipText = if (count > 0) "${bucket.label} ($count)" else bucket.label
                 Surface(
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
                     border = if (selected) null else BorderStroke(hairlineThickness, MaterialTheme.colorScheme.outlineVariant),
@@ -918,7 +947,7 @@ fun CreationsScreen(
                         .testTag("creations_filter_${bucket.name.lowercase()}")
                 ) {
                     Text(
-                        text = bucket.label,
+                        text = chipText,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1062,6 +1091,174 @@ fun CreationsScreen(
                             hairlineThickness = hairlineThickness
                         )
                     }
+                } else if (viewGridMode) {
+                    val rows = filteredItems.chunked(2)
+                    items(rows, key = { pair -> pair.joinToString("_") { it.stableKey } }) { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            pair.forEach { item ->
+                                Box(modifier = Modifier.weight(1f)) {
+                                    when (item) {
+                                        is UnifiedCreationItem.Interactive -> {
+                                            val keyId = item.devFile?.id ?: "creation_${item.contentHash}"
+                                            val itemCheckpoints = checkpointsByCreationId[keyId].orEmpty()
+                                            InteractiveCreationCard(
+                                                item = item,
+                                                resumeTick = resumeTick,
+                                                thumbRevision = thumbRevision,
+                                                checkpointCount = itemCheckpoints.size,
+                                                onLaunch = { launchInteractive(item) },
+                                                onToggleStar = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    when {
+                                                        item.isManifestOnly && item.projectId.isNotBlank() ->
+                                                            onToggleFavoriteManifest(item.projectId)
+                                                        item.devFile != null ->
+                                                            onToggleStarDevFile(item.devFile.id)
+                                                        else ->
+                                                            onToggleStarInteractive(item.title, item.language, item.rawSource, item.contentHash)
+                                                    }
+                                                },
+                                                onImproveInChat = {
+                                                    onOpenInChatToImprove(
+                                                        item.title,
+                                                        item.language,
+                                                        item.rawSource,
+                                                        "Improve \"${item.title}\" — polish visuals, responsiveness, sound, and fix any bugs while preserving everything that already works."
+                                                    )
+                                                },
+                                                onEditCode = {
+                                                    sourceEditorState = SourceEditorState(
+                                                        title = item.title,
+                                                        language = item.language,
+                                                        content = item.rawSource,
+                                                        devFile = item.devFile
+                                                    )
+                                                },
+                                                onShowHistory = { historyItem = item },
+                                                onInstallApp = {
+                                                    if (item.htmlContent.isNotBlank()) {
+                                                        installWizardItem = item
+                                                    } else if (item.projectId.isNotBlank() && onResolveBundledHtml != null) {
+                                                        scope.launch {
+                                                            val bundled = onResolveBundledHtml(item.projectId, item.title)
+                                                            if (!bundled.isNullOrBlank()) {
+                                                                installWizardItem = item.copy(htmlContent = bundled)
+                                                            } else {
+                                                                Toast.makeText(context, "Could not bundle project HTML for APK install.", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                onShare = {
+                                                    if (item.htmlContent.isNotBlank()) {
+                                                        shareText("${item.title}.html", item.htmlContent)
+                                                    } else if (item.projectId.isNotBlank() && onResolveBundledHtml != null) {
+                                                        scope.launch {
+                                                            val bundled = onResolveBundledHtml(item.projectId, item.title)
+                                                            if (!bundled.isNullOrBlank()) {
+                                                                shareText("${item.title}.html", bundled)
+                                                            } else {
+                                                                Toast.makeText(context, "Could not bundle project HTML to share.", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                canInstallOrShareHtml = item.htmlContent.isNotBlank() || (item.projectId.isNotBlank() && onResolveBundledHtml != null),
+                                                onExportAiop = item.projectId.takeIf { it.isNotBlank() && onExportProjectAiop != null }?.let { pid ->
+                                                    { shareArchive(pid, onExportProjectAiop, "application/octet-stream", "Could not export .aiop archive.") }
+                                                },
+                                                onExportZip = item.projectId.takeIf { it.isNotBlank() && onExportProjectZip != null }?.let { pid ->
+                                                    { shareArchive(pid, onExportProjectZip, "application/zip", "Could not export .zip archive.") }
+                                                },
+                                                onRunDuskCheck = item.projectId.takeIf { it.isNotBlank() && onRunDuskCheck != null }?.let { pid ->
+                                                    { onRunDuskCheck?.invoke(pid) }
+                                                },
+                                                projectBuildStatus = duskBuildStatus?.takeIf { item.projectId.isNotBlank() && it.projectId == item.projectId },
+                                                onOpenInDusk = item.projectId.takeIf { it.isNotBlank() }?.let { pid -> { onOpenInDusk(pid) } },
+                                                onBuildApk = item.projectId.takeIf { it.isNotBlank() }?.let { pid -> { onBuildApkInCi(pid, item.title) } },
+                                                onDelete = {
+                                                    val df = item.devFile
+                                                    if (df != null) {
+                                                        confirmDeleteDevFile = df
+                                                    } else {
+                                                        confirmDeleteHistorical = item
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        is UnifiedCreationItem.Media -> {
+                                            val route = ArtifactViewerResolver.resolveRoute(
+                                                mimeType = "",
+                                                fileNameOrExt = item.asset.filePath,
+                                                mediaType = item.asset.mediaType
+                                            )
+                                            MediaCreationCard(
+                                                item = item,
+                                                isPlaying = playingAudioPath != null && playingAudioPath == item.asset.filePath,
+                                                onOpen = {
+                                                    when (route) {
+                                                        ArtifactViewRoute.ImageLightbox -> lightboxAsset = item.asset
+                                                        ArtifactViewRoute.AudioPlayer -> {
+                                                            audioPlayerAsset = item.asset
+                                                            if (playingAudioPath != item.asset.filePath) {
+                                                                onTogglePlayAudio(item.asset.filePath)
+                                                            }
+                                                        }
+                                                        ArtifactViewRoute.VideoPlayer -> videoPlayerAsset = item.asset
+                                                        ArtifactViewRoute.DocumentReader -> documentReaderAsset = item.asset
+                                                        ArtifactViewRoute.ExternalSystemChooser,
+                                                        ArtifactViewRoute.InteractiveWebApp -> ArtifactFallbackHandler.openExternalOrShare(
+                                                            context = context,
+                                                            filePath = item.asset.filePath,
+                                                            title = item.title
+                                                        )
+                                                    }
+                                                },
+                                                onTogglePlay = { onTogglePlayAudio(item.asset.filePath) },
+                                                onToggleStar = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onToggleStarAsset(item.asset.id)
+                                                },
+                                                onShareFile = {
+                                                    ArtifactFallbackHandler.openExternalOrShare(
+                                                        context = context,
+                                                        filePath = item.asset.filePath,
+                                                        title = item.title
+                                                    )
+                                                },
+                                                onSharePrompt = { shareText(item.title, item.asset.prompt.ifBlank { item.title }) },
+                                                onDelete = { confirmDeleteMedia = item.asset }
+                                            )
+                                        }
+                                        is UnifiedCreationItem.CodeFile -> CodeFileCreationRow(
+                                            item = item,
+                                            onOpen = {
+                                                sourceEditorState = SourceEditorState(
+                                                    title = item.title,
+                                                    language = item.devFile.language,
+                                                    content = item.devFile.content,
+                                                    devFile = item.devFile
+                                                )
+                                            },
+                                            onToggleStar = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onToggleStarDevFile(item.devFile.id)
+                                            },
+                                            onShare = { shareText(item.title, item.devFile.content) },
+                                            onDelete = { confirmDeleteDevFile = item.devFile }
+                                        )
+                                    }
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
                 } else {
                     items(filteredItems, key = { it.stableKey }) { item ->
                         when (item) {
@@ -1071,7 +1268,7 @@ fun CreationsScreen(
                                 InteractiveCreationCard(
                                     item = item,
                                     resumeTick = resumeTick,
-                                    thumbRevision = thumbRevision.toInt(),
+                                    thumbRevision = thumbRevision,
                                     checkpointCount = itemCheckpoints.size,
                                     onLaunch = { launchInteractive(item) },
                                     onToggleStar = {

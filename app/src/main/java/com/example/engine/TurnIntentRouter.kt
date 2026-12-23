@@ -1,0 +1,94 @@
+package com.example.engine
+
+/**
+ * Deterministic TurnIntent router classifying every user prompt BEFORE system prompts,
+ * workspace tools, or coding scaffolding are assembled (Ticket T1.9).
+ */
+enum class TurnIntent {
+    CASUAL_CHAT,
+    CREATIVE_TEXT,
+    MEDIA_GEN,
+    PROJECT_BUILD,
+    PLAN_MODE,
+    DEVICE_ACTION,
+    RESEARCH
+}
+
+object TurnIntentRouter {
+
+    private val MEDIA_GEN_RE = Regex(
+        """\b(generate|create|make|draw|paint|render|compose|synthesize|design)\s+(?:an?\s+|some\s+)?(?:image|picture|artwork|illustration|logo|icon|avatar|wallpaper|photo|portrait|music|song|track|beat|melody|jingle|voiceover|voice\s+clip|audio\s+clip)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CREATIVE_TEXT_RE = Regex(
+        """\b(?:write|draft|compose|brainstorm|summarize|rewrite|proofread|translate|explain)\s+(?:an?\s+|the\s+|some\s+)?(?:short\s+)?(?:story|poem|essay|article|blog\s*post|email|letter|resume|cover\s+letter|lyrics|script|dialogue|novel|summary|caption)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val BUILD_STRONG_RE = Regex(
+        """\b(?:build|create|develop|architect|scaffold|implement|code|program|refactor|fix\s+(?:the\s+|this\s+)?(?:bug|error|crash|layout|button|code|build)|add\s+(?:a\s+|the\s+)?(?:feature|screen|button|component|endpoint)|debug|patch)\b.*\b(?:app|application|game|website|landing\s+page|dashboard|calculator|simulator|player|tool|ui|screen|api|server|backend|database|script|module|function|class|html|css|js|javascript|typescript|react|kotlin|compose|python|three\.js|webgl|android|apk|project|workspace|file|code)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val RESEARCH_RE = Regex(
+        """\b(?:search\s+(?:the\s+)?web|look\s+up|latest\s+news|current\s+price|what\s+is\s+the\s+weather|who\s+won|compare\s+|research\s+)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun classify(
+        prompt: String,
+        planModeEnabled: Boolean = false,
+        webSearchEnabled: Boolean = false,
+        hasActiveProjectTarget: Boolean = false,
+        hasAttachments: Boolean = false,
+        isDeviceActionMatch: Boolean = false
+    ): TurnIntent {
+        if (planModeEnabled) return TurnIntent.PLAN_MODE
+        if (isDeviceActionMatch) return TurnIntent.DEVICE_ACTION
+
+        val trimmed = prompt.trim()
+        if (trimmed.isBlank()) return TurnIntent.CASUAL_CHAT
+
+        if (MEDIA_GEN_RE.containsMatchIn(trimmed) && !BUILD_STRONG_RE.containsMatchIn(trimmed)) {
+            return TurnIntent.MEDIA_GEN
+        }
+        if (CREATIVE_TEXT_RE.containsMatchIn(trimmed) && !BUILD_STRONG_RE.containsMatchIn(trimmed)) {
+            return TurnIntent.CREATIVE_TEXT
+        }
+        if (BUILD_STRONG_RE.containsMatchIn(trimmed)) {
+            return TurnIntent.PROJECT_BUILD
+        }
+        val legacyIntent = IntentClassifier.classify(trimmed)
+        if (legacyIntent.intent == UserIntent.BUILD_REQUEST) {
+            return TurnIntent.PROJECT_BUILD
+        }
+        if (hasActiveProjectTarget && (
+                trimmed.contains("update", ignoreCase = true) ||
+                    trimmed.contains("change", ignoreCase = true) ||
+                    trimmed.contains("fix", ignoreCase = true) ||
+                    trimmed.contains("patch", ignoreCase = true) ||
+                    trimmed.contains("edit", ignoreCase = true) ||
+                    trimmed.contains("add", ignoreCase = true) ||
+                    hasAttachments
+                )
+        ) {
+            return TurnIntent.PROJECT_BUILD
+        }
+        if (webSearchEnabled || RESEARCH_RE.containsMatchIn(trimmed)) {
+            return TurnIntent.RESEARCH
+        }
+        if (hasActiveProjectTarget && legacyIntent.intent == UserIntent.QUESTION && !trimmed.contains("why ", true) && !trimmed.contains("what is ", true)) {
+            return TurnIntent.PROJECT_BUILD
+        }
+        return TurnIntent.CASUAL_CHAT
+    }
+
+    fun prefersSingleHtmlOutput(prompt: String): Boolean {
+        val lower = prompt.lowercase()
+        return lower.contains("single html") ||
+            lower.contains("single-file") ||
+            lower.contains("single file") ||
+            lower.contains("one html file")
+    }
+}

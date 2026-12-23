@@ -12,7 +12,7 @@ data class AioLintFinding(val severity: LintSeverity, val message: String)
  * truncation and 99% of single-character deletions caught): see docs/aio_lint.
  */
 object AioLint {
-    private val ID_ATTR = Regex("""\bid\s*=\s*["']([^"']+)["']""")
+    private val ID_ATTR = Regex("""(?<![A-Za-z0-9_-])id\s*=\s*["']([^"']+)["']""")
     private val ID_CREATED = Regex("""\bid\s*[=:]\s*\\?["']([\w-]+)""")
     private val ID_HYPERSCRIPT = Regex("""["'][A-Za-z0-9-]*#([\w-]+)""")
     private val LOOKUP_BY_ID = Regex("""getElementById\(\s*["']([^"']+)["']\s*\)""")
@@ -57,7 +57,10 @@ object AioLint {
                 scripts += body
             }
         }
-        val withoutClosed = html.replace(SCRIPT_BLOCK, "")
+        val withoutClosed = html
+            .replace(SCRIPT_BLOCK, "")
+            .replace(Regex("""<!--[\s\S]*?-->"""), "")
+            .replace(Regex("""<textarea\b[^>]*>[\s\S]*?</textarea>""", RegexOption.IGNORE_CASE), "")
         val unclosed = UNCLOSED_SCRIPT.find(withoutClosed)
         if (unclosed != null) {
             val unclosedLine = withoutClosed.substring(0, unclosed.range.first).count { it == '\n' } + 1
@@ -118,8 +121,8 @@ object AioLint {
         return Regex("""\b(?:async\s+)?function\s+$n\b""").containsMatchIn(logic) ||
             Regex("""\b(?:const|let|var)\s+$n\b""").containsMatchIn(logic) ||
             Regex("""\bclass\s+$n\b""").containsMatchIn(logic) ||
-            Regex("""\b(?:window\.)?$n\s*=""").containsMatchIn(logic) ||
-            Regex("""\bwindow\[["']$n["']\]\s*=""").containsMatchIn(logic)
+            Regex("""\b(?:window\.|globalThis\.)?$n\s*=""").containsMatchIn(logic) ||
+            Regex("""\b(?:window|globalThis)\[["']$n["']\]\s*=""").containsMatchIn(logic)
     }
 
     private val KEYWORDS_BEFORE_REGEX = setOf("return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "instanceof", "yield", "await")
@@ -162,7 +165,10 @@ object AioLint {
             if (c == '\'' || c == '"') {
                 var j = i + 1
                 while (j < n) {
-                    if (code[j] == '\\') { j += 2; continue }
+                    if (code[j] == '\\') {
+                        j += if (j + 2 < n && code[j + 1] == '\r' && code[j + 2] == '\n') 3 else 2
+                        continue
+                    }
                     if (code[j] == c) break
                     if (code[j] == '\n') return "A string starting on line ${lineOf(i)} is not closed."
                     j++

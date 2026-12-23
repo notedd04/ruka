@@ -197,7 +197,7 @@ class ExampleUnitTest {
         assertEquals(setOf("name", "description", "systemInstructions", "godotProjectName", "remoteEndpoint", "updatedAt"), wsUpdate.keys)
 
         val convUpdate = FsConversation(id = "c1", userId = "u1", workspaceId = "ws1", title = "Chat").toUpdateMap()
-        assertEquals(setOf("workspaceId", "title", "pinned", "providerId", "modelId", "summary", "updatedAt"), convUpdate.keys)
+        assertEquals(setOf("workspaceId", "title", "pinned", "providerId", "modelId", "summary", "boundProjectId", "autoFallbackEnabled", "updatedAt"), convUpdate.keys)
 
         val knUpdate = FsKnowledgeNode(id = "k1", userId = "u1", workspaceId = "ws1", title = "Fact", sourceOrigin = "Web").toUpdateMap()
         assertEquals(setOf("workspaceId", "kind", "title", "body", "sourceOrigin", "verificationStatus", "tags", "updatedAt"), knUpdate.keys)
@@ -211,7 +211,7 @@ class ExampleUnitTest {
 
     @Test
     fun `all five theme profiles resolve distinct dark and light visual tokens and color schemes`() {
-        assertEquals(5, ThemeProfile.entries.size)
+        assertEquals(6, ThemeProfile.entries.size)
         val darkGlows = mutableSetOf<Long>()
         val lightPrimaries = mutableSetOf<Long>()
 
@@ -232,8 +232,8 @@ class ExampleUnitTest {
             lightPrimaries.add(lightScheme.primary.value.toLong())
         }
 
-        assertEquals(5, darkGlows.size)
-        assertEquals(5, lightPrimaries.size)
+        assertEquals(6, darkGlows.size)
+        assertEquals(6, lightPrimaries.size)
     }
 
     @Test

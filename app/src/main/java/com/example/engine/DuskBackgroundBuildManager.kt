@@ -7,7 +7,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 data class DuskBackgroundBuildStatus(
     val projectId: String,
@@ -28,6 +30,7 @@ class DuskBackgroundBuildManager(
     private val depFetcher: DuskDependencyFetcher
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val activeJobs = ConcurrentHashMap<String, Job>()
 
     private val _status = MutableStateFlow<DuskBackgroundBuildStatus?>(null)
     val status: StateFlow<DuskBackgroundBuildStatus?> = _status.asStateFlow()
@@ -39,14 +42,14 @@ class DuskBackgroundBuildManager(
         isExplicitUserRetry: Boolean = false,
         onComplete: (DuskCompileReport) -> Unit = {}
     ) {
-        scope.launch {
+        val job = scope.launch {
             _status.value = DuskBackgroundBuildStatus(
                 projectId = projectId,
                 stepLabel = "Preparing workspace",
                 progressPercent = 10,
                 isRunning = true
             )
-            // Fetch approved dependencies off main thread
+            // Fetch approved dependencies off main thread and mount into project VFS vendor/
             var depFailure: String? = null
             dependencies.forEachIndexed { idx, dep ->
                 _status.value = DuskBackgroundBuildStatus(
@@ -56,8 +59,22 @@ class DuskBackgroundBuildManager(
                     isRunning = true
                 )
                 val fetched = depFetcher.fetchPackage(dep)
-                if (fetched.isFailure && depFailure == null) {
-                    depFailure = "Dependency '$dep' failed: ${fetched.exceptionOrNull()?.localizedMessage ?: "error"}"
+                fetched.onSuccess { artifact ->
+                    val ext = artifact.cachedFile.extension.lowercase().ifBlank { "js" }
+                    if (ext in setOf("js", "mjs", "css", "json")) {
+                        val safeName = dep.substringAfterLast('/').substringBefore('?').substringBefore('#')
+                            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                            .ifBlank { artifact.cachedFile.nameWithoutExtension }
+                        val vendorRel = if (safeName.endsWith(".$ext", true)) "vendor/$safeName" else "vendor/$safeName.$ext"
+                        runCatching {
+                            val text = artifact.cachedFile.readText(Charsets.UTF_8)
+                            vfs.syncSourceFileToVfs(projectId, vendorRel, text)
+                        }
+                    }
+                }.onFailure { err ->
+                    if (depFailure == null) {
+                        depFailure = "Dependency '$dep' failed: ${err.localizedMessage ?: "error"}"
+                    }
                 }
             }
             _status.value = DuskBackgroundBuildStatus(
@@ -78,7 +95,7 @@ class DuskBackgroundBuildManager(
             val warnCount = report.findings.count { it.severity == FindingSeverity.WARNING }
             val stepLabel = when {
                 !report.passed -> "$errCount error(s) found (${report.projectKind})"
-                depFailure != null -> "Checks passed (dependency warning)"
+                depFailure != null -> "FAILED_DEPS: dependency fetch failed (${report.projectKind})"
                 warnCount > 0 -> "Passed with $warnCount warning(s)"
                 else -> "Checks passed (${report.projectKind})"
             }
@@ -88,10 +105,15 @@ class DuskBackgroundBuildManager(
                 progressPercent = 100,
                 isRunning = false,
                 lastReport = report,
-                errorMessage = if (!report.passed) report.findings.firstOrNull { it.severity == FindingSeverity.ERROR }?.message else depFailure
+                errorMessage = if (!report.passed) {
+                    report.findings.firstOrNull { it.severity == FindingSeverity.ERROR }?.message
+                } else {
+                    depFailure
+                }
             )
             onComplete(report)
         }
+        activeJobs.put(projectId, job)?.cancel()
     }
 
     fun clearStatus() {

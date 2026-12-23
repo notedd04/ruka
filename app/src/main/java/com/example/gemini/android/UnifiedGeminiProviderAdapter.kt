@@ -10,6 +10,7 @@ import com.example.ai.ModelCapability
 import com.example.ai.NormalizedChatRequest
 import com.example.ai.NormalizedStreamEvent
 import com.example.ai.ProviderAdapter
+import com.example.ai.ProviderErrorKind
 import com.example.ai.ProviderHealth
 import com.example.ai.ProviderId
 import com.example.ai.StructuredToolCall
@@ -231,6 +232,7 @@ class UnifiedGeminiProviderAdapter(
 
         // Prepare attachments for web upload if present
         val uploadedRefs = mutableListOf<AttachmentRef>()
+        val failedAttachmentNames = mutableListOf<String>()
         for (att in request.attachments) {
             val bytes = att.bytes ?: att.bitmap?.let { bmp ->
                 val stream = ByteArrayOutputStream()
@@ -244,25 +246,64 @@ class UnifiedGeminiProviderAdapter(
                     bytes = bytes,
                     accountId = activeAcct.id
                 )
-                if (ref != null) uploadedRefs.add(ref)
+                if (ref != null) {
+                    uploadedRefs.add(ref)
+                } else {
+                    failedAttachmentNames.add(att.name.ifBlank { "attachment" })
+                }
             }
         }
+        if (failedAttachmentNames.isNotEmpty()) {
+            send(
+                NormalizedStreamEvent.Status(
+                    phase = "ATTACHMENT_WARNING",
+                    message = "Upload failed for ${failedAttachmentNames.joinToString(", ")}; sending text context."
+                )
+            )
+        }
 
-        val binding = if (request.taskIntent.isNotBlank() && request.taskIntent.startsWith("conv_")) {
-            syncCoordinator?.getBinding(request.taskIntent, activeAcct.id)
+        val resolvedConvId = request.conversationId.ifBlank {
+            request.taskIntent.takeIf { it.startsWith("conv_") }.orEmpty()
+        }
+        val isInternalToolRound = request.messages.lastOrNull()?.let {
+            it.role == "tool" || it.toolResults.isNotEmpty()
+        } == true
+        val binding = if (resolvedConvId.isNotBlank() && !isInternalToolRound) {
+            syncCoordinator?.getBinding(resolvedConvId, activeAcct.id)
         } else null
 
-        // Build a Gemini-Web-friendly prompt: avoid raw XML tool schemas & verbose boilerplate that cause
-        // consumer web Gemini to stall, refuse, or emit empty/interrupted replies during planning.
+        fun formatTurnForWeb(turn: ChatTurn): String = buildString {
+            if (turn.toolCalls.isNotEmpty()) {
+                turn.toolCalls.forEach { tc ->
+                    append("<tool_call name=\"").append(tc.name).append("\">")
+                    append(tc.argumentsJson.ifBlank { "{}" })
+                    append("</tool_call>\n")
+                }
+            }
+            if (turn.toolResults.isNotEmpty()) {
+                turn.toolResults.forEach { tr ->
+                    append("[Tool ").append(tr.name.ifBlank { "tool" })
+                    if (tr.isError) append(" ERROR")
+                    append("]: ").append(tr.content.trim()).append("\n")
+                }
+            }
+            if (turn.content.isNotBlank()) {
+                append(turn.content.trim())
+            }
+        }.trim()
+
+        // Build a Gemini-Web-friendly prompt: avoid verbose boilerplate while preserving memory, skills,
+        // and exact parameter schemas for active tools.
         fun buildPrompt(useBinding: Boolean): String = buildString {
-            val lastMsg = request.messages.lastOrNull()?.content.orEmpty().trim()
+            val lastMsg = request.messages.lastOrNull()?.let(::formatTurnForWeb).orEmpty()
             val isPlanPrompt = request.isExplicitPlanMode
             val toolsActive = !request.toolsSchemaJson.isNullOrBlank() && !isPlanPrompt
             if (!useBinding) {
                 val adaptedSystem = adaptSystemPromptForWebSession(
                     rawSystemPrompt = request.systemPrompt,
                     isPlanMode = isPlanPrompt,
-                    toolsActive = toolsActive
+                    toolsActive = toolsActive,
+                    toolsSchemaJson = request.toolsSchemaJson
                 )
                 if (adaptedSystem.isNotBlank()) {
                     append(adaptedSystem).append("\n\n")
@@ -271,8 +312,15 @@ class UnifiedGeminiProviderAdapter(
                 if (previousTurns.isNotEmpty()) {
                     append("Recent conversation context:\n")
                     previousTurns.takeLast(8).forEach { turn ->
-                        val roleLabel = if (turn.role == "assistant") "Assistant" else "User"
-                        append(roleLabel).append(": ").append(turn.content.trim().take(6_000)).append("\n")
+                        val roleLabel = when (turn.role) {
+                            "assistant" -> "Assistant"
+                            "tool" -> "ToolOutput"
+                            else -> "User"
+                        }
+                        val turnBody = formatTurnForWeb(turn).take(6_000)
+                        if (turnBody.isNotBlank()) {
+                            append(roleLabel).append(": ").append(turnBody).append("\n")
+                        }
                     }
                     append("\n")
                 }
@@ -283,12 +331,16 @@ class UnifiedGeminiProviderAdapter(
             } else {
                 append("Follow-up note: Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls, raw [cite:] tags, or googleusercontent/google.com/search links.\n\n")
             }
+            if (failedAttachmentNames.isNotEmpty()) {
+                append("[Attachment Notice: Could not upload binary file(s) ${failedAttachmentNames.joinToString(", ")} to Gemini Web.]\n\n")
+            }
             append(lastMsg)
         }
 
         suspend fun runAttempt(activeBinding: RemoteChatBindingEntity?): Boolean {
             var gotDone = false
             var gotText = false
+            var terminalEmitted = false
             var retriedAsFreshNeeded = false
             val sendReq = SendRequest(
                 requestId = "req_${System.currentTimeMillis()}",
@@ -301,16 +353,23 @@ class UnifiedGeminiProviderAdapter(
                         remoteTitle = it.remoteTitle
                     )
                 },
-                localConversationId = request.taskIntent,
+                localConversationId = resolvedConvId,
                 modelId = effectiveModelId,
-                attachments = uploadedRefs
+                attachments = uploadedRefs,
+                accountId = activeAcct.id
             )
 
             webSessionClient.send(sendReq).collect { event ->
+                if (terminalEmitted) return@collect
                 when (event) {
                     is GeminiEvent.Status -> {
-                        // Heartbeat keeps the ViewModel stall watchdog alive while queued/connecting/retrying
-                        send(NormalizedStreamEvent.Delta())
+                        send(
+                            NormalizedStreamEvent.Status(
+                                phase = event.phase.name,
+                                message = event.message,
+                                elapsedMs = event.elapsedMs
+                            )
+                        )
                     }
                     is GeminiEvent.TextDelta -> {
                         val cleanSnapshot = event.fullTextSoFar
@@ -335,9 +394,9 @@ class UnifiedGeminiProviderAdapter(
                     }
                     is GeminiEvent.ConversationUpdated -> {
                         finalHandle = event.handle
-                        if (request.taskIntent.isNotBlank() && request.taskIntent.startsWith("conv_") && event.handle.conversationId.isNotBlank()) {
+                        if (resolvedConvId.isNotBlank() && event.handle.conversationId.isNotBlank()) {
                             syncCoordinator?.updateBinding(
-                                localConversationId = request.taskIntent,
+                                localConversationId = resolvedConvId,
                                 accountId = activeAcct.id,
                                 remoteConversationId = event.handle.conversationId,
                                 lastResponseId = event.handle.responseId,
@@ -349,10 +408,11 @@ class UnifiedGeminiProviderAdapter(
                     is GeminiEvent.UsageUpdated -> Unit
                     is GeminiEvent.Done -> {
                         gotDone = true
+                        terminalEmitted = true
                         finalHandle = event.handle
-                        if (request.taskIntent.isNotBlank() && request.taskIntent.startsWith("conv_") && event.handle.conversationId.isNotBlank()) {
+                        if (resolvedConvId.isNotBlank() && event.handle.conversationId.isNotBlank()) {
                             syncCoordinator?.updateBinding(
-                                localConversationId = request.taskIntent,
+                                localConversationId = resolvedConvId,
                                 accountId = activeAcct.id,
                                 remoteConversationId = event.handle.conversationId,
                                 lastResponseId = event.handle.responseId,
@@ -398,8 +458,10 @@ class UnifiedGeminiProviderAdapter(
                             (event.code == GeminiErrorCode.EMPTY_RESPONSE || event.code == GeminiErrorCode.PROTOCOL_CHANGED)
                         if (canRetryFresh) {
                             retriedAsFreshNeeded = true
+                            terminalEmitted = true
                             return@collect
                         }
+                        terminalEmitted = true
                         val isRateLimit = event.code == GeminiErrorCode.RATE_LIMITED
                         val isAuth = event.code == GeminiErrorCode.AUTH_EXPIRED
                         val isBusy = event.code == GeminiErrorCode.BUSY
@@ -407,22 +469,34 @@ class UnifiedGeminiProviderAdapter(
                             isRateLimit -> 429
                             isAuth -> 401
                             isBusy -> 503
+                            event.isTimeout -> 504
                             else -> 500
+                        }
+                        val errKind = when {
+                            isRateLimit -> ProviderErrorKind.RATE_LIMIT
+                            isAuth -> ProviderErrorKind.AUTH_EXPIRED
+                            isBusy -> ProviderErrorKind.UNAVAILABLE
+                            event.isTimeout -> ProviderErrorKind.TIMEOUT
+                            else -> ProviderErrorKind.NETWORK
                         }
                         send(
                             NormalizedStreamEvent.Error(
                                 message = event.message,
+                                errorKind = errKind,
                                 isRateLimit = isRateLimit,
-                                isUnavailable = isBusy,
+                                isUnavailable = isBusy || event.isTimeout,
                                 statusCode = status,
-                                retryAfterMs = event.retryAfterSeconds?.let { it * 1000L }
+                                retryAfterMs = event.retryAfterSeconds?.let { it * 1000L },
+                                isTimeout = event.isTimeout
                             )
                         )
                     }
                     is GeminiEvent.Cancelled -> {
+                        terminalEmitted = true
                         send(
                             NormalizedStreamEvent.Error(
                                 message = "Turn was cancelled.",
+                                errorKind = ProviderErrorKind.CANCELLED,
                                 statusCode = 499
                             )
                         )
@@ -434,11 +508,14 @@ class UnifiedGeminiProviderAdapter(
 
         val retryFresh = runAttempt(binding)
         if (retryFresh) {
-            Log.w(TAG, "Linked Gemini Web thread returned empty/protocol frame; retrying once on fresh handle.")
+            Log.w(TAG, "Linked Gemini Web thread returned empty/protocol frame; clearing binding and retrying once on fresh handle.")
+            if (resolvedConvId.isNotBlank()) {
+                runCatching { syncCoordinator?.clearBinding(resolvedConvId, activeAcct.id) }
+            }
             accumulatedText.setLength(0)
             reasoningTrace.setLength(0)
             mediaItems.clear()
-            send(NormalizedStreamEvent.Delta(fullTextSnapshot = ""))
+            send(NormalizedStreamEvent.Status(phase = "RETRYING", message = "Starting fresh Gemini Web thread…"))
             runAttempt(null)
         }
     }
@@ -450,7 +527,8 @@ class UnifiedGeminiProviderAdapter(
     private fun adaptSystemPromptForWebSession(
         rawSystemPrompt: String,
         isPlanMode: Boolean,
-        toolsActive: Boolean = false
+        toolsActive: Boolean = false,
+        toolsSchemaJson: String? = null
     ): String {
         if (rawSystemPrompt.isBlank() && !isPlanMode && !toolsActive) return ""
         val hasWorkspaceCtx = rawSystemPrompt.contains("Workspace Context:", ignoreCase = true)
@@ -473,6 +551,30 @@ class UnifiedGeminiProviderAdapter(
             "<user_memory>" + rawSystemPrompt.substringAfter("<user_memory>")
                 .substringBefore("</user_memory>") + "</user_memory>"
         } else ""
+        val activeSlice = if (rawSystemPrompt.contains("<active_memory_slice>", ignoreCase = true)) {
+            ("<active_memory_slice>" + rawSystemPrompt.substringAfter("<active_memory_slice>")
+                .substringBefore("</active_memory_slice>") + "</active_memory_slice>").take(2_400)
+        } else ""
+        val domainSkills = if (rawSystemPrompt.contains("<domain_skills>", ignoreCase = true)) {
+            ("<domain_skills>" + rawSystemPrompt.substringAfter("<domain_skills>")
+                .substringBefore("</domain_skills>") + "</domain_skills>").take(1_600)
+        } else ""
+
+        val compactToolList = if (toolsActive && !toolsSchemaJson.isNullOrBlank()) {
+            runCatching {
+                val arr = org.json.JSONArray(toolsSchemaJson)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val fn = arr.optJSONObject(i)?.optJSONObject("function") ?: continue
+                        val name = fn.optString("name").trim()
+                        if (name.isBlank()) continue
+                        val props = fn.optJSONObject("parameters")?.optJSONObject("properties")
+                        val keys = props?.keys()?.asSequence()?.take(4)?.joinToString(",") ?: ""
+                        add(if (keys.isNotBlank()) "$name($keys)" else name)
+                    }
+                }.joinToString(", ").take(1_600)
+            }.getOrDefault("")
+        } else ""
 
         return buildString {
             when {
@@ -483,22 +585,23 @@ class UnifiedGeminiProviderAdapter(
                 }
                 toolsActive -> {
                     append("You are AIO, a senior engineering and creative assistant with live Dusk workspace tools.\n")
-                    append("To read, edit, run, or verify project files, emit concise XML calls: <tool_call name=\"TOOL_NAME\">{\"arg\":\"value\"}</tool_call> (available: list_files, read_file, grep_project, write_file, write_files_batch, apply_patch, dusk_scaffold, shell, dusk_check, preview_verify, dusk_build_apk, web_search, read_url, plan_create, plan_update, plan_show, generate_image, generate_music_track, generate_voice_audio).\n")
-                    append("Never claim a file changed or compiled unless a tool result confirmed it. Do NOT emit raw [cite:] markers or google.com/search placeholder links.")
+                    append("To read, edit, run, or verify project files, emit concise XML calls: <tool_call name=\"TOOL_NAME\">{\"arg\":\"value\"}</tool_call>")
+                    if (compactToolList.isNotBlank()) {
+                        append(" (tools: ").append(compactToolList).append(")")
+                    } else {
+                        append(" (available: list_files, read_file, write_file, write_files_batch, apply_patch, delete_file, move_file, grep_project, dusk_scaffold, shell, dusk_check, preview_verify, dusk_build_apk, web_search, read_url, plan_create, plan_update, plan_show, generate_image, generate_music_track, generate_voice_audio)")
+                    }
+                    append(".\nNever claim a file changed or compiled unless a tool result confirmed it. Do NOT emit raw [cite:] markers or google.com/search placeholder links.")
                 }
                 else -> {
                     append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or runnable code. Do NOT enter planning blueprint mode unless asked, and do NOT emit XML tool calls (<tool_call>, <invoke>, etc.), raw [cite:] markers, or google.com/search / googleusercontent.com placeholder links.")
                 }
             }
-            if (userMemory.isNotBlank()) {
-                append("\n").append(userMemory)
-            }
-            if (workspaceBlock.isNotBlank()) {
-                append("\nContext: ").append(workspaceBlock)
-            }
-            if (userInstructions.isNotBlank()) {
-                append("\nPreferences: ").append(userInstructions)
-            }
+            if (userMemory.isNotBlank()) append("\n").append(userMemory)
+            if (activeSlice.isNotBlank()) append("\n").append(activeSlice)
+            if (domainSkills.isNotBlank()) append("\n").append(domainSkills)
+            if (workspaceBlock.isNotBlank()) append("\nContext: ").append(workspaceBlock)
+            if (userInstructions.isNotBlank()) append("\nPreferences: ").append(userInstructions)
         }.trim()
     }
 }

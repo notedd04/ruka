@@ -84,6 +84,17 @@ data class PlanProposalUi(
     val milestones: List<com.example.ai.RoadmapMilestone> = emptyList()
 )
 
+data class ActiveStepExecution(
+    val stepIndex: Int,
+    val totalSteps: Int,
+    val pointId: String,
+    val title: String,
+    val checkHint: String = "aio check",
+    val deliverable: String = "",
+    val toolRoundsForStep: Int = 0,
+    val verifiedProof: String? = null
+)
+
 data class HighDemandPauseState(
     val tier: com.example.data.local.AioTier,
     val message: String = "The model powering AIO is under high demand right now — request paused.",
@@ -133,6 +144,20 @@ class ChatViewModel(
                     .map { list -> list.groupBy { it.messageId } }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val activeAgentEvents: StateFlow<List<com.example.engine.AgentEvent>> = _activeConversationId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList())
+            else container.agentEventCoordinator.observeEventsForConversation(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val crashRecoveryCoordinator by lazy {
+        com.example.engine.CrashRecoveryCoordinator(container.database.agentPersistenceDao())
+    }
+
+    private val _interruptedRuns = MutableStateFlow<List<com.example.engine.RecoverableAgentRun>>(emptyList())
+    val interruptedRuns: StateFlow<List<com.example.engine.RecoverableAgentRun>> = _interruptedRuns.asStateFlow()
 
     val activeTombstone: StateFlow<com.example.data.local.DeletedCreationTombstoneEntity?> = kotlinx.coroutines.flow.combine(
         _activeConversationId,
@@ -224,6 +249,9 @@ class ChatViewModel(
     fun dismissRateLimitAsk() {
         _rateLimitAskPrompt.value = null
     }
+
+    @Volatile
+    private var lastWorkspaceId: String = "ws_aio_dev"
 
     @Volatile
     private var lastWorkspaceSystemPrompt: String = ""
@@ -321,6 +349,9 @@ class ChatViewModel(
         if (r.partialText.isNotBlank()) {
             val convId = r.localConversationId.ifBlank { _activeConversationId.value.orEmpty() }
             if (convId.isNotBlank()) {
+                if (_activeConversationId.value != convId) {
+                    openConversationById(convId)
+                }
                 viewModelScope.launch(Dispatchers.IO) {
                     val msgId = "msg_${java.util.UUID.randomUUID().toString().take(10)}"
                     container.database.messageDao().upsert(
@@ -335,6 +366,7 @@ class ChatViewModel(
                         )
                     )
                     container.requestJournalStore.delete(r.requestId)
+                    _compactionNotice.value = "Saved interrupted reply."
                 }
             }
         }
@@ -357,6 +389,50 @@ class ChatViewModel(
                 knowledgeContextSummary = knowledgeContextSummary,
                 catalog = catalog
             )
+        }
+    }
+
+    fun resumeInterruptedRun(
+        item: com.example.engine.RecoverableAgentRun,
+        workspaceSystemPrompt: String = lastWorkspaceSystemPrompt,
+        knowledgeContextSummary: String = lastKnowledgeContextSummary,
+        catalog: List<CatalogModel> = latestCatalogSnapshot
+    ) {
+        _interruptedRuns.value = _interruptedRuns.value.filterNot { it.run.runId == item.run.runId }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { crashRecoveryCoordinator.markCancelled(item.run.runId) }
+            }
+            val convId = item.run.conversationId.ifBlank { _activeConversationId.value.orEmpty() }
+            if (convId.isNotBlank()) {
+                openConversationById(convId)
+            }
+            val stepHint = item.nextPendingStep?.title?.takeIf { it.isNotBlank() }
+                ?: item.checkpoints.lastOrNull()?.title
+            val resumePrompt = buildString {
+                append("Resume the interrupted task")
+                if (item.run.prompt.isNotBlank()) {
+                    append(": ").append(item.run.prompt.take(500))
+                }
+                if (!stepHint.isNullOrBlank()) {
+                    append("\nContinue from checkpoint: ").append(stepHint)
+                }
+            }
+            val wsId = runCatching { preferences.value.activeWorkspaceId }.getOrDefault("ws_aio_dev")
+            sendMessage(
+                userText = resumePrompt,
+                workspaceId = wsId,
+                workspaceSystemPrompt = workspaceSystemPrompt,
+                knowledgeContextSummary = knowledgeContextSummary,
+                catalog = catalog
+            )
+        }
+    }
+
+    fun dismissInterruptedRun(runId: String) {
+        _interruptedRuns.value = _interruptedRuns.value.filterNot { it.run.runId == runId }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { crashRecoveryCoordinator.markCancelled(runId) }
         }
     }
 
@@ -460,8 +536,21 @@ class ChatViewModel(
     private val _pendingPlanProposal = MutableStateFlow<PlanProposalUi?>(null)
     val pendingPlanProposal: StateFlow<PlanProposalUi?> = _pendingPlanProposal.asStateFlow()
 
+    private val _activeStepExecution = MutableStateFlow<ActiveStepExecution?>(null)
+    val activeStepExecution: StateFlow<ActiveStepExecution?> = _activeStepExecution.asStateFlow()
+
     private val _firstProjectStoragePromptVisible = MutableStateFlow(false)
     val firstProjectStoragePromptVisible: StateFlow<Boolean> = _firstProjectStoragePromptVisible.asStateFlow()
+
+    @Volatile
+    private var pendingStorageDraftText: String? = null
+
+    private val _restoredComposerDraft = MutableStateFlow<String?>(null)
+    val restoredComposerDraft: StateFlow<String?> = _restoredComposerDraft.asStateFlow()
+
+    fun consumeRestoredComposerDraft() {
+        _restoredComposerDraft.value = null
+    }
 
     @Volatile
     private var currentHasChosenStorageBackend: Boolean = false
@@ -689,6 +778,13 @@ class ChatViewModel(
         }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { container.database.providerCooldownDao().clearExpired(System.currentTimeMillis()) }
+            val recovered = runCatching { crashRecoveryCoordinator.findInterruptedRuns() }.getOrDefault(emptyList())
+            if (recovered.isNotEmpty()) {
+                _interruptedRuns.value = recovered
+            }
+        }
+        com.example.gemini.android.GeminiForegroundTurnService.onBuildStopRequested = {
+            stopGeneration()
         }
         viewModelScope.launch {
             container.voiceSessionCoordinator.endCallRequests.collect {
@@ -760,6 +856,11 @@ class ChatViewModel(
 
     fun selectConversation(conversation: ConversationEntity) {
         _activeConversationId.value = conversation.id
+        if (_pendingPlanProposal.value?.conversationId != conversation.id) {
+            _pendingPlanProposal.value = null
+        }
+        _activeStepExecution.value = null
+        planApprovedForNextRun = false
         _chatError.value = null
         _compactionNotice.value = null
         refreshRecoverableJournal(conversation.id)
@@ -768,6 +869,11 @@ class ChatViewModel(
     fun openConversationById(id: String) {
         if (id.isBlank()) return
         _activeConversationId.value = id
+        if (_pendingPlanProposal.value?.conversationId != id) {
+            _pendingPlanProposal.value = null
+        }
+        _activeStepExecution.value = null
+        planApprovedForNextRun = false
         _chatError.value = null
         _compactionNotice.value = null
         refreshRecoverableJournal(id)
@@ -776,6 +882,11 @@ class ChatViewModel(
     fun startNewConversation(workspaceId: String) {
         _activeConversationId.value = null
         _recoverableJournal.value = null
+        _pendingPlanProposal.value = null
+        _roadmapState.value = null
+        _activeStepExecution.value = null
+        _planModeEnabled.value = false
+        planApprovedForNextRun = false
         _pendingNewConvAutoFallback.value = true
         _chatError.value = null
         _compactionNotice.value = null
@@ -816,14 +927,30 @@ class ChatViewModel(
     }
 
     fun dismissPlanProposal() {
+        val proposal = _pendingPlanProposal.value
+        val projId = proposal?.projectId?.takeIf { it.isNotBlank() }
+            ?: _roadmapState.value?.projectId.orEmpty()
         _pendingPlanProposal.value = null
         _roadmapState.value = null
+        _planModeEnabled.value = false
+        planApprovedForNextRun = false
+        if (projId.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { container.planRoadmapManager.dismissProposal(projId) }
+            }
+        }
     }
 
+    private fun resolveActivePlanProjectId(convId: String?): String =
+        conversations.value.firstOrNull { it.id == convId }?.boundProjectId
+            ?.takeIf { it.isNotBlank() }
+            ?: _roadmapState.value?.projectId?.takeIf { it.isNotBlank() }
+            ?: _pendingPlanProposal.value?.projectId?.takeIf { it.isNotBlank() }
+            .orEmpty()
+
     fun editPlanPoint(pointId: String, newTitle: String, newCheckHint: String? = null) {
-        val convId = _activeConversationId.value ?: return
-        val projId = conversations.value.firstOrNull { it.id == convId }?.boundProjectId
-            ?.takeIf { it.isNotBlank() } ?: return
+        val convId = _activeConversationId.value
+        val projId = resolveActivePlanProjectId(convId).ifBlank { return }
         viewModelScope.launch {
             val st = container.planRoadmapManager.handleOwnerEditPoint(projId, pointId, newTitle, newCheckHint)
             syncRoadmapUiFromPlanState(st)
@@ -833,30 +960,117 @@ class ChatViewModel(
         }
     }
 
-    fun retryBlockedPoint(pointId: String) {
+    fun retryBlockedPoint(
+        pointId: String,
+        workspaceId: String = lastWorkspaceId,
+        workspaceSystemPrompt: String = lastWorkspaceSystemPrompt,
+        knowledgeContextSummary: String = lastKnowledgeContextSummary,
+        catalog: List<CatalogModel> = latestCatalogSnapshot,
+        autoContinue: Boolean = true
+    ) {
         val convId = _activeConversationId.value ?: return
-        val projId = conversations.value.firstOrNull { it.id == convId }?.boundProjectId
-            ?.takeIf { it.isNotBlank() } ?: return
+        val projId = resolveActivePlanProjectId(convId).ifBlank { return }
+        if (workspaceId.isNotBlank()) lastWorkspaceId = workspaceId
+        if (workspaceSystemPrompt.isNotBlank()) lastWorkspaceSystemPrompt = workspaceSystemPrompt
+        if (knowledgeContextSummary.isNotBlank()) lastKnowledgeContextSummary = knowledgeContextSummary
+        if (catalog.isNotEmpty()) latestCatalogSnapshot = catalog
         viewModelScope.launch {
             val st = container.planRoadmapManager.retryBlockedPoint(projId, pointId)
             syncRoadmapUiFromPlanState(st, toolActionHint = "Retrying $pointId")
+            _chatError.value = null
+            if (autoContinue && !_isGenerating.value) {
+                resumePlanQueueFromState(
+                    convId = convId,
+                    projectId = projId,
+                    state = st,
+                    workspaceSystemPrompt = lastWorkspaceSystemPrompt,
+                    knowledgeContextSummary = lastKnowledgeContextSummary,
+                    catalog = latestCatalogSnapshot
+                )
+            }
         }
     }
 
-    fun skipBlockedPoint(pointId: String) {
+    fun skipBlockedPoint(
+        pointId: String,
+        workspaceId: String = lastWorkspaceId,
+        workspaceSystemPrompt: String = lastWorkspaceSystemPrompt,
+        knowledgeContextSummary: String = lastKnowledgeContextSummary,
+        catalog: List<CatalogModel> = latestCatalogSnapshot,
+        autoContinue: Boolean = true
+    ) {
         val convId = _activeConversationId.value ?: return
-        val projId = conversations.value.firstOrNull { it.id == convId }?.boundProjectId
-            ?.takeIf { it.isNotBlank() } ?: return
+        val projId = resolveActivePlanProjectId(convId).ifBlank { return }
+        if (workspaceId.isNotBlank()) lastWorkspaceId = workspaceId
+        if (workspaceSystemPrompt.isNotBlank()) lastWorkspaceSystemPrompt = workspaceSystemPrompt
+        if (knowledgeContextSummary.isNotBlank()) lastKnowledgeContextSummary = knowledgeContextSummary
+        if (catalog.isNotEmpty()) latestCatalogSnapshot = catalog
         viewModelScope.launch {
             val res = container.planRoadmapManager.skipBlockedPoint(projId, pointId)
             syncRoadmapUiFromPlanState(res.state, toolActionHint = "Skipped $pointId")
+            _chatError.value = null
+            if (autoContinue && res.ok && !_isGenerating.value) {
+                resumePlanQueueFromState(
+                    convId = convId,
+                    projectId = projId,
+                    state = res.state,
+                    workspaceSystemPrompt = lastWorkspaceSystemPrompt,
+                    knowledgeContextSummary = lastKnowledgeContextSummary,
+                    catalog = latestCatalogSnapshot
+                )
+            }
+        }
+    }
+
+    private fun resumePlanQueueFromState(
+        convId: String,
+        projectId: String,
+        state: com.example.engine.PlanState,
+        workspaceSystemPrompt: String,
+        knowledgeContextSummary: String,
+        catalog: List<CatalogModel>
+    ) {
+        val pendingQueue = ArrayDeque(
+            state.points.filter {
+                it.status != com.example.engine.PlanPointStatus.DONE &&
+                    it.status != com.example.engine.PlanPointStatus.SKIPPED
+            }
+        )
+        if (pendingQueue.isEmpty()) {
+            _compactionNotice.value = "All planned steps are complete."
+            return
+        }
+        val (model, routingNote) = resolveEffectiveModelWithNote(
+            catalog = catalog,
+            attachments = emptyList(),
+            isPlanningPass = false
+        )
+        activeGenerationJob?.cancel()
+        activeGenerationJob = viewModelScope.launch {
+            _chatError.value = null
+            _highDemandPause.value = null
+            _isGenerating.value = true
+            _streamingContent.value = ""
+            _streamingReasoning.value = ""
+            planApprovedForNextRun = true
+            executeDeterministicPlanQueue(
+                convId = convId,
+                projectId = projectId,
+                planTitle = state.planTitle.ifBlank { "Implementation Plan" },
+                model = model,
+                queue = pendingQueue,
+                allPoints = state.points,
+                workspaceSystemPrompt = workspaceSystemPrompt,
+                knowledgeContextSummary = knowledgeContextSummary,
+                routingNote = routingNote,
+                catalog = catalog
+            )
         }
     }
 
     fun revertPlanChange() {
-        val convId = _activeConversationId.value ?: return
-        val projId = conversations.value.firstOrNull { it.id == convId }?.boundProjectId
-            ?.takeIf { it.isNotBlank() } ?: return
+        val convId = _activeConversationId.value
+        val projId = resolveActivePlanProjectId(convId).ifBlank { return }
         viewModelScope.launch {
             val res = container.planRoadmapManager.revertLastPlanChange(projId)
             syncRoadmapUiFromPlanState(res.state)
@@ -941,6 +1155,7 @@ class ChatViewModel(
     fun confirmFirstProjectStorage(backend: com.example.data.local.ProjectStorageBackend) {
         storageChoiceLockedInMemory = true
         storagePromptDismissedThisSession = false
+        pendingStorageDraftText = null
         currentDefaultStorageBackend = backend
         currentHasChosenStorageBackend = true
         _firstProjectStoragePromptVisible.value = false
@@ -955,9 +1170,14 @@ class ChatViewModel(
     }
 
     fun dismissFirstProjectStoragePrompt() {
+        val draftToRestore = pendingStorageDraftText
+        pendingStorageDraftText = null
         storagePromptDismissedThisSession = true
         _firstProjectStoragePromptVisible.value = false
         deferredSendAfterStorageChoice = null
+        if (!draftToRestore.isNullOrBlank()) {
+            _restoredComposerDraft.value = draftToRestore
+        }
     }
 
     fun setCustomInstructions(text: String) {
@@ -1300,6 +1520,7 @@ class ChatViewModel(
         val trimmed = userText.trim()
         val attachments = _pendingAttachments.value
         if (trimmed.isEmpty() && attachments.isEmpty()) return
+        if (workspaceId.isNotBlank()) lastWorkspaceId = workspaceId
         lastWorkspaceSystemPrompt = workspaceSystemPrompt
         lastKnowledgeContextSummary = knowledgeContextSummary
 
@@ -1308,6 +1529,7 @@ class ChatViewModel(
             !planApprovedForNextRun &&
             CreationSourceTracker.classifyPromptIntent(trimmed, false, attachments.isNotEmpty()) == PromptIntent.CREATE_NEW
         ) {
+            pendingStorageDraftText = trimmed
             deferredSendAfterStorageChoice = {
                 sendMessage(
                     userText = userText,
@@ -1511,7 +1733,8 @@ class ChatViewModel(
                         context = container.appContext,
                         dao = container.database.pendingVoiceActionDao(),
                         transcript = trimmed,
-                        confidence = 1.0f
+                        confidence = 1.0f,
+                        inputSource = com.example.voice.DeviceIntentRouter.IntentInputSource.TEXT_CHAT
                     )
                 }
                 if (intentOutcome != null) {
@@ -1628,30 +1851,313 @@ class ChatViewModel(
         _pendingPlanProposal.value = null
         _planModeEnabled.value = false
         planApprovedForNextRun = true
+        if (workspaceId.isNotBlank()) lastWorkspaceId = workspaceId
+        lastWorkspaceSystemPrompt = workspaceSystemPrompt
+        lastKnowledgeContextSummary = knowledgeContextSummary
+        if (catalog.isNotEmpty()) latestCatalogSnapshot = catalog
+        val effectiveCatalog = catalog.ifEmpty { latestCatalogSnapshot }
+        val (model, routingNote) = resolveEffectiveModelWithNote(
+            catalog = effectiveCatalog,
+            attachments = emptyList(),
+            isPlanningPass = false
+        )
         val projId = proposal?.projectId?.takeIf { it.isNotBlank() }
             ?: _roadmapState.value?.projectId.orEmpty()
         val planRef = proposal?.title?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-        viewModelScope.launch {
-            if (projId.isNotBlank()) {
-                val res = container.planRoadmapManager.approvePlan(projId)
-                syncRoadmapUiFromPlanState(res.state, toolActionHint = "starting execution")
+
+        activeGenerationJob?.cancel()
+        activeGenerationJob = viewModelScope.launch {
+            _chatError.value = null
+            _highDemandPause.value = null
+            _isGenerating.value = true
+            _streamingContent.value = ""
+            _streamingReasoning.value = ""
+            val now = System.currentTimeMillis()
+            val convId = proposal?.conversationId?.takeIf { it.isNotBlank() }
+                ?: ensureActiveConversationId(
+                    workspaceId = workspaceId,
+                    model = model,
+                    titleHint = proposal?.title?.take(48).orEmpty().ifBlank { "Approved Plan" },
+                    nowMillis = now
+                )
+            val resolvedProjId = projId.ifBlank {
+                conversations.value.firstOrNull { it.id == convId }?.boundProjectId.orEmpty()
+                    .ifBlank { "proj_${convId.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}" }
             }
-            val isWebMode = currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION &&
-                _selectedProviderId.value == ProviderId.GEMINI
-            val proceedPrompt = if (isWebMode) {
-                "Proceed with the approved implementation plan$planRef. Start with P1 and deliver clean, complete modular code or runnable files directly (use markdown code blocks or ```aio / ```html deliverables; do not emit raw XML tool calls)."
-            } else {
-                "Proceed with the approved implementation plan$planRef. Write `.aio/work/P1.md` brief and execute P1 first in modular files."
+            if (resolvedProjId.isNotBlank()) {
+                val convRow = withContext(Dispatchers.IO) {
+                    container.database.conversationDao().getById(convId)
+                }
+                if (convRow != null && convRow.boundProjectId.isBlank()) {
+                    withContext(Dispatchers.IO) {
+                        container.database.conversationDao().upsert(convRow.copy(boundProjectId = resolvedProjId))
+                    }
+                }
             }
-            sendMessage(
-                userText = proceedPrompt,
-                workspaceId = workspaceId,
+            if (resolvedProjId.isNotBlank() && proposal != null) {
+                val loaded = runCatching { container.planRoadmapManager.loadOrRehydrate(resolvedProjId) }.getOrNull()
+                if (loaded == null || loaded.points.isEmpty()) {
+                    val pts = proposal.milestones.mapIndexed { idx, ms ->
+                        com.example.engine.PlanPoint(
+                            id = ms.id.ifBlank { "P${idx + 1}" },
+                            title = ms.label.removePrefix("${ms.id} ").trim().ifBlank { ms.label }
+                        )
+                    }
+                    if (pts.isNotEmpty()) {
+                        container.planRoadmapManager.createPlan(
+                            projectId = resolvedProjId,
+                            pointsInput = pts,
+                            planTitle = proposal.title.ifBlank { "Implementation Plan" },
+                            planMarkdown = proposal.markdown,
+                            isPlanMode = false
+                        )
+                    }
+                }
+            }
+            val approvedResult = if (resolvedProjId.isNotBlank()) {
+                container.planRoadmapManager.approvePlan(resolvedProjId)
+            } else null
+            if (approvedResult != null) {
+                syncRoadmapUiFromPlanState(approvedResult.state, toolActionHint = "starting execution")
+            }
+
+            val approveUserMsg = "Approve & run plan$planRef."
+            container.database.messageDao().upsert(
+                MessageEntity(
+                    id = "msg_${UUID.randomUUID().toString().take(10)}",
+                    conversationId = convId,
+                    role = "user",
+                    content = approveUserMsg,
+                    providerId = model.providerId.id,
+                    modelId = model.id,
+                    createdAtMillis = now
+                )
+            )
+
+            val planPoints = approvedResult?.state?.points.orEmpty()
+            val pendingQueue = ArrayDeque(
+                planPoints.filter {
+                    it.status != com.example.engine.PlanPointStatus.DONE &&
+                        it.status != com.example.engine.PlanPointStatus.SKIPPED
+                }
+            )
+            if (pendingQueue.isEmpty()) {
+                executeStreamingCompletion(
+                    convId = convId,
+                    model = model,
+                    attachments = emptyList(),
+                    workspaceSystemPrompt = workspaceSystemPrompt,
+                    knowledgeContextSummary = knowledgeContextSummary,
+                    routingNote = routingNote,
+                    catalog = effectiveCatalog,
+                    isApprovedPlanOverride = true
+                )
+                return@launch
+            }
+
+            executeDeterministicPlanQueue(
+                convId = convId,
+                projectId = resolvedProjId,
+                planTitle = approvedResult?.state?.planTitle ?: proposal?.title.orEmpty().ifBlank { "Implementation Plan" },
+                model = model,
+                queue = pendingQueue,
+                allPoints = planPoints,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
-                catalog = catalog
+                routingNote = routingNote,
+                catalog = effectiveCatalog
             )
         }
     }
+
+    private suspend fun executeDeterministicPlanQueue(
+        convId: String,
+        projectId: String,
+        planTitle: String,
+        model: CatalogModel,
+        queue: ArrayDeque<com.example.engine.PlanPoint>,
+        allPoints: List<com.example.engine.PlanPoint>,
+        workspaceSystemPrompt: String,
+        knowledgeContextSummary: String,
+        routingNote: String?,
+        catalog: List<CatalogModel>
+    ) {
+        val totalSteps = allPoints.size.coerceAtLeast(queue.size)
+        val combinedPatchedPaths = linkedSetOf<String>()
+        val combinedDuskMarkers = linkedSetOf<String>()
+        val combinedToolConfirmations = mutableListOf<com.example.engine.AioToolInvocation>()
+        val aggregatedSummary = StringBuilder()
+        val aggregatedReasoning = StringBuilder()
+        val activeAdapter = container.providerRegistry.get(model.providerId)
+            ?: throw IllegalStateException("Adapter not registered for ${model.providerId.displayName}")
+
+        try {
+            var haltedByFailure = false
+            while (queue.isNotEmpty() && viewModelScope.isActive) {
+                val pt = queue.first()
+                val stepIndex = (allPoints.indexOfFirst { it.id == pt.id } + 1).coerceAtLeast(1)
+                _activeStepExecution.value = ActiveStepExecution(
+                    stepIndex = stepIndex,
+                    totalSteps = totalSteps,
+                    pointId = pt.id,
+                    title = pt.title,
+                    checkHint = pt.checkHint,
+                    deliverable = pt.deliverable,
+                    toolRoundsForStep = 0
+                )
+                val stepPrompt = buildString {
+                    append("Execute ONLY roadmap step ").append(pt.id).append(" (").append(pt.title).append(") ")
+                    append("[").append(stepIndex).append('/').append(totalSteps).append("] of plan \"").append(planTitle).append("\".\n")
+                    if (pt.deliverable.isNotBlank()) {
+                        append("- Target deliverable: ").append(pt.deliverable).append('\n')
+                    }
+                    if (pt.checkHint.isNotBlank()) {
+                        append("- Verification check to pass: ").append(pt.checkHint).append('\n')
+                    }
+                    append("- Work strictly with workspace tools (`write_files_batch`, `write_file`, `apply_patch`, `dusk_check`, `preview_verify`) to complete this step.\n")
+                    append("- Do NOT advance to later steps, emit placeholders, or declare the full plan complete.")
+                }
+
+                val stepOutcome = executeStreamingCompletion(
+                    convId = convId,
+                    model = model,
+                    attachments = emptyList(),
+                    workspaceSystemPrompt = workspaceSystemPrompt,
+                    knowledgeContextSummary = knowledgeContextSummary,
+                    routingNote = routingNote,
+                    catalog = catalog,
+                    isApprovedPlanOverride = true,
+                    approvedStepOverridePrompt = stepPrompt,
+                    deferMessageSaveForSequencer = true
+                )
+
+                combinedPatchedPaths.addAll(stepOutcome.patchedFilePaths)
+                combinedDuskMarkers.addAll(stepOutcome.duskFileMarkers)
+                combinedToolConfirmations.addAll(stepOutcome.toolConfirmations)
+                if (stepOutcome.finalReasoning.isNotBlank()) {
+                    if (aggregatedReasoning.isNotEmpty()) aggregatedReasoning.append('\n')
+                    aggregatedReasoning.append(stepOutcome.finalReasoning.trim())
+                }
+
+                val postStepPlan = runCatching { container.planRoadmapManager.loadOrRehydrate(projectId) }.getOrNull()
+                if (postStepPlan?.blockedPoint != null || !stepOutcome.error.isNullOrBlank()) {
+                    val reason = postStepPlan?.blockedPoint?.reason?.ifBlank { null }
+                        ?: stepOutcome.error
+                        ?: "Step execution failed"
+                    haltedByFailure = true
+                    _chatError.value = if (currentDeveloperMode) {
+                        reason
+                    } else {
+                        "Paused at ${pt.id} (${pt.title}): ${reason.take(140)}"
+                    }
+                    if (aggregatedSummary.isNotEmpty()) aggregatedSummary.append("\n\n")
+                    aggregatedSummary.append("**${pt.id} Blocked:** $reason")
+                    if (postStepPlan != null) syncRoadmapUiFromPlanState(postStepPlan)
+                    break
+                }
+
+                val latestPointState = postStepPlan?.points?.firstOrNull { it.id == pt.id }
+                val verifyResult = if (latestPointState?.status == com.example.engine.PlanPointStatus.DONE) {
+                    com.example.engine.PlanOperationResult(true, latestPointState.evidence.ifBlank { "Verified by tool" }, postStepPlan)
+                } else {
+                    val stepEvidence = stepOutcome.finalContent.trim().lineSequence().firstOrNull()?.take(180).orEmpty()
+                        .ifBlank {
+                            if (stepOutcome.patchedFilePaths.isNotEmpty()) {
+                                "Updated ${stepOutcome.patchedFilePaths.joinToString(", ") { it.substringAfterLast('/') }}"
+                            } else {
+                                "Completed step ${pt.id}"
+                            }
+                        }
+                    container.planRoadmapManager.updatePlanPoint(
+                        projectId = projectId,
+                        pointId = pt.id,
+                        action = "status",
+                        requestedStatus = com.example.engine.PlanPointStatus.DONE,
+                        evidence = stepEvidence,
+                        verificationCheck = { checkPt ->
+                            val checkCmd = checkPt.checkHint.trim().ifBlank { "aio check" }
+                            if (checkCmd.lowercase().startsWith("aio plan")) {
+                                false to "Recursive 'aio plan' check command is not allowed"
+                            } else {
+                                val compileFiles = runCatching { container.aioSandboxVfs.readTextFilesForCompile(projectId) }.getOrDefault(emptyMap())
+                                if (checkCmd.equals("aio check", ignoreCase = true) && compileFiles.isEmpty() && stepOutcome.finalContent.isNotBlank()) {
+                                    true to stepEvidence
+                                } else {
+                                    val checkRes = container.aioLocalShellEngine.execute(projectId, checkCmd)
+                                    (checkRes.exitCode == 0) to (stepEvidence.ifBlank { checkRes.summary })
+                                }
+                            }
+                        }
+                    )
+                }
+
+                syncRoadmapUiFromPlanState(verifyResult.state, toolActionHint = if (verifyResult.ok) "verified ${pt.id}" else "blocked ${pt.id}")
+                if (!verifyResult.ok) {
+                    haltedByFailure = true
+                    if (aggregatedSummary.isNotEmpty()) aggregatedSummary.append("\n\n")
+                    aggregatedSummary.append("**${pt.id} Verification Failed:** ${verifyResult.message}")
+                    break
+                }
+
+                _activeStepExecution.value = _activeStepExecution.value?.copy(verifiedProof = verifyResult.message)
+                queue.removeFirst()
+                if (stepOutcome.finalContent.isNotBlank()) {
+                    if (aggregatedSummary.isNotEmpty()) aggregatedSummary.append("\n\n")
+                    aggregatedSummary.append("### ${pt.id}: ${pt.title}\n").append(stepOutcome.finalContent.trim())
+                }
+            }
+
+            if (aggregatedSummary.isNotBlank() || combinedPatchedPaths.isNotEmpty() || combinedDuskMarkers.isNotEmpty()) {
+                val preparedMsgId = "msg_${UUID.randomUUID().toString().take(10)}"
+                val finalSummaryText = aggregatedSummary.toString().ifBlank {
+                    if (haltedByFailure) "Plan execution paused at a blocked step." else "Completed all $totalSteps planned steps."
+                }
+                val finalPromptCtx = buildStreamSystemPromptForSummary(model)
+                runPostStreamVerificationAndSave(
+                    convId = convId,
+                    projectId = projectId,
+                    buildJobId = "job_${UUID.randomUUID().toString().take(10)}",
+                    preparedAssistantMsgId = preparedMsgId,
+                    initialFinalContent = finalSummaryText,
+                    initialFinalReasoning = aggregatedReasoning.toString().trim(),
+                    initialCitations = emptyList(),
+                    activeModel = model,
+                    activeAdapter = activeAdapter,
+                    systemPrompt = finalPromptCtx,
+                    effectiveHighThinking = _highThinkingEnabled.value,
+                    toolsSchemaString = null,
+                    isCreationRequest = combinedPatchedPaths.isNotEmpty() || combinedDuskMarkers.isNotEmpty(),
+                    isPlanRun = false,
+                    detectedCategory = null,
+                    activeCreation = null,
+                    latestUserMsg = "Approve & run plan ($planTitle)",
+                    reasoningAcc = StringBuilder(aggregatedReasoning.toString()),
+                    accumulatedToolConfirmations = combinedToolConfirmations,
+                    patchedFilePaths = combinedPatchedPaths.toList(),
+                    duskFileMarkers = combinedDuskMarkers.toList(),
+                    actualModelUsed = model.id,
+                    switchNotice = "",
+                    allowAutoFallback = activeAutoFallbackEnabled.value,
+                    invokedPlanCreateTool = false,
+                    mediaItems = emptyList()
+                )
+            }
+        } finally {
+            _activeStepExecution.value = null
+            _activeToolStatus.value = null
+            _activeConfirmationMessageId.value = null
+            _isGenerating.value = false
+            _streamingContent.value = ""
+            _streamingReasoning.value = ""
+            planApprovedForNextRun = false
+        }
+    }
+
+    private fun buildStreamSystemPromptForSummary(model: CatalogModel): String =
+        com.example.ai.PromptInjectionBuilder.buildLightweightPrompt(
+            identityName = if (currentDeveloperMode) model.displayName else "AIO ${currentAioTier.shortLabel}",
+            intent = com.example.engine.TurnIntent.PROJECT_BUILD
+        )
 
     fun revisePlan(
         feedback: String,
@@ -1699,6 +2205,9 @@ class ChatViewModel(
             val preservedAttachments = resolveMessageAttachments(lastUser.id)
             val (model, routingNote) = resolveEffectiveModelWithNote(effectiveCatalog, preservedAttachments)
             container.database.messageDao().deleteAfter(convId, lastUser.createdAtMillis)
+            _pendingPlanProposal.value = null
+            _activeStepExecution.value = null
+            planApprovedForNextRun = false
             _isGenerating.value = true
             _streamingContent.value = ""
             _streamingReasoning.value = ""
@@ -1734,6 +2243,9 @@ class ChatViewModel(
             val (model, routingNote) = resolveEffectiveModelWithNote(effectiveCatalog, preservedAttachments)
             container.database.messageDao().deleteAfter(convId, message.createdAtMillis)
             container.database.messageDao().upsert(message.copy(content = newContent.trim()))
+            _pendingPlanProposal.value = null
+            _activeStepExecution.value = null
+            planApprovedForNextRun = false
             _isGenerating.value = true
             _streamingContent.value = ""
             _streamingReasoning.value = ""
@@ -1861,6 +2373,7 @@ class ChatViewModel(
                                 )
                             ).collect { ev ->
                                 when (ev) {
+                                    is NormalizedStreamEvent.Status -> Unit
                                     is NormalizedStreamEvent.Delta -> acc.append(ev.textDelta)
                                     is NormalizedStreamEvent.Completed -> if (acc.isEmpty()) acc.append(ev.fullText)
                                     is NormalizedStreamEvent.Error -> err = ev.message
@@ -2963,10 +3476,12 @@ class ChatViewModel(
                             enableHighThinking = false,
                             allowPaidFallback = false,
                             allowAutoFallback = allowVoiceFallback,
-                            taskIntent = convId
+                            taskIntent = "voice",
+                            conversationId = convId
                         )
                     ).collect { ev ->
                         when (ev) {
+                            is NormalizedStreamEvent.Status -> Unit
                             is NormalizedStreamEvent.Delta -> {
                                 if (ev.textDelta.isNotEmpty()) {
                                     fullBuffer.append(ev.textDelta)
@@ -2985,7 +3500,8 @@ class ChatViewModel(
                             }
                             is NormalizedStreamEvent.Error -> {
                                 streamError = ev.message
-                                lastIsRateLimit = ev.isRateLimit || ev.statusCode == 429
+                                lastIsRateLimit = ev.errorKind == com.example.ai.ProviderErrorKind.RATE_LIMIT ||
+                                    ev.isRateLimit || ev.statusCode == 429
                                 lastRetryAfterMs = ev.retryAfterMs
                                 lastStatusCode = ev.statusCode
                                 lastSourceHeader = ev.sourceHeader
@@ -3139,13 +3655,21 @@ class ChatViewModel(
         knowledgeContextSummary: String,
         routingNote: String? = null,
         catalog: List<CatalogModel> = latestCatalogSnapshot,
-        pastedArtifacts: List<com.example.ai.PastedArtifactDescriptor> = emptyList()
-    ) {
+        pastedArtifacts: List<com.example.ai.PastedArtifactDescriptor> = emptyList(),
+        isApprovedPlanOverride: Boolean = false,
+        approvedStepOverridePrompt: String? = null,
+        deferMessageSaveForSequencer: Boolean = false
+    ): StepTurnOutcome {
         try {
             var activeModel = model
             val rawEntities = container.database.messageDao().listByConversation(convId)
-            val rawHistory = rawEntities
+            val baseHistory = rawEntities
                 .map { ChatTurn(if (it.role == "assistant") "assistant" else "user", it.content) }
+            val rawHistory = if (!approvedStepOverridePrompt.isNullOrBlank()) {
+                baseHistory + ChatTurn("user", approvedStepOverridePrompt)
+            } else {
+                baseHistory
+            }
 
             val resolvedPastedArtifacts = if (pastedArtifacts.isNotEmpty()) {
                 pastedArtifacts
@@ -3170,7 +3694,7 @@ class ChatViewModel(
 
             val latestUserMsg = rawHistory.lastOrNull { it.role == "user" }?.content.orEmpty()
             val classifiedIntent = com.example.engine.IntentClassifier.classify(latestUserMsg)
-            if (classifiedIntent.isPunctuationOnly) {
+            if (classifiedIntent.isPunctuationOnly && !deferMessageSaveForSequencer) {
                 val nowMs = System.currentTimeMillis()
                 _roadmapState.value = null
                 container.database.messageDao().upsert(
@@ -3185,8 +3709,16 @@ class ChatViewModel(
                         createdAtMillis = nowMs
                     )
                 )
-                return
+                return StepTurnOutcome()
             }
+
+            val isPlanRun = !isApprovedPlanOverride && _planModeEnabled.value && !planApprovedForNextRun
+            val isApprovedPlanRun = isApprovedPlanOverride || planApprovedForNextRun
+            if (isPlanRun) {
+                // Auto-clear Plan Mode immediately so it never stays sticky across turns or sessions.
+                _planModeEnabled.value = false
+            }
+            planApprovedForNextRun = false
 
             val hasAttachedSource = attachments.any { (it.textSnippet?.length ?: 0) >= 120 } || resolvedPastedArtifacts.isNotEmpty()
             val hasInThreadCreation = CreationSourceTracker.findLatestInHistory(rawHistory) != null
@@ -3195,8 +3727,26 @@ class ChatViewModel(
                 hasInThreadCreation = hasInThreadCreation,
                 hasExplicitSourceAttachment = hasAttachedSource
             )
-            val promptIntent = if (classifiedIntent.intent == com.example.engine.UserIntent.CHAT && !hasAttachedSource) {
-                _roadmapState.value = null
+            val isDeviceActionTurn = com.example.voice.DeviceIntentRouter.classifyUtterance(
+                transcript = latestUserMsg,
+                inputSource = com.example.voice.DeviceIntentRouter.IntentInputSource.TEXT_CHAT
+            ) != null
+            val turnIntent = com.example.engine.TurnIntentRouter.classify(
+                prompt = latestUserMsg,
+                planModeEnabled = isPlanRun,
+                webSearchEnabled = _searchGroundingEnabled.value,
+                hasActiveProjectTarget = hasInThreadCreation || isApprovedPlanRun,
+                hasAttachments = attachments.isNotEmpty() || resolvedPastedArtifacts.isNotEmpty(),
+                isDeviceActionMatch = isDeviceActionTurn
+            )
+            val promptIntent = if (turnIntent == com.example.engine.TurnIntent.CASUAL_CHAT &&
+                classifiedIntent.intent == com.example.engine.UserIntent.CHAT &&
+                !hasAttachedSource &&
+                !isApprovedPlanRun
+            ) {
+                if (_pendingPlanProposal.value == null && activePlanState.value?.points.isNullOrEmpty()) {
+                    _roadmapState.value = null
+                }
                 PromptIntent.CASUAL_CHAT
             } else {
                 rawPromptIntent
@@ -3245,10 +3795,11 @@ class ChatViewModel(
                 emptyList()
             }
 
-            val isCreationRequest = hasAttachedSource ||
+            val isCreationRequest = isApprovedPlanRun ||
+                hasAttachedSource ||
                 activeCreation != null ||
-                promptIntent == PromptIntent.CREATE_NEW ||
-                promptIntent == PromptIntent.EDIT_CREATION
+                (turnIntent == com.example.engine.TurnIntent.PROJECT_BUILD &&
+                    (promptIntent == PromptIntent.CREATE_NEW || promptIntent == PromptIntent.EDIT_CREATION))
 
             val cachedActivePath = if (isCreationRequest || savedDevFiles.isNotEmpty() || localArtifactsForConv.isNotEmpty()) {
                 runCatching {
@@ -3294,20 +3845,13 @@ class ChatViewModel(
             val activeMemorySliceXml = activeMemorySlice?.toXmlBlock().orEmpty()
             val hasCachedActiveTarget = cachedActivePath != null && activeMemorySliceXml.isNotBlank()
 
-            val isPlanRun = _planModeEnabled.value && !planApprovedForNextRun
-            if (isPlanRun) {
-                // Auto-clear Plan Mode immediately so it never stays sticky across turns or sessions.
-                _planModeEnabled.value = false
-            }
-            planApprovedForNextRun = false
-
-            // Never run heavy creation stage-drafting prompts or post-stream code enforcement on a Plan turn
-            val detectedCategory = if (isCreationRequest && !isPlanRun) {
+            // Never run heavy creation stage-drafting prompts or post-stream code enforcement on a Plan turn or non-build turn
+            val detectedCategory = if (isCreationRequest && !isPlanRun && !isApprovedPlanRun) {
                 AioStagedCreationEngine.detectIntendedCategory(latestUserMsg)
             } else {
                 null
             }
-            val stagedWorkflowInstruction = if (detectedCategory != null && !isPlanRun) {
+            val stagedWorkflowInstruction = if (detectedCategory != null && !isPlanRun && !isApprovedPlanRun) {
                 AioStagedCreationEngine.buildStageReasoningPrompt(latestUserMsg, detectedCategory)
             } else {
                 ""
@@ -3320,7 +3864,7 @@ class ChatViewModel(
             val existingPlanState = runCatching { container.planRoadmapManager.loadOrRehydrate(projectId) }.getOrNull()
             val buildJobId = "job_${UUID.randomUUID().toString().take(10)}"
             if (existingPlanState != null && existingPlanState.points.isNotEmpty() &&
-                (isPlanRun || (isCreationRequest && existingPlanState.phase == com.example.engine.PlanPhase.EXECUTE))
+                (isPlanRun || isApprovedPlanRun || (isCreationRequest && existingPlanState.phase == com.example.engine.PlanPhase.EXECUTE) || existingPlanState.blockedPoint != null)
             ) {
                 syncRoadmapUiFromPlanState(existingPlanState)
             } else if (isPlanRun) {
@@ -3355,7 +3899,7 @@ class ChatViewModel(
                         )
                     }
                 }
-            } else {
+            } else if (_pendingPlanProposal.value == null && existingPlanState?.blockedPoint == null && existingPlanState?.phase != com.example.engine.PlanPhase.EXECUTE) {
                 _roadmapState.value = null
             }
 
@@ -3376,33 +3920,55 @@ class ChatViewModel(
                 currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
             val toolCaps = toolExecutor.currentCapabilities()
             val matchedSkills = if (isCreationRequest && !isPlanRun) {
-                com.example.engine.AioSkillRegistry.matchSkills(latestUserMsg, maxSkills = 2)
+                com.example.engine.AioSkillRegistry.matchSkills(latestUserMsg, maxSkills = 3)
             } else emptyList()
+            val directorBrief = if (isCreationRequest && !isPlanRun) {
+                com.example.engine.AioSkillRegistry.buildDirectorBrief(latestUserMsg)
+            } else ""
             val domainSkillsBlock = com.example.engine.AioSkillRegistry.formatSkillsBlock(
                 skills = matchedSkills,
-                compactForWebSession = isWebGeminiTurn
+                compactForWebSession = isWebGeminiTurn,
+                directorBrief = directorBrief
             )
             val explicitMultiFileReq = latestUserMsg.contains("multi-file", true) ||
-                latestUserMsg.contains("android project", true) ||
+                latestUserMsg.contains("android", true) ||
                 latestUserMsg.contains("kotlin", true) ||
                 latestUserMsg.contains("gradle", true) ||
-                latestUserMsg.contains("dusk", true)
-            val preferSingleRunnableOutput = isCreationRequest && !isPlanRun &&
-                (isWebGeminiTurn || (!hasCachedActiveTarget && !explicitMultiFileReq))
+                latestUserMsg.contains("dusk", true) ||
+                latestUserMsg.contains("compose", true) ||
+                latestUserMsg.contains("discord", true) ||
+                latestUserMsg.contains("rpc", true) ||
+                latestUserMsg.contains("oauth", true) ||
+                latestUserMsg.contains("websocket", true) ||
+                latestUserMsg.contains("backend", true) ||
+                latestUserMsg.contains("server", true) ||
+                latestUserMsg.contains("service", true) ||
+                latestUserMsg.contains("database", true)
+            val explicitSingleHtmlReq = latestUserMsg.contains("single file", true) ||
+                latestUserMsg.contains("single-file", true) ||
+                latestUserMsg.contains("one html", true) ||
+                latestUserMsg.contains("html file", true) ||
+                latestUserMsg.contains("html page", true)
+            val preferSingleRunnableOutput = isCreationRequest && !isPlanRun && !isApprovedPlanRun &&
+                !explicitMultiFileReq &&
+                (com.example.engine.TurnIntentRouter.prefersSingleHtmlOutput(latestUserMsg) || explicitSingleHtmlReq) &&
+                !hasCachedActiveTarget
             val promptCtx = StreamPromptContext(
                 projectId = projectId,
                 attachments = attachments,
                 rawHistory = rawHistory,
                 isCreationRequest = isCreationRequest,
                 isPlanRun = isPlanRun,
+                isApprovedPlanRun = isApprovedPlanRun,
+                turnIntent = turnIntent,
                 activeCreation = activeCreation,
                 workspaceSystemPrompt = workspaceSystemPrompt,
                 knowledgeContextSummary = knowledgeContextSummary,
                 resolvedPastedArtifacts = resolvedPastedArtifacts,
                 stagedWorkflowInstruction = stagedWorkflowInstruction,
                 toolCaps = toolCaps,
-                includeDeviceActionsInCoding = promptIntent == PromptIntent.DEVICE_ACTION,
-                isDeviceOrDiagTurn = promptIntent == PromptIntent.DEVICE_ACTION || liveDiagLine != null,
+                includeDeviceActionsInCoding = turnIntent == com.example.engine.TurnIntent.DEVICE_ACTION || promptIntent == PromptIntent.DEVICE_ACTION,
+                isDeviceOrDiagTurn = turnIntent == com.example.engine.TurnIntent.DEVICE_ACTION || promptIntent == PromptIntent.DEVICE_ACTION || liveDiagLine != null,
                 liveDiagLine = liveDiagLine,
                 activeMemorySliceXml = activeMemorySliceXml,
                 hasCachedActiveTarget = hasCachedActiveTarget,
@@ -3549,13 +4115,7 @@ class ChatViewModel(
             } else {
                 // High-context models get full source placed cleanly at the top in PromptInjectionBuilder (or supplemental turn for non-coding)
                 val augmentedHistory = rawHistory.toMutableList()
-                val alreadyInPrevTurn = activeCreation != null &&
-                    activeCreation.originMessageIndex >= (rawHistory.lastIndex - 1) &&
-                    rawHistory.getOrNull(activeCreation.originMessageIndex)?.content?.contains(activeCreation.rawSource.take(120)) == true
                 val insertParts = buildList {
-                    if (!isCreationRequest && !hasCachedActiveTarget && activeCreation != null && !alreadyInPrevTurn) {
-                        add(CreationSourceTracker.buildFullSourceEditInstruction(activeCreation))
-                    }
                     if (webContextBlock.isNotBlank()) {
                         add(webContextBlock)
                     }
@@ -3606,8 +4166,9 @@ class ChatViewModel(
                 com.example.engine.AioToolRegistry.toOpenAiToolsJsonArray(toolCaps).toString()
             }.getOrNull()
 
-            // User decision: always failover cleanly across healthy models if current model breaks, errors, or stalls
-            val allowAutoFallback = true
+            // Respect user's explicit per-conversation auto-fallback setting
+            val allowAutoFallback = activeAutoFallbackEnabled.value
+            var attemptCount = 1
             val firstPass = runSingleStreamPass(
                 turns = requestTurns,
                 passAttachments = requestAttachments,
@@ -3639,7 +4200,8 @@ class ChatViewModel(
 
             // 4. Reactive overflow recovery: if any provider rejects due to context length, retry section by section
             if (finalContent.isBlank() && activeToolCalls.isEmpty() && streamError != null &&
-                ProgressiveContextReader.looksLikeContextOverflow(streamError) &&
+                (firstPass.errorKind == com.example.ai.ProviderErrorKind.CONTEXT_OVERFLOW ||
+                    ProgressiveContextReader.looksLikeContextOverflow(streamError)) &&
                 !usedProgressiveReader
             ) {
                 val sections = buildProgressiveReadingSections(activeModel, attachments, activeCreation, latestUserMsg)
@@ -3663,6 +4225,7 @@ class ChatViewModel(
                         append("Produce the complete response now.")
                     }
                     val retryMediaOnly = attachments.filter { it.bitmap != null || (it.bytes != null && it.textSnippet.isNullOrBlank()) }
+                    attemptCount++
                     val retryRes = runSingleStreamPass(
                         turns = listOf(ChatTurn("user", retryPrompt)),
                         passAttachments = retryMediaOnly,
@@ -3690,7 +4253,9 @@ class ChatViewModel(
                 }
             }
 
-            if (lastPassResult.isRateLimit || lastPassResult.statusCode == 429) {
+            if (lastPassResult.errorKind == com.example.ai.ProviderErrorKind.RATE_LIMIT ||
+                lastPassResult.isRateLimit || lastPassResult.statusCode == 429
+            ) {
                 markModelRateLimited(
                     model = activeModel,
                     errorMessage = streamError,
@@ -3704,14 +4269,31 @@ class ChatViewModel(
             // Only surface explicit choices (Retry, Wait until reset, Switch account, Choose another model).
             val triedModelKeys = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}")
             var finalReasoning = reasoningAcc.toString().ifBlank { passReasoning }.trim()
+            val hasPartialOutputOnError = streamError != null && (finalContent.isNotBlank() || activeToolCalls.isNotEmpty())
+            if (hasPartialOutputOnError) {
+                val interruptionMsg = streamError.orEmpty().trim()
+                if (interruptionMsg.isNotBlank() && finalContent.isNotBlank() && !finalContent.contains(interruptionMsg.take(32))) {
+                    finalContent = "$finalContent\n\n> **Interrupted:** $interruptionMsg (partial output preserved)"
+                    _streamingContent.value = finalContent
+                }
+                _compactionNotice.value = interruptionMsg.ifBlank { "Response interrupted — partial output preserved" }
+            }
             val receivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
             if (receivedError) {
                 val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
-                val errText = streamError.orEmpty()
-                val errLower = errText.lowercase()
-                val isRateLimit = lastPassResult.isRateLimit || lastPassResult.statusCode == 429 ||
-                    "429" in errLower || "rate limit" in errLower || "quota" in errLower || "limit" in errLower
-                val isAuthErr = lastPassResult.statusCode == 401 || lastPassResult.statusCode == 403 ||
+                var errText = streamError.orEmpty()
+                var errLower = errText.lowercase()
+                var isRateLimit = lastPassResult.errorKind == com.example.ai.ProviderErrorKind.RATE_LIMIT ||
+                    lastPassResult.isRateLimit ||
+                    lastPassResult.statusCode == 429 ||
+                    "rate limit" in errLower ||
+                    "rate_limit" in errLower ||
+                    "too many requests" in errLower ||
+                    "quota exceeded" in errLower ||
+                    "resource_exhausted" in errLower
+                var isAuthErr = lastPassResult.errorKind == com.example.ai.ProviderErrorKind.AUTH_EXPIRED ||
+                    lastPassResult.statusCode == 401 ||
+                    lastPassResult.statusCode == 403 ||
                     "auth" in errLower || "expired" in errLower || "sign in" in errLower || "app check" in errLower
 
                 val isWeb = currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
@@ -3732,6 +4314,7 @@ class ChatViewModel(
                             )
                         )
                         _compactionNotice.value = "Switched to ${otherHealthy.label} after limit on ${activeModel.displayName}. Retrying turn…"
+                        attemptCount++
                         val switchRes = runSingleStreamPass(
                             turns = requestTurns,
                             passAttachments = requestAttachments,
@@ -3748,13 +4331,24 @@ class ChatViewModel(
                             convId = convId,
                             isExplicitPlanMode = isPlanRun
                         )
+                        lastPassResult = switchRes
                         if (switchRes.text.isNotBlank() || switchRes.toolCalls.isNotEmpty()) {
                             finalContent = switchRes.text
                             passReasoning = switchRes.reasoning
                             citations = mergeCitations(citations, switchRes.citations)
-                            streamError = null
+                            streamError = switchRes.error
                             activeToolCalls = switchRes.toolCalls
-                            lastPassResult = switchRes
+                        } else {
+                            streamError = switchRes.error ?: streamError
+                            errText = streamError.orEmpty()
+                            errLower = errText.lowercase()
+                            isRateLimit = lastPassResult.errorKind == com.example.ai.ProviderErrorKind.RATE_LIMIT ||
+                                lastPassResult.isRateLimit || lastPassResult.statusCode == 429 ||
+                                "rate limit" in errLower || "rate_limit" in errLower ||
+                                "too many requests" in errLower || "quota exceeded" in errLower || "resource_exhausted" in errLower
+                            isAuthErr = lastPassResult.errorKind == com.example.ai.ProviderErrorKind.AUTH_EXPIRED ||
+                                lastPassResult.statusCode == 401 || lastPassResult.statusCode == 403 ||
+                                "auth" in errLower || "expired" in errLower || "sign in" in errLower || "app check" in errLower
                         }
                     } else if (policy == com.example.data.local.WebSessionLimitPolicy.ASK_ME) {
                         val resetLabel = (lastPassResult.retryAfterMs ?: 0L).let {
@@ -3783,7 +4377,7 @@ class ChatViewModel(
                     }
                 }
 
-                if (streamError != null && isWeb &&
+                if (streamError != null && isWeb && finalContent.isBlank() && activeToolCalls.isEmpty() &&
                     ("empty response" in errLower || "empty or incomplete" in errLower || "incomplete reply" in errLower)
                 ) {
                     val fallbackMsgId = "msg_${System.currentTimeMillis()}"
@@ -3791,7 +4385,7 @@ class ChatViewModel(
                         messageId = fallbackMsgId,
                         userPrompt = latestUserMsg.take(120),
                         modelLabel = activeModel.displayName,
-                        attemptCount = 2,
+                        attemptCount = attemptCount,
                         canContinueOnSite = true
                     )
                 }
@@ -3893,6 +4487,7 @@ class ChatViewModel(
                         isExplicitPlanMode = isPlanRun
                     )
                     if (recRes.text.isNotBlank() || recRes.toolCalls.isNotEmpty()) {
+                        lastPassResult = recRes
                         finalContent = recRes.text
                         finalReasoning = reasoningAcc.toString().ifBlank { recRes.reasoning }.trim()
                         citations = mergeCitations(citations, recRes.citations)
@@ -3909,6 +4504,7 @@ class ChatViewModel(
                 _streamingReasoning.value = reasoningAcc.toString()
             }
 
+            val effectiveReceivedError = streamError != null && finalContent.isBlank() && activeToolCalls.isEmpty()
             val accumulatedToolConfirmations = mutableListOf<com.example.engine.AioToolInvocation>()
             if (finalContent.isNotBlank() || activeToolCalls.isNotEmpty()) {
                 val loopOutcome = runAgenticToolLoop(
@@ -3919,6 +4515,7 @@ class ChatViewModel(
                     initialReasoning = finalReasoning,
                     initialCitations = citations,
                     initialToolCalls = activeToolCalls,
+                    initialReasoningBlocks = lastPassResult.reasoningBlocks,
                     requestTurns = requestTurns,
                     activeModel = activeModel,
                     activeAdapter = activeAdapter,
@@ -3927,16 +4524,41 @@ class ChatViewModel(
                     toolsSchemaString = toolsSchemaString,
                     isCreationRequest = isCreationRequest || isPlanRun,
                     isPlanRun = isPlanRun,
+                    isApprovedPlanRun = isApprovedPlanRun,
                     reasoningAcc = reasoningAcc,
                     accumulatedToolConfirmations = accumulatedToolConfirmations,
                     allowAutoFallback = allowAutoFallback,
-                    catalog = catalog.ifEmpty { latestCatalogSnapshot }
+                    catalog = catalog.ifEmpty { latestCatalogSnapshot },
+                    triedModelKeys = triedModelKeys,
+                    rebuildSystemPrompt = { newModel ->
+                        val newIsWebGemini = newModel.providerId == ProviderId.GEMINI &&
+                            currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+                        buildStreamSystemPrompt(
+                            targetModel = newModel,
+                            ctx = promptCtx.copy(compactForWebSession = newIsWebGemini),
+                            includeVerbatimSourceInPrompt = !hasCachedActiveTarget
+                        )
+                    }
                 )
                 finalContent = loopOutcome.finalContent
                 finalReasoning = loopOutcome.finalReasoning
                 citations = loopOutcome.citations
                 if (loopOutcome.switchNotice.isNotBlank()) modelSwitchNotice = loopOutcome.switchNotice
                 if (loopOutcome.actualModelId.isNotBlank()) actualModelUsedForMsg = loopOutcome.actualModelId
+                val postLoopModel = loopOutcome.finalModel ?: activeModel
+                val postLoopAdapter = loopOutcome.finalAdapter ?: activeAdapter
+                val postLoopSystemPrompt = loopOutcome.updatedSystemPrompt ?: systemPrompt
+
+                if (deferMessageSaveForSequencer) {
+                    return StepTurnOutcome(
+                        finalContent = finalContent,
+                        finalReasoning = finalReasoning,
+                        patchedFilePaths = loopOutcome.patchedFilePaths,
+                        duskFileMarkers = loopOutcome.duskFileMarkers,
+                        toolConfirmations = accumulatedToolConfirmations.toList(),
+                        error = streamError
+                    )
+                }
 
                 runPostStreamVerificationAndSave(
                     convId = convId,
@@ -3946,9 +4568,9 @@ class ChatViewModel(
                     initialFinalContent = finalContent,
                     initialFinalReasoning = finalReasoning,
                     initialCitations = citations,
-                    activeModel = activeModel,
-                    activeAdapter = activeAdapter,
-                    systemPrompt = systemPrompt,
+                    activeModel = postLoopModel,
+                    activeAdapter = postLoopAdapter,
+                    systemPrompt = postLoopSystemPrompt,
                     effectiveHighThinking = effectiveHighThinking,
                     toolsSchemaString = toolsSchemaString,
                     isCreationRequest = isCreationRequest,
@@ -3966,7 +4588,20 @@ class ChatViewModel(
                     invokedPlanCreateTool = loopOutcome.invokedPlanCreateTool,
                     mediaItems = collectedMediaItems.distinctBy { it.id + ":" + it.url }
                 )
-            } else if (!receivedError) {
+                return StepTurnOutcome(
+                    finalContent = finalContent,
+                    finalReasoning = finalReasoning,
+                    patchedFilePaths = loopOutcome.patchedFilePaths,
+                    duskFileMarkers = loopOutcome.duskFileMarkers,
+                    toolConfirmations = accumulatedToolConfirmations.toList(),
+                    error = null
+                )
+            } else if (!effectiveReceivedError) {
+                if (deferMessageSaveForSequencer) {
+                    return StepTurnOutcome(
+                        error = "${activeModel.displayName} returned an empty response."
+                    )
+                }
                 if (currentDeveloperMode) {
                     _chatError.value = "${activeModel.displayName} returned an empty response. Please retry or switch models."
                 } else {
@@ -3980,34 +4615,44 @@ class ChatViewModel(
                         workspaceId = savedWs
                     )
                 }
+                return StepTurnOutcome(error = "${activeModel.displayName} returned an empty response.")
             }
+            return StepTurnOutcome(error = streamError)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (currentDeveloperMode) {
-                _chatError.value = e.localizedMessage ?: "Failed to generate response."
-            } else {
-                _chatError.value = null
-                val rawMsgs = runCatching { container.database.messageDao().listByConversation(convId) }.getOrDefault(emptyList())
-                val lastUserText = rawMsgs.lastOrNull { it.role == "user" }?.content.orEmpty()
-                val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
-                _highDemandPause.value = HighDemandPauseState(
-                    tier = currentAioTier,
-                    message = "The model powering AIO is under high demand right now — request paused.",
-                    promptText = lastUserText,
-                    attachments = attachments,
-                    workspaceId = savedWs
-                )
+            if (!deferMessageSaveForSequencer) {
+                if (currentDeveloperMode) {
+                    _chatError.value = e.localizedMessage ?: "Failed to generate response."
+                } else {
+                    _chatError.value = null
+                    val rawMsgs = runCatching { container.database.messageDao().listByConversation(convId) }.getOrDefault(emptyList())
+                    val lastUserText = rawMsgs.lastOrNull { it.role == "user" }?.content.orEmpty()
+                    val savedWs = conversations.value.firstOrNull { it.id == convId }?.workspaceId ?: "ws_aio_dev"
+                    _highDemandPause.value = HighDemandPauseState(
+                        tier = currentAioTier,
+                        message = "The model powering AIO is under high demand right now — request paused.",
+                        promptText = lastUserText,
+                        attachments = attachments,
+                        workspaceId = savedWs
+                    )
+                }
             }
+            return StepTurnOutcome(error = e.localizedMessage ?: "Failed to generate response.")
         } finally {
             _activeToolStatus.value = null
             _activeConfirmationMessageId.value = null
-            if (_pendingPlanProposal.value == null) {
+            if (!deferMessageSaveForSequencer &&
+                _pendingPlanProposal.value == null &&
+                activePlanState.value?.points.isNullOrEmpty()
+            ) {
                 _roadmapState.value = null
             }
-            _isGenerating.value = false
-            _streamingContent.value = ""
-            _streamingReasoning.value = ""
+            if (!deferMessageSaveForSequencer) {
+                _isGenerating.value = false
+                _streamingContent.value = ""
+                _streamingReasoning.value = ""
+            }
             pendingToolGateWaiters.keys.toList().forEach { key ->
                 pendingToolGateWaiters.remove(key)?.complete(false to "Cancelled")
             }
@@ -4016,12 +4661,23 @@ class ChatViewModel(
         }
     }
 
+    private data class StepTurnOutcome(
+        val finalContent: String = "",
+        val finalReasoning: String = "",
+        val patchedFilePaths: List<String> = emptyList(),
+        val duskFileMarkers: List<String> = emptyList(),
+        val toolConfirmations: List<com.example.engine.AioToolInvocation> = emptyList(),
+        val error: String? = null
+    )
+
     private data class StreamPromptContext(
         val projectId: String,
         val attachments: List<ChatAttachment>,
         val rawHistory: List<ChatTurn>,
         val isCreationRequest: Boolean,
         val isPlanRun: Boolean = false,
+        val isApprovedPlanRun: Boolean = false,
+        val turnIntent: com.example.engine.TurnIntent = com.example.engine.TurnIntent.CASUAL_CHAT,
         val activeCreation: ActiveCreationSource?,
         val workspaceSystemPrompt: String,
         val knowledgeContextSummary: String,
@@ -4044,7 +4700,10 @@ class ChatViewModel(
         val reasoning: String,
         val citations: List<GroundingCitation>,
         val error: String?,
+        val errorKind: com.example.ai.ProviderErrorKind = com.example.ai.ProviderErrorKind.UNKNOWN,
+        val stopReason: String = "",
         val toolCalls: List<StructuredToolCall> = emptyList(),
+        val reasoningBlocks: List<com.example.ai.ReasoningBlock> = emptyList(),
         val actualModelId: String = "",
         val providerId: String = "",
         val routePath: String = "",
@@ -4068,7 +4727,10 @@ class ChatViewModel(
         val duskFileMarkers: List<String> = emptyList(),
         val switchNotice: String = "",
         val actualModelId: String = "",
-        val invokedPlanCreateTool: Boolean = false
+        val invokedPlanCreateTool: Boolean = false,
+        val finalModel: CatalogModel? = null,
+        val finalAdapter: com.example.ai.ProviderAdapter? = null,
+        val updatedSystemPrompt: String? = null
     )
 
     private fun buildStreamSystemPrompt(
@@ -4083,7 +4745,7 @@ class ChatViewModel(
                     it.content.contains("reference", true) ||
                     it.content.contains("screenshot", true))
             }
-        if (ctx.isCreationRequest || ctx.isPlanRun) {
+        if (ctx.isCreationRequest || ctx.isPlanRun || ctx.isApprovedPlanRun) {
             val extraCtx = buildString {
                 append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
                 if (hasImageReference || ctx.activeCreation != null) {
@@ -4121,29 +4783,44 @@ class ChatViewModel(
                 domainSkillsBlock = ctx.domainSkillsBlock,
                 preferSingleRunnableOutput = ctx.preferSingleRunnableOutput,
                 compactForWebSession = ctx.compactForWebSession,
-                userMemoryBlock = ctx.userMemoryBlock
+                userMemoryBlock = ctx.userMemoryBlock,
+                isApprovedPlanRun = ctx.isApprovedPlanRun
             )
         }
 
-        return buildString {
-            append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
-            append("\n\n")
-            if (ctx.isDeviceOrDiagTurn) {
-                append("You are AIO, a sharp, warm personal AI assistant on Android (running on $identityName).")
+        if (ctx.isDeviceOrDiagTurn) {
+            return buildString {
+                append(com.example.ai.RefusalDetector.DEVELOPER_STUDIO_PREAMBLE)
+                append("\n\nYou are AIO, a sharp, warm personal AI assistant on Android (running on $identityName).")
                 append("\nEmit the matching ```aio-action {...}``` block when helpful; external or device actions will show a user confirmation card.")
                 if (!ctx.liveDiagLine.isNullOrBlank()) {
                     append("\n\nLive Device Diagnostics Snapshot:\n${ctx.liveDiagLine}")
                     append("\nDiagnose root causes accurately and suggest `open_app_settings` or `open_play_store` when relevant.")
                 }
                 append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(ctx.toolCaps, compactForVoice = false, includeDeviceActions = true))
-            } else {
-                append("You are AIO, a warm, concise, intelligent personal engineering & creative assistant (running on $identityName). Answer technical, coding, ML, API, and design questions directly in plain conversation or clean code. Do NOT force unsolicited planning blueprints or Open Questions.")
-                append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(ctx.toolCaps, compactForVoice = false, includeDeviceActions = true))
+                if (ctx.userMemoryBlock.isNotBlank()) append("\n\n").append(ctx.userMemoryBlock)
+                if (ctx.workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n${ctx.workspaceSystemPrompt}")
+                if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
             }
-            if (ctx.userMemoryBlock.isNotBlank()) append("\n\n").append(ctx.userMemoryBlock)
-            if (ctx.workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n${ctx.workspaceSystemPrompt}")
-            if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
         }
+
+        val extraLightCtx = buildString {
+            if (ctx.workspaceSystemPrompt.isNotBlank()) append("Workspace Context:\n").append(ctx.workspaceSystemPrompt)
+            if (_customInstructions.value.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                append("User Instructions:\n").append(_customInstructions.value)
+            }
+            if (ctx.turnIntent == com.example.engine.TurnIntent.MEDIA_GEN) {
+                if (isNotEmpty()) append("\n\n")
+                append(com.example.engine.AioToolRegistry.buildUnifiedToolManifest(ctx.toolCaps, compactForVoice = false, includeDeviceActions = false))
+            }
+        }
+        return com.example.ai.PromptInjectionBuilder.buildLightweightPrompt(
+            identityName = identityName,
+            intent = ctx.turnIntent,
+            userMemoryBlock = ctx.userMemoryBlock,
+            extraContext = extraLightCtx
+        )
     }
 
     private fun buildProgressiveReadingSections(
@@ -4198,8 +4875,11 @@ class ChatViewModel(
         var doneReason = ""
         var doneCites: List<GroundingCitation> = emptyList()
         var doneToolCalls: List<StructuredToolCall> = emptyList()
+        var doneReasoningBlocks: List<com.example.ai.ReasoningBlock> = emptyList()
+        var doneStopReason = ""
         var doneMediaItems: List<com.example.gemini.protocol.GeminiMediaItem> = emptyList()
         var errMsg: String? = null
+        var errKind = com.example.ai.ProviderErrorKind.NONE
         var actualModelId = targetModel.id
         var actualProviderId = targetModel.providerId.id
         var routePath = ""
@@ -4230,14 +4910,21 @@ class ChatViewModel(
                                 enableHighThinking = effectiveHighThinking,
                                 allowPaidFallback = false,
                                 allowAutoFallback = allowAutoFallback,
-                                taskIntent = convId.ifBlank { if (isCreationRequest) "coding" else "chat" },
+                                taskIntent = if (isExplicitPlanMode) "plan" else if (isCreationRequest) "coding" else "chat",
+                                conversationId = convId,
                                 toolsSchemaJson = if (allowTools) toolsSchemaString else null,
                                 isExplicitPlanMode = isExplicitPlanMode
                             )
                         ).collect { event ->
-                            watchdog.markStreamActivity()
                             when (event) {
+                                is NormalizedStreamEvent.Status -> {
+                                    // Status heartbeats update UI without resetting the stall watchdog
+                                    if (streamToUi && event.message.isNotBlank()) {
+                                        _activeToolStatus.value = event.message
+                                    }
+                                }
                                 is NormalizedStreamEvent.Delta -> {
+                                    watchdog.markStreamActivity()
                                     val hasTextUpdate = event.fullTextSnapshot != null || event.textDelta.isNotEmpty()
                                     if (hasTextUpdate) {
                                         if (event.fullTextSnapshot != null) {
@@ -4334,10 +5021,13 @@ class ChatViewModel(
                                     }
                                 }
                                 is NormalizedStreamEvent.Completed -> {
+                                    watchdog.markStreamActivity()
                                     doneText = event.fullText.ifBlank { passContent.toString() }
                                     doneReason = event.reasoningTrace.ifBlank { passReason.toString() }.trim()
                                     doneCites = event.citations
                                     doneToolCalls = event.toolCalls
+                                    doneReasoningBlocks = event.reasoningBlocks
+                                    doneStopReason = event.stopReason
                                     if (event.mediaItems.isNotEmpty()) doneMediaItems = event.mediaItems
                                     if (event.actualModelId.isNotBlank()) actualModelId = event.actualModelId
                                     if (event.providerId.isNotBlank()) actualProviderId = event.providerId
@@ -4350,9 +5040,12 @@ class ChatViewModel(
                                     if (event.latencyMs > 0L) latencyMs = event.latencyMs
                                 }
                                 is NormalizedStreamEvent.Error -> {
+                                    watchdog.markStreamActivity()
                                     errMsg = event.message
+                                    errKind = if (event.isTimeout) com.example.ai.ProviderErrorKind.TIMEOUT else event.errorKind
                                     if (event.statusCode > 0) statusCode = event.statusCode
-                                    isRateLimit = event.isRateLimit || event.statusCode == 429
+                                    isRateLimit = event.errorKind == com.example.ai.ProviderErrorKind.RATE_LIMIT ||
+                                        event.isRateLimit || event.statusCode == 429
                                     retryAfterMs = event.retryAfterMs ?: retryAfterMs
                                     if (event.sourceHeader.isNotBlank()) sourceHeader = event.sourceHeader
                                     if (event.routePath.isNotBlank()) routePath = event.routePath
@@ -4366,6 +5059,7 @@ class ChatViewModel(
                             delay(4_000L)
                             if (watchdog.isStreamStalled()) {
                                 errMsg = "Stream stalled for ${stallLimitMs / 1000L}s — auto-recovering"
+                                errKind = com.example.ai.ProviderErrorKind.TIMEOUT
                                 collectorJob.cancel()
                                 break
                             }
@@ -4386,6 +5080,9 @@ class ChatViewModel(
         val finalError = if (safeText.isBlank() && doneToolCalls.isEmpty() && errMsg == null) {
             "${targetModel.displayName} returned an empty or incomplete reply."
         } else errMsg
+        val resolvedErrKind = if (finalError != null && errKind == com.example.ai.ProviderErrorKind.NONE) {
+            com.example.ai.ProviderErrorKind.UNKNOWN
+        } else errKind
         val diagEntity = com.example.data.local.ModelCallDiagnosticEntity(
             id = "diag_${UUID.randomUUID().toString().take(10)}",
             conversationId = convId.ifBlank { _activeConversationId.value.orEmpty() },
@@ -4416,7 +5113,10 @@ class ChatViewModel(
             reasoning = resolvedReason,
             citations = doneCites,
             error = finalError,
+            errorKind = resolvedErrKind,
+            stopReason = doneStopReason,
             toolCalls = doneToolCalls,
+            reasoningBlocks = doneReasoningBlocks,
             actualModelId = actualModelId,
             providerId = actualProviderId,
             routePath = routePath,
@@ -4518,6 +5218,65 @@ class ChatViewModel(
         )
     }
 
+    private fun buildBoundedLoopHistory(
+        turns: List<ChatTurn>,
+        maxTailTurns: Int = 8,
+        maxTotalChars: Int = 24_000
+    ): MutableList<ChatTurn> {
+        if (turns.size <= maxTailTurns && turns.sumOf { it.content.length } <= maxTotalChars) {
+            return turns.toMutableList()
+        }
+        val anchorTurn = turns.firstOrNull { it.role == "user" }
+            ?.let { it.copy(content = it.content.take(3_200)) }
+        val tail = turns.takeLast(maxTailTurns)
+        val combined = mutableListOf<ChatTurn>()
+        if (anchorTurn != null && tail.firstOrNull() != anchorTurn) {
+            combined.add(anchorTurn)
+            if (tail.firstOrNull()?.role == "user") {
+                combined.add(ChatTurn("assistant", "Continuing with your request."))
+            }
+        }
+        combined.addAll(tail)
+        while (combined.size > 2 && combined.sumOf { it.content.length } > maxTotalChars) {
+            val dropIdx = if (anchorTurn != null && combined.firstOrNull() == anchorTurn) 2 else 0
+            if (dropIdx >= combined.lastIndex) break
+            combined.removeAt(dropIdx)
+        }
+        return combined
+    }
+
+    private fun trimToolOutputsPreservingOrder(outputs: List<String>, maxChars: Int): String {
+        val raw = outputs.joinToString("\n\n")
+        if (raw.length <= maxChars || outputs.isEmpty()) return raw
+        val isCritical = outputs.map { out ->
+            out.contains("ERROR", ignoreCase = true) ||
+                out.contains("FAIL", ignoreCase = true) ||
+                out.contains("DUSK_CHECK", ignoreCase = true) ||
+                out.contains("GUARD_REJECTED", ignoreCase = true) ||
+                out.contains("TOOLS_DEFERRED", ignoreCase = true)
+        }
+        val selected = arrayOfNulls<String>(outputs.size)
+        var used = 0
+        for (i in outputs.indices) {
+            if (isCritical[i]) {
+                val snippet = outputs[i].take((maxChars / 2).coerceAtLeast(1_500))
+                if (used + snippet.length + 2 <= maxChars) {
+                    selected[i] = snippet
+                    used += snippet.length + 2
+                }
+            }
+        }
+        for (i in outputs.indices.reversed()) {
+            if (selected[i] != null) continue
+            val rem = (maxChars - used - 64).coerceAtLeast(0)
+            if (rem <= 120) break
+            val chunk = outputs[i].let { if (it.length <= rem) it else it.take(rem) + "\n…[trimmed]" }
+            selected[i] = chunk
+            used += chunk.length + 2
+        }
+        return selected.filterNotNull().joinToString("\n\n")
+    }
+
     private suspend fun runAgenticToolLoop(
         convId: String,
         projectId: String,
@@ -4526,6 +5285,7 @@ class ChatViewModel(
         initialReasoning: String,
         initialCitations: List<GroundingCitation>,
         initialToolCalls: List<StructuredToolCall>,
+        initialReasoningBlocks: List<com.example.ai.ReasoningBlock> = emptyList(),
         requestTurns: List<ChatTurn>,
         activeModel: CatalogModel,
         activeAdapter: com.example.ai.ProviderAdapter,
@@ -4534,17 +5294,22 @@ class ChatViewModel(
         toolsSchemaString: String?,
         isCreationRequest: Boolean,
         isPlanRun: Boolean = false,
+        isApprovedPlanRun: Boolean = false,
         reasoningAcc: StringBuilder,
         accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
         allowAutoFallback: Boolean = true,
-        catalog: List<CatalogModel> = emptyList()
+        catalog: List<CatalogModel> = emptyList(),
+        triedModelKeys: MutableSet<String> = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}"),
+        rebuildSystemPrompt: ((CatalogModel) -> String)? = null
     ): AgenticLoopOutcome {
         var finalContent = initialContent
         var finalReasoning = initialReasoning
         var citations = initialCitations
         var activeToolCalls = initialToolCalls
+        var currentReasoningBlocks = initialReasoningBlocks
         var currentLoopModel = activeModel
         var currentLoopAdapter = activeAdapter
+        var currentLoopSystemPrompt = systemPrompt
         var loopSwitchNotice = ""
 
         val executedToolSignatures = hashSetOf<String>()
@@ -4560,21 +5325,42 @@ class ChatViewModel(
             "generate_voice_audio", "text_to_speech", "synthesize_voice",
             "generate_music_track", "compose_song", "create_song", "generate_song"
         )
-        val loopTurns = requestTurns.takeLast(4).toMutableList()
+        val loopTurns = buildBoundedLoopHistory(requestTurns)
         var lastToolOutputsForFallback: List<String> = emptyList()
         var lastAllMediaOnly = false
+        val maxToolsBudget = if (isCreationRequest || isApprovedPlanRun) {
+            com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_TOOL_CALLS_BUILD
+        } else {
+            com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_TOOL_CALLS_CHAT
+        }
         val watchdog = com.example.engine.ToolLoopWatchdog(
-            maxToolCallsPerTurn = com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_TOOL_CALLS_PER_TURN,
-            maxIdenticalCalls = com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_IDENTICAL_CALLS
+            maxToolCallsPerTurn = maxToolsBudget,
+            maxIdenticalCalls = com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_IDENTICAL_CALLS,
+            maxZeroProgressRounds = com.example.engine.ToolLoopWatchdog.DEFAULT_MAX_ZERO_PROGRESS_ROUNDS
         )
         var watchdogAbortMessage: String? = null
         val agentRunId = "run_${preparedAssistantMsgId.removePrefix("msg_")}"
         val eventCoordinator = container.agentEventCoordinator
         var agentRunStarted = false
+        var fgBuildServiceStarted = false
         var agentStepCounter = 0
+        fun ensureBuildForegroundStarted(statusLabel: String) {
+            if (!fgBuildServiceStarted) {
+                fgBuildServiceStarted = true
+                com.example.gemini.android.GeminiForegroundTurnService.startBuildLoop(
+                    context = container.appContext,
+                    buildId = agentRunId,
+                    conversationId = convId,
+                    status = statusLabel
+                )
+            }
+        }
         suspend fun ensureAgentRunStarted() {
             if (!agentRunStarted) {
                 agentRunStarted = true
+                if (isCreationRequest || isApprovedPlanRun) {
+                    ensureBuildForegroundStarted("Building project…")
+                }
                 runCatching {
                     eventCoordinator.startRun(
                         runId = agentRunId,
@@ -4582,6 +5368,18 @@ class ChatViewModel(
                         projectId = projectId,
                         prompt = requestTurns.lastOrNull { it.role == "user" }?.content.orEmpty().take(2_000)
                     )
+                }
+                if (initialReasoning.isNotBlank()) {
+                    runCatching {
+                        eventCoordinator.emit(
+                            com.example.engine.AgentEvent.ThinkingDelta(
+                                runId = agentRunId,
+                                projectId = projectId,
+                                conversationId = convId,
+                                delta = initialReasoning.trim().take(2_000)
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -4593,11 +5391,23 @@ class ChatViewModel(
         val maxAgenticRounds = 25
         var toolRound = 0
         var toolCallPending = true
-        while (toolCallPending && toolRound < maxAgenticRounds) {
-            val roundInvocations = com.example.engine.AioToolRegistry.extractAllToolInvocations(
-                markdown = finalContent,
-                nativeToolCalls = activeToolCalls
-            )
+        try {
+            if (isCreationRequest || isApprovedPlanRun) {
+                ensureBuildForegroundStarted("Starting project build…")
+            }
+            while (toolCallPending && toolRound < maxAgenticRounds) {
+                val roundInvocations = com.example.engine.AioToolRegistry.extractAllToolInvocations(
+                    markdown = finalContent,
+                    nativeToolCalls = activeToolCalls
+                )
+                if (roundInvocations.isNotEmpty()) {
+                    ensureBuildForegroundStarted("Round ${toolRound + 1} · Executing tools…")
+                    com.example.gemini.android.GeminiForegroundTurnService.updateBuildLoop(
+                        context = container.appContext,
+                        buildId = agentRunId,
+                        status = "Round ${toolRound + 1} · ${roundInvocations.first().title}"
+                    )
+                }
 
             // 5a. Dispatch <offload_codespace> / offload_codespace immediately when emitted
             val offloadCall = roundInvocations.firstOrNull {
@@ -4638,22 +5448,31 @@ class ChatViewModel(
                 _streamingContent.value = finalContent
             }
 
-            // 5b. Collect READ calls + WRITE_OR_EXTERNAL calls for this turn
-            val readCalls = roundInvocations
-                .filter { call ->
-                    val isReadDedupe = call.toolName == "read_local_source" || call.toolName == "read_file"
-                    call.category == com.example.engine.ToolCategory.READ &&
-                        executedToolSignatures.add("${call.toolName}:${call.rawJson}") &&
-                        (!isReadDedupe || readLocalSourceSignatures.add(normalizedToolSignature(call)))
+            // 5b. Collect READ calls + WRITE_OR_EXTERNAL calls without mutating deduplication sets inside filter()
+            val pendingReadCalls = roundInvocations.filter { call ->
+                val sig = "${call.toolName}:${call.rawJson}"
+                val isReadDedupe = call.toolName == "read_local_source" || call.toolName == "read_file"
+                call.category == com.example.engine.ToolCategory.READ &&
+                    sig !in executedToolSignatures &&
+                    (!isReadDedupe || normalizedToolSignature(call) !in readLocalSourceSignatures)
+            }
+            val readCalls = pendingReadCalls.take(12)
+            readCalls.forEach { call ->
+                executedToolSignatures.add("${call.toolName}:${call.rawJson}")
+                if (call.toolName == "read_local_source" || call.toolName == "read_file") {
+                    readLocalSourceSignatures.add(normalizedToolSignature(call))
                 }
-                .take(6)
+            }
 
-            val writeCalls = roundInvocations
-                .filter { call ->
-                    call.category == com.example.engine.ToolCategory.WRITE_OR_EXTERNAL &&
-                        executedToolSignatures.add("${call.toolName}:${call.rawJson}")
-                }
-                .take(6)
+            val pendingWriteCalls = roundInvocations.filter { call ->
+                call.category == com.example.engine.ToolCategory.WRITE_OR_EXTERNAL &&
+                    "${call.toolName}:${call.rawJson}" !in executedToolSignatures
+            }
+            val writeCalls = pendingWriteCalls.take(12)
+            val deferredWritesCount = (pendingWriteCalls.size - writeCalls.size).coerceAtLeast(0)
+            writeCalls.forEach { call ->
+                executedToolSignatures.add("${call.toolName}:${call.rawJson}")
+            }
 
             if (readCalls.isEmpty() && writeCalls.isEmpty()) {
                 toolCallPending = false
@@ -4661,9 +5480,133 @@ class ChatViewModel(
             }
 
             val toolOutputs = mutableListOf<String>()
+            val roundStructuredCalls = mutableListOf<StructuredToolCall>()
+            val roundToolResultParts = mutableListOf<com.example.ai.ToolResultPart>()
             var roundHasSyntaxError = false
-            lastAllMediaOnly = writeCalls.isEmpty() && readCalls.isNotEmpty() &&
-                readCalls.all { it.toolName in mediaOnlyToolNames }
+            val combinedMediaCheckCalls = readCalls + writeCalls
+            lastAllMediaOnly = combinedMediaCheckCalls.isNotEmpty() &&
+                combinedMediaCheckCalls.all { it.toolName in mediaOnlyToolNames }
+
+            fun recordRoundWirePair(
+                call: com.example.engine.AioToolInvocation,
+                outputText: String,
+                isError: Boolean
+            ) {
+                val matchedNative = activeToolCalls.firstOrNull {
+                    it.id.isNotBlank() && it.id == call.id
+                } ?: activeToolCalls.firstOrNull {
+                    it.name == call.toolName && it.argumentsJson == call.rawJson
+                } ?: activeToolCalls.firstOrNull {
+                    it.name == call.toolName && roundStructuredCalls.none { added -> added.id == it.id }
+                }
+                val resolvedId = matchedNative?.id?.takeIf { it.isNotBlank() }
+                    ?: call.id.ifBlank { "call_${toolRound}_${roundStructuredCalls.size}" }
+                roundStructuredCalls += StructuredToolCall(
+                    id = resolvedId,
+                    name = call.toolName,
+                    argumentsJson = matchedNative?.argumentsJson?.takeIf { it.isNotBlank() } ?: call.rawJson.ifBlank { "{}" },
+                    thoughtSignature = matchedNative?.thoughtSignature
+                )
+                roundToolResultParts += com.example.ai.ToolResultPart(
+                    toolCallId = resolvedId,
+                    name = call.toolName,
+                    content = outputText.ifBlank { if (isError) "Tool error" else "OK" }.take(12_000),
+                    isError = isError
+                )
+            }
+
+            suspend fun recordExecutedToolOutcome(
+                call: com.example.engine.AioToolInvocation,
+                stepTitle: String,
+                targetPathArg: String,
+                durationMs: Long,
+                res: com.example.engine.ToolExecResult
+            ) {
+                val resPaths = (listOfNotNull(res.patchedFilePath) + res.patchedFilePaths)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                if (resPaths.isNotEmpty()) {
+                    for (path in resPaths) {
+                        if (path !in patchedFilePaths) patchedFilePaths += path
+                        val patchedLower = path.lowercase()
+                        readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
+                        emitAgentEventSafe(
+                            com.example.engine.AgentEvent.FileChanged(
+                                runId = agentRunId,
+                                projectId = projectId,
+                                conversationId = convId,
+                                relativePath = path,
+                                action = if (call.toolName.contains("patch", true)) "PATCH" else "WRITE"
+                            )
+                        )
+                    }
+                    executedToolSignatures.removeAll { it.startsWith("read_file:") }
+                }
+                if (!res.syntaxOk) roundHasSyntaxError = true
+                if (call.toolName == "dusk_check" || call.toolName == "preview_verify") {
+                    emitAgentEventSafe(
+                        com.example.engine.AgentEvent.CheckResult(
+                            runId = agentRunId,
+                            projectId = projectId,
+                            conversationId = convId,
+                            checkName = call.toolName,
+                            passed = res.success && res.syntaxOk,
+                            exitCode = if (res.success && res.syntaxOk) 0 else 1,
+                            detail = res.summary.take(240)
+                        )
+                    )
+                }
+                val toolStatus = when {
+                    res.success && res.syntaxOk -> "OK"
+                    res.summary.contains("not found", ignoreCase = true) ||
+                        res.outputForModel.contains("No such file", ignoreCase = true) -> "NOT_FOUND"
+                    else -> "FAILED"
+                }
+                emitAgentEventSafe(
+                    com.example.engine.AgentEvent.ToolResult(
+                        runId = agentRunId,
+                        projectId = projectId,
+                        conversationId = convId,
+                        toolName = call.toolName,
+                        status = toolStatus,
+                        exitCode = if (toolStatus == "OK") 0 else 1,
+                        outputSummary = res.summary.take(240)
+                    )
+                )
+                if (res.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(res.mediaPaths)
+                if (res.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(res.audioPaths)
+                duskFileMarkerRegex.findAll(res.outputForModel).forEach { duskFileMarkers += it.value }
+                if (res.outputForModel.isNotBlank()) toolOutputs += res.outputForModel
+                recordRoundWirePair(
+                    call = call,
+                    outputText = res.outputForModel.ifBlank { res.summary },
+                    isError = !res.success || !res.syntaxOk
+                )
+                val st = container.planRoadmapManager.recordToolOutcome(
+                    projectId = projectId,
+                    toolName = call.toolName,
+                    title = stepTitle,
+                    detail = res.summary,
+                    durationMs = durationMs,
+                    ok = res.success,
+                    syntaxOk = res.syntaxOk,
+                    targetPath = targetPathArg
+                )
+                emitAgentEventSafe(
+                    com.example.engine.AgentEvent.StepProgress(
+                        runId = agentRunId,
+                        projectId = projectId,
+                        conversationId = convId,
+                        stepIndex = agentStepCounter++,
+                        stepId = st.activePointId ?: "step_${agentStepCounter}",
+                        title = stepTitle,
+                        status = if (res.success && res.syntaxOk) "COMPLETED" else "FAILED",
+                        detail = res.summary.take(240)
+                    )
+                )
+                syncRoadmapUiFromPlanState(st, toolActionHint = stepTitle)
+            }
 
             for (call in readCalls) {
                 val wd = watchdog.recordToolCall(call.toolName, normalizedToolSignature(call))
@@ -4688,7 +5631,9 @@ class ChatViewModel(
                 )
                 if (guard.isFailure) {
                     val rejMsg = guard.exceptionOrNull()?.message ?: "Blocked by plan guard"
-                    toolOutputs += "[GUARD_REJECTED tool=${call.toolName}]: $rejMsg"
+                    val rejOut = "[GUARD_REJECTED tool=${call.toolName}]: $rejMsg"
+                    toolOutputs += rejOut
+                    recordRoundWirePair(call = call, outputText = rejOut, isError = true)
                     val st = container.planRoadmapManager.recordToolOutcome(
                         projectId = projectId,
                         toolName = call.toolName,
@@ -4703,23 +5648,11 @@ class ChatViewModel(
                 val stepTitle = when (call.toolName) {
                     "read_local_source" -> call.title
                     "read_file" -> "Reading ${call.subtitle.ifBlank { "project file" }}"
-                    "plan_create" -> {
-                        invokedPlanCreateTool = true
-                        "Writing ROADMAP.md & PLAN.md"
-                    }
-                    "plan_update" -> "Updating roadmap"
-                    "plan_show" -> "Inspecting roadmap & brief"
+                    "plan_show", "plan.show" -> "Inspecting roadmap & brief"
                     "aio_attach" -> "Attaching ${call.subtitle.ifBlank { "file" }}"
-                    "dusk_scaffold" -> "Scaffolding Clean Architecture workspace"
-                    "write_file" -> "Writing ${call.subtitle.ifBlank { "module file" }}"
-                    "write_files_batch" -> "Writing modular workspace files"
-                    "apply_patch", "apply_patch_hunks", "patch_symbol", "patch_region" -> "Patching ${call.subtitle.ifBlank { "project file" }}"
-                    "save_memory" -> "Saving project memory"
                     "read_memory", "search_memory" -> "Checking project memory"
                     "get_repo_map" -> "Inspecting repository map"
-                    "codespace_ensure" -> "Finding or creating Codespace"
                     "codespace_inspect" -> "Inspecting Codespace status"
-                    "codespace_exec" -> "Executing inside Codespace"
                     "codespace_machines" -> "Checking Codespace machine tiers"
                     "github_list_repos" -> "Listing GitHub repositories"
                     "codespaces_list" -> "Checking connected Codespaces"
@@ -4756,156 +5689,145 @@ class ChatViewModel(
                     _pendingToolConsent.value = result.needsConsentSender
                     val granted = kotlinx.coroutines.withTimeoutOrNull(120_000L) { consentDeferred.await() } ?: false
                     if (granted) {
+                        val retryStart = System.currentTimeMillis()
                         val retryRes = toolExecutor.executeReadTool(call, conversationId = convId, projectId = projectId, isPlanMode = isPlanRun)
-                        val retryPaths = (listOfNotNull(retryRes.patchedFilePath) + retryRes.patchedFilePaths)
-                            .map { it.trim() }
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                        if (retryPaths.isNotEmpty()) {
-                            retryPaths.forEach { path ->
-                                if (path !in patchedFilePaths) patchedFilePaths += path
-                                val patchedLower = path.lowercase()
-                                readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
-                            }
-                            executedToolSignatures.removeAll { it.startsWith("read_file:") }
-                        }
-                        if (!retryRes.syntaxOk) roundHasSyntaxError = true
-                        if (retryRes.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(retryRes.mediaPaths)
-                        if (retryRes.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(retryRes.audioPaths)
-                        duskFileMarkerRegex.findAll(retryRes.outputForModel).forEach { duskFileMarkers += it.value }
-                        if (retryRes.outputForModel.isNotBlank()) toolOutputs += retryRes.outputForModel
-                        val st = container.planRoadmapManager.recordToolOutcome(projectId, call.toolName, stepTitle, retryRes.summary, tDur, retryRes.success, retryRes.syntaxOk, targetPathArg)
-                        syncRoadmapUiFromPlanState(st, toolActionHint = stepTitle)
-                    } else if (result.outputForModel.isNotBlank()) {
-                        toolOutputs += result.outputForModel
+                        val retryDur = (System.currentTimeMillis() - retryStart).coerceAtLeast(1L)
+                        recordExecutedToolOutcome(call, stepTitle, targetPathArg, retryDur, retryRes)
+                    } else {
+                        val deniedOut = result.outputForModel.ifBlank { "[CONSENT_DECLINED tool=${call.toolName}]" }
+                        toolOutputs += deniedOut
+                        recordRoundWirePair(call = call, outputText = deniedOut, isError = true)
                     }
                 } else {
-                    val resultPaths = (listOfNotNull(result.patchedFilePath) + result.patchedFilePaths)
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() }
-                        .distinct()
-                    if (resultPaths.isNotEmpty()) {
-                        resultPaths.forEach { path ->
-                            if (path !in patchedFilePaths) patchedFilePaths += path
-                            val patchedLower = path.lowercase()
-                            readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
-                            emitAgentEventSafe(
-                                com.example.engine.AgentEvent.FileChanged(
-                                    runId = agentRunId,
-                                    projectId = projectId,
-                                    conversationId = convId,
-                                    relativePath = path,
-                                    action = if (call.toolName.contains("patch")) "PATCH" else "WRITE"
-                                )
-                            )
-                        }
-                        executedToolSignatures.removeAll { it.startsWith("read_file:") }
-                    }
-                    if (!result.syntaxOk) roundHasSyntaxError = true
-                    if (call.toolName == "dusk_check" || call.toolName == "preview_verify") {
-                        emitAgentEventSafe(
-                            com.example.engine.AgentEvent.CheckResult(
-                                runId = agentRunId,
-                                projectId = projectId,
-                                conversationId = convId,
-                                checkName = call.toolName,
-                                passed = result.success && result.syntaxOk,
-                                exitCode = if (result.success && result.syntaxOk) 0 else 1,
-                                detail = result.summary.take(240)
-                            )
-                        )
-                    }
-                    val toolStatus = when {
-                        result.success && result.syntaxOk -> "OK"
-                        result.summary.contains("not found", ignoreCase = true) ||
-                            result.outputForModel.contains("No such file", ignoreCase = true) -> "NOT_FOUND"
-                        else -> "FAILED"
-                    }
-                    emitAgentEventSafe(
-                        com.example.engine.AgentEvent.ToolResult(
-                            runId = agentRunId,
-                            projectId = projectId,
-                            conversationId = convId,
-                            toolName = call.toolName,
-                            status = toolStatus,
-                            exitCode = if (toolStatus == "OK") 0 else 1,
-                            outputSummary = result.summary.take(240)
-                        )
-                    )
-                    if (result.mediaPaths.isNotEmpty()) generatedMediaPaths.addAll(result.mediaPaths)
-                    if (result.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(result.audioPaths)
-                    duskFileMarkerRegex.findAll(result.outputForModel).forEach { duskFileMarkers += it.value }
-                    if (result.outputForModel.isNotBlank()) toolOutputs += result.outputForModel
-                    val st = container.planRoadmapManager.recordToolOutcome(
-                        projectId = projectId,
-                        toolName = call.toolName,
-                        title = stepTitle,
-                        detail = result.summary,
-                        durationMs = tDur,
-                        ok = result.success,
-                        syntaxOk = result.syntaxOk,
-                        targetPath = targetPathArg
-                    )
-                    emitAgentEventSafe(
-                        com.example.engine.AgentEvent.StepProgress(
-                            runId = agentRunId,
-                            projectId = projectId,
-                            conversationId = convId,
-                            stepIndex = agentStepCounter++,
-                            stepId = st.activePointId ?: "step_${agentStepCounter}",
-                            title = stepTitle,
-                            status = if (result.success && result.syntaxOk) "COMPLETED" else "FAILED",
-                            detail = result.summary.take(240)
-                        )
-                    )
-                    syncRoadmapUiFromPlanState(st, toolActionHint = stepTitle)
+                    recordExecutedToolOutcome(call, stepTitle, targetPathArg, tDur, result)
                 }
             }
 
             if (!toolCallPending) break
 
-            // 5c. Execute WRITE_OR_EXTERNAL calls: autonomous when Auto-Approve ON & NOT OS-gated, else suspend for user Approve/Skip
+            // 5c. Execute WRITE_OR_EXTERNAL calls: autonomous for sandbox writes or Auto-Approve ON (when NOT OS-gated), else suspend for user Approve/Skip
             for (call in writeCalls) {
-                val wd = watchdog.recordToolCall(call.toolName, call.rawJson)
+                val wd = watchdog.recordToolCall(call.toolName, normalizedToolSignature(call))
                 if (!wd.allowed) {
                     watchdogAbortMessage = wd.abortReason
                     toolCallPending = false
                     break
                 }
+                val normCallName = call.toolName.lowercase().trim()
+                val callArgs = runCatching { JSONObject(call.rawJson) }.getOrNull()
+                val targetPathArg = when (normCallName) {
+                    "write_files_batch" -> {
+                        val filesArr = callArgs?.optJSONArray("files")
+                        buildString {
+                            if (filesArr != null) {
+                                for (i in 0 until filesArr.length()) {
+                                    val p = filesArr.optJSONObject(i)?.optString("path").orEmpty().trim()
+                                    if (p.isNotBlank()) {
+                                        if (isNotEmpty()) append('\n')
+                                        append(p)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "move_file" -> callArgs?.optString("source_path").orEmpty()
+                        .ifBlank { callArgs?.optString("dest_path").orEmpty() }
+                        .trim()
+                    else -> callArgs?.let {
+                        it.optString("path")
+                            .ifBlank { it.optString("file_path") }
+                            .ifBlank { it.optString("cmd") }
+                            .ifBlank { it.optString("command") }
+                    }.orEmpty().trim()
+                }
+                val explicitPtArg = callArgs?.let {
+                    it.optString("point_id")
+                        .ifBlank { it.optString("step_id") }
+                        .ifBlank { if (normCallName == "plan_update" || normCallName == "plan.update") it.optString("id") else "" }
+                }?.trim()?.ifBlank { null }
+
                 val guard = container.planRoadmapManager.guardToolExecution(
                     projectId = projectId,
                     toolName = call.toolName,
+                    targetPathOrCmd = targetPathArg,
+                    explicitTargetPointId = explicitPtArg,
                     isPlanRun = isPlanRun
                 )
                 if (guard.isFailure) {
                     val rejMsg = guard.exceptionOrNull()?.message ?: "Blocked by plan guard"
-                    toolOutputs += "[GUARD_REJECTED tool=${call.toolName}]: $rejMsg"
+                    val rejOut = "[GUARD_REJECTED tool=${call.toolName}]: $rejMsg"
+                    toolOutputs += rejOut
+                    recordRoundWirePair(call = call, outputText = rejOut, isError = true)
+                    val st = container.planRoadmapManager.recordToolOutcome(
+                        projectId = projectId,
+                        toolName = call.toolName,
+                        title = call.title,
+                        detail = rejMsg,
+                        ok = false
+                    )
+                    syncRoadmapUiFromPlanState(st, toolActionHint = "guarded ${call.title}")
                     continue
                 }
+
                 val isOsGated = com.example.engine.AioToolRegistry.requiresOsPromptGate(call.toolName)
-                if (!isOsGated && currentAutoApproveActions) {
-                    appendTimelineStep(reasoningAcc, "Auto-running ${call.title}")
-                    _activeToolStatus.value = "Auto-running ${call.title}…"
+                val isSandboxAutonomous = com.example.engine.AioToolRegistry.isAutonomousSandboxWrite(call)
+                val writeStepTitle = when (normCallName) {
+                    "plan_create", "plan.create" -> {
+                        invokedPlanCreateTool = true
+                        "Writing ROADMAP.md & PLAN.md"
+                    }
+                    "plan_update", "plan.update" -> "Updating roadmap"
+                    "dusk_scaffold" -> "Scaffolding Clean Architecture workspace"
+                    "write_file" -> "Writing ${call.subtitle.ifBlank { "module file" }}"
+                    "write_files_batch" -> "Writing modular workspace files"
+                    "apply_patch", "apply_patch_hunks", "patch_symbol", "patch_region" -> "Patching ${call.subtitle.ifBlank { "project file" }}"
+                    "save_memory" -> "Saving project memory"
+                    "codespace_ensure" -> "Finding or creating Codespace"
+                    "codespace_exec" -> "Executing inside Codespace"
+                    else -> call.title
+                }
+
+                if (!isOsGated && (currentAutoApproveActions || isSandboxAutonomous)) {
+                    appendTimelineStep(reasoningAcc, writeStepTitle)
+                    _activeToolStatus.value = if (isSandboxAutonomous) {
+                        "Running $writeStepTitle…"
+                    } else {
+                        "Auto-running ${call.title}…"
+                    }
                     container.planRoadmapManager.getCachedState(projectId)?.let { curPlan ->
                         if (curPlan.points.isNotEmpty()) {
-                            syncRoadmapUiFromPlanState(curPlan, toolActionHint = call.title)
+                            syncRoadmapUiFromPlanState(curPlan, toolActionHint = writeStepTitle)
                         }
                     }
-                    val runningCard = call.copy(
-                        status = com.example.engine.ToolConfirmationStatus.RUNNING,
-                        resultDetail = "Auto-Approve enabled — executing…"
-                    )
-                    accumulatedToolConfirmations += runningCard
-                    _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to accumulatedToolConfirmations.toList())
+                    var runningCard: com.example.engine.AioToolInvocation? = null
+                    if (!isSandboxAutonomous) {
+                        val card = call.copy(
+                            status = com.example.engine.ToolConfirmationStatus.RUNNING,
+                            resultDetail = "Auto-Approve enabled — executing…"
+                        )
+                        runningCard = card
+                        accumulatedToolConfirmations += card
+                        _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to accumulatedToolConfirmations.toList())
+                    }
 
                     val convAttachments = resolveConversationAttachments(convId)
                     val wStart = System.currentTimeMillis()
+                    emitAgentEventSafe(
+                        com.example.engine.AgentEvent.ToolCall(
+                            runId = agentRunId,
+                            projectId = projectId,
+                            conversationId = convId,
+                            toolName = call.toolName,
+                            argsSummary = targetPathArg.ifBlank { call.subtitle }.take(180)
+                        )
+                    )
                     var writeRes = toolExecutor.executeWriteOrExternalTool(
                         invocation = call,
                         workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
                         projectId = projectId,
                         conversationId = convId,
-                        attachments = convAttachments
+                        attachments = convAttachments,
+                        isPlanMode = isPlanRun
                     )
                     if (writeRes.needsConsentSender != null) {
                         val consentDeferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
@@ -4919,7 +5841,8 @@ class ChatViewModel(
                                 workspaceBackupJsonProvider = { exportWorkspacesSnapshotJson() },
                                 projectId = projectId,
                                 conversationId = convId,
-                                attachments = convAttachments
+                                attachments = convAttachments,
+                                isPlanMode = isPlanRun
                             )
                         }
                     }
@@ -4931,55 +5854,27 @@ class ChatViewModel(
                         )
                     }
                     val wDur = (System.currentTimeMillis() - wStart).coerceAtLeast(1L)
-                    val writePaths = (listOfNotNull(writeRes.patchedFilePath) + writeRes.patchedFilePaths)
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() }
-                        .distinct()
-                    if (writePaths.isNotEmpty()) {
-                        writePaths.forEach { path ->
-                            if (path !in patchedFilePaths) patchedFilePaths += path
-                            val patchedLower = path.lowercase()
-                            readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
+                    recordExecutedToolOutcome(call, writeStepTitle, targetPathArg, wDur, writeRes)
+                    if (runningCard != null) {
+                        val finalCardStatus = if (writeRes.success) {
+                            com.example.engine.ToolConfirmationStatus.APPROVED_DONE
+                        } else {
+                            com.example.engine.ToolConfirmationStatus.FAILED
                         }
-                        executedToolSignatures.removeAll { it.startsWith("read_file:") }
+                        val cardIdx = accumulatedToolConfirmations.indexOfLast { it.id == call.id }
+                        if (cardIdx >= 0) {
+                            accumulatedToolConfirmations[cardIdx] = runningCard.copy(
+                                status = finalCardStatus,
+                                resultDetail = writeRes.summary
+                            )
+                        }
+                        _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to accumulatedToolConfirmations.toList())
                     }
-                    if (!writeRes.syntaxOk) roundHasSyntaxError = true
-                    emitAgentEventSafe(
-                        com.example.engine.AgentEvent.ToolResult(
-                            runId = agentRunId,
-                            projectId = projectId,
-                            conversationId = convId,
-                            toolName = call.toolName,
-                            status = if (writeRes.success && writeRes.syntaxOk) "OK" else "FAILED",
-                            exitCode = if (writeRes.success && writeRes.syntaxOk) 0 else 1,
-                            outputSummary = writeRes.summary.take(240)
-                        )
-                    )
-                    val st = container.planRoadmapManager.recordToolOutcome(
-                        projectId = projectId,
-                        toolName = call.toolName,
-                        title = call.title,
-                        detail = writeRes.summary,
-                        durationMs = wDur,
-                        ok = writeRes.success,
-                        syntaxOk = writeRes.syntaxOk
-                    )
-                    syncRoadmapUiFromPlanState(st, toolActionHint = call.title)
-                    val finalCardStatus = if (writeRes.success) {
-                        com.example.engine.ToolConfirmationStatus.APPROVED_DONE
-                    } else {
-                        com.example.engine.ToolConfirmationStatus.FAILED
+                    if (writeRes.outputForModel.isBlank()) {
+                        toolOutputs += "[${call.toolName.uppercase()} ${if (writeRes.success) "SUCCESS" else "FAILED"}]: ${writeRes.summary}"
                     }
-                    val cardIdx = accumulatedToolConfirmations.indexOfLast { it.id == call.id }
-                    if (cardIdx >= 0) {
-                        accumulatedToolConfirmations[cardIdx] = runningCard.copy(
-                            status = finalCardStatus,
-                            resultDetail = writeRes.summary
-                        )
-                    }
-                    _toolConfirmations.value = _toolConfirmations.value + (preparedAssistantMsgId to accumulatedToolConfirmations.toList())
-                    toolOutputs += "[${call.toolName.uppercase()} ${if (writeRes.success) "SUCCESS" else "FAILED"}]: ${writeRes.summary}"
                 } else {
+                    val gateStart = System.currentTimeMillis()
                     val pendingCard = call.copy(
                         status = com.example.engine.ToolConfirmationStatus.PENDING,
                         resultDetail = if (isOsGated && currentAutoApproveActions) {
@@ -4999,6 +5894,10 @@ class ChatViewModel(
                     } finally {
                         pendingToolGateWaiters.remove(gateKey)
                     }
+                    val gateDur = (System.currentTimeMillis() - gateStart).coerceAtLeast(1L)
+                    if (approvedSuccess && (normCallName == "plan_create" || normCallName == "plan.create")) {
+                        invokedPlanCreateTool = true
+                    }
                     _activeConfirmationMessageId.value = null
                     val updatedLatest = _toolConfirmations.value[preparedAssistantMsgId].orEmpty()
                     val matchedUpdated = updatedLatest.firstOrNull { it.id == call.id }
@@ -5006,8 +5905,22 @@ class ChatViewModel(
                         val idx = accumulatedToolConfirmations.indexOfLast { it.id == call.id }
                         if (idx >= 0) accumulatedToolConfirmations[idx] = matchedUpdated
                     }
-                    toolOutputs += "[${call.toolName.uppercase()} ${if (approvedSuccess) "APPROVED" else "SKIPPED_OR_FAILED"}]: $outcomeSummary"
+                    recordExecutedToolOutcome(
+                        call = call,
+                        stepTitle = writeStepTitle,
+                        targetPathArg = targetPathArg,
+                        durationMs = gateDur,
+                        res = com.example.engine.ToolExecResult(
+                            success = approvedSuccess,
+                            summary = outcomeSummary,
+                            outputForModel = "[${call.toolName.uppercase()} ${if (approvedSuccess) "APPROVED" else "SKIPPED_OR_FAILED"}]: $outcomeSummary"
+                        )
+                    )
                 }
+            }
+
+            if (deferredWritesCount > 0) {
+                toolOutputs += "[TOOLS_DEFERRED: $deferredWritesCount write tool call(s) deferred beyond per-round batch of 12 — emit remaining calls next round.]"
             }
 
             _activeToolStatus.value = null
@@ -5026,30 +5939,41 @@ class ChatViewModel(
                 break
             }
 
+            val roundProgressSig = buildString {
+                append(patchedFilePaths.size).append(':')
+                append(duskFileMarkers.size).append(':')
+                append(latestPlanAfterRound?.points?.joinToString(",") { "${it.id}:${it.status}" }.orEmpty()).append(':')
+                append(accumulatedToolConfirmations.count { it.status == com.example.engine.ToolConfirmationStatus.APPROVED_DONE })
+            }
+            val progressWd = watchdog.recordRoundProgress(roundProgressSig)
+            if (!progressWd.allowed) {
+                watchdogAbortMessage = progressWd.abortReason
+                toolCallPending = false
+                break
+            }
+
             val maxToolCtxChars = maxOf(
                 16_000,
                 ProgressiveContextReader.effectiveSafeInputChars(currentLoopModel) / 2
             ).coerceAtMost(48_000)
-            val rawToolCtx = toolOutputs.joinToString("\n\n")
-            val toolCtx = if (rawToolCtx.length <= maxToolCtxChars) {
-                rawToolCtx
-            } else {
-                // Keep error/check diagnostics intact before truncating verbose read dumps
-                val prioritized = toolOutputs.sortedByDescending {
-                    it.contains("ERROR", ignoreCase = true) ||
-                        it.contains("FAIL", ignoreCase = true) ||
-                        it.contains("DUSK_CHECK", ignoreCase = true) ||
-                        it.contains("GUARD_REJECTED", ignoreCase = true)
-                }.joinToString("\n\n")
-                prioritized.take(maxToolCtxChars - 64) + "\n...[truncated ${rawToolCtx.length - (maxToolCtxChars - 64)} chars]"
-            }
+            val toolCtx = trimToolOutputsPreservingOrder(toolOutputs, maxToolCtxChars)
             if (toolCtx.isBlank()) {
                 toolCallPending = false
                 break
             }
 
             val strippedDraft = com.example.engine.AioToolRegistry.stripAllToolAndDraftMarkup(finalContent)
-            loopTurns += ChatTurn("assistant", strippedDraft.ifBlank { "Executing verified workspace step ${toolRound + 1}…" }.take(2_400))
+            val assistantTurnContent = if (roundStructuredCalls.isNotEmpty()) {
+                strippedDraft.take(2_400)
+            } else {
+                strippedDraft.ifBlank { "Executing verified workspace step ${toolRound + 1}…" }.take(2_400)
+            }
+            loopTurns += ChatTurn(
+                role = "assistant",
+                content = assistantTurnContent,
+                toolCalls = roundStructuredCalls.toList(),
+                reasoningBlocks = currentReasoningBlocks
+            )
             val syntaxAlert = if (roundHasSyntaxError) {
                 "- CRITICAL: A tool or check above reported a syntax/validation error! Inspect the affected file and line numbers and fix it immediately before wrapping up.\n"
             } else ""
@@ -5062,16 +5986,36 @@ class ChatViewModel(
             val tailRecitation = runCatching {
                 container.planRoadmapManager.buildTailRecitation(projectId, consumeOwnerNotice = true)
             }.getOrDefault("")
-            val nextUserTurnBody = buildString {
-                append(toolCtx).append("\n\nUsing the verified live tool outputs above:\n")
-                append(syntaxAlert)
-                append("- If you need another line slice or tool step (avoiding identical duplicate reads), emit it directly now without asking the user.\n")
-                append(completionHint)
-                if (tailRecitation.isNotBlank()) {
-                    append("\n\n").append(tailRecitation)
+            if (roundToolResultParts.isNotEmpty()) {
+                val guidanceBody = buildString {
+                    if (deferredWritesCount > 0) {
+                        append("[TOOLS_DEFERRED: $deferredWritesCount write tool call(s) deferred beyond per-round batch of 12 — emit remaining calls next round.]\n\n")
+                    }
+                    append("Using the verified live tool outputs above:\n")
+                    append(syntaxAlert)
+                    append("- If you need another line slice or tool step (avoiding identical duplicate reads), emit it directly now without asking the user.\n")
+                    append(completionHint)
+                    if (tailRecitation.isNotBlank()) {
+                        append("\n\n").append(tailRecitation)
+                    }
                 }
+                loopTurns += ChatTurn(
+                    role = "tool",
+                    content = guidanceBody,
+                    toolResults = roundToolResultParts.toList()
+                )
+            } else {
+                val nextUserTurnBody = buildString {
+                    append(toolCtx).append("\n\nUsing the verified live tool outputs above:\n")
+                    append(syntaxAlert)
+                    append("- If you need another line slice or tool step (avoiding identical duplicate reads), emit it directly now without asking the user.\n")
+                    append(completionHint)
+                    if (tailRecitation.isNotBlank()) {
+                        append("\n\n").append(tailRecitation)
+                    }
+                }
+                loopTurns += ChatTurn("user", nextUserTurnBody)
             }
-            loopTurns += ChatTurn("user", nextUserTurnBody)
             toolRound++
             val allowMoreTools = toolRound < maxAgenticRounds
             var grounded = runSingleStreamPass(
@@ -5079,7 +6023,7 @@ class ChatViewModel(
                 passAttachments = emptyList(),
                 targetModel = currentLoopModel,
                 targetAdapter = currentLoopAdapter,
-                targetSystemPrompt = systemPrompt,
+                targetSystemPrompt = currentLoopSystemPrompt,
                 effectiveHighThinking = effectiveHighThinking,
                 toolsSchemaString = toolsSchemaString,
                 isCreationRequest = isCreationRequest,
@@ -5087,7 +6031,8 @@ class ChatViewModel(
                 streamToUi = true,
                 allowTools = allowMoreTools,
                 allowAutoFallback = allowAutoFallback,
-                convId = convId
+                convId = convId,
+                isExplicitPlanMode = isPlanRun
             )
             // Mid-loop healthy model auto-switch if provider failed or returned empty (PS5 + user rule)
             if (allowAutoFallback &&
@@ -5102,14 +6047,16 @@ class ChatViewModel(
                     needsVision = false,
                     needsVideo = false,
                     allowPaidFallback = false,
-                    excludeModelKeys = setOf("${currentLoopModel.providerId.id}:${currentLoopModel.id}"),
+                    excludeModelKeys = triedModelKeys,
                     isCooldownActive = ::isModelInCooldown,
                     limit = 1
                 ).firstOrNull()
                 val backupAdapter = backup?.let { container.providerRegistry.get(it.providerId) }
                 if (backup != null && backupAdapter != null) {
+                    triedModelKeys.add("${backup.providerId.id}:${backup.id}")
                     currentLoopModel = backup
                     currentLoopAdapter = backupAdapter
+                    currentLoopSystemPrompt = rebuildSystemPrompt?.invoke(backup) ?: currentLoopSystemPrompt
                     loopSwitchNotice = "Switched to ${backup.displayName}: ${grounded.error.take(40)}"
                     _compactionNotice.value = loopSwitchNotice
                     grounded = runSingleStreamPass(
@@ -5117,15 +6064,16 @@ class ChatViewModel(
                         passAttachments = emptyList(),
                         targetModel = backup,
                         targetAdapter = backupAdapter,
-                        targetSystemPrompt = systemPrompt,
+                        targetSystemPrompt = currentLoopSystemPrompt,
                         effectiveHighThinking = effectiveHighThinking,
                         toolsSchemaString = toolsSchemaString,
                         isCreationRequest = isCreationRequest,
                         reasoningAcc = reasoningAcc,
                         streamToUi = true,
                         allowTools = allowMoreTools,
-                        allowAutoFallback = true,
-                        convId = convId
+                        allowAutoFallback = allowAutoFallback,
+                        convId = convId,
+                        isExplicitPlanMode = isPlanRun
                     )
                 }
             }
@@ -5142,11 +6090,21 @@ class ChatViewModel(
                     )
                 )
             }
+            currentReasoningBlocks = grounded.reasoningBlocks
             citations = mergeCitations(citations, grounded.citations)
             if (grounded.text.isNotBlank() || grounded.toolCalls.isNotEmpty()) {
                 finalContent = grounded.text
                 activeToolCalls = grounded.toolCalls
             } else {
+                if (!grounded.error.isNullOrBlank()) {
+                    val sanitizedSoFar = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(finalContent)
+                    finalContent = if (sanitizedSoFar.isBlank()) {
+                        "> **Provider Notice:** ${grounded.error}"
+                    } else {
+                        "$sanitizedSoFar\n\n> **Provider Notice:** ${grounded.error}"
+                    }
+                    _streamingContent.value = finalContent
+                }
                 activeToolCalls = emptyList()
                 toolCallPending = false
                 break
@@ -5221,6 +6179,14 @@ class ChatViewModel(
             }
             runCatching { eventCoordinator.completeRun(agentRunId, finalRunStatus) }
         }
+        } finally {
+            if (fgBuildServiceStarted) {
+                com.example.gemini.android.GeminiForegroundTurnService.stopBuildLoop(
+                    context = container.appContext,
+                    buildId = agentRunId
+                )
+            }
+        }
 
         return AgenticLoopOutcome(
             finalContent = finalContent,
@@ -5230,7 +6196,10 @@ class ChatViewModel(
             duskFileMarkers = duskFileMarkers.toList(),
             switchNotice = loopSwitchNotice,
             actualModelId = currentLoopModel.id,
-            invokedPlanCreateTool = invokedPlanCreateTool
+            invokedPlanCreateTool = invokedPlanCreateTool,
+            finalModel = currentLoopModel,
+            finalAdapter = currentLoopAdapter,
+            updatedSystemPrompt = currentLoopSystemPrompt
         )
     }
 
@@ -5442,6 +6411,7 @@ class ChatViewModel(
                         )
                     ).collect { ev ->
                         when (ev) {
+                            is NormalizedStreamEvent.Status -> Unit
                             is NormalizedStreamEvent.Delta -> if (ev.textDelta.isNotEmpty()) repairAcc.append(ev.textDelta)
                             is NormalizedStreamEvent.Completed -> repairFull = ev.fullText.ifBlank { repairAcc.toString() }
                             is NormalizedStreamEvent.Error -> Unit
@@ -5574,6 +6544,7 @@ class ChatViewModel(
                         )
                     ).collect { ev ->
                         when (ev) {
+                            is NormalizedStreamEvent.Status -> Unit
                             is NormalizedStreamEvent.Delta -> if (ev.textDelta.isNotEmpty()) visAcc.append(ev.textDelta)
                             is NormalizedStreamEvent.Completed -> visFull = ev.fullText.ifBlank { visAcc.toString() }
                             is NormalizedStreamEvent.Error -> Unit
@@ -5801,7 +6772,9 @@ class ChatViewModel(
                         advanceRevision = existing != null
                     )
                     container.planRoadmapManager.getCachedState(projectId)?.let { trackedPlan ->
-                        if (trackedPlan.points.isEmpty() && _roadmapState.value?.steps?.isNotEmpty() == true) {
+                        if ((isPlanRun || invokedPlanCreateTool || activePlanState.value?.points?.isNotEmpty() == true) &&
+                            trackedPlan.points.isEmpty() && _roadmapState.value?.steps?.isNotEmpty() == true
+                        ) {
                             _roadmapState.value?.let { rm ->
                                 val rmMd = buildString {
                                     append("# Roadmap — ").append(extracted.project.title).append("\n\n")
@@ -6447,25 +7420,7 @@ class ChatViewModel(
         ).trim()
         val rawParsedSteps = com.example.ai.PromptInjectionBuilder.extractRoadmapSteps(finalContent)
             .ifEmpty { com.example.ai.PromptInjectionBuilder.extractStructuredPlanSteps(planBody) }
-        val parsedSteps = buildList {
-            addAll(rawParsedSteps)
-            if (isEmpty() && isPlanRun && planBody.isNotBlank()) {
-                add("Confirm requirements & architecture scope")
-                add("Structure files & state management")
-                add("Implement core features & UI components")
-                add("Verify build & edge cases")
-            } else if (isPlanRun && size in 1..3) {
-                val extras = listOf(
-                    "Structure modules & data flow",
-                    "Integrate UI & error handling",
-                    "Verify build, layout & edge cases"
-                )
-                for (ex in extras) {
-                    if (size >= 4) break
-                    if (none { it.equals(ex, ignoreCase = true) }) add(ex)
-                }
-            }
-        }
+        val parsedSteps = rawParsedSteps.toList()
         val effectivePlanMarkdown = planBody.ifBlank { "# $planTitle" }.let { md ->
             if (md.length < 80) {
                 "$md\n\nModular execution blueprint with sequential milestones and verification checks."

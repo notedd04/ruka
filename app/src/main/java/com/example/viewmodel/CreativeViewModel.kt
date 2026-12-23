@@ -72,17 +72,24 @@ class CreativeViewModel(
         if (prompt.isBlank()) return
         val cleanPrompt = prompt.trim()
 
+        val allowFallback = preferences.value.allowPollinationsImageFallback
         if (engine == CreativeImageEngine.POLLINATIONS_FLUX && sourceBitmap == null) {
+            if (!allowFallback) {
+                _opState.value = CreativeOpState.Error(
+                    "Third-party Pollinations.ai fallback is disabled. Enable 'Third-party media fallback' in Settings > AI or select Gemini Image."
+                )
+                return
+            }
             viewModelScope.launch {
-                _opState.value = CreativeOpState.Loading("Synthesizing free Flux artwork via Pollinations...")
+                _opState.value = CreativeOpState.Loading("Synthesizing free Flux artwork via Pollinations.ai...")
                 val pollRes = container.pollinationsAdapter.generateImage(cleanPrompt, "flux")
                 pollRes.fold(
                     onSuccess = { bmp ->
-                        saveGeneratedBitmap(workspaceId, cleanPrompt, "pollinations-flux", bmp, "1K", aspectRatio)
+                        saveGeneratedBitmap(workspaceId, cleanPrompt, "pollinations-flux", "pollinations.ai", bmp, "1K", aspectRatio)
                     },
                     onFailure = { pollErr ->
                         _opState.value = CreativeOpState.Error(
-                            message = pollErr.localizedMessage ?: "Pollinations Flux synthesis failed. Try Gemini Fast or check network."
+                            message = pollErr.localizedMessage ?: "Pollinations Flux synthesis failed. Try Gemini Image or check network."
                         )
                     }
                 )
@@ -96,12 +103,18 @@ class CreativeViewModel(
         val hasKey = container.keyVault.getKey(com.example.core.security.SecretProviderKey.GEMINI).isNotBlank()
 
         if (isWeb && !hasKey) {
+            if (!allowFallback) {
+                _opState.value = CreativeOpState.Error(
+                    "Web-session mode has no Gemini image API key configured and Pollinations.ai fallback is disabled. Add a Gemini key or enable 'Third-party media fallback' in Settings > AI."
+                )
+                return
+            }
             viewModelScope.launch {
-                _opState.value = CreativeOpState.Loading("Web session active: synthesizing via keyless Flux...")
+                _opState.value = CreativeOpState.Loading("Web session active (fallback opted in): synthesizing via Pollinations.ai Flux...")
                 val pollRes = container.pollinationsAdapter.generateImage(prompt = cleanPrompt, model = "flux")
                 pollRes.fold(
                     onSuccess = { bmp ->
-                        saveGeneratedBitmap(workspaceId, cleanPrompt, "pollinations-flux", bmp, resolution, aspectRatio)
+                        saveGeneratedBitmap(workspaceId, cleanPrompt, "pollinations-flux", "pollinations.ai", bmp, resolution, aspectRatio)
                     },
                     onFailure = { pollErr ->
                         _opState.value = CreativeOpState.Error(
@@ -113,8 +126,19 @@ class CreativeViewModel(
             return
         }
 
-        val modelId = if (engine == CreativeImageEngine.GEMINI_PRO) "gemini-3-pro-image" else "gemini-nano-banana-2.1"
         viewModelScope.launch {
+            val discoveredImageModel = runCatching {
+                container.geminiAdapter.discoverModels(forceRefresh = false).getOrNull()?.firstOrNull {
+                    it.providerId == com.example.ai.ProviderId.GEMINI &&
+                        com.example.ai.ModelCapability.IMAGE_GEN in it.capabilities &&
+                        (engine != CreativeImageEngine.GEMINI_PRO || it.id.contains("pro", ignoreCase = true))
+                }?.id
+            }.getOrNull()
+            val modelId = discoveredImageModel ?: if (engine == CreativeImageEngine.GEMINI_PRO) {
+                "gemini-3-pro-image"
+            } else {
+                "gemini-3.1-flash-lite-image"
+            }
             _opState.value = CreativeOpState.Loading("Synthesizing $resolution image with $modelId...")
             val res = container.geminiAdapter.generateOrEditImage(
                 prompt = cleanPrompt,
@@ -125,7 +149,7 @@ class CreativeViewModel(
             )
             res.fold(
                 onSuccess = { bmp ->
-                    saveGeneratedBitmap(workspaceId, cleanPrompt, modelId, bmp, resolution, aspectRatio)
+                    saveGeneratedBitmap(workspaceId, cleanPrompt, modelId, "gemini", bmp, resolution, aspectRatio)
                 },
                 onFailure = { err ->
                     _opState.value = CreativeOpState.Error(err.localizedMessage ?: "Image generation failed.")
@@ -138,6 +162,7 @@ class CreativeViewModel(
         workspaceId: String,
         prompt: String,
         modelId: String,
+        provider: String,
         bmp: Bitmap,
         resolution: String,
         aspectRatio: String
@@ -153,7 +178,7 @@ class CreativeViewModel(
                 prompt = prompt,
                 modelId = modelId,
                 filePath = file.absolutePath,
-                metadataJson = """{"resolution":"$resolution","aspectRatio":"$aspectRatio"}"""
+                metadataJson = """{"provider":"$provider","model":"$modelId","resolution":"$resolution","aspectRatio":"$aspectRatio"}"""
             )
         )
         _opState.value = CreativeOpState.ImageReady(bmp, modelId, file.absolutePath)
@@ -170,7 +195,7 @@ class CreativeViewModel(
 
         if (voiceEngine == CreativeVoiceEngine.DEVICE_NEURAL) {
             viewModelScope.launch {
-                _opState.value = CreativeOpState.Loading("Speaking via Device HD Neural voice...")
+                _opState.value = CreativeOpState.Loading("Speaking via Device HD Neural voice (android_local_tts)...")
                 container.universalVoiceEngine.auditionVoice(cleanText)
                 _opState.value = CreativeOpState.Idle
             }
@@ -184,7 +209,7 @@ class CreativeViewModel(
 
         if (isWeb && !hasKey) {
             viewModelScope.launch {
-                _opState.value = CreativeOpState.Loading("Speaking via Device HD voice...")
+                _opState.value = CreativeOpState.Loading("No Gemini API key configured — speaking via on-device Android TTS fallback...")
                 container.universalVoiceEngine.auditionVoice(cleanText)
                 _opState.value = CreativeOpState.Idle
             }

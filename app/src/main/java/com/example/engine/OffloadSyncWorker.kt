@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.example.core.AioContainer
+import com.example.data.local.AioDefaults
 import com.example.data.local.DevFileEntity
 import com.example.data.local.OffloadedTaskEntity
 import kotlinx.coroutines.CoroutineScope
@@ -68,16 +69,24 @@ class OffloadTaskCoordinator(
         val active = container.database.offloadedTaskDao().listActive()
         if (active.isEmpty()) return false
         val daemonUrl = runCatching { container.preferencesStore.preferences.first().remoteCompanionUrl }.getOrDefault("")
+        var firstTransientErr: Throwable? = null
         active.forEach { entity ->
-            syncSingleTaskOnce(entity.toDomain(), daemonUrl)
+            val err = syncSingleTaskOnce(entity.toDomain(), daemonUrl)
+            if (err != null && firstTransientErr == null) {
+                firstTransientErr = err
+            }
+        }
+        val errToThrow = firstTransientErr
+        if (errToThrow != null && container.database.offloadedTaskDao().listActive().isNotEmpty()) {
+            throw errToThrow
         }
         return container.database.offloadedTaskDao().listActive().isNotEmpty()
     }
 
-    private suspend fun syncSingleTaskOnce(current: OffloadedTaskState, daemonUrl: String) {
+    private suspend fun syncSingleTaskOnce(current: OffloadedTaskState, daemonUrl: String): Throwable? {
         val pollRes = container.codespaceWorkspaceManager.pollTaskDelta(current, daemonUrl)
         pollRes.onSuccess { delta ->
-            if (delta == null) return@onSuccess
+            if (delta == null) return null
             var enriched = delta
             if (delta.phase == OffloadPhase.VERIFIED &&
                 delta.localArtifactPath.isNotBlank() &&
@@ -89,7 +98,20 @@ class OffloadTaskCoordinator(
                 }
             }
             saveTask(enriched)
+            return null
         }
+        val err = pollRes.exceptionOrNull() ?: return null
+        if (isTerminalHttpError(err)) {
+            saveTask(
+                current.copy(
+                    phase = OffloadPhase.FAILED,
+                    errorMessage = err.localizedMessage ?: "Offload sync failed (terminal authorization/missing resource)",
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+            return null
+        }
+        return err
     }
 
     private suspend fun registerVerifiedArtifactInCreations(task: OffloadedTaskState): String {
@@ -97,7 +119,9 @@ class OffloadTaskCoordinator(
         if (!file.exists()) return ""
         val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
         if (raw.isBlank()) return ""
-        val workspaceId = runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }.getOrDefault("ws_ark_studio")
+        val workspaceId = runCatching { container.preferencesStore.preferences.first().activeWorkspaceId }
+            .getOrDefault(AioDefaults.DEFAULT_WORKSPACE_ID)
+            .ifBlank { AioDefaults.DEFAULT_WORKSPACE_ID }
         val ext = file.extension.lowercase().ifBlank { "html" }
         val bundled = if (ext == "html") {
             ProjectAssetPackager.rewriteBareModuleImportsToLocalVendor(
@@ -106,20 +130,31 @@ class OffloadTaskCoordinator(
         } else raw
         val id = "offload_${task.taskId}"
         val slug = task.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { task.taskId }
+        val relPath = "creations/${slug}.${ext}"
         val entity = DevFileEntity(
             id = id,
             workspaceId = workspaceId,
-            path = "creations/${slug}.${ext}",
+            path = relPath,
             language = ext,
             content = bundled,
+            projectId = workspaceId,
             updatedAtMillis = System.currentTimeMillis()
         )
         runCatching { container.database.devFileDao().upsert(entity) }
+        runCatching { container.projectFileCacheRepository.cacheFile(workspaceId, relPath, bundled, markRead = true) }
+        runCatching { container.aioSandboxVfs.syncSourceFileToVfs(workspaceId, relPath, bundled, titleHint = task.title) }
         return id
     }
 
     companion object {
         private const val WORK_NAME = "aio_offload_delta_sync"
+        private const val MAX_SYNC_ATTEMPTS = 5
+
+        internal fun isTerminalHttpError(err: Throwable?): Boolean {
+            val msg = err?.message.orEmpty()
+            return Regex("""\bHTTP\s*(401|403|404)\b""", RegexOption.IGNORE_CASE).containsMatchIn(msg) ||
+                Regex("""\b(401|403|404)\b""").containsMatchIn(msg)
+        }
 
         fun scheduleBackgroundWorker(context: Context, delaySeconds: Long = 10L) {
             val constraints = Constraints.Builder()
@@ -140,12 +175,26 @@ class OffloadSyncWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        val container = AioContainer.getInstance(applicationContext)
-        val hasRemaining = runCatching { container.offloadTaskCoordinator.syncAllActiveOnce() }.getOrDefault(false)
-        if (hasRemaining) {
-            OffloadTaskCoordinator.scheduleBackgroundWorker(applicationContext, delaySeconds = 18L)
+        if (runAttemptCount >= 5) {
+            return Result.failure()
         }
-        return Result.success()
+        val container = AioContainer.getInstance(applicationContext)
+        return try {
+            val hasRemaining = container.offloadTaskCoordinator.syncAllActiveOnce()
+            if (hasRemaining) {
+                OffloadTaskCoordinator.scheduleBackgroundWorker(
+                    applicationContext,
+                    delaySeconds = (18L * (runAttemptCount + 1)).coerceAtMost(120L)
+                )
+            }
+            Result.success()
+        } catch (t: Throwable) {
+            if (OffloadTaskCoordinator.isTerminalHttpError(t) || runAttemptCount >= 4) {
+                Result.failure()
+            } else {
+                Result.retry()
+            }
+        }
     }
 }
 
@@ -154,20 +203,34 @@ class CloudSyncWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
+        if (runAttemptCount >= 5) {
+            return Result.failure()
+        }
         val container = AioContainer.getInstance(applicationContext)
-        val projectId = inputData.getString(KEY_PROJECT_ID)?.takeIf { it.isNotBlank() } ?: "default_project"
-        runCatching {
+        val projectId = inputData.getString(KEY_PROJECT_ID)?.takeIf { it.isNotBlank() }
+            ?: AioDefaults.DEFAULT_PROJECT_ID
+        return try {
             container.cloudRuntimeSyncRepository.flushAllPendingOutbox()
             container.cloudRuntimeSyncRepository.pullEvents(projectId)
+            Result.success()
+        } catch (t: Throwable) {
+            if (OffloadTaskCoordinator.isTerminalHttpError(t) || runAttemptCount >= 4) {
+                Result.failure()
+            } else {
+                Result.retry()
+            }
         }
-        return Result.success()
     }
 
     companion object {
         private const val WORK_NAME = "aio_cloud_runtime_delta_sync"
         const val KEY_PROJECT_ID = "project_id"
 
-        fun schedule(context: Context, projectId: String = "default_project", delaySeconds: Long = 2L) {
+        fun schedule(
+            context: Context,
+            projectId: String = AioDefaults.DEFAULT_PROJECT_ID,
+            delaySeconds: Long = 2L
+        ) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()

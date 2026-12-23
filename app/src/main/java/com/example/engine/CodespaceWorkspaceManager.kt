@@ -15,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
+import java.security.SecureRandom
 
 data class GitHubReleaseInfo(
     val id: Long,
@@ -68,6 +69,17 @@ class CodespaceWorkspaceManager(
         val pat = keyVault.getCustomKey(RemoteComputeManager.GITHUB_PAT_ALIAS).trim()
         require(pat.isNotBlank()) { "Connect a GitHub token (repo, workflow, codespace) in Settings > Compute first." }
         return pat
+    }
+
+    fun getOrCreateDaemonToken(repoFullName: String): String {
+        val scopeKey = repoFullName.trim().ifBlank { WorkspaceTemplates.WORKSPACE_REPO_NAME }
+        val alias = "codespace_daemon_token_$scopeKey"
+        val existing = keyVault.getCustomKey(alias).trim()
+        if (existing.isNotBlank()) return existing
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val generated = bytes.joinToString("") { "%02x".format(it) }
+        keyVault.saveCustomKey(alias, generated)
+        return generated
     }
 
     private fun githubReq(url: String, pat: String, extraHeaders: Map<String, String> = emptyMap()): Request.Builder {
@@ -496,6 +508,175 @@ class CodespaceWorkspaceManager(
         }
     }
 
+    suspend fun fetchWorkflowRunDiagnostics(
+        ownerSlashRepo: String,
+        runId: Long
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val cleanRepo = ownerSlashRepo.trim().trim('/')
+            require(cleanRepo.count { it == '/' } == 1 && !cleanRepo.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            require(runId > 0L) { "Valid workflow run ID required." }
+
+            val runReq = githubReq("https://api.github.com/repos/$cleanRepo/actions/runs/$runId", pat).get().build()
+            val (status, conclusion, htmlUrl) = httpClient.newCall(runReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IllegalStateException("Run HTTP ${resp.code}: ${extractMessage(raw)}")
+                val o = JSONObject(raw)
+                Triple(
+                    o.optString("status", "unknown"),
+                    o.optString("conclusion", ""),
+                    o.optString("html_url", "https://github.com/$cleanRepo/actions/runs/$runId")
+                )
+            }
+
+            val jobsReq = githubReq("https://api.github.com/repos/$cleanRepo/actions/runs/$runId/jobs?per_page=10", pat).get().build()
+            val jobsJson = httpClient.newCall(jobsReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) JSONArray()
+                else JSONObject(raw).optJSONArray("jobs") ?: JSONArray()
+            }
+
+            val sb = StringBuilder()
+            sb.append("Run #$runId: status=$status")
+            if (conclusion.isNotBlank()) sb.append(", conclusion=$conclusion")
+            sb.append(" ($htmlUrl)")
+
+            var targetJobId = 0L
+            for (i in 0 until jobsJson.length()) {
+                val job = jobsJson.optJSONObject(i) ?: continue
+                val jId = job.optLong("id")
+                val jName = job.optString("name", "job")
+                val jConclusion = job.optString("conclusion", job.optString("status", ""))
+                sb.append("\n- Job '$jName': $jConclusion")
+                if (targetJobId == 0L || jConclusion.equals("failure", ignoreCase = true)) {
+                    targetJobId = jId
+                }
+                val steps = job.optJSONArray("steps") ?: JSONArray()
+                for (s in 0 until steps.length()) {
+                    val step = steps.optJSONObject(s) ?: continue
+                    if (step.optString("conclusion").equals("failure", ignoreCase = true)) {
+                        sb.append(" [failed step: ${step.optString("name")}]")
+                    }
+                }
+            }
+
+            if (targetJobId > 0L && conclusion.equals("failure", ignoreCase = true)) {
+                val logReq = githubReq("https://api.github.com/repos/$cleanRepo/actions/jobs/$targetJobId/logs", pat).get().build()
+                val rawLog = runCatching {
+                    httpClient.newCall(logReq).execute().use { resp ->
+                        if (!resp.isSuccessful) ""
+                        else resp.body?.string().orEmpty()
+                    }
+                }.getOrDefault("")
+                if (rawLog.isNotBlank()) {
+                    val errorLines = rawLog.lineSequence()
+                        .map { it.replace(Regex("""^\d{4}-\d{2}-\d{2}T[\d:.]+Z\s*"""), "").trimEnd() }
+                        .filter { line ->
+                            val l = line.lowercase()
+                            line.startsWith("e: ") ||
+                                l.contains("failure: build failed") ||
+                                l.contains("execution failed for task") ||
+                                l.contains("unresolved reference") ||
+                                l.contains("could not resolve") ||
+                                l.contains("compilation error") ||
+                                l.contains("syntax error") ||
+                                l.contains("exception:") ||
+                                l.contains("error:")
+                        }
+                        .take(40)
+                        .toList()
+                    if (errorLines.isNotEmpty()) {
+                        sb.append("\n\nExtracted CI error lines:\n")
+                        sb.append(errorLines.joinToString("\n").take(3_500))
+                    } else {
+                        val tail = rawLog.lines().takeLast(35).joinToString("\n").take(2_500)
+                        sb.append("\n\nLog tail:\n").append(tail)
+                    }
+                }
+            }
+            sb.toString()
+        }
+    }
+
+    suspend fun downloadWorkflowApkArtifact(
+        ownerSlashRepo: String,
+        runId: Long,
+        destDir: File
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pat = requirePat()
+            val cleanRepo = ownerSlashRepo.trim().trim('/')
+            require(cleanRepo.count { it == '/' } == 1 && !cleanRepo.contains("..")) {
+                "Provide repository as owner/repo."
+            }
+            require(runId > 0L) { "Valid workflow run ID required." }
+
+            val artifactsReq = githubReq("https://api.github.com/repos/$cleanRepo/actions/runs/$runId/artifacts", pat)
+                .get()
+                .build()
+            val downloadUrl = httpClient.newCall(artifactsReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Artifacts list HTTP ${resp.code}: ${extractMessage(raw)}")
+                }
+                val artifacts = JSONObject(raw).optJSONArray("artifacts") ?: JSONArray()
+                var chosenUrl = ""
+                for (i in 0 until artifacts.length()) {
+                    val item = artifacts.optJSONObject(i) ?: continue
+                    if (item.optBoolean("expired", false)) continue
+                    val name = item.optString("name").lowercase()
+                    val url = item.optString("archive_download_url")
+                    if (url.isNotBlank() && (name.contains("apk") || chosenUrl.isBlank())) {
+                        chosenUrl = url
+                        if (name.contains("apk")) break
+                    }
+                }
+                chosenUrl
+            }
+            require(downloadUrl.isNotBlank()) {
+                "No non-expired APK artifact found on GitHub Actions run #$runId."
+            }
+
+            val zipReq = githubReq(downloadUrl, pat).get().build()
+            val zipBytes = httpClient.newCall(zipReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val errRaw = resp.body?.string().orEmpty()
+                    throw IllegalStateException("Artifact download HTTP ${resp.code}: ${extractMessage(errRaw)}")
+                }
+                resp.body?.bytes() ?: error("Empty artifact archive from run #$runId")
+            }
+            require(zipBytes.size > 64) { "Downloaded artifact zip was unexpectedly small (${zipBytes.size} bytes)." }
+
+            destDir.mkdirs()
+            var extractedApk: File? = null
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipBytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val cleanName = entry.name.replace('\\', '/').substringAfterLast('/')
+                    if (!entry.isDirectory && cleanName.endsWith(".apk", ignoreCase = true) && !cleanName.contains("..")) {
+                        val outFile = File(destDir, cleanName)
+                        val bytes = zis.readBytes()
+                        require(bytes.size >= 64 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+                            bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()
+                        ) {
+                            "Extracted file $cleanName is not a valid ZIP/APK archive."
+                        }
+                        outFile.writeBytes(bytes)
+                        extractedApk = outFile
+                        zis.closeEntry()
+                        break
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            extractedApk ?: error("No .apk file found inside GitHub Actions artifact archive for run #$runId.")
+        }
+    }
+
     private fun resolveDefaultBranch(pat: String, repoFullName: String): String {
         val req = githubReq("https://api.github.com/repos/$repoFullName", pat).get().build()
         return runCatching {
@@ -856,7 +1037,7 @@ class CodespaceWorkspaceManager(
                     append("Codespace ${outcome.codespace.displayName} (${outcome.codespace.name}) on ${outcome.codespace.repository} ")
                     append("is currently ${outcome.codespace.state} (${outcome.actionTaken}). ")
                     if (outcome.codespace.state.equals("Available", ignoreCase = true)) {
-                        append("Direct daemon bridge at ${outcome.daemonUrl} is either booting its devcontainer or requires public port 8765 / a Compute Bridge URL in Settings. ")
+                        append("Direct daemon bridge at ${outcome.daemonUrl} is booting or unreachable. Keep port 8765 private whenever supported, ensure AIO_DAEMON_TOKEN is set in Codespaces Secrets (daemon rejects unauthenticated requests with 503/401), or set your Compute Bridge URL in Settings. ")
                     } else {
                         append("It is still waking up/provisioning. ")
                     }
@@ -864,6 +1045,8 @@ class CodespaceWorkspaceManager(
                 }
             }
 
+            val daemonRepoScope = outcome.codespace.repository.ifBlank { ownerSlashRepo }.ifBlank { WorkspaceTemplates.WORKSPACE_REPO_NAME }
+            val daemonToken = getOrCreateDaemonToken(daemonRepoScope)
             val body = JSONObject().apply {
                 put("task", taskType.trim().ifBlank { "shell" })
                 put("payload", payload)
@@ -871,6 +1054,7 @@ class CodespaceWorkspaceManager(
             }.toString()
             val req = Request.Builder()
                 .url("${outcome.daemonUrl.trimEnd('/')}/run")
+                .header("Authorization", "Bearer $daemonToken")
                 .header("User-Agent", "AIO-Mobile/3.2")
                 .post(body.toRequestBody(JSON_MEDIA))
                 .build()
@@ -905,10 +1089,12 @@ class CodespaceWorkspaceManager(
             val actionsSynced = mutableListOf<String>()
             val notes = mutableListOf<String>()
 
+            val csSecretsToSync = nonBlankSecrets + listOf("AIO_DAEMON_TOKEN" to getOrCreateDaemonToken(repo.fullName))
+
             // 1. User Codespaces Encrypted Secrets scoped to private aio-workspace repo ID
             val csKeyPair = fetchPublicKey(pat, "https://api.github.com/user/codespaces/secrets/public-key")
             if (csKeyPair != null) {
-                nonBlankSecrets.forEach { (envName, secretVal) ->
+                csSecretsToSync.forEach { (envName, secretVal) ->
                     val sealed = GitHubSealedBoxCrypto.sealToBase64(secretVal, csKeyPair.second)
                     val body = JSONObject().apply {
                         put("encrypted_value", sealed)
@@ -1045,11 +1231,28 @@ class CodespaceWorkspaceManager(
                 }
                 append("Dispatched to private GitHub Actions runner (${repo.fullName}); continues even if phone locks or powers off.")
             }
+            val daemonToken = getOrCreateDaemonToken(repo.fullName)
+            runCatching {
+                val csKeyPair = fetchPublicKey(pat, "https://api.github.com/user/codespaces/secrets/public-key")
+                if (csKeyPair != null) {
+                    val sealed = GitHubSealedBoxCrypto.sealToBase64(daemonToken, csKeyPair.second)
+                    val secretBody = JSONObject().apply {
+                        put("encrypted_value", sealed)
+                        put("key_id", csKeyPair.first)
+                        put("selected_repository_ids", JSONArray().put(repo.id))
+                    }.toString()
+                    val putReq = githubReq("https://api.github.com/user/codespaces/secrets/AIO_DAEMON_TOKEN", pat)
+                        .put(secretBody.toRequestBody(JSON_MEDIA))
+                        .build()
+                    httpClient.newCall(putReq).execute().close()
+                }
+            }
             if (cleanDaemon.isNotBlank()) {
                 val startedOnDaemon = runCatching {
                     val req = Request.Builder()
                         .url("$cleanDaemon/tasks")
                         .post(specJson.toRequestBody(JSON_MEDIA))
+                        .header("Authorization", "Bearer $daemonToken")
                         .header("User-Agent", "AIO-Mobile/3.2")
                         .build()
                     httpClient.newCall(req).execute().use { it.isSuccessful }
@@ -1111,8 +1314,12 @@ class CodespaceWorkspaceManager(
             var updated: OffloadedTaskState? = null
 
             if (current.runnerMode == OffloadRunnerMode.CODESPACE_DAEMON && cleanDaemon.isNotBlank()) {
+                val daemonToken = getOrCreateDaemonToken(current.repoFullName)
                 val url = "$cleanDaemon/tasks/${current.taskId}/delta?sinceSeq=${current.seq}"
-                val reqBuilder = Request.Builder().url(url).header("User-Agent", "AIO-Mobile/3.1")
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $daemonToken")
+                    .header("User-Agent", "AIO-Mobile/3.1")
                 if (current.lastEtag.isNotBlank()) reqBuilder.header("If-None-Match", current.lastEtag)
                 val daemonRes = runCatching {
                     httpClient.newCall(reqBuilder.build()).execute().use { resp ->
@@ -1262,9 +1469,11 @@ class CodespaceWorkspaceManager(
         fileName: String
     ): ByteArray? {
         if (cleanDaemon.isNotBlank()) {
+            val daemonToken = getOrCreateDaemonToken(repoFullName)
             val daemonRes = runCatching {
                 val req = Request.Builder()
                     .url("$cleanDaemon/tasks/$taskId/screenshot/$fileName")
+                    .header("Authorization", "Bearer $daemonToken")
                     .header("User-Agent", "AIO-Mobile/3.1")
                     .build()
                 httpClient.newCall(req).execute().use { if (it.isSuccessful) it.body?.bytes() else null }

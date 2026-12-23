@@ -678,6 +678,226 @@ class AioPatchEngine(
         )
     }
 
+    suspend fun deleteFile(
+        projectId: String,
+        filePath: String,
+        reason: String? = null
+    ): PatchOutcome = withContext(Dispatchers.IO) {
+        val cleanPath = filePath.trim()
+        if (cleanPath.isBlank() || cleanPath.contains("..")) {
+            return@withContext PatchOutcome(
+                success = false,
+                status = "error",
+                errorCode = "invalid_path",
+                filePath = filePath,
+                message = "Refused unsafe or empty delete path: \"$filePath\"."
+            )
+        }
+        val cached = fileCache.getCached(projectId, cleanPath)
+        val effectivePath = cached?.path ?: vfs?.normalizeToVfsRelativePath(cleanPath) ?: cleanPath
+        if (vfs != null) {
+            val vfsOutcome = vfs.deleteFileInVfs(projectId, effectivePath, reason)
+            if (!vfsOutcome.success && cached == null) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = vfsOutcome.errorCode ?: "not_found",
+                    filePath = effectivePath,
+                    message = vfsOutcome.message
+                )
+            }
+            if (!vfsOutcome.success && vfsOutcome.errorCode != "not_found") {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = vfsOutcome.errorCode ?: "delete_failed",
+                    filePath = effectivePath,
+                    message = vfsOutcome.message
+                )
+            }
+            if (vfsOutcome.errorCode == "not_found" && cached != null && cached.content.isNotEmpty()) {
+                runCatching {
+                    vfs.snapshotBeforeWrite(
+                        projectId = projectId,
+                        relativePath = effectivePath,
+                        content = cached.content,
+                        reason = reason?.takeIf { it.isNotBlank() } ?: "delete_file:$effectivePath"
+                    )
+                }
+            }
+        }
+        if (cached == null && vfs == null) {
+            return@withContext PatchOutcome(
+                success = false,
+                status = "error",
+                errorCode = "not_found",
+                filePath = effectivePath,
+                message = "File \"$effectivePath\" not found."
+            )
+        }
+
+        val now = System.currentTimeMillis()
+        db.fileCacheDao().deleteByProjectAndPath(projectId, effectivePath)
+        if (cleanPath != effectivePath) {
+            db.fileCacheDao().deleteByProjectAndPath(projectId, cleanPath)
+        }
+        val oldHash = cached?.contentHash.orEmpty()
+        db.patchJournalDao().insert(
+            PatchRecordEntity(
+                id = "patch_${UUID.randomUUID().toString().take(10)}",
+                projectId = projectId,
+                filePath = effectivePath,
+                oldHash = oldHash,
+                newHash = "",
+                oldString = cached?.content?.take(1_000).orEmpty(),
+                newString = "",
+                unifiedDiff = "",
+                reason = reason?.takeIf { it.isNotBlank() }?.take(240) ?: "delete_file:$effectivePath",
+                syntaxOk = true,
+                createdAt = now
+            )
+        )
+        runCatching {
+            val allFiles = db.fileCacheDao().listByProject(projectId)
+            val renderedMap = RepoMapBuilder.renderRepoMap(allFiles)
+            memoryBank?.saveRepoMapSnapshot(projectId, renderedMap, allFiles.size)
+        }
+        PatchOutcome(
+            success = true,
+            status = "deleted",
+            filePath = effectivePath,
+            oldHash = oldHash,
+            newHash = "",
+            syntaxOk = true,
+            message = "Deleted \"$effectivePath\" atomically (prior content snapshotted to .history/)."
+        )
+    }
+
+    suspend fun moveFile(
+        projectId: String,
+        sourcePath: String,
+        destPath: String,
+        overwrite: Boolean = false,
+        reason: String? = null
+    ): PatchOutcome = withContext(Dispatchers.IO) {
+        val cleanSrc = sourcePath.trim()
+        val cleanDst = destPath.trim()
+        if (cleanSrc.isBlank() || cleanSrc.contains("..") || cleanDst.isBlank() || cleanDst.contains("..")) {
+            return@withContext PatchOutcome(
+                success = false,
+                status = "error",
+                errorCode = "invalid_path",
+                filePath = sourcePath,
+                message = "Refused unsafe or empty move path (\"$sourcePath\" -> \"$destPath\")."
+            )
+        }
+        val cachedSrc = fileCache.getCached(projectId, cleanSrc)
+        val srcEffective = cachedSrc?.path ?: vfs?.normalizeToVfsRelativePath(cleanSrc) ?: cleanSrc
+        var movedContent = cachedSrc?.content.orEmpty()
+        var dstEffective = vfs?.normalizeToVfsRelativePath(cleanDst) ?: cleanDst
+
+        if (vfs != null) {
+            val vfsOutcome = vfs.moveFileInVfs(
+                projectId = projectId,
+                rawSource = srcEffective,
+                rawDest = cleanDst,
+                overwrite = overwrite,
+                reason = reason
+            )
+            if (!vfsOutcome.success && (vfsOutcome.errorCode != "not_found" || cachedSrc == null)) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = vfsOutcome.errorCode ?: "move_failed",
+                    filePath = srcEffective,
+                    message = vfsOutcome.message
+                )
+            }
+            dstEffective = vfsOutcome.relativePath.ifBlank { dstEffective }
+            if (vfsOutcome.errorCode == "not_found" && cachedSrc != null) {
+                val existingDst = fileCache.getCached(projectId, dstEffective)
+                if (existingDst != null && !overwrite) {
+                    return@withContext PatchOutcome(
+                        success = false,
+                        status = "error",
+                        errorCode = "already_exists",
+                        filePath = dstEffective,
+                        message = "Destination \"$dstEffective\" already exists. Pass overwrite=true to replace it."
+                    )
+                }
+                if (cachedSrc.content.isNotEmpty()) {
+                    runCatching {
+                        vfs.snapshotBeforeWrite(projectId, srcEffective, cachedSrc.content, reason ?: "move_file:$srcEffective->$dstEffective")
+                    }
+                }
+                vfs.syncSourceFileToVfs(projectId, dstEffective, cachedSrc.content, advancePatchCounter = true, advanceRevision = true)
+            } else {
+                movedContent = vfs.readFileContent(projectId, dstEffective) ?: movedContent
+            }
+        } else {
+            if (cachedSrc == null) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "not_found",
+                    filePath = srcEffective,
+                    message = "Source file \"$srcEffective\" not found."
+                )
+            }
+            val existingDst = fileCache.getCached(projectId, dstEffective)
+            if (existingDst != null && !overwrite) {
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "already_exists",
+                    filePath = dstEffective,
+                    message = "Destination \"$dstEffective\" already exists. Pass overwrite=true to replace it."
+                )
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        val oldHash = cachedSrc?.contentHash ?: ProjectFileCacheRepository.sha256Hex(movedContent)
+        db.fileCacheDao().deleteByProjectAndPath(projectId, srcEffective)
+        if (cleanSrc != srcEffective) {
+            db.fileCacheDao().deleteByProjectAndPath(projectId, cleanSrc)
+        }
+        val cachedDest = fileCache.cacheFile(projectId, dstEffective, movedContent, markRead = true, nowMillis = now)
+        db.patchJournalDao().insert(
+            PatchRecordEntity(
+                id = "patch_${UUID.randomUUID().toString().take(10)}",
+                projectId = projectId,
+                filePath = dstEffective,
+                oldHash = oldHash,
+                newHash = cachedDest.contentHash,
+                oldString = "MOVED_FROM:$srcEffective",
+                newString = "MOVED_TO:$dstEffective",
+                unifiedDiff = "",
+                reason = reason?.takeIf { it.isNotBlank() }?.take(240) ?: "move_file:$srcEffective->$dstEffective",
+                syntaxOk = true,
+                createdAt = now
+            )
+        )
+        runCatching {
+            syncDevFileAndCheckpoint(projectId, dstEffective, movedContent, movedContent, reason ?: "move_file:$srcEffective->$dstEffective", now)
+        }
+        runCatching {
+            val allFiles = db.fileCacheDao().listByProject(projectId)
+            val renderedMap = RepoMapBuilder.renderRepoMap(allFiles, focusPath = dstEffective)
+            memoryBank?.saveRepoMapSnapshot(projectId, renderedMap, allFiles.size)
+        }
+        PatchOutcome(
+            success = true,
+            status = "moved",
+            filePath = dstEffective,
+            oldHash = oldHash,
+            newHash = cachedDest.contentHash,
+            syntaxOk = true,
+            message = "Moved \"$srcEffective\" -> \"$dstEffective\" cleanly (snapshot preserved in .history/).",
+            updatedContent = movedContent
+        )
+    }
+
     private suspend fun commitPostPatch(
         projectId: String,
         filePath: String,
@@ -711,28 +931,57 @@ class AioPatchEngine(
             )
         }
 
+        val warnings = mutableListOf<String>()
+
         // 0. Snapshot prior content to VFS .history/ before overwriting
-        if (oldContent.isNotBlank()) {
-            runCatching {
-                vfs?.snapshotBeforeWrite(
+        if (oldContent.isNotBlank() && vfs != null) {
+            try {
+                vfs.snapshotBeforeWrite(
                     projectId = projectId,
                     relativePath = filePath,
                     content = oldContent,
                     reason = reason?.take(120) ?: "patch"
+                )
+            } catch (e: Exception) {
+                return PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "snapshot_failed",
+                    filePath = filePath,
+                    oldHash = oldHash,
+                    newHash = oldHash,
+                    message = "Aborted write: failed to snapshot prior content to .history/: ${e.message ?: "unknown error"}",
+                    updatedContent = oldContent
                 )
             }
         }
 
         // 1. Update FileCacheEntity + sync VFS /work/<slug>/ atomically via temp-stage + index.json
         fileCache.cacheFile(projectId, filePath, newContent, markRead = true, nowMillis = now)
-        runCatching {
-            vfs?.syncSourceFileToVfs(
-                projectId = projectId,
-                rawPath = filePath,
-                content = newContent,
-                advancePatchCounter = true,
-                advanceRevision = true
-            )
+        if (vfs != null) {
+            try {
+                vfs.syncSourceFileToVfs(
+                    projectId = projectId,
+                    rawPath = filePath,
+                    content = newContent,
+                    advancePatchCounter = true,
+                    advanceRevision = true
+                )
+            } catch (e: Exception) {
+                if (oldContent.isNotBlank()) {
+                    runCatching { fileCache.cacheFile(projectId, filePath, oldContent, markRead = true, nowMillis = now) }
+                }
+                return PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "vfs_sync_failed",
+                    filePath = filePath,
+                    oldHash = oldHash,
+                    newHash = oldHash,
+                    message = "Aborted write: VFS disk sync failed and cache was rolled back: ${e.message ?: "unknown error"}",
+                    updatedContent = oldContent
+                )
+            }
         }
 
         // 2. Append to PatchRecordEntity journal
@@ -752,16 +1001,22 @@ class AioPatchEngine(
             )
         )
 
-        // 3. Synchronize canonical DevFileEntity + CreationCheckpointEntity (never spawns duplicates)
-        syncDevFileAndCheckpoint(projectId, filePath, oldContent, newContent, reason, now)
+        // 3. Synchronize canonical DevFileEntity + CreationCheckpointEntity (strictly scoped to projectId)
+        try {
+            syncDevFileAndCheckpoint(projectId, filePath, oldContent, newContent, reason, now)
+        } catch (e: Exception) {
+            warnings += "checkpoint_sync: ${e.message ?: "failed"}"
+        }
 
         // 4. Refresh repo_map snapshot & AIO_INDEX v2 cache automatically
-        runCatching {
+        try {
             val allFiles = db.fileCacheDao().listByProject(projectId)
             val renderedMap = RepoMapBuilder.renderRepoMap(allFiles, focusPath = filePath)
             memoryBank?.saveRepoMapSnapshot(projectId, renderedMap, allFiles.size)
+        } catch (e: Exception) {
+            warnings += "repo_map: ${e.message ?: "failed"}"
         }
-        runCatching {
+        try {
             val prevIndex = AioIndexEngine.loadIndexForFile(db, projectId, filePath, oldContent)
             val updatedIndex = AioIndexEngine.buildIndex(
                 filePath = filePath,
@@ -770,18 +1025,22 @@ class AioPatchEngine(
                 existingIdentity = prevIndex?.identityLock
             )
             AioIndexEngine.persistIndexToCache(db, projectId, updatedIndex)
+        } catch (e: Exception) {
+            warnings += "aio_index: ${e.message ?: "failed"}"
         }
 
+        val outcomeStatus = if (warnings.isEmpty()) "applied" else "partial_warning"
+        val warningSuffix = if (warnings.isEmpty()) "" else " Warnings: ${warnings.joinToString("; ")}"
         return PatchOutcome(
             success = true,
-            status = "applied",
+            status = outcomeStatus,
             filePath = filePath,
             oldHash = oldHash,
             newHash = newHash,
             unifiedDiff = unifiedDiff,
             syntaxOk = true,
             syntaxErrors = emptyList(),
-            message = "Patched $filePath cleanly (atomic commit + syntax verified).",
+            message = "Patched $filePath cleanly (atomic commit + syntax verified).$warningSuffix",
             updatedContent = newContent
         )
     }
@@ -794,24 +1053,22 @@ class AioPatchEngine(
         reason: String?,
         nowMillis: Long
     ) {
-        runCatching {
-            val devDao = db.devFileDao()
-            val cpDao = db.creationCheckpointDao()
-            val oldShortHash = if (oldContent.isNotBlank()) CreationLibraryHelper.sha256Short(oldContent) else ""
-            val allDev = devDao.listAll()
-            val matchedDev = allDev.firstOrNull { it.projectId == projectId && it.projectId.isNotBlank() }
-                ?: allDev.firstOrNull { it.path.equals(filePath, ignoreCase = true) }
-                ?: if (oldShortHash.isNotBlank()) {
-                    allDev.firstOrNull {
-                        it.id == "creation_$oldShortHash" ||
-                            ProjectFileCacheRepository.sha256Hex(ProjectFileCacheRepository.normalizeNewlines(it.content)) ==
-                            ProjectFileCacheRepository.sha256Hex(ProjectFileCacheRepository.normalizeNewlines(oldContent))
-                    }
-                } else null
+        val devDao = db.devFileDao()
+        val cpDao = db.creationCheckpointDao()
+        val allDev = devDao.listAll()
+        val matchedDev = if (projectId.isNotBlank()) {
+            allDev.firstOrNull { it.projectId == projectId }
+                ?: allDev.firstOrNull { it.projectId.isBlank() && it.path.equals(filePath, ignoreCase = true) }
+        } else {
+            allDev.firstOrNull { it.path.equals(filePath, ignoreCase = true) }
+        }
             val allCached = db.fileCacheDao().listByProject(projectId)
-            val entryCached = allCached.firstOrNull {
-                it.path.endsWith(".html", ignoreCase = true) || it.path.endsWith(".aio", ignoreCase = true)
-            }
+            val entryCached = allCached.firstOrNull { it.path.equals("src/index.html", ignoreCase = true) }
+                ?: allCached.firstOrNull { it.path.equals("index.html", ignoreCase = true) }
+                ?: allCached.firstOrNull { it.path.endsWith("/index.html", ignoreCase = true) }
+                ?: allCached.firstOrNull {
+                    it.path.endsWith(".html", ignoreCase = true) || it.path.endsWith(".aio", ignoreCase = true)
+                }
             val effectiveContent = when {
                 filePath.endsWith(".html", ignoreCase = true) || filePath.endsWith(".aio", ignoreCase = true) -> newContent
                 entryCached != null -> entryCached.content
@@ -872,7 +1129,6 @@ class AioPatchEngine(
                 )
             )
             cpDao.pruneOldVersions(targetId, keepCount = 12)
-        }
     }
 
     fun validateSyntax(filePath: String, content: String): List<String> {
@@ -890,7 +1146,10 @@ class AioPatchEngine(
                 checkHtmlTagBalance(content)?.let { errors += it }
             }
             "js", "css", "kt", "kts", "java" -> {
-                AioLint.balance(content)?.let { errors += it }
+                val isKt = lang == "kt" || lang == "kts"
+                DuskProjectCompiler.checkCodeDelimiters(filePath, content, isCss = lang == "css", isKotlin = isKt)
+                    .filter { it.severity == FindingSeverity.ERROR }
+                    .forEach { errors += "L${it.line}: ${it.message}" }
             }
             "json" -> {
                 val trimmed = content.trim()
@@ -905,10 +1164,25 @@ class AioPatchEngine(
 
     private fun checkHtmlTagBalance(html: String): String? {
         val stripped = AioIndexEngine.stripEmbeddedIndex(html)
+            .replace(Regex("""<!--[\s\S]*?-->"""), " ")
+        val withoutScripts = stripped
+            .replace(Regex("""<script\b[^>]*>[\s\S]*?</script>""", RegexOption.IGNORE_CASE), "<script></script>")
+        val withoutStyles = stripped
+            .replace(Regex("""<style\b[^>]*>[\s\S]*?</style>""", RegexOption.IGNORE_CASE), "<style></style>")
+        val outerOnly = withoutScripts
+            .replace(Regex("""<style\b[^>]*>[\s\S]*?</style>""", RegexOption.IGNORE_CASE), "<style></style>")
+            .replace(Regex("""<textarea\b[^>]*>[\s\S]*?</textarea>""", RegexOption.IGNORE_CASE), "<textarea></textarea>")
         val pairedContainers = listOf("html", "head", "body", "style", "script", "ui", "logic")
         for (tag in pairedContainers) {
-            val opens = Regex("""<$tag\b(?![^>]*\bsrc\s*=)[^>]*>""", RegexOption.IGNORE_CASE).findAll(stripped).count()
-            val closes = Regex("""</$tag\s*>""", RegexOption.IGNORE_CASE).findAll(stripped).count()
+            val scanTarget = when (tag) {
+                "script" -> withoutStyles
+                "style" -> withoutScripts
+                else -> outerOnly
+            }
+            val selfClosing = Regex("""<$tag\b[^>]*/\s*>""", RegexOption.IGNORE_CASE).findAll(scanTarget).count()
+            val opens = (Regex("""<$tag\b(?![^>]*\bsrc\s*=)[^>]*>""", RegexOption.IGNORE_CASE).findAll(scanTarget).count() - selfClosing)
+                .coerceAtLeast(0)
+            val closes = Regex("""</$tag\s*>""", RegexOption.IGNORE_CASE).findAll(scanTarget).count()
             if (opens > closes) {
                 return "Unclosed <$tag> tag ($opens opened, $closes closed)."
             }

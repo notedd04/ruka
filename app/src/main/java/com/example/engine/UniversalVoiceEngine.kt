@@ -503,6 +503,7 @@ class UniversalVoiceEngine(context: Context) {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     suspend fun ensureTtsReady(): Boolean {
         if (tts != null && ttsInitDeferred?.isCompleted == true) {
             return runCatching { ttsInitDeferred?.getCompleted() == true }.getOrDefault(false)
@@ -942,7 +943,9 @@ class UniversalVoiceEngine(context: Context) {
                 .replace(Regex("<(?:think|thought)>([\\s\\S]*?)</(?:think|thought)>", RegexOption.IGNORE_CASE), " ")
                 .replace(Regex("<(?:tool_call|offload_codespace|invoke)[^>]*>[\\s\\S]*?</(?:tool_call|offload_codespace|invoke)>", RegexOption.IGNORE_CASE), " ")
                 .replace(Regex("<(?:think|thought|tool_call|offload_codespace|invoke)[\\s\\S]*$", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("```[\\s\\S]*$"), " I put the code in the chat. ")
+                .replace(Regex("```(?:aio-action|aio-widget|widget)\\b[\\s\\S]*?```", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("```(?:aio-action|aio-widget|widget)\\b[\\s\\S]*$", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("```[\\s\\S]*$"), " ")
             return com.example.engine.IntentAndSpeechRouter.cleanTextForSpeech(cleaned)
         }
 

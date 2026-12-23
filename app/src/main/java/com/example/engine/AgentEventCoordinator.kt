@@ -7,6 +7,7 @@ import com.example.data.local.AgentStepCheckpointEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import java.util.UUID
 
@@ -151,6 +152,74 @@ class AgentEventCoordinator(
                 updatedAtMillis = System.currentTimeMillis()
             )
         )
+    }
+
+    fun observeEventsForConversation(conversationId: String): Flow<List<AgentEvent>> {
+        val persistenceDao = dao ?: return kotlinx.coroutines.flow.flowOf(emptyList())
+        return persistenceDao.observeEventsForConversation(conversationId)
+            .map { rows -> rows.mapNotNull(::deserialize) }
+    }
+
+    fun deserialize(entity: AgentEventEntity): AgentEvent? {
+        val obj = runCatching { JSONObject(entity.payloadJson) }.getOrNull() ?: return null
+        return when (entity.eventType) {
+            "THINKING_DELTA" -> AgentEvent.ThinkingDelta(
+                runId = entity.runId,
+                projectId = entity.projectId,
+                conversationId = entity.conversationId,
+                delta = obj.optString("delta", ""),
+                timestampMillis = entity.createdAtMillis
+            )
+            "TOOL_CALL" -> AgentEvent.ToolCall(
+                runId = entity.runId,
+                projectId = entity.projectId,
+                conversationId = entity.conversationId,
+                toolName = obj.optString("toolName", ""),
+                argsSummary = obj.optString("argsSummary", ""),
+                timestampMillis = entity.createdAtMillis
+            )
+            "TOOL_RESULT" -> AgentEvent.ToolResult(
+                runId = entity.runId,
+                projectId = entity.projectId,
+                conversationId = entity.conversationId,
+                toolName = obj.optString("toolName", ""),
+                status = obj.optString("status", "OK"),
+                exitCode = obj.optInt("exitCode", 0),
+                outputSummary = obj.optString("outputSummary", ""),
+                timestampMillis = entity.createdAtMillis
+            )
+            "STEP_PROGRESS" -> AgentEvent.StepProgress(
+                runId = entity.runId,
+                projectId = entity.projectId,
+                conversationId = entity.conversationId,
+                stepIndex = obj.optInt("stepIndex", 0),
+                stepId = obj.optString("stepId", ""),
+                title = obj.optString("title", ""),
+                status = obj.optString("status", "RUNNING"),
+                detail = obj.optString("detail", ""),
+                timestampMillis = entity.createdAtMillis
+            )
+            "FILE_CHANGED" -> AgentEvent.FileChanged(
+                runId = entity.runId,
+                projectId = entity.projectId,
+                conversationId = entity.conversationId,
+                relativePath = obj.optString("relativePath", ""),
+                action = obj.optString("action", "WRITE"),
+                byteSize = obj.optLong("byteSize", 0L),
+                timestampMillis = entity.createdAtMillis
+            )
+            "CHECK_RESULT" -> AgentEvent.CheckResult(
+                runId = entity.runId,
+                projectId = entity.projectId,
+                conversationId = entity.conversationId,
+                checkName = obj.optString("checkName", ""),
+                passed = obj.optBoolean("passed", false),
+                exitCode = obj.optInt("exitCode", 1),
+                detail = obj.optString("detail", ""),
+                timestampMillis = entity.createdAtMillis
+            )
+            else -> null
+        }
     }
 
     private fun serialize(event: AgentEvent): Pair<String, String> = when (event) {

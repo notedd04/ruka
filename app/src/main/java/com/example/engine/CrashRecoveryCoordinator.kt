@@ -55,10 +55,14 @@ data class WatchdogDecision(
 class ToolLoopWatchdog(
     private val maxToolCallsPerTurn: Int = DEFAULT_MAX_TOOL_CALLS_PER_TURN,
     private val maxIdenticalCalls: Int = DEFAULT_MAX_IDENTICAL_CALLS,
+    private val maxZeroProgressRounds: Int = DEFAULT_MAX_ZERO_PROGRESS_ROUNDS,
     private val streamStallTimeoutMs: Long = DEFAULT_STREAM_STALL_TIMEOUT_MS
 ) {
     private var totalCalls = 0
     private val callCounts = mutableMapOf<String, Int>()
+    private var zeroProgressRounds = 0
+    private var lastProgressSignature: String? = null
+
     @Volatile
     private var lastActivityMs: Long = System.currentTimeMillis()
 
@@ -74,7 +78,7 @@ class ToolLoopWatchdog(
         if (totalCalls > maxToolCallsPerTurn) {
             return WatchdogDecision(
                 allowed = false,
-                abortReason = "MAX_TOOL_CALLS_REACHED: Stopped after $maxToolCallsPerTurn tool calls to prevent a runaway loop."
+                abortReason = "MAX_TOOL_CALLS_REACHED: Reached $maxToolCallsPerTurn-call limit — tap Continue to resume."
             )
         }
         val key = "${toolName.trim().lowercase()}:${rawArgsJson.trim().hashCode()}"
@@ -89,9 +93,29 @@ class ToolLoopWatchdog(
         return WatchdogDecision(allowed = true)
     }
 
+    fun recordRoundProgress(progressSignature: String): WatchdogDecision {
+        val prev = lastProgressSignature
+        lastProgressSignature = progressSignature
+        if (prev == null || prev != progressSignature) {
+            zeroProgressRounds = 0
+            return WatchdogDecision(allowed = true)
+        }
+        zeroProgressRounds++
+        if (zeroProgressRounds >= maxZeroProgressRounds) {
+            return WatchdogDecision(
+                allowed = false,
+                abortReason = "ZERO_PROGRESS_LOOP: Paused after $maxZeroProgressRounds rounds with no file/plan progress."
+            )
+        }
+        return WatchdogDecision(allowed = true)
+    }
+
     companion object {
         const val DEFAULT_MAX_TOOL_CALLS_PER_TURN = 25
+        const val DEFAULT_MAX_TOOL_CALLS_BUILD = 80
+        const val DEFAULT_MAX_TOOL_CALLS_CHAT = 16
         const val DEFAULT_MAX_IDENTICAL_CALLS = 3
+        const val DEFAULT_MAX_ZERO_PROGRESS_ROUNDS = 4
         const val DEFAULT_STREAM_STALL_TIMEOUT_MS = 65_000L
     }
 }
@@ -123,6 +147,12 @@ class CrashRecoveryCoordinator(
         val activeDao = dao ?: return
         val existing = activeDao.getRunById(runId) ?: return
         activeDao.upsertRun(existing.copy(status = "PAUSED", updatedAtMillis = System.currentTimeMillis()))
+    }
+
+    suspend fun markCancelled(runId: String) {
+        val activeDao = dao ?: return
+        val existing = activeDao.getRunById(runId) ?: return
+        activeDao.upsertRun(existing.copy(status = "CANCELLED", updatedAtMillis = System.currentTimeMillis()))
     }
 
     companion object {

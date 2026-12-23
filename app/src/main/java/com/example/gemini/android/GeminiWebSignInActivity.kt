@@ -576,12 +576,19 @@ class GeminiWebSignInActivity : ComponentActivity() {
             val outcome = container.webSessionClient.verifyRawCookies(combinedHeader)
             when (val result = outcome.result) {
                 is BootstrapParseResult.Success -> {
-                    val saved = container.webSessionVault.saveAccountWithCookies(
-                        existingId = accountIdArg,
-                        label = accountLabelArg,
-                        cookieHeader = outcome.mergedCookieHeader.ifBlank { combinedHeader },
-                        initialModels = result.discoveredModels
-                    )
+                    val saved = runCatching {
+                        container.webSessionVault.saveAccountWithCookies(
+                            existingId = accountIdArg,
+                            label = accountLabelArg,
+                            cookieHeader = outcome.mergedCookieHeader.ifBlank { combinedHeader },
+                            initialModels = result.discoveredModels
+                        )
+                    }.getOrElse { err ->
+                        captured = false
+                        verifying = false
+                        statusText = err.localizedMessage ?: "Secure Keystore unavailable — unable to store session."
+                        return@launch
+                    }
                     container.preferencesStore.setActiveWebAccountId(saved.id)
                     container.preferencesStore.setGeminiConnectionMode(GeminiConnectionMode.WEB_SESSION)
                     val acctRef = AccountRef(

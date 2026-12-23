@@ -385,6 +385,7 @@ object ProgressiveContextReader {
                     )
                 ).collect { ev ->
                     when (ev) {
+                        is NormalizedStreamEvent.Status -> Unit
                         is NormalizedStreamEvent.Delta -> if (ev.textDelta.isNotEmpty()) acc.append(ev.textDelta)
                         is NormalizedStreamEvent.Completed -> completed = ev.fullText.ifBlank { acc.toString() }
                         is NormalizedStreamEvent.Error -> Unit

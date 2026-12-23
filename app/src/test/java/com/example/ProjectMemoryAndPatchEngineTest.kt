@@ -364,7 +364,8 @@ class ProjectMemoryAndPatchEngineTest {
         )
         assertEquals(1, parsed.size)
         assertEquals("apply_patch", parsed.first().toolName)
-        assertEquals(ToolCategory.READ, parsed.first().category)
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, parsed.first().category)
+        assertTrue(AioToolRegistry.isAutonomousSandboxWrite(parsed.first()))
     }
 
     @Test

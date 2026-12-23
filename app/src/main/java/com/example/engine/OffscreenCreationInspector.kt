@@ -51,7 +51,9 @@ data class CreationInspectionReport(
     val overlapDescription: String = "",
     val brokenImagesCount: Int = 0,
     val smallTargetsCount: Int = 0,
-    val mojibakeCount: Int = 0
+    val mojibakeCount: Int = 0,
+    val missingExternalDependencies: List<String> = emptyList(),
+    val webglSkippedSoftwareLayer: Boolean = false
 ) {
     val hasIssues: Boolean
         get() = runtimeErrors.isNotEmpty() ||
@@ -59,7 +61,6 @@ data class CreationInspectionReport(
             hasCollapsedCanvas ||
             (hasHorizontalOverflow && overflowDeltaPx >= 18) ||
             (interactionTested && !interactionResponsive) ||
-            emojiUiCount > 0 ||
             mojibakeCount > 0 ||
             brokenImagesCount > 0 ||
             hasTopHudOverlap
@@ -87,7 +88,7 @@ data class CreationInspectionReport(
             append("- Real-time playtest clicked `$targetName` and observed zero DOM, state, or visual change (likely dead/unwired handler). Wire real event listeners and scene transitions across screens.\n")
         }
         if (emojiUiCount > 0) {
-            append("- Real-time UI audit found $emojiUiCount Unicode emoji(s) used in buttons/HUD text. Replace emoji UI icons with crisp inline `<svg viewBox=\"0 0 24 24\">` vector icons.\n")
+            append("- UI warning: found $emojiUiCount Unicode emoji(s) used in buttons/HUD text (prefer crisp inline `<svg viewBox=\"0 0 24 24\">` vector icons unless requested).\n")
         }
         if (mojibakeCount > 0) {
             append("- Corrupted Unicode replacement characters (\uFFFD / mojibake) detected in source markup. Ensure clean UTF-8 encoding.\n")
@@ -97,6 +98,9 @@ data class CreationInspectionReport(
         }
         if (smallTargetsCount > 0) {
             append("- $smallTargetsCount interactive control(s) smaller than the 48dp (44px) touch target standard. Ensure buttons have min-width: 48px and min-height: 48px.\n")
+        }
+        if (missingExternalDependencies.isNotEmpty()) {
+            append("- Blocked ${missingExternalDependencies.size} external CDN URL(s) in offline sandbox (use local vendor/ bundles): ${missingExternalDependencies.take(4).joinToString(", ")}\n")
         }
     }.trim()
 }
@@ -143,6 +147,8 @@ object OffscreenCreationInspector {
         }
     }
 
+    private val THREE_JS_REGEX = Regex("""\bTHREE\s*\.\s*(Scene|WebGLRenderer|PerspectiveCamera)|from\s+['"]three(?:/addons/[^'"]*)?['"]|three(?:\.module)?(?:\.min)?\.js""")
+
     /**
      * Runs an offscreen render, saves the captured thumbnail PNG to [CreationThumbnailStore],
      * and returns layout/runtime diagnostics. Always returns safely on timeout or WebView failure.
@@ -153,7 +159,8 @@ object OffscreenCreationInspector {
         compiledHtml: String,
         contentHash: String,
         timeoutMs: Long = 5_200L,
-        projectIdOrSlug: String? = null
+        projectIdOrSlug: String? = null,
+        emojiRequested: Boolean = false
     ): CreationInspectionReport? {
         if (compiledHtml.isBlank()) return null
 
@@ -166,7 +173,7 @@ object OffscreenCreationInspector {
             """<meta[^>]*aio-orientation[^>]*landscape""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(compiledHtml)
-        val isWebGlScene = compiledHtml.contains("THREE", ignoreCase = false) ||
+        val isWebGlScene = THREE_JS_REGEX.containsMatchIn(compiledHtml) ||
             compiledHtml.contains("webgl", ignoreCase = true) ||
             compiledHtml.contains("ShaderMaterial", ignoreCase = true)
 
@@ -184,12 +191,16 @@ object OffscreenCreationInspector {
                 var webView: WebView? = null
                 try {
                     val errors = CopyOnWriteArrayList<String>()
+                    val missingDeps = CopyOnWriteArrayList<String>()
                     val pageReady = CompletableDeferred<Unit>()
 
                     webView = WebView(context.applicationContext).apply {
                         setBackgroundColor(android.graphics.Color.parseColor("#060A14"))
-                        // Software layer guarantees Canvas.draw(canvas) captures 2D/DOM offscreen even on API 24–27
-                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                        // Hardware layer preserves WebGL contexts; software layer guarantees DOM/2D offscreen capture
+                        setLayerType(
+                            if (isWebGlScene) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE,
+                            null
+                        )
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.loadWithOverviewMode = false
@@ -202,7 +213,7 @@ object OffscreenCreationInspector {
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            settings.safeBrowsingEnabled = false
+                            settings.safeBrowsingEnabled = true
                         }
 
                         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
@@ -260,13 +271,18 @@ object OffscreenCreationInspector {
                                         return WebResourceResponse(mime, "UTF-8", stream)
                                     }
                                 }
-                                // Block external network fetches during offline sandbox inspection
+                                // Block external network fetches during offline sandbox inspection with honest 404 + telemetry
                                 if (url.startsWith("http://") || url.startsWith("https://")) {
                                     if (!url.startsWith(LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL) && !url.startsWith(baseOriginUrl)) {
-                                        val mime = if (url.contains(".js", ignoreCase = true)) "text/javascript" else "text/plain"
+                                        if (missingDeps.size < 16 && url !in missingDeps) {
+                                            missingDeps.add(url)
+                                        }
                                         return WebResourceResponse(
-                                            mime,
+                                            "text/plain",
                                             "UTF-8",
+                                            404,
+                                            "Blocked External Dependency",
+                                            emptyMap(),
                                             ByteArrayInputStream(ByteArray(0))
                                         )
                                     }
@@ -385,13 +401,15 @@ object OffscreenCreationInspector {
                         testedControlLabel = probeResult.controlLabel,
                         screensVerified = probeResult.screensVerified,
                         controlsTested = probeResult.controlsTested,
-                        emojiUiCount = emojiUiCount,
+                        emojiUiCount = if (emojiRequested) 0 else emojiUiCount,
                         playtestSummary = if (unstyledMinimalText) "This preview looks unfinished (placeholder or unstyled content with no working view)" else probeResult.summary,
                         hasTopHudOverlap = wideMetrics.hasTopHudOverlap,
                         overlapDescription = wideMetrics.overlapDescription,
                         brokenImagesCount = wideMetrics.brokenImagesCount,
                         smallTargetsCount = wideMetrics.smallTargetsCount,
-                        mojibakeCount = if (compiledHtml.contains('\uFFFD') || compiledHtml.contains("&#65533;")) 1 else 0
+                        mojibakeCount = if (compiledHtml.contains('\uFFFD') || compiledHtml.contains("&#65533;")) 1 else 0,
+                        missingExternalDependencies = missingDeps.toList(),
+                        webglSkippedSoftwareLayer = isWebGlScene
                     )
                 } catch (_: Throwable) {
                     null

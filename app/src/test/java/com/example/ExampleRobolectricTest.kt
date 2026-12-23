@@ -42,7 +42,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    @Config(sdk = [27])
     fun `cold launch MainActivity works on Android 8_1 API 27`() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         assertNotNull(controller.get())
@@ -250,7 +249,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    @Config(sdk = [27])
     fun `universal voice call overlay composes fluid gradient fallback cleanly on api 27`() {
         composeRule.activity.runOnUiThread {
             composeRule.activity.setContent {

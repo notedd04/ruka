@@ -13,6 +13,7 @@ import com.example.gemini.protocol.WebAccountState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.coroutines.resume
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
@@ -46,13 +47,105 @@ data class WebAccountRecord(
 }
 
 /**
+ * Abstraction for symmetric AES-GCM encryption of Gemini Web session cookies.
+ * Production code uses [AndroidKeyStoreVaultCipher] (Android Keystore only, fail-closed).
+ */
+interface VaultCipher {
+    fun encrypt(plaintext: String): String?
+    fun decrypt(encoded: String): String?
+}
+
+class AndroidKeyStoreVaultCipher : VaultCipher {
+    override fun encrypt(plaintext: String): String? {
+        val ksKey = getOrCreateAesKey()
+        if (ksKey == null) {
+            android.util.Log.w(TAG, "Keystore unavailable; refusing plaintext fallback encryption")
+            return null
+        }
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, ksKey)
+            val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val body = Base64.encodeToString(cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+            "ks1:$iv:$body"
+        } catch (e: java.security.GeneralSecurityException) {
+            android.util.Log.w(TAG, "Keystore encryption failed (${e.javaClass.simpleName}); failing closed")
+            runCatching { recreateKeystoreAliasIfInvalidated() }
+            null
+        }
+    }
+
+    override fun decrypt(encoded: String): String? {
+        val parts = encoded.split(':', limit = 3)
+        if (parts.size != 3) return null
+        val prefix = parts[0]
+        if (prefix != "ks1") {
+            // Never decrypt legacy plaintext-keyed "fb1:" blobs; force clean re-authentication
+            android.util.Log.w(TAG, "Rejecting legacy non-Keystore session blob prefix=$prefix")
+            return null
+        }
+        val key = getOrCreateAesKey() ?: return null
+        return try {
+            val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+            val body = Base64.decode(parts[2], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(body), Charsets.UTF_8)
+        } catch (e: java.security.GeneralSecurityException) {
+            android.util.Log.w(TAG, "Keystore unavailable or invalidated (${e.javaClass.simpleName}); clearing unreadable session")
+            runCatching { recreateKeystoreAliasIfInvalidated() }
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun recreateKeystoreAliasIfInvalidated() {
+        runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (ks.containsAlias(KEYSTORE_ALIAS)) {
+                ks.deleteEntry(KEYSTORE_ALIAS)
+            }
+        }
+    }
+
+    private fun getOrCreateAesKey(): SecretKey? {
+        return runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            generator.init(spec)
+            generator.generateKey()
+        }.getOrNull()
+    }
+
+    companion object {
+        private const val TAG = "WebSessionVault"
+        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+        private const val KEYSTORE_ALIAS = "aio_web_session_aes256"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    }
+}
+
+/**
  * Multi-account vault for Gemini Web sessions.
  * - Cookies are encrypted with Android Keystore AES-256-GCM; never written plaintext to disk, logs,
  *   crash reports, backups, or UI state.
  * - UI and ViewModels see [WebAccountRecord] (account IDs & metadata only).
  * - Host-restricted strictly to `gemini.google.com` and `accounts.google.com`.
  */
-class WebSessionVault(context: Context) {
+class WebSessionVault(
+    context: Context,
+    private val cipher: VaultCipher = AndroidKeyStoreVaultCipher()
+) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
@@ -61,6 +154,11 @@ class WebSessionVault(context: Context) {
     val accounts: StateFlow<List<WebAccountRecord>> = _accounts.asStateFlow()
 
     init {
+        synchronized(lock) {
+            if (prefs.contains("_jvm_fb_key")) {
+                prefs.edit().remove("_jvm_fb_key").apply()
+            }
+        }
         refreshFromDisk()
     }
 
@@ -190,7 +288,10 @@ class WebSessionVault(context: Context) {
                 if (k.isNotBlank() && v.isNotBlank()) map[k.trim()] = v.trim()
             }
             val merged = map.entries.joinToString("; ") { "${it.key}=${it.value}" }
-            storeEncryptedBlob(accountId, merged)
+            runCatching { storeEncryptedBlob(accountId, merged) }.onFailure {
+                android.util.Log.w("WebSessionVault", "Failed to persist rotated cookies cleanly: ${it.message}")
+                return
+            }
             val now = System.currentTimeMillis()
             updateAccountLocked(accountId) { it.copy(lastRefreshedAtMillis = now, state = WebAccountState.ACTIVE) }
         }
@@ -216,6 +317,26 @@ class WebSessionVault(context: Context) {
         clearAppWebViewCookies()
     }
 
+    fun clearAllSessions() {
+        synchronized(lock) {
+            val editor = prefs.edit()
+            prefs.all.keys.forEach { key ->
+                if (key.startsWith("blob_") || key == "_jvm_fb_key") {
+                    editor.remove(key)
+                }
+            }
+            val disconnected = _accounts.value.map {
+                it.copy(state = WebAccountState.NEEDS_REAUTH, maskedCookieHint = "Signed out")
+            }
+            val arr = JSONArray()
+            disconnected.forEach { arr.put(serializeRecord(it)) }
+            editor.putString(KEY_ACCOUNTS_METADATA, arr.toString())
+            editor.apply()
+            _accounts.value = disconnected
+        }
+        clearAppWebViewCookies()
+    }
+
     fun hasCookies(accountId: String): Boolean =
         !getDecryptedCookieHeader(accountId).isNullOrBlank()
 
@@ -223,7 +344,16 @@ class WebSessionVault(context: Context) {
     internal fun getDecryptedCookieHeader(accountId: String): String? {
         synchronized(lock) {
             val packed = prefs.getString(blobKey(accountId), null) ?: return null
-            return decryptString(packed)?.takeIf { it.isNotBlank() }
+            val decrypted = decryptString(packed)?.takeIf { it.isNotBlank() }
+            if (decrypted == null) {
+                prefs.edit().remove(blobKey(accountId)).apply()
+                updateAccountLocked(accountId) {
+                    if (it.state != WebAccountState.NEEDS_REAUTH) {
+                        it.copy(state = WebAccountState.NEEDS_REAUTH, maskedCookieHint = "Re-auth required")
+                    } else it
+                }
+            }
+            return decrypted
         }
     }
 
@@ -247,73 +377,18 @@ class WebSessionVault(context: Context) {
 
     private fun storeEncryptedBlob(accountId: String, cookieHeader: String) {
         val encrypted = encryptString(cookieHeader)
-        prefs.edit().putString(blobKey(accountId), encrypted).apply()
+            ?: throw IllegalStateException("Android Keystore encryption unavailable; please sign in again.")
+        prefs.edit()
+            .remove("_jvm_fb_key")
+            .putString(blobKey(accountId), encrypted)
+            .apply()
     }
 
     private fun blobKey(accountId: String): String = "blob_$accountId"
 
-    private fun getOrCreateAesKey(): SecretKey? {
-        return runCatching {
-            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-            (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
-            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-            val spec = KeyGenParameterSpec.Builder(
-                KEYSTORE_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .build()
-            generator.init(spec)
-            generator.generateKey()
-        }.getOrNull()
-    }
+    internal fun encryptString(plaintext: String): String? = cipher.encrypt(plaintext)
 
-    private fun encryptString(plaintext: String): String {
-        val ksKey = getOrCreateAesKey()
-        if (ksKey != null) {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, ksKey)
-            val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-            val body = Base64.encodeToString(cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-            return "ks1:$iv:$body"
-        }
-        // Fallback only in Robolectric/non-Keystore JVM test environment; generates app-local AES-GCM key
-        val testKeyBytes = getOrCreateTestFallbackKeyBytes()
-        val ivBytes = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(testKeyBytes, "AES"), GCMParameterSpec(128, ivBytes))
-        val body = Base64.encodeToString(cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-        val iv = Base64.encodeToString(ivBytes, Base64.NO_WRAP)
-        return "fb1:$iv:$body"
-    }
-
-    private fun decryptString(encoded: String): String? {
-        return runCatching {
-            val parts = encoded.split(':', limit = 3)
-            if (parts.size != 3) return null
-            val prefix = parts[0]
-            val iv = Base64.decode(parts[1], Base64.NO_WRAP)
-            val body = Base64.decode(parts[2], Base64.NO_WRAP)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            val key = if (prefix == "ks1") {
-                getOrCreateAesKey() ?: return null
-            } else {
-                javax.crypto.spec.SecretKeySpec(getOrCreateTestFallbackKeyBytes(), "AES")
-            }
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            String(cipher.doFinal(body), Charsets.UTF_8)
-        }.getOrNull()
-    }
-
-    private fun getOrCreateTestFallbackKeyBytes(): ByteArray {
-        val existing = prefs.getString("_jvm_fb_key", null)
-        if (!existing.isNullOrBlank()) return Base64.decode(existing, Base64.NO_WRAP)
-        val raw = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        prefs.edit().putString("_jvm_fb_key", Base64.encodeToString(raw, Base64.NO_WRAP)).apply()
-        return raw
-    }
+    internal fun decryptString(encoded: String): String? = cipher.decrypt(encoded)
 
     private fun serializeRecord(r: WebAccountRecord): JSONObject = JSONObject().apply {
         put("id", r.id)
@@ -406,8 +481,6 @@ class WebSessionVault(context: Context) {
     companion object {
         const val PREFS_NAME = "aio_web_session_vault"
         private const val KEY_ACCOUNTS_METADATA = "accounts_meta_v1"
-        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-        private const val KEYSTORE_ALIAS = "aio_web_session_aes256"
 
         fun sanitizeCookieHeader(raw: String): String {
             val cleaned = raw.trim()
@@ -472,10 +545,10 @@ class WebSessionVault(context: Context) {
                     val cm = CookieManager.getInstance()
                     cm.removeAllCookies {
                         runCatching { cm.flush() }
-                        if (resumed.compareAndSet(false, true)) cont.resume(Unit) {}
+                        if (resumed.compareAndSet(false, true)) cont.resume(Unit)
                     }
                 }.onFailure {
-                    if (resumed.compareAndSet(false, true)) cont.resume(Unit) {}
+                    if (resumed.compareAndSet(false, true)) cont.resume(Unit)
                 }
             }
         }

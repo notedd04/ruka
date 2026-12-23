@@ -26,7 +26,7 @@ import java.util.zip.ZipInputStream
 @Config(sdk = [36])
 class ApkSignerAndNativeUpgradeTest {
 
-    private val sampleMusicHtml = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#FFFFFF;color:#FF5722}</style></head><body><button>Shuffle playback</button><script>window.AIO={media:{}};function isSynthActive(){return true}function stepList(dir){return dir}</script></body></html>"""
+    private val sampleMusicHtml = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{background:#FFFFFF;color:#FF5722}</style></head><body><button>Shuffle playback</button><script>window.AIO={media:{}};var m=window.AIO.media;function isSynthActive(){return Boolean(m);}function stepList(dir){return dir}</script></body></html>"""
 
     @Test
     fun `icon studio auto-designs music player icon and produces crisp adaptive png layers`() {

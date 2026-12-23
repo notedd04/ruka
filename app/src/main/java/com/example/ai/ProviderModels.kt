@@ -82,9 +82,42 @@ data class ChatAttachment(
     val textSnippet: String? = null
 )
 
+data class ToolResultPart(
+    val toolCallId: String,
+    val name: String,
+    val content: String,
+    val isError: Boolean = false
+)
+
+data class ReasoningBlock(
+    val type: String = "reasoning",
+    val text: String = "",
+    val signature: String? = null,
+    val data: String? = null,
+    val rawJson: String? = null
+)
+
+enum class ProviderErrorKind {
+    NONE,
+    RATE_LIMIT,
+    AUTH_EXPIRED,
+    PAYMENT_REQUIRED,
+    CONTEXT_OVERFLOW,
+    UNAVAILABLE,
+    TIMEOUT,
+    MODEL_NOT_FOUND,
+    BAD_REQUEST,
+    NETWORK,
+    CANCELLED,
+    UNKNOWN
+}
+
 data class ChatTurn(
-    val role: String, // "user" or "assistant"
-    val content: String
+    val role: String, // "user", "assistant", or "tool"
+    val content: String,
+    val toolCalls: List<StructuredToolCall> = emptyList(),
+    val toolResults: List<ToolResultPart> = emptyList(),
+    val reasoningBlocks: List<ReasoningBlock> = emptyList()
 )
 
 data class StructuredToolCall(
@@ -104,13 +137,21 @@ data class NormalizedChatRequest(
     val allowPaidFallback: Boolean = false,
     val allowAutoFallback: Boolean = false,
     val taskIntent: String = "chat",
+    val conversationId: String = "",
     val thinkingLevelOverride: String? = null,
     val temperature: Float? = null,
     val toolsSchemaJson: String? = null,
-    val isExplicitPlanMode: Boolean = false
+    val isExplicitPlanMode: Boolean = false,
+    val forceDisableReasoning: Boolean = false
 )
 
 sealed interface NormalizedStreamEvent {
+    data class Status(
+        val phase: String,
+        val message: String,
+        val elapsedMs: Long = 0L
+    ) : NormalizedStreamEvent
+
     data class Delta(
         val textDelta: String = "",
         val reasoningDelta: String = "",
@@ -124,6 +165,8 @@ sealed interface NormalizedStreamEvent {
         val searchEntryHtml: String? = null,
         val estimatedTokens: Int = 0,
         val toolCalls: List<StructuredToolCall> = emptyList(),
+        val reasoningBlocks: List<ReasoningBlock> = emptyList(),
+        val stopReason: String = "",
         val actualModelId: String = "",
         val providerId: String = "",
         val routePath: String = "",
@@ -138,6 +181,7 @@ sealed interface NormalizedStreamEvent {
 
     data class Error(
         val message: String,
+        val errorKind: ProviderErrorKind = ProviderErrorKind.UNKNOWN,
         val isRateLimit: Boolean = false,
         val isUnavailable: Boolean = false,
         val statusCode: Int = 0,

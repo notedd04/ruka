@@ -187,7 +187,8 @@ data class SendRequest(
     val isRegenerate: Boolean = false,
     val branchFromResponseId: String? = null,
     val compactTaskContext: String? = null,
-    val systemSeedOnNewChat: String? = null
+    val systemSeedOnNewChat: String? = null,
+    val accountId: String = ""
 )
 
 sealed interface GeminiEvent {
@@ -208,7 +209,8 @@ sealed interface GeminiEvent {
         val code: GeminiErrorCode,
         val message: String,
         val retryAfterSeconds: Int? = null,
-        val redactedSample: String? = null
+        val redactedSample: String? = null,
+        val isTimeout: Boolean = false
     ) : GeminiEvent
     data object Cancelled : GeminiEvent
 }

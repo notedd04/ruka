@@ -64,6 +64,11 @@ class GeminiAccountSyncCoordinator(
         remoteBindingDao.upsert(updated)
     }
 
+    suspend fun clearBinding(localConversationId: String, accountId: String) =
+        withContext(Dispatchers.IO) {
+            remoteBindingDao.deleteForConversationAndAccount(localConversationId, accountId)
+        }
+
     /**
      * Cross-check on open (Spec §15.1 item 5):
      * Verifies session health and pulls any turns added on gemini.google.com since last sync.

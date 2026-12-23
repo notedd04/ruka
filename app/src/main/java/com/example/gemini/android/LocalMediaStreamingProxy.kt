@@ -1,14 +1,20 @@
 package com.example.gemini.android
 
 import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import android.util.Base64InputStream
 import com.example.core.stability.MemoryPressureRegistry
 import com.example.gemini.protocol.GeminiMediaItem
+import com.example.gemini.protocol.GeminiMediaKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -16,15 +22,15 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
  * Localhost HTTP/1.1 streaming proxy (`http://127.0.0.1:<port>/stream/<token>`) supporting HTTP
  * Range requests through the session-authenticated OkHttpClient, paired with a size-capped LRU
- * temporary cache. Cookies NEVER leave the vault/transport layer and permanent storage is only
- * written when the user explicitly taps Save.
+ * temporary cache, durable `aio-media-ref://` metadata persistence across restarts, and strict
+ * per-account cache scoping.
  */
 class LocalMediaStreamingProxy(
     context: Context,
@@ -35,13 +41,30 @@ class LocalMediaStreamingProxy(
     private val appContext = context.applicationContext
     private val cacheDir = File(appContext.cacheDir, "aio_web_media").apply { mkdirs() }
     private val savedDir = File(appContext.filesDir, "aio_saved_media").apply { mkdirs() }
+    private val durableRefsFile = File(appContext.filesDir, "aio_media_refs.json")
 
     private data class RegisteredMedia(
         val accountId: String,
-        val item: GeminiMediaItem
+        val item: GeminiMediaItem,
+        val registeredAtMillis: Long = System.currentTimeMillis()
     )
 
-    private val registry = ConcurrentHashMap<String, RegisteredMedia>()
+    internal sealed interface ByteRangeResult {
+        data class Partial(val start: Long, val end: Long) : ByteRangeResult
+        data object Unsatisfiable : ByteRangeResult
+    }
+
+    private val registryLock = Any()
+    private val registry = object : LinkedHashMap<String, RegisteredMedia>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RegisteredMedia>?): Boolean {
+            return size > MAX_REGISTRY_ENTRIES
+        }
+    }
+
+    private val durableRefsLock = Any()
+    private val durableRefs = LinkedHashMap<String, RegisteredMedia>()
+
+    private val serverLock = Any()
     private val executor = Executors.newCachedThreadPool { r ->
         Thread(r, "aio-media-proxy").apply { isDaemon = true }
     }
@@ -50,9 +73,13 @@ class LocalMediaStreamingProxy(
     private var serverSocket: ServerSocket? = null
 
     @Volatile
+    private var acceptThread: Thread? = null
+
+    @Volatile
     private var port: Int = -1
 
     init {
+        loadDurableRefsFromDisk()
         MemoryPressureRegistry.register {
             trimCacheTo(maxCacheBytes / 2)
         }
@@ -63,16 +90,92 @@ class LocalMediaStreamingProxy(
         trimCacheTo(maxCacheBytes)
     }
 
-    /** Registers a media reference and returns a local localhost URL safe for players & WebViews. */
-    @Synchronized
+    /**
+     * Returns a stable durable reference URI (`aio-media-ref://<accountId>/<mediaId>`)
+     * that can re-bind cleanly to a fresh localhost proxy token after process restart.
+     */
+    fun buildDurableRef(accountId: String, mediaId: String): String {
+        val acc = Uri.encode(accountId.ifBlank { "default" })
+        val mid = Uri.encode(mediaId)
+        return "aio-media-ref://$acc/$mid"
+    }
+
+    /** Registers a media reference and returns a live localhost URL safe for players & WebViews. */
     fun registerPlayableUrl(accountId: String, item: GeminiMediaItem): String {
-        if (item.url.startsWith("http://127.0.0.1:") || item.url.startsWith("aio-audio://") || item.url.startsWith("aio-media://")) {
+        val effectiveAccount = accountId.ifBlank { "default" }
+        if (item.url.startsWith("aio-audio://") || item.url.startsWith("aio-media://")) {
             return item.url
         }
-        ensureStarted()
-        val token = "${item.id}_${UUID.randomUUID().toString().take(6)}"
-        registry[token] = RegisteredMedia(accountId, item)
-        return "http://127.0.0.1:$port/stream/$token"
+
+        // Handle stale localhost URLs from a prior process or durable aio-media-ref:// URIs.
+        val resolvedItem: GeminiMediaItem = when {
+            item.url.startsWith("aio-media-ref://") -> {
+                resolveDurableRef(item.url)?.item ?: item
+            }
+            item.url.startsWith("http://127.0.0.1:") -> {
+                val activePort = port
+                val urlPort = item.url.substringAfter("http://127.0.0.1:").substringBefore('/').toIntOrNull()
+                val token = item.url.substringAfter("/stream/", "").substringBefore('?').substringBefore('#').trim()
+                val existing = if (token.isNotBlank()) lookupRegisteredMedia(token) else null
+                if (activePort > 0 && urlPort == activePort && existing != null) {
+                    return item.url
+                }
+                val fromDurable = findDurableEntry(effectiveAccount, item.id)
+                fromDurable?.item ?: item
+            }
+            else -> item
+        }
+
+        if (resolvedItem.url.startsWith("http://127.0.0.1:")) {
+            // Prior port is dead and we only have cached disk data or dead URL — still bind to current port if cached exists.
+            val cached = accountCacheFile(effectiveAccount, resolvedItem.id)
+            if (!cached.exists() || cached.length() <= 0L) {
+                // Nothing cached on disk and URL points to dead localhost port
+                val durableFallback = findDurableEntry(effectiveAccount, resolvedItem.id)
+                if (durableFallback != null && !durableFallback.item.url.startsWith("http://127.0.0.1:")) {
+                    return registerLiveToken(effectiveAccount, durableFallback.item)
+                }
+            }
+        }
+
+        if (!resolvedItem.url.startsWith("http://127.0.0.1:") && !resolvedItem.url.startsWith("aio-media-ref://")) {
+            persistDurableEntry(effectiveAccount, resolvedItem)
+        }
+        return registerLiveToken(effectiveAccount, resolvedItem)
+    }
+
+    private fun registerLiveToken(accountId: String, item: GeminiMediaItem): String {
+        val currentPort = ensureStarted()
+        val token = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        synchronized(registryLock) {
+            pruneExpiredLocked(now)
+            registry[token] = RegisteredMedia(accountId, item, now)
+        }
+        return "http://127.0.0.1:$currentPort/stream/$token"
+    }
+
+    private fun lookupRegisteredMedia(token: String): RegisteredMedia? {
+        val now = System.currentTimeMillis()
+        synchronized(registryLock) {
+            pruneExpiredLocked(now)
+            val entry = registry[token] ?: return null
+            if (now - entry.registeredAtMillis > TOKEN_TTL_MS) {
+                registry.remove(token)
+                return null
+            }
+            return entry
+        }
+    }
+
+    private fun pruneExpiredLocked(nowMillis: Long) {
+        val iter = registry.entries.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next()
+            if (nowMillis - e.value.registeredAtMillis > TOKEN_TTL_MS) {
+                iter.remove()
+            }
+        }
     }
 
     fun cacheUsedBytes(): Long =
@@ -82,7 +185,44 @@ class LocalMediaStreamingProxy(
         savedDir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
 
     fun clearCache() {
+        synchronized(registryLock) {
+            registry.clear()
+        }
         cacheDir.listFiles()?.forEach { runCatching { it.delete() } }
+    }
+
+    fun clearForAccount(accountId: String) {
+        val normalized = accountId.ifBlank { "default" }
+        val accPrefix = "${accountHash(normalized)}_"
+        synchronized(registryLock) {
+            val it = registry.entries.iterator()
+            while (it.hasNext()) {
+                if (it.next().value.accountId == normalized) {
+                    it.remove()
+                }
+            }
+        }
+        synchronized(durableRefsLock) {
+            val prefix = "$normalized::"
+            val keysToRemove = durableRefs.keys.filter { it.startsWith(prefix) }
+            if (keysToRemove.isNotEmpty()) {
+                keysToRemove.forEach { durableRefs.remove(it) }
+                writeDurableRefsToDiskLocked()
+            }
+        }
+        cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.startsWith(accPrefix)) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    fun clearAllForSignOut() {
+        clearCache()
+        synchronized(durableRefsLock) {
+            durableRefs.clear()
+            runCatching { durableRefsFile.delete() }
+        }
     }
 
     /** Explicitly downloads or copies a media item into permanent storage ONLY on user Save tap. */
@@ -96,9 +236,13 @@ class LocalMediaStreamingProxy(
             val token = if (item.url.contains("/stream/")) {
                 item.url.substringAfter("/stream/").substringBefore('?').substringBefore('#').trim()
             } else ""
-            val reg = if (token.isNotBlank()) registry[token] else null
+            val reg = when {
+                token.isNotBlank() -> lookupRegisteredMedia(token)
+                item.url.startsWith("aio-media-ref://") -> resolveDurableRef(item.url)
+                else -> findDurableEntry(accountId.ifBlank { "default" }, item.id)
+            }
             val effectiveItem = reg?.item ?: item
-            val effectiveAccountId = if (reg != null && reg.accountId.isNotBlank()) reg.accountId else accountId
+            val effectiveAccountId = (reg?.accountId?.takeIf { it.isNotBlank() } ?: accountId).ifBlank { "default" }
             val ext = guessExtension(effectiveItem)
             val safeName = effectiveItem.title.replace(Regex("[^A-Za-z0-9._-]"), "_")
                 .ifBlank { "gemini_${effectiveItem.id}" }
@@ -106,12 +250,32 @@ class LocalMediaStreamingProxy(
 
             if (effectiveItem.url.startsWith("data:", ignoreCase = true)) {
                 val b64Part = effectiveItem.url.substringAfter("base64,", "")
-                val decoded = android.util.Base64.decode(b64Part, android.util.Base64.DEFAULT)
-                outFile.writeBytes(decoded)
+                val tmp = File(targetDir, "${outFile.name}.tmp")
+                var totalDecoded = 0L
+                Base64InputStream(ByteArrayInputStream(b64Part.toByteArray(Charsets.US_ASCII)), Base64.DEFAULT).use { decIn ->
+                    FileOutputStream(tmp).use { fos ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = decIn.read(buf)
+                            if (n < 0) break
+                            totalDecoded += n
+                            if (totalDecoded > MAX_DATA_URI_DECODED_BYTES) {
+                                error("Decoded data URI exceeds ${MAX_DATA_URI_DECODED_BYTES / (1024 * 1024)} MB safety cap")
+                            }
+                            fos.write(buf, 0, n)
+                        }
+                        fos.flush()
+                        runCatching { fos.fd.sync() }
+                    }
+                }
+                if (!tmp.renameTo(outFile)) {
+                    tmp.copyTo(outFile, overwrite = true)
+                    tmp.delete()
+                }
                 return@runCatching outFile
             }
 
-            val cached = File(cacheDir, "${effectiveItem.id}.bin")
+            val cached = accountCacheFile(effectiveAccountId, effectiveItem.id)
             if (cached.exists() && cached.length() > 0L) {
                 val tmp = File(targetDir, "${outFile.name}.tmp")
                 FileInputStream(cached).use { input ->
@@ -170,28 +334,40 @@ class LocalMediaStreamingProxy(
     }
 
     fun shutdown() {
-        runCatching { serverSocket?.close() }
-        serverSocket = null
-        port = -1
-    }
-
-    private fun ensureStarted() {
-        if (serverSocket != null && port > 0 && serverSocket?.isClosed == false) return
-        val ss = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
-        serverSocket = ss
-        port = ss.localPort
-        Thread({
-            while (!ss.isClosed) {
-                val clientSock = runCatching { ss.accept() }.getOrNull() ?: break
-                executor.execute { handleClientSocket(clientSock) }
-            }
-        }, "aio-media-proxy-accept").apply {
-            isDaemon = true
-            start()
+        synchronized(serverLock) {
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            port = -1
+            acceptThread = null
         }
     }
 
-    private fun handleClientSocket(socket: Socket) {
+    private fun ensureStarted(): Int {
+        synchronized(serverLock) {
+            val existing = serverSocket
+            val existingPort = port
+            if (existing != null && !existing.isClosed && existingPort > 0) {
+                return existingPort
+            }
+            val ss = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+            val localPort = ss.localPort
+            serverSocket = ss
+            port = localPort
+            val t = Thread({
+                while (!ss.isClosed) {
+                    val clientSock = runCatching { ss.accept() }.getOrNull() ?: break
+                    executor.execute { handleClientSocket(clientSock, localPort) }
+                }
+            }, "aio-media-proxy-accept").apply {
+                isDaemon = true
+                start()
+            }
+            acceptThread = t
+            return localPort
+        }
+    }
+
+    private fun handleClientSocket(socket: Socket, expectedPort: Int) {
         socket.use { sock ->
             runCatching { sock.soTimeout = 15_000 }
             var responseOut: BufferedOutputStream? = null
@@ -201,21 +377,47 @@ class LocalMediaStreamingProxy(
                 val requestLine = reader.readLine() ?: return
                 val parts = requestLine.split(' ')
                 if (parts.size < 2) return
+                val method = parts[0].trim().uppercase()
                 val path = parts[1].substringBefore('?')
                 val token = path.removePrefix("/stream/").trim()
 
                 var rangeHeader: String? = null
+                var hostHeader: String? = null
                 while (true) {
                     val h = reader.readLine() ?: break
                     if (h.isBlank()) break
-                    if (h.startsWith("Range:", ignoreCase = true)) {
-                        rangeHeader = h.substringAfter(':').trim()
+                    when {
+                        h.startsWith("Range:", ignoreCase = true) -> rangeHeader = h.substringAfter(':').trim()
+                        h.startsWith("Host:", ignoreCase = true) -> hostHeader = h.substringAfter(':').trim()
                     }
                 }
 
                 val out = BufferedOutputStream(sock.getOutputStream())
                 responseOut = out
-                val reg = registry[token]
+
+                if (method != "GET" && method != "HEAD") {
+                    wroteHeaders = true
+                    out.write("HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.flush()
+                    return
+                }
+                val isHead = method == "HEAD"
+
+                if (!isAllowedLocalHost(hostHeader, expectedPort)) {
+                    wroteHeaders = true
+                    out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.flush()
+                    return
+                }
+
+                if (!path.startsWith("/stream/") || token.isBlank()) {
+                    wroteHeaders = true
+                    out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.flush()
+                    return
+                }
+
+                val reg = lookupRegisteredMedia(token)
                 if (reg == null) {
                     wroteHeaders = true
                     out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
@@ -223,58 +425,11 @@ class LocalMediaStreamingProxy(
                     return
                 }
 
-                val cached = File(cacheDir, "${reg.item.id}.bin")
+                val cached = accountCacheFile(reg.accountId, reg.item.id)
                 if (cached.exists() && cached.length() > 0L) {
-                    val len = cached.length()
-                    val mime = reg.item.mimeType.ifBlank { "application/octet-stream" }
-                    if (rangeHeader != null && rangeHeader.startsWith("bytes=", ignoreCase = true)) {
-                        val spec = rangeHeader.substringAfter('=').substringBefore(',').trim()
-                        val dashIdx = spec.indexOf('-')
-                        val start = if (dashIdx > 0) spec.substring(0, dashIdx).toLongOrNull() ?: 0L else 0L
-                        val endRaw = if (dashIdx >= 0 && dashIdx + 1 < spec.length) spec.substring(dashIdx + 1).toLongOrNull() else null
-                        val safeStart = start.coerceIn(0L, (len - 1L).coerceAtLeast(0L))
-                        val safeEnd = (endRaw ?: (len - 1L)).coerceIn(safeStart, (len - 1L).coerceAtLeast(0L))
-                        val chunkLen = safeEnd - safeStart + 1L
-                        val hdr = buildString {
-                            append("HTTP/1.1 206 Partial Content\r\n")
-                            append("Content-Type: $mime\r\n")
-                            append("Content-Range: bytes $safeStart-$safeEnd/$len\r\n")
-                            append("Content-Length: $chunkLen\r\n")
-                            append("Accept-Ranges: bytes\r\n")
-                            append("Connection: close\r\n\r\n")
-                        }
+                    serveCachedFile(out, cached, reg.item.mimeType.ifBlank { "application/octet-stream" }, rangeHeader, isHead) {
                         wroteHeaders = true
-                        out.write(hdr.toByteArray())
-                        FileInputStream(cached).use { fis ->
-                            var toSkip = safeStart
-                            while (toSkip > 0L) {
-                                val skipped = fis.skip(toSkip)
-                                if (skipped <= 0L) break
-                                toSkip -= skipped
-                            }
-                            var remaining = chunkLen
-                            val buf = ByteArray(16 * 1024)
-                            while (remaining > 0L) {
-                                val n = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                remaining -= n
-                            }
-                        }
-                        out.flush()
-                        return
                     }
-                    val hdr = buildString {
-                        append("HTTP/1.1 200 OK\r\n")
-                        append("Content-Type: $mime\r\n")
-                        append("Content-Length: $len\r\n")
-                        append("Accept-Ranges: bytes\r\n")
-                        append("Connection: close\r\n\r\n")
-                    }
-                    wroteHeaders = true
-                    out.write(hdr.toByteArray())
-                    FileInputStream(cached).use { it.copyTo(out) }
-                    out.flush()
                     return
                 }
 
@@ -283,21 +438,51 @@ class LocalMediaStreamingProxy(
                         reg.item.mimeType.ifBlank { "application/octet-stream" }
                     }
                     val b64 = reg.item.url.substringAfter("base64,", "")
-                    val decoded = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
-                    val hdr = buildString {
-                        append("HTTP/1.1 200 OK\r\n")
-                        append("Content-Type: $mime\r\n")
-                        append("Content-Length: ${decoded.size}\r\n")
-                        append("Connection: close\r\n\r\n")
+                    val tmpCache = File(cacheDir, "${cached.name}.tmp")
+                    var decodedBytes = 0L
+                    var tooLarge = false
+                    Base64InputStream(ByteArrayInputStream(b64.toByteArray(Charsets.US_ASCII)), Base64.DEFAULT).use { decIn ->
+                        FileOutputStream(tmpCache).use { fos ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val n = decIn.read(buf)
+                                if (n < 0) break
+                                decodedBytes += n
+                                if (decodedBytes > MAX_DATA_URI_DECODED_BYTES) {
+                                    tooLarge = true
+                                    break
+                                }
+                                fos.write(buf, 0, n)
+                            }
+                            fos.flush()
+                            runCatching { fos.fd.sync() }
+                        }
                     }
-                    out.write(hdr.toByteArray())
-                    out.write(decoded)
-                    out.flush()
+                    if (tooLarge) {
+                        runCatching { tmpCache.delete() }
+                        val body = "Media payload exceeds 25 MB limit.".toByteArray(Charsets.UTF_8)
+                        wroteHeaders = true
+                        out.write("HTTP/1.1 413 Payload Too Large\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        if (!isHead) out.write(body)
+                        out.flush()
+                        return
+                    }
+                    if (cached.exists()) runCatching { cached.delete() }
+                    if (!tmpCache.renameTo(cached)) {
+                        runCatching { tmpCache.copyTo(cached, overwrite = true) }
+                        runCatching { tmpCache.delete() }
+                    }
+                    trimCacheTo(maxCacheBytes)
+                    serveCachedFile(out, cached, mime, rangeHeader, isHead) {
+                        wroteHeaders = true
+                    }
                     return
                 }
 
                 val client = webClient.httpClientForAccount(reg.accountId)
-                val reqBuilder = Request.Builder().url(reg.item.url).get()
+                val reqBuilder = Request.Builder().url(reg.item.url).apply {
+                    if (isHead && rangeHeader.isNullOrBlank()) head() else get()
+                }
                 if (!rangeHeader.isNullOrBlank()) {
                     reqBuilder.header("Range", rangeHeader)
                 }
@@ -305,11 +490,11 @@ class LocalMediaStreamingProxy(
                     val status = resp.code
                     val rawContentType = resp.header("Content-Type") ?: reg.item.mimeType.ifBlank { "application/octet-stream" }
                     // Reject HTML auth-redirect pages so image/audio players show Fetch Failed — Retry cleanly
-                    if (rawContentType.lowercase().startsWith("text/html") && reg.item.kind.name != "UNKNOWN") {
+                    if (rawContentType.lowercase().startsWith("text/html")) {
                         val body = "Upstream returned HTML auth.".toByteArray(Charsets.UTF_8)
                         wroteHeaders = true
                         out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
-                        out.write(body)
+                        if (!isHead) out.write(body)
                         out.flush()
                         return
                     }
@@ -328,10 +513,15 @@ class LocalMediaStreamingProxy(
                     wroteHeaders = true
                     out.write(hdr.toByteArray())
 
+                    if (isHead) {
+                        out.flush()
+                        return
+                    }
+
                     val bodyStream = resp.body?.byteStream()
                     if (bodyStream != null) {
                         val shouldCacheFull = status == 200 && rangeHeader == null
-                        val tmpCache = if (shouldCacheFull) File(cacheDir, "${reg.item.id}.bin.tmp") else null
+                        val tmpCache = if (shouldCacheFull) File(cacheDir, "${cached.name}.tmp") else null
                         val cacheFos = tmpCache?.let { FileOutputStream(it) }
                         var transferred = 0L
                         val buf = ByteArray(16 * 1024)
@@ -362,6 +552,8 @@ class LocalMediaStreamingProxy(
                         } else if (tmpCache != null && tmpCache.exists()) {
                             runCatching { tmpCache.delete() }
                         }
+                    } else {
+                        out.flush()
                     }
                 }
             } catch (_: Throwable) {
@@ -373,6 +565,171 @@ class LocalMediaStreamingProxy(
                         responseOut?.flush()
                     }
                 }
+            }
+        }
+    }
+
+    private fun serveCachedFile(
+        out: BufferedOutputStream,
+        cached: File,
+        mime: String,
+        rangeHeader: String?,
+        isHead: Boolean,
+        markHeadersWritten: () -> Unit
+    ) {
+        val len = cached.length()
+        if (!rangeHeader.isNullOrBlank()) {
+            when (val parsed = parseByteRangeHeader(rangeHeader, len)) {
+                is ByteRangeResult.Unsatisfiable -> {
+                    val hdr = buildString {
+                        append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+                        append("Content-Range: bytes */$len\r\n")
+                        append("Content-Length: 0\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    markHeadersWritten()
+                    out.write(hdr.toByteArray())
+                    out.flush()
+                    return
+                }
+                is ByteRangeResult.Partial -> {
+                    val chunkLen = parsed.end - parsed.start + 1L
+                    val hdr = buildString {
+                        append("HTTP/1.1 206 Partial Content\r\n")
+                        append("Content-Type: $mime\r\n")
+                        append("Content-Range: bytes ${parsed.start}-${parsed.end}/$len\r\n")
+                        append("Content-Length: $chunkLen\r\n")
+                        append("Accept-Ranges: bytes\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    markHeadersWritten()
+                    out.write(hdr.toByteArray())
+                    if (!isHead) {
+                        FileInputStream(cached).use { fis ->
+                            skipExact(fis, parsed.start)
+                            var remaining = chunkLen
+                            val buf = ByteArray(16 * 1024)
+                            while (remaining > 0L) {
+                                val n = fis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                remaining -= n
+                            }
+                        }
+                    }
+                    out.flush()
+                    return
+                }
+            }
+        }
+
+        val hdr = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: $mime\r\n")
+            append("Content-Length: $len\r\n")
+            append("Accept-Ranges: bytes\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        markHeadersWritten()
+        out.write(hdr.toByteArray())
+        if (!isHead) {
+            FileInputStream(cached).use { it.copyTo(out) }
+        }
+        out.flush()
+    }
+
+    internal fun accountCacheFile(accountId: String, mediaId: String): File {
+        val accHash = accountHash(accountId)
+        val itemHash = sha256Hex("${accountId.ifBlank { "default" }}:$mediaId").take(32)
+        return File(cacheDir, "${accHash}_${itemHash}.bin")
+    }
+
+    private fun accountHash(accountId: String): String =
+        sha256Hex(accountId.ifBlank { "default" }).take(16)
+
+    private fun persistDurableEntry(accountId: String, item: GeminiMediaItem) {
+        val key = "$accountId::${item.id}"
+        synchronized(durableRefsLock) {
+            if (durableRefs.size >= MAX_DURABLE_REFS && !durableRefs.containsKey(key)) {
+                val oldestKey = durableRefs.keys.firstOrNull()
+                if (oldestKey != null) durableRefs.remove(oldestKey)
+            }
+            durableRefs[key] = RegisteredMedia(accountId, item)
+            writeDurableRefsToDiskLocked()
+        }
+    }
+
+    private fun findDurableEntry(accountId: String, mediaId: String): RegisteredMedia? {
+        synchronized(durableRefsLock) {
+            return durableRefs["$accountId::$mediaId"]
+        }
+    }
+
+    private fun resolveDurableRef(uri: String): RegisteredMedia? {
+        val stripped = uri.removePrefix("aio-media-ref://")
+        val acc = Uri.decode(stripped.substringBefore('/'))
+        val mid = Uri.decode(stripped.substringAfter('/', ""))
+        if (acc.isBlank() || mid.isBlank()) return null
+        return findDurableEntry(acc, mid)
+    }
+
+    private fun loadDurableRefsFromDisk() {
+        synchronized(durableRefsLock) {
+            if (!durableRefsFile.exists()) return
+            runCatching {
+                val root = JSONObject(durableRefsFile.readText(Charsets.UTF_8))
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val obj = root.optJSONObject(k) ?: continue
+                    val acc = obj.optString("accountId").ifBlank { "default" }
+                    val id = obj.optString("id")
+                    val url = obj.optString("url")
+                    if (id.isNotBlank() && url.isNotBlank()) {
+                        val kind = runCatching { GeminiMediaKind.valueOf(obj.optString("kind", GeminiMediaKind.IMAGE.name)) }
+                            .getOrDefault(GeminiMediaKind.IMAGE)
+                        durableRefs[k] = RegisteredMedia(
+                            accountId = acc,
+                            item = GeminiMediaItem(
+                                id = id,
+                                kind = kind,
+                                url = url,
+                                title = obj.optString("title"),
+                                mimeType = obj.optString("mimeType"),
+                                coverArtUrl = obj.optString("coverArtUrl"),
+                                altText = obj.optString("altText")
+                            ),
+                            registeredAtMillis = obj.optLong("registeredAtMillis", System.currentTimeMillis())
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun writeDurableRefsToDiskLocked() {
+        runCatching {
+            durableRefsFile.parentFile?.mkdirs()
+            val root = JSONObject()
+            durableRefs.forEach { (k, reg) ->
+                root.put(k, JSONObject().apply {
+                    put("accountId", reg.accountId)
+                    put("id", reg.item.id)
+                    put("kind", reg.item.kind.name)
+                    put("url", reg.item.url)
+                    put("title", reg.item.title)
+                    put("mimeType", reg.item.mimeType)
+                    put("coverArtUrl", reg.item.coverArtUrl)
+                    put("altText", reg.item.altText)
+                    put("registeredAtMillis", reg.registeredAtMillis)
+                })
+            }
+            val tmp = File(durableRefsFile.parentFile, "${durableRefsFile.name}.tmp")
+            tmp.writeText(root.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(durableRefsFile)) {
+                tmp.copyTo(durableRefsFile, overwrite = true)
+                tmp.delete()
             }
         }
     }
@@ -398,6 +755,71 @@ class LocalMediaStreamingProxy(
             "ogg" in m -> "ogg"
             "mp3" in m || "mpeg" in m -> "mp3"
             else -> "bin"
+        }
+    }
+
+    companion object {
+        const val MAX_REGISTRY_ENTRIES = 256
+        const val MAX_DURABLE_REFS = 256
+        const val TOKEN_TTL_MS = 2L * 60L * 60L * 1000L
+        const val MAX_DATA_URI_DECODED_BYTES = 25L * 1024L * 1024L
+
+        internal fun isAllowedLocalHost(hostHeader: String?, expectedPort: Int): Boolean {
+            if (hostHeader.isNullOrBlank()) return false
+            val norm = hostHeader.trim().lowercase()
+            return norm == "127.0.0.1:$expectedPort" || norm == "localhost:$expectedPort"
+        }
+
+        internal fun parseByteRangeHeader(rangeHeader: String, totalLength: Long): ByteRangeResult {
+            if (totalLength <= 0L) return ByteRangeResult.Unsatisfiable
+            val trimmed = rangeHeader.trim()
+            if (!trimmed.startsWith("bytes=", ignoreCase = true)) return ByteRangeResult.Unsatisfiable
+            val spec = trimmed.substringAfter('=').substringBefore(',').trim()
+            val dashIdx = spec.indexOf('-')
+            if (dashIdx < 0 || spec.indexOf('-', dashIdx + 1) >= 0) return ByteRangeResult.Unsatisfiable
+
+            val startStr = spec.substring(0, dashIdx).trim()
+            val endStr = spec.substring(dashIdx + 1).trim()
+
+            return when {
+                startStr.isEmpty() && endStr.isEmpty() -> ByteRangeResult.Unsatisfiable
+                startStr.isEmpty() -> {
+                    // RFC 7233 suffix-byte-range-spec: bytes=-N
+                    val suffixLen = endStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+                    if (suffixLen <= 0L) return ByteRangeResult.Unsatisfiable
+                    val start = (totalLength - suffixLen).coerceAtLeast(0L)
+                    ByteRangeResult.Partial(start, totalLength - 1L)
+                }
+                endStr.isEmpty() -> {
+                    val start = startStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+                    if (start < 0L || start >= totalLength) return ByteRangeResult.Unsatisfiable
+                    ByteRangeResult.Partial(start, totalLength - 1L)
+                }
+                else -> {
+                    val start = startStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+                    val end = endStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+                    if (start < 0L || start >= totalLength || end < start) return ByteRangeResult.Unsatisfiable
+                    ByteRangeResult.Partial(start, end.coerceAtMost(totalLength - 1L))
+                }
+            }
+        }
+
+        internal fun skipExact(fis: FileInputStream, bytesToSkip: Long) {
+            var remaining = bytesToSkip
+            while (remaining > 0L) {
+                val skipped = fis.skip(remaining)
+                if (skipped <= 0L) {
+                    if (fis.read() < 0) break
+                    remaining--
+                } else {
+                    remaining -= skipped
+                }
+            }
+        }
+
+        private fun sha256Hex(value: String): String {
+            val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            return bytes.joinToString("") { "%02x".format(it) }
         }
     }
 }

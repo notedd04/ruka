@@ -347,9 +347,9 @@ class AioLocalShellEngine(
         rawCmd: String
     ): ShellExecOutput {
         val cwd = formatCwd(projectId, projectDir)
-        // Support `echo "..." > path` redirection safely with elevation + cross-project checks
+        val segments = splitOutsideQuotes(rawCmd, '|').map { it.trim() }.filter { it.isNotBlank() }
         val redirIdx = rawCmd.indexOf(" > ")
-        if (redirIdx > 0 && !rawCmd.contains('|')) {
+        if (redirIdx > 0 && segments.size == 1) {
             val left = rawCmd.substring(0, redirIdx).trim()
             val rightPath = rawCmd.substring(redirIdx + 3).trim().trim('"', '\'')
             val tokens = tokenizeArgs(left)
@@ -382,7 +382,6 @@ class AioLocalShellEngine(
             }
         }
 
-        val segments = rawCmd.split('|').map { it.trim() }.filter { it.isNotBlank() }
         if (segments.isEmpty()) return ShellExecOutput(1, "dusk: empty segment", "Empty command", cwd)
         var current = executeBaseCommand(projectId, projectDir, segments.first())
         for (pipeSeg in segments.drop(1)) {
@@ -390,6 +389,34 @@ class AioLocalShellEngine(
             current = applyPipeFilter(current.output, pipeSeg, formatCwd(projectId, projectDir))
         }
         return current
+    }
+
+    private fun splitOutsideQuotes(input: String, delimiter: Char): List<String> {
+        val parts = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inSingle = false
+        var inDouble = false
+        var i = 0
+        while (i < input.length) {
+            val c = input[i]
+            when {
+                c == '\\' && inDouble && i + 1 < input.length -> {
+                    cur.append(c).append(input[i + 1])
+                    i += 2
+                    continue
+                }
+                c == '\'' && !inDouble -> { inSingle = !inSingle; cur.append(c) }
+                c == '"' && !inSingle -> { inDouble = !inDouble; cur.append(c) }
+                c == delimiter && !inSingle && !inDouble -> {
+                    parts += cur.toString()
+                    cur.setLength(0)
+                }
+                else -> cur.append(c)
+            }
+            i++
+        }
+        parts += cur.toString()
+        return parts
     }
 
     private fun applyPipeFilter(input: String, pipeSeg: String, cwdDisplay: String): ShellExecOutput {
@@ -949,10 +976,12 @@ class AioLocalShellEngine(
                     append("Used: ${quota.formattedUsed()} / ${quota.formattedMax()} (${String.format(Locale.US, "%.2f%%", quota.usedPercent)}) | Projects: ${quota.projectCount}\n")
                     append("Project: ${manifest?.title ?: effectiveDir.name} (id=${manifest?.projectId ?: effectiveProjectId}, rev=r${manifest?.currentRevision ?: 1}, status=${manifest?.status ?: "active"})\n")
                     append("Storage Backend: ${manifest?.storageBackend ?: "dusk_local"}")
-                    if (!manifest?.remoteRef.isNullOrBlank()) append(" (${manifest?.remoteRef})")
+                    val remoteRef = manifest?.remoteRef.orEmpty()
+                    if (remoteRef.isNotBlank()) append(" ($remoteRef)")
                     append("\nEntry: ${manifest?.normalizedMainPath() ?: "src/index.html"} | Files: ${files.size}")
-                    if (!manifest?.movedToProjectId.isNullOrBlank()) {
-                        append("\nLineage: Moved -> ${manifest?.movedToProjectId} (${manifest?.movedNote})")
+                    val movedTo = manifest?.movedToProjectId.orEmpty()
+                    if (movedTo.isNotBlank()) {
+                        append("\nLineage: Moved -> $movedTo (${manifest?.movedNote.orEmpty()})")
                     }
                 }
                 ShellExecOutput(0, out, "dusk status", cwd)
@@ -1007,15 +1036,13 @@ class AioLocalShellEngine(
 
             "rollback" -> {
                 val snapId = args.getOrNull(1).orEmpty().ifBlank { "latest" }
-                val restored = vfs.readSnapshotContent(effectiveProjectId, snapId)
-                    ?: return ShellExecOutput(1, "dusk rollback: snapshot '$snapId' not found", "rollback failed", cwd)
-                val (rec, oldText) = restored
-                vfs.syncSourceFileToVfs(effectiveProjectId, rec.relativePath, oldText, advancePatchCounter = true, advanceRevision = true)
-                val cachedTarget = fileCache.listProjectFiles(effectiveProjectId).firstOrNull {
-                    vfs.normalizeToVfsRelativePath(it.path) == rec.relativePath
-                }?.path ?: rec.relativePath
-                fileCache.cacheFile(effectiveProjectId, cachedTarget, oldText, markRead = true)
-                ShellExecOutput(0, "Restored ${rec.relativePath} from snapshot ${rec.id} (${rec.contentHash.take(8)})", "dusk rollback", cwd)
+                val outcome = patchEngine.rollbackFile(effectiveProjectId, snapId)
+                ShellExecOutput(
+                    exitCode = if (outcome.success) 0 else 1,
+                    output = outcome.message,
+                    summary = if (outcome.success) "dusk rollback" else "rollback failed",
+                    currentCwd = cwd
+                )
             }
 
             "check" -> {
@@ -1344,6 +1371,27 @@ class AioLocalShellEngine(
                 val st = mgr.loadOrRehydrate(projectId)
                 ShellExecOutput(0, mgr.formatRoadmapForDisplay(st), "aio plan show", cwd)
             }
+            "approve" -> {
+                val res = mgr.approvePlan(projectId)
+                ShellExecOutput(if (res.ok) 0 else 1, res.message, "aio plan approve", cwd)
+            }
+            "retry" -> {
+                val pointId = args.getOrNull(1)?.trim().orEmpty()
+                if (pointId.isBlank()) {
+                    return ShellExecOutput(1, "usage: aio plan retry <P1>", "missing pointId", cwd)
+                }
+                val st = mgr.retryBlockedPoint(projectId, pointId)
+                ShellExecOutput(0, mgr.formatRoadmapForDisplay(st), "aio plan retry $pointId", cwd)
+            }
+            "skip" -> {
+                val pointId = args.getOrNull(1)?.trim().orEmpty()
+                if (pointId.isBlank()) {
+                    return ShellExecOutput(1, "usage: aio plan skip <P1> [reason]", "missing pointId", cwd)
+                }
+                val reason = args.drop(2).joinToString(" ").trim().ifBlank { "Skipped via shell" }
+                val res = mgr.skipBlockedPoint(projectId, pointId, reason)
+                ShellExecOutput(if (res.ok) 0 else 1, res.message, "aio plan skip $pointId", cwd)
+            }
             "update" -> {
                 val pointId = args.getOrNull(1)?.trim().orEmpty()
                 val rawStatus = args.getOrNull(2)?.trim()?.lowercase().orEmpty()
@@ -1367,8 +1415,12 @@ class AioLocalShellEngine(
                     evidence = evidence,
                     verificationCheck = { pt ->
                         val checkCmd = pt.checkHint.trim().ifBlank { "aio check" }
-                        val checkRes = execute(projectId, checkCmd)
-                        (checkRes.exitCode == 0) to (evidence.ifBlank { checkRes.summary })
+                        if (checkCmd.lowercase().startsWith("aio plan")) {
+                            false to "Recursive 'aio plan' check command is not allowed"
+                        } else {
+                            val checkRes = execute(projectId, checkCmd)
+                            (checkRes.exitCode == 0) to (evidence.ifBlank { checkRes.summary })
+                        }
                     }
                 )
                 ShellExecOutput(if (res.ok) 0 else 1, res.message, "aio plan update $pointId", cwd)

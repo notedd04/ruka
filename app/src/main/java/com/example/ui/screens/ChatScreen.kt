@@ -210,11 +210,9 @@ import com.example.ui.components.OffloadedTaskCard
 import com.example.ui.components.PaidApprovalDialog
 import com.example.ui.components.ProviderEmblemIcon
 import com.example.ui.components.ReasoningStatusHeader
-import com.example.ui.components.ReasoningStatusParser
 import com.example.ui.components.StudioIconKind
-import com.example.ui.components.SummaryTimelineSheet
 import com.example.ui.components.ThumbnailLifecycleState
-import com.example.ui.components.TimelineStepNode
+import com.example.ui.components.WorkSummarySheet
 import com.example.ui.components.parseCitationsJson
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
@@ -475,6 +473,9 @@ fun ChatScreen(
     pendingPlanProposal: PlanProposalUi? = null,
     onRevisePlan: (feedback: String) -> Unit = {},
     onDismissPlanProposal: () -> Unit = {},
+    restoredComposerDraft: String? = null,
+    onConsumeRestoredDraft: () -> Unit = {},
+    activeStepExecution: com.example.viewmodel.ActiveStepExecution? = null,
     firstProjectStoragePromptVisible: Boolean = false,
     defaultStorageBackend: ProjectStorageBackend = ProjectStorageBackend.DUSK_LOCAL,
     onSelectFirstProjectStorage: (ProjectStorageBackend) -> Unit = {},
@@ -495,12 +496,18 @@ fun ChatScreen(
     onSyncRemoteChats: (() -> Unit)? = null,
     geminiConnectionMode: com.example.data.local.GeminiConnectionMode = com.example.data.local.GeminiConnectionMode.WEB_SESSION,
     activeWebAccountId: String = "",
+    dockedCallTray: (@Composable () -> Unit)? = null,
     recoverableJournal: com.example.gemini.android.RequestJournalEntry? = null,
     onContinueRecoveredJournal: () -> Unit = {},
     onRetryRecoveredJournal: () -> Unit = {},
     onDismissRecoveredJournal: () -> Unit = {},
+    agentEvents: List<com.example.engine.AgentEvent> = emptyList(),
+    interruptedRuns: List<com.example.engine.RecoverableAgentRun> = emptyList(),
+    onResumeInterruptedRun: (com.example.engine.RecoverableAgentRun) -> Unit = {},
+    onDismissInterruptedRun: (String) -> Unit = {},
     onDismissRateLimitAsk: () -> Unit = {},
     onDeleteConversationWithRemote: ((String, Boolean) -> Unit)? = null,
+    onRetryError: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -546,6 +553,13 @@ fun ChatScreen(
         if (!transcribedDraft.isNullOrBlank()) {
             composerInput = if (composerInput.isBlank()) transcribedDraft else "$composerInput $transcribedDraft"
             onConsumeTranscribedDraft()
+        }
+    }
+
+    LaunchedEffect(restoredComposerDraft) {
+        if (!restoredComposerDraft.isNullOrBlank()) {
+            composerInput = restoredComposerDraft
+            onConsumeRestoredDraft()
         }
     }
 
@@ -1004,6 +1018,68 @@ fun ChatScreen(
                 color = MaterialTheme.colorScheme.outlineVariant
             )
 
+            if (interruptedRuns.isNotEmpty() && !isGenerating) {
+                val topRun = interruptedRuns.first()
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("interrupted_run_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Interrupted task recovered",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        val checkpointTitle = topRun.nextPendingStep?.title?.takeIf { it.isNotBlank() }
+                        val promptPreview = topRun.run.prompt.trim().take(120)
+                        val detailLine = buildString {
+                            if (promptPreview.isNotBlank()) append(promptPreview)
+                            if (!checkpointTitle.isNullOrBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append("Checkpoint: ").append(checkpointTitle)
+                            }
+                        }.ifBlank { "An earlier project task was interrupted before finishing." }
+                        Text(
+                            text = detailLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            androidx.compose.material3.Button(
+                                onClick = { onResumeInterruptedRun(topRun) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("interrupted_run_resume_btn")
+                            ) {
+                                Text("Resume")
+                            }
+                            TextButton(
+                                onClick = { onDismissInterruptedRun(topRun.run.runId) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("interrupted_run_dismiss_btn")
+                            ) {
+                                Text("Dismiss")
+                            }
+                        }
+                    }
+                }
+            }
+
             if (recoverableJournal != null && !isGenerating) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1079,14 +1155,20 @@ fun ChatScreen(
                             "403" in lower
                     }
                 }
+                val retryCallback = onRetryError ?: onRegenerate
                 ErrorBanner(
                     message = chatError,
                     onDismiss = onDismissError,
-                    actionLabel = if (isAppCheckOrTokenError) "Setup Free Gemini Key" else null,
+                    actionLabel = if (isAppCheckOrTokenError) "Setup Free Gemini Key" else if (!isGenerating) "Retry" else null,
                     onAction = if (isAppCheckOrTokenError) {
                         {
                             onDismissError()
                             onOpenProviderSetup(ProviderId.GEMINI)
+                        }
+                    } else if (!isGenerating) {
+                        {
+                            onDismissError()
+                            retryCallback()
                         }
                     } else null,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -1779,9 +1861,49 @@ fun ChatScreen(
                                     }
                                 )
 
+                                val activeStep = activeStepExecution
+                                if (activeStep != null) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("active_step_sequencer_badge")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                            )
+                                            Text(
+                                                text = "Step ${activeStep.stepIndex}/${activeStep.totalSteps} · ${activeStep.pointId} · ${activeStep.title}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+
                                 val isImageGenTool = remember(activeToolStatus) {
                                     val lower = activeToolStatus.orEmpty().lowercase()
-                                    lower.isNotBlank() && ("image" in lower || "art" in lower || "illustration" in lower || "draw" in lower || "paint" in lower)
+                                    lower.isNotBlank() && (
+                                        lower.contains("generate_image") ||
+                                            lower.contains("create_image") ||
+                                            lower.contains("image_generation") ||
+                                            lower.startsWith("running generate_image") ||
+                                            lower.startsWith("auto-running generate_image")
+                                        )
                                 }
 
                                 val latestPromptForDraft = remember(messages) {
@@ -1905,6 +2027,20 @@ fun ChatScreen(
                                 },
                                 onContinueOnSite = onContinueOnGeminiSite,
                                 modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    val inlineProposal = pendingPlanProposal?.takeIf {
+                        activeConversationId == null || it.conversationId == activeConversationId
+                    }
+                    if (!isGenerating && inlineProposal != null) {
+                        item(key = "inline_plan_proposal_${inlineProposal.projectId}_${inlineProposal.title}") {
+                            InlinePlanProposalCard(
+                                proposal = inlineProposal,
+                                onDismiss = onDismissPlanProposal,
+                                onRevisePlan = onRevisePlan,
+                                onProceedPlan = onProceedPlan
                             )
                         }
                     }
@@ -2042,31 +2178,7 @@ fun ChatScreen(
                 }
             }
 
-            // Active Armed Modes
-            if (searchGroundingEnabled || highThinkingEnabled) {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (searchGroundingEnabled) {
-                        AssistChip(
-                            onClick = onToggleSearchGrounding,
-                            label = { Text("Web Search ×") },
-                            leadingIcon = { Icon(Icons.Outlined.Public, null, Modifier.size(15.dp)) }
-                        )
-                    }
-                    if (highThinkingEnabled) {
-                        AssistChip(
-                            onClick = onToggleHighThinking,
-                            label = { Text("Deep Think ×") },
-                            leadingIcon = { Icon(Icons.Outlined.Psychology, null, Modifier.size(15.dp)) }
-                        )
-                    }
-                }
-            }
+            // Consolidated mode chip bar rendered cleanly once below before composer
 
             // Compact horizontal attachment tray (<= 6 visible + View all)
             if (pendingAttachments.isNotEmpty()) {
@@ -2131,7 +2243,7 @@ fun ChatScreen(
                                     .testTag("chat_attachment_remove_$idx")
                             ) {
                                 Surface(
-                                    color = Color(0xCC0F172A),
+                                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.85f),
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .padding(4.dp)
@@ -2141,7 +2253,7 @@ fun ChatScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.Close,
                                             contentDescription = stringResource(R.string.cd_remove_attachment),
-                                            tint = Color.White,
+                                            tint = MaterialTheme.colorScheme.inverseOnSurface,
                                             modifier = Modifier.size(12.dp)
                                         )
                                     }
@@ -2285,363 +2397,19 @@ fun ChatScreen(
                 }
             }
 
-            // Redesigned Plan Proposal Blueprint Card (inline revise, full step list, rendered markdown preview, dismiss)
-            val activeProposal = pendingPlanProposal
-            if (activeProposal != null) {
-                var showInlineRevise by remember(activeProposal.projectId, activeProposal.title) { mutableStateOf(false) }
-                var showFullMarkdown by remember(activeProposal.projectId, activeProposal.title) { mutableStateOf(false) }
-                var reviseText by remember(activeProposal.projectId, activeProposal.title) { mutableStateOf("") }
-
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
-                    shape = RoundedCornerShape(20.dp),
+            if (dockedCallTray != null) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 760.dp)
                         .align(Alignment.CenterHorizontally)
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                        .testTag("plan_proposal_card")
                 ) {
-                    Column(
-                        modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        // Calm editorial header row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Assignment,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(
-                                        text = activeProposal.title.ifBlank { "Implementation Plan" },
-                                        style = MaterialTheme.typography.titleSmall.copy(
-                                            fontFamily = SpaceGroteskFamily,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 15.sp
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = if (activeProposal.milestones.isNotEmpty()) {
-                                            "${activeProposal.milestones.size} ${if (activeProposal.milestones.size == 1) "milestone" else "milestones"} · Proposed"
-                                        } else {
-                                            "Proposed blueprint · Ready to review"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = onDismissPlanProposal,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("plan_proposal_dismiss_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Dismiss plan proposal",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-
-                        if (activeProposal.milestones.isNotEmpty()) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.padding(end = 8.dp)
-                            )
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(0.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 8.dp)
-                                    .heightIn(max = 204.dp)
-                                    .verticalScroll(rememberScrollState())
-                            ) {
-                                activeProposal.milestones.forEachIndexed { idx, ms ->
-                                    val isLast = idx == activeProposal.milestones.lastIndex
-                                    val indexNum = "%02d".format(idx + 1)
-                                    val rawId = ms.id.ifBlank { "P${idx + 1}" }
-                                    val cleanLabel = ms.label
-                                        .removePrefix("$rawId ")
-                                        .removePrefix("${rawId}: ")
-                                        .removePrefix("$rawId — ")
-                                        .trim()
-                                        .ifBlank { ms.label }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(IntrinsicSize.Min),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            modifier = Modifier.width(24.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(top = 2.dp)
-                                                    .size(22.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = indexNum,
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontFamily = JetBrainsMonoFamily,
-                                                        fontWeight = FontWeight.Medium,
-                                                        fontSize = 9.sp,
-                                                        fontFeatureSettings = "tnum"
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                            if (!isLast) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .width(1.dp)
-                                                        .weight(1f)
-                                                        .padding(vertical = 3.dp)
-                                                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
-                                                )
-                                            }
-                                        }
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(top = 2.dp, bottom = if (isLast) 2.dp else 12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            Text(
-                                                text = cleanLabel,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontWeight = FontWeight.Medium,
-                                                    fontSize = 13.5.sp
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (ms.detail.isNotBlank()) {
-                                                Text(
-                                                    text = ms.detail,
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Expandable rendered Markdown plan details
-                        if (activeProposal.markdown.isNotBlank()) {
-                            Surface(
-                                color = Color.Transparent,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 8.dp)
-                                    .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { showFullMarkdown = !showFullMarkdown }
-                                    .testTag("plan_proposal_expand_md_btn")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 4.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (showFullMarkdown) "Hide details" else "Read full plan",
-                                        style = MaterialTheme.typography.labelLarge.copy(
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 13.sp
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Icon(
-                                        imageVector = if (showFullMarkdown) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            AnimatedVisibility(visible = showFullMarkdown) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(end = 8.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = 220.dp)
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(14.dp)
-                                    ) {
-                                        MarkdownMessageContent(
-                                            markdown = activeProposal.markdown,
-                                            isStreaming = false,
-                                            foldLongReplies = false
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Inline revise input with quick refinement prompts
-                        AnimatedVisibility(visible = showInlineRevise) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(end = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf("Simpler scope", "More modular", "Add tests").forEach { quick ->
-                                        Surface(
-                                            onClick = {
-                                                reviseText = if (reviseText.isBlank()) quick else "$reviseText, $quick"
-                                            },
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Text(
-                                                text = quick,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = reviseText,
-                                    onValueChange = { reviseText = it },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 84.dp)
-                                        .testTag("plan_revise_input"),
-                                    placeholder = { Text("Describe changes to steps, architecture, or files…") },
-                                    maxLines = 4,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                            }
-                        }
-
-                        // Clean balanced action footer (48dp touch targets)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (showInlineRevise) {
-                                TextButton(
-                                    onClick = {
-                                        showInlineRevise = false
-                                        reviseText = ""
-                                    },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("plan_revise_cancel_btn")
-                                ) {
-                                    Text("Cancel")
-                                }
-                                Spacer(Modifier.weight(1f))
-                                Button(
-                                    onClick = {
-                                        val feedback = reviseText.trim()
-                                        if (feedback.isNotBlank()) {
-                                            showInlineRevise = false
-                                            reviseText = ""
-                                            onRevisePlan(feedback)
-                                        }
-                                    },
-                                    enabled = reviseText.trim().isNotBlank(),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("plan_revise_submit_btn")
-                                ) {
-                                    Text("Apply revision", maxLines = 1, softWrap = false)
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { showInlineRevise = true },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("plan_proposal_revise_btn")
-                                ) {
-                                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.plan_proposal_revise_cta), maxLines = 1, softWrap = false)
-                                }
-                                Button(
-                                    onClick = onProceedPlan,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("plan_proposal_proceed_btn")
-                                ) {
-                                    Text(stringResource(R.string.roadmap_proceed_cta), maxLines = 1, softWrap = false)
-                                    Spacer(Modifier.width(6.dp))
-                                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                    }
+                    dockedCallTray()
                 }
-            } else if (planModeEnabled || highThinkingEnabled || searchGroundingEnabled) {
-                // Spec §10.4: One slim row of mode chips (Plan, Deep think, Web search) above the input, each dismissible
+            }
+
+            // One slim row of active mode chips above the input, always visible independently of inline plan cards
+            if (planModeEnabled || highThinkingEnabled || searchGroundingEnabled) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -3586,34 +3354,10 @@ fun ChatScreen(
 
     summarySheetConfig?.let { cfg ->
         val trace = if (cfg.isStreaming) streamingReasoning else cfg.reasoningTrace
-        val content = if (cfg.isStreaming) streamingContent else cfg.content
-        val streamActive = cfg.isStreaming && isGenerating
-        val nodes = remember(trace, content, streamActive, activeToolStatus) {
-            ReasoningStatusParser.buildTimelineNodes(
-                reasoningTrace = trace,
-                streamingContent = content,
-                isStreaming = streamActive,
-                activeToolStatus = if (streamActive) activeToolStatus else null
-            ).ifEmpty {
-                listOf(
-                    TimelineStepNode(
-                        label = if (streamActive) (activeToolStatus ?: "Thinking") else "Completed reasoning turn",
-                        isActive = streamActive
-                    )
-                )
-            }
-        }
-        SummaryTimelineSheet(
-            nodes = nodes,
-            rawTrace = trace,
-            isActive = streamActive,
-            roadmapMilestones = roadmapState?.milestones.orEmpty(),
+        WorkSummarySheet(
+            events = agentEvents,
+            thinkingTrace = trace,
             planPoints = roadmapState?.planPoints.orEmpty(),
-            activityByPoint = roadmapState?.activityByPoint.orEmpty(),
-            planPhaseLabel = roadmapState?.planPhaseName.orEmpty(),
-            isCurrentProjectPlan = roadmapState?.planPoints?.isNotEmpty() == true,
-            developerMode = developerMode,
-            title = stringResource(R.string.summary_sheet_title),
             onDismiss = { summarySheetConfig = null }
         )
     }
@@ -4225,3 +3969,361 @@ private fun QuickDeviceScheduleDialog(
         }
     )
 }
+
+@Composable
+private fun InlinePlanProposalCard(
+    proposal: PlanProposalUi,
+    onDismiss: () -> Unit,
+    onRevisePlan: (String) -> Unit,
+    onProceedPlan: () -> Unit
+) {
+    var expandedSteps by remember(proposal.projectId, proposal.title) { mutableStateOf(true) }
+    var showInlineRevise by remember(proposal.projectId, proposal.title) { mutableStateOf(false) }
+    var showFullMarkdown by remember(proposal.projectId, proposal.title) { mutableStateOf(false) }
+    var reviseText by remember(proposal.projectId, proposal.title) { mutableStateOf("") }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .testTag("plan_proposal_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { expandedSteps = !expandedSteps }
+                        .testTag("plan_proposal_collapse_toggle"),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Assignment,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = proposal.title.ifBlank { "Implementation Plan" },
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = SpaceGroteskFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (proposal.milestones.isNotEmpty()) {
+                                "${proposal.milestones.size} ${if (proposal.milestones.size == 1) "step" else "steps"} · Tap to ${if (expandedSteps) "collapse" else "expand"}"
+                            } else {
+                                "Proposed blueprint · Ready to review"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("plan_proposal_dismiss_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Dismiss plan proposal",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expandedSteps && proposal.milestones.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp)
+                ) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    )
+                    proposal.milestones.forEachIndexed { idx, ms ->
+                        val isLast = idx == proposal.milestones.lastIndex
+                        val indexNum = "%02d".format(idx + 1)
+                        val rawId = ms.id.ifBlank { "P${idx + 1}" }
+                        val cleanLabel = ms.label
+                            .removePrefix("$rawId ")
+                            .removePrefix("${rawId}: ")
+                            .removePrefix("$rawId — ")
+                            .trim()
+                            .ifBlank { ms.label }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.width(24.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = indexNum,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 9.sp,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                if (!isLast) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(1.dp)
+                                            .weight(1f)
+                                            .padding(vertical = 3.dp)
+                                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(top = 2.dp, bottom = if (isLast) 2.dp else 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = cleanLabel,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 13.5.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (ms.detail.isNotBlank()) {
+                                    Text(
+                                        text = ms.detail,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (expandedSteps && proposal.markdown.isNotBlank()) {
+                Surface(
+                    color = Color.Transparent,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { showFullMarkdown = !showFullMarkdown }
+                        .testTag("plan_proposal_expand_md_btn")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (showFullMarkdown) "Hide details" else "Read full plan",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp
+                            ),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Icon(
+                            imageVector = if (showFullMarkdown) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = showFullMarkdown) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp)
+                        ) {
+                            MarkdownMessageContent(
+                                markdown = proposal.markdown,
+                                isStreaming = false,
+                                foldLongReplies = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showInlineRevise) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("Simpler scope", "More modular", "Add tests").forEach { quick ->
+                            Surface(
+                                onClick = {
+                                    reviseText = if (reviseText.isBlank()) quick else "$reviseText, $quick"
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text(
+                                    text = quick,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = reviseText,
+                        onValueChange = { reviseText = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 84.dp)
+                            .testTag("plan_revise_input"),
+                        placeholder = { Text("Describe changes to steps, architecture, or files…") },
+                        maxLines = 4,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showInlineRevise) {
+                    TextButton(
+                        onClick = {
+                            showInlineRevise = false
+                            reviseText = ""
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("plan_revise_cancel_btn")
+                    ) {
+                        Text("Cancel")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            val feedback = reviseText.trim()
+                            if (feedback.isNotBlank()) {
+                                showInlineRevise = false
+                                reviseText = ""
+                                onRevisePlan(feedback)
+                            }
+                        },
+                        enabled = reviseText.trim().isNotBlank(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("plan_revise_submit_btn")
+                    ) {
+                        Text("Apply revision", maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { showInlineRevise = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("plan_proposal_revise_btn")
+                    ) {
+                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.plan_proposal_revise_cta), maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = onProceedPlan,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("plan_proposal_proceed_btn")
+                    ) {
+                        Text(stringResource(R.string.roadmap_proceed_cta), maxLines = 1, softWrap = false)
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+

@@ -77,6 +77,13 @@ class EncryptedKeyVault(context: Context) {
         }
     }
 
+    fun clearAllSecrets() {
+        runCatching {
+            prefs.edit().clear().apply()
+            _statuses.value = computeFastStatuses()
+        }
+    }
+
     fun getCustomKey(alias: String): String {
         val clean = alias.trim()
         if (clean.isEmpty()) return ""

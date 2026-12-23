@@ -119,7 +119,7 @@ fun safeFirebaseUserFlow(context: Context): Flow<FirebaseUser?> {
 fun isNetworkOnline(context: Context): Boolean {
     val cm = runCatching {
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-    }.getOrNull() ?: return true
+    }.getOrNull() ?: return false
     return runCatching {
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
@@ -130,7 +130,7 @@ fun isNetworkOnline(context: Context): Boolean {
             true
         }
         hasInternet && notSuspended
-    }.getOrDefault(true)
+    }.getOrDefault(false)
 }
 
 private tailrec fun Context?.findActivity(): Activity? = when (this) {
@@ -289,6 +289,7 @@ fun signOutGoogle(
     credentialManager: CredentialManager?,
     scope: CoroutineScope,
     context: Context? = null,
+    clearThirdPartyVaultKeys: Boolean = false,
     onBeforeFirebaseSignOut: suspend () -> Unit = {},
     onSignOutComplete: () -> Unit = {}
 ) {
@@ -303,6 +304,17 @@ fun signOutGoogle(
                 workspaceTokenCache.clear()
                 workspaceNegativeOutcomeCache.clear()
                 runCatching { Firebase.auth.signOut() }
+                if (context != null) {
+                    val appCtx = context.applicationContext
+                    runCatching {
+                        val container = com.example.core.AioContainer.getInstance(appCtx)
+                        container.webSessionVault.clearAllSessions()
+                        container.localMediaProxy.clearAllForSignOut()
+                        if (clearThirdPartyVaultKeys) {
+                            container.keyVault.clearAllSecrets()
+                        }
+                    }
+                }
                 com.example.engine.AioAuthEventBus.clearWebAuthData(context)
                 onSignOutComplete()
             }

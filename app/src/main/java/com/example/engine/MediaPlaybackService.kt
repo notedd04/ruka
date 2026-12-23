@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -472,15 +473,30 @@ class MediaPlaybackService : Service() {
             .setContentText(track?.let { "${it.artist} · ${it.album}" } ?: "Ready to play")
             .setContentIntent(openIntent)
             .setOngoing(snap.isPlaying)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous, "Previous", prevIntent).build())
             .addAction(
                 Notification.Action.Builder(
-                    if (snap.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                    Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+                    "Previous",
+                    prevIntent
+                ).build()
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(
+                        this,
+                        if (snap.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+                    ),
                     if (snap.isPlaying) "Pause" else "Play",
                     toggleIntent
                 ).build()
             )
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_next, "Next", nextIntent).build())
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, android.R.drawable.ic_media_next),
+                    "Next",
+                    nextIntent
+                ).build()
+            )
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(mediaSession?.sessionToken)

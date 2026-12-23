@@ -61,6 +61,14 @@ class FramedStreamParser(
                 classifyRawHtmlOrTextFailure(leftover)?.let { items += it }
             }
         }
+        val leftoverFrame = frameAccumulator.toString().trim()
+        if (leftoverFrame.isNotBlank() && items.none { it is ParsedStreamItem.ProtocolError } && differ.currentText().isBlank()) {
+            items += ParsedStreamItem.ProtocolError(
+                code = GeminiErrorCode.PROTOCOL_CHANGED,
+                message = "Truncated trailing response frame from Gemini.",
+                redactedSample = ProtocolRedactor.redactFrameSample(leftoverFrame, 800)
+            )
+        }
         return items
     }
 

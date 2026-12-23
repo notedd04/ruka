@@ -176,10 +176,12 @@ class TierRoutingAndSanitizerTest {
         val calls = AioToolRegistry.extractAllToolInvocations(raw, emptyList())
         assertEquals(11, calls.size)
         assertEquals("generate_voice_audio", calls[0].toolName)
-        assertEquals(ToolCategory.READ, calls[0].category)
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, calls[0].category)
+        assertTrue(AioToolRegistry.isAutonomousSandboxWrite(calls[0]))
 
         assertEquals("generate_music_track", calls[1].toolName)
-        assertEquals(ToolCategory.READ, calls[1].category)
+        assertEquals(ToolCategory.WRITE_OR_EXTERNAL, calls[1].category)
+        assertTrue(AioToolRegistry.isAutonomousSandboxWrite(calls[1]))
 
         assertEquals("github_create_repo", calls[2].toolName)
         assertEquals(ToolCategory.WRITE_OR_EXTERNAL, calls[2].category)
@@ -259,7 +261,6 @@ class TierRoutingAndSanitizerTest {
     }
 
     @Test
-    @Config(sdk = [27])
     fun `api 27 android 8_1 defaults to system theme and extracts wallpaper seed safely`() {
         val defaults = AppPreferences()
         assertEquals(ThemePreference.SYSTEM, defaults.themePreference)

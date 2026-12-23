@@ -1,5 +1,7 @@
 package com.example.engine
 
+import org.json.JSONObject
+import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
@@ -29,11 +31,11 @@ data class DuskCompileReport(
     fun toCompactSummary(): String = buildString {
         if (passed) {
             val warnCount = findings.count { it.severity == FindingSeverity.WARNING }
-            append("PASS ($projectKind, hash=${contentHash.take(8)}, warnings=$warnCount, ${durationMs}ms)")
+            append("Syntax / static checks passed ($projectKind, hash=${contentHash.take(8)}, warnings=$warnCount, ${durationMs}ms)")
             if (bundleHtml.isNotBlank()) append(" · preview bundle ready")
         } else {
             val errs = findings.filter { it.severity == FindingSeverity.ERROR }
-            append("FAIL ($projectKind, ${errs.size} error(s), hash=${contentHash.take(8)}, ${durationMs}ms)")
+            append("FAIL (static checks: $projectKind, ${errs.size} error(s), hash=${contentHash.take(8)}, ${durationMs}ms)")
             if (!retryBlockedReason.isNullOrBlank()) append(" [retry_guard=$retryBlockedReason]")
         }
         findings.take(12).forEach { f ->
@@ -43,7 +45,7 @@ data class DuskCompileReport(
             append("\n- ... (${findings.size - 12} more finding(s))")
         }
         if (projectKind == "android") {
-            append("\n- Note: Local dusk_check verifies structure, brace balance, JSON, and XML well-formedness only; run dusk_build_apk (Gradle CI) for full Kotlin/Compose compilation.")
+            append("\n- Note: Local dusk_check runs static syntax/structure/XML/JSON validation only (not full kotlinc compilation); run dusk_build_apk (Gradle CI) for full Kotlin/Compose build.")
         }
     }
 }
@@ -53,7 +55,7 @@ data class DuskCompileReport(
  * - Supports both Web/Game HTML+CSS+JS projects and native Android/Kotlin/Gradle projects.
  * - Every check returns exact file, line, message, and severity (never vague counts).
  * - Blocks stub/placeholder previews automatically ("Clean Architecture Dusk Workspace ready.").
- * - Enforces retry-requires-hash-change cap (max 3 retries on changed hashes).
+ * - Enforces retry-requires-hash-change cap (max 3 retries on changed hashes) with disk persistence.
  * - Keeps bookkeeping files (.aio/, .history/, logs/, ROADMAP.md, PLAN.md, AIO.md) out of code checks.
  */
 object DuskProjectCompiler {
@@ -68,12 +70,86 @@ object DuskProjectCompiler {
 
     private val lastFailedHashByProject = ConcurrentHashMap<String, String>()
     private val retryCountByProject = ConcurrentHashMap<String, Int>()
+    @Volatile
+    private var persistenceDir: File? = null
+    @Volatile
+    private var stateLoaded = false
+
+    fun configureStateDir(dir: File) {
+        synchronized(this) {
+            persistenceDir = dir
+            stateLoaded = false
+            loadPersistedStateLocked()
+        }
+    }
+
+    private fun ensureStateLoaded() {
+        if (stateLoaded || persistenceDir == null) return
+        synchronized(this) {
+            if (!stateLoaded) {
+                loadPersistedStateLocked()
+            }
+        }
+    }
+
+    private fun loadPersistedStateLocked() {
+        val file = persistenceDir?.let { File(it, "compiler_state.json") } ?: run {
+            stateLoaded = true
+            return
+        }
+        if (file.exists()) {
+            runCatching {
+                val root = JSONObject(file.readText())
+                val hashes = root.optJSONObject("lastFailedHashByProject")
+                val counts = root.optJSONObject("retryCountByProject")
+                if (hashes != null) {
+                    val keys = hashes.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = hashes.optString(k)
+                        if (v.isNotBlank()) lastFailedHashByProject[k] = v
+                    }
+                }
+                if (counts != null) {
+                    val keys = counts.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        retryCountByProject[k] = counts.optInt(k, 0)
+                    }
+                }
+            }
+        }
+        stateLoaded = true
+    }
+
+    private fun persistStateLocked() {
+        val dir = persistenceDir ?: return
+        runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            val root = JSONObject().apply {
+                put("lastFailedHashByProject", JSONObject().apply {
+                    lastFailedHashByProject.forEach { (k, v) -> put(k, v) }
+                })
+                put("retryCountByProject", JSONObject().apply {
+                    retryCountByProject.forEach { (k, v) -> put(k, v) }
+                })
+            }
+            val tmp = File(dir, "compiler_state.json.tmp")
+            val target = File(dir, "compiler_state.json")
+            tmp.writeText(root.toString())
+            if (!tmp.renameTo(target)) {
+                target.writeText(root.toString())
+                tmp.delete()
+            }
+        }
+    }
 
     fun compileAndCheck(
         projectId: String,
         files: Map<String, String>,
         isExplicitUserRetry: Boolean = false
     ): DuskCompileReport {
+        ensureStateLoaded()
         val start = System.currentTimeMillis()
         val codeFiles = files.filterKeys { path ->
             val lower = path.replace('\\', '/').lowercase()
@@ -179,29 +255,14 @@ object DuskProjectCompiler {
                 findings.add(DuskCheckFinding(path, 1, "File is empty.", FindingSeverity.ERROR))
                 return@forEach
             }
-            // Placeholder detection (skip comments so docs/notes mentioning TODO do not false-fail)
+            // Placeholder detection (lexer-aware comment stripping so string literals containing /* do not desync)
             if (lowerPath.endsWith(".html") || lowerPath.endsWith(".htm") || lowerPath.endsWith(".js") ||
                 lowerPath.endsWith(".mjs") || lowerPath.endsWith(".kt") || lowerPath.endsWith(".aio")
             ) {
-                var inBlock = false
-                lines.forEachIndexed { idx, line ->
-                    val trimmed = line.trim()
-                    if (inBlock) {
-                        if (trimmed.contains("*/") || trimmed.contains("-->")) inBlock = false
-                        return@forEachIndexed
-                    }
-                    if (trimmed.startsWith("/*") && !trimmed.contains("*/")) {
-                        inBlock = true
-                        return@forEachIndexed
-                    }
-                    if (trimmed.startsWith("<!--") && !trimmed.contains("-->")) {
-                        inBlock = true
-                        return@forEachIndexed
-                    }
-                    if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*") || trimmed.startsWith("<!--")) {
-                        return@forEachIndexed
-                    }
-                    val lLower = line.lowercase()
+                val isHtmlLike = lowerPath.endsWith(".html") || lowerPath.endsWith(".htm") || lowerPath.endsWith(".aio")
+                val strippedLines = stripCommentsPreservingStringsAndLines(content, isHtmlLike, lowerPath.endsWith(".kt"))
+                strippedLines.forEachIndexed { idx, strippedLine ->
+                    val lLower = strippedLine.lowercase()
                     PLACEHOLDER_MARKERS.firstOrNull { it in lLower }?.let { marker ->
                         findings.add(
                             DuskCheckFinding(
@@ -214,21 +275,13 @@ object DuskProjectCompiler {
                     }
                 }
             }
-            // Comment/string/template-literal-aware balanced brace check for code files
+            // Comment/string/raw-string-aware balanced delimiter check for code files
             if (lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") || lowerPath.endsWith(".css") ||
                 lowerPath.endsWith(".kt") || lowerPath.endsWith(".kts") || lowerPath.endsWith(".java")
             ) {
-                val (openLine, balance) = checkBraceBalance(content, isCss = lowerPath.endsWith(".css"))
-                if (balance != 0) {
-                    findings.add(
-                        DuskCheckFinding(
-                            file = path,
-                            line = openLine,
-                            message = if (balance > 0) "Unclosed '{' brace." else "Unexpected extra '}' brace.",
-                            severity = FindingSeverity.ERROR
-                        )
-                    )
-                }
+                val isKt = lowerPath.endsWith(".kt") || lowerPath.endsWith(".kts")
+                checkCodeDelimiters(path, content, isCss = lowerPath.endsWith(".css"), isKotlin = isKt)
+                    .forEach { findings.add(it) }
             }
             // JSON syntax validation
             if (lowerPath.endsWith(".json")) {
@@ -272,15 +325,18 @@ object DuskProjectCompiler {
 
         val errors = findings.filter { it.severity == FindingSeverity.ERROR }
         val passed = errors.isEmpty()
-        if (passed) {
-            lastFailedHashByProject.remove(projectId)
-            retryCountByProject.remove(projectId)
-        } else {
-            val prevHash = lastFailedHashByProject[projectId]
-            lastFailedHashByProject[projectId] = canonicalHash
-            retryCountByProject[projectId] = if (prevHash == canonicalHash) {
-                (retryCountByProject[projectId] ?: 0) + 1
-            } else 1
+        synchronized(this) {
+            if (passed) {
+                lastFailedHashByProject.remove(projectId)
+                retryCountByProject.remove(projectId)
+            } else {
+                val prevHash = lastFailedHashByProject[projectId]
+                lastFailedHashByProject[projectId] = canonicalHash
+                retryCountByProject[projectId] = if (prevHash == canonicalHash) {
+                    (retryCountByProject[projectId] ?: 0) + 1
+                } else 1
+            }
+            persistStateLocked()
         }
 
         return DuskCompileReport(
@@ -295,79 +351,370 @@ object DuskProjectCompiler {
     }
 
     fun resetRetryGuard(projectId: String) {
-        lastFailedHashByProject.remove(projectId)
-        retryCountByProject.remove(projectId)
+        ensureStateLoaded()
+        synchronized(this) {
+            lastFailedHashByProject.remove(projectId)
+            retryCountByProject.remove(projectId)
+            persistStateLocked()
+        }
     }
 
-    private fun checkBraceBalance(source: String, isCss: Boolean): Pair<Int, Int> {
-        var balance = 0
-        var line = 1
-        var firstUnmatchedLine = 1
-        var inSingle = false
-        var inDouble = false
-        var inTemplate = false
-        var inLineComment = false
-        var inBlockComment = false
+    private sealed class LexFrame {
+        data class StringLit(
+            val delim: Char,
+            val isTriple: Boolean,
+            val isMultiline: Boolean,
+            val allowsTemplate: Boolean,
+            val backslashEscapes: Boolean,
+            val startLine: Int
+        ) : LexFrame()
+
+        data class TemplateExpr(
+            var braceDepth: Int,
+            val startLine: Int
+        ) : LexFrame()
+    }
+
+    private fun stripCommentsPreservingStringsAndLines(
+        source: String,
+        isHtmlLike: Boolean,
+        isKotlin: Boolean
+    ): List<String> {
+        val out = StringBuilder(source.length)
         var i = 0
+        var blockDepth = 0
+        var inHtmlComment = false
+        var inLineComment = false
+        var quoteChar: Char? = null
+        var inTriple = false
         while (i < source.length) {
             val c = source[i]
             val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
+            val next2 = if (i + 2 < source.length) source[i + 2] else '\u0000'
             if (c == '\n') {
-                line++
                 inLineComment = false
+                if (!inTriple && quoteChar != '`') quoteChar = null
+                out.append('\n')
+                i++
+                continue
             }
             if (inLineComment) {
                 i++
                 continue
             }
-            if (inBlockComment) {
+            if (inHtmlComment) {
+                if (c == '-' && next == '-' && next2 == '>') {
+                    inHtmlComment = false
+                    i += 3
+                } else {
+                    i++
+                }
+                continue
+            }
+            if (blockDepth > 0) {
+                if (isKotlin && c == '/' && next == '*') {
+                    blockDepth++
+                    i += 2
+                } else if (c == '*' && next == '/') {
+                    blockDepth--
+                    i += 2
+                } else {
+                    i++
+                }
+                continue
+            }
+            if (inTriple) {
+                if (c == '"' && next == '"' && next2 == '"') {
+                    var q = 0
+                    while (i + q < source.length && source[i + q] == '"') q++
+                    repeat(q) { out.append('"') }
+                    inTriple = false
+                    i += q
+                } else {
+                    out.append(c)
+                    i++
+                }
+                continue
+            }
+            if (quoteChar != null) {
+                out.append(c)
+                if (c == '\\' && i + 1 < source.length) {
+                    out.append(source[i + 1])
+                    i += 2
+                } else if (c == quoteChar) {
+                    quoteChar = null
+                    i++
+                } else {
+                    i++
+                }
+                continue
+            }
+            if (isHtmlLike && c == '<' && next == '!' && next2 == '-' && i + 3 < source.length && source[i + 3] == '-') {
+                inHtmlComment = true
+                i += 4
+                continue
+            }
+            if (c == '/' && next == '/') {
+                inLineComment = true
+                i += 2
+                continue
+            }
+            if (c == '/' && next == '*') {
+                blockDepth = 1
+                i += 2
+                continue
+            }
+            if (isKotlin && c == '"' && next == '"' && next2 == '"') {
+                inTriple = true
+                out.append("\"\"\"")
+                i += 3
+                continue
+            }
+            if (c == '"' || c == '\'' || (!isKotlin && c == '`')) {
+                quoteChar = c
+            }
+            out.append(c)
+            i++
+        }
+        return out.toString().lines()
+    }
+
+    internal fun checkCodeDelimiters(
+        filePath: String,
+        source: String,
+        isCss: Boolean,
+        isKotlin: Boolean
+    ): List<DuskCheckFinding> {
+        val findings = mutableListOf<DuskCheckFinding>()
+        val stack = ArrayDeque<LexFrame>()
+        var braceBal = 0
+        var braceLine = 1
+        var parenBal = 0
+        var parenLine = 1
+        var bracketBal = 0
+        var bracketLine = 1
+        var line = 1
+        var inLineComment = false
+        var blockCommentDepth = 0
+        var inBacktickIdent = false
+        var backtickLine = 1
+        var i = 0
+
+        while (i < source.length) {
+            val c = source[i]
+            val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
+            val next2 = if (i + 2 < source.length) source[i + 2] else '\u0000'
+
+            if (c == '\n') {
+                inLineComment = false
+                if (inBacktickIdent) {
+                    findings.add(DuskCheckFinding(filePath, backtickLine, "Unclosed '`' identifier literal.", FindingSeverity.ERROR))
+                    inBacktickIdent = false
+                }
+                val top = stack.lastOrNull()
+                if (top is LexFrame.StringLit && !top.isMultiline) {
+                    findings.add(DuskCheckFinding(filePath, top.startLine, "Unclosed '${top.delim}' string literal.", FindingSeverity.ERROR))
+                    stack.removeLast()
+                }
+                line++
+                i++
+                continue
+            }
+
+            if (inLineComment) {
+                i++
+                continue
+            }
+
+            if (blockCommentDepth > 0) {
+                if (isKotlin && c == '/' && next == '*') {
+                    blockCommentDepth++
+                    i += 2
+                    continue
+                }
                 if (c == '*' && next == '/') {
-                    inBlockComment = false
+                    blockCommentDepth = (blockCommentDepth - 1).coerceAtLeast(0)
                     i += 2
                     continue
                 }
                 i++
                 continue
             }
-            if (inSingle || inDouble || inTemplate) {
-                if (c == '\\') {
-                    i += 2
-                    continue
-                }
-                when {
-                    inSingle && c == '\'' -> inSingle = false
-                    inDouble && c == '"' -> inDouble = false
-                    inTemplate && c == '`' -> inTemplate = false
+
+            if (inBacktickIdent) {
+                if (c == '`') {
+                    inBacktickIdent = false
                 }
                 i++
                 continue
             }
+
+            val topFrame = stack.lastOrNull()
+            if (topFrame is LexFrame.StringLit) {
+                if (topFrame.backslashEscapes && c == '\\') {
+                    i += 2
+                    continue
+                }
+                if (topFrame.isTriple) {
+                    if (c == '"' && next == '"' && next2 == '"') {
+                        var quoteRun = 0
+                        while (i + quoteRun < source.length && source[i + quoteRun] == '"') {
+                            quoteRun++
+                        }
+                        stack.removeLast()
+                        i += quoteRun
+                        continue
+                    }
+                    if (topFrame.allowsTemplate && c == '$' && next == '{') {
+                        stack.addLast(LexFrame.TemplateExpr(braceDepth = 1, startLine = line))
+                        i += 2
+                        continue
+                    }
+                    i++
+                    continue
+                } else {
+                    if (topFrame.allowsTemplate && c == '$' && next == '{') {
+                        stack.addLast(LexFrame.TemplateExpr(braceDepth = 1, startLine = line))
+                        i += 2
+                        continue
+                    }
+                    if (c == topFrame.delim) {
+                        stack.removeLast()
+                    }
+                    i++
+                    continue
+                }
+            }
+
             if (!isCss && c == '/' && next == '/') {
                 inLineComment = true
                 i += 2
                 continue
             }
             if (c == '/' && next == '*') {
-                inBlockComment = true
+                blockCommentDepth = 1
                 i += 2
                 continue
             }
+            if (isKotlin && c == '"' && next == '"' && next2 == '"') {
+                stack.addLast(
+                    LexFrame.StringLit(
+                        delim = '"',
+                        isTriple = true,
+                        isMultiline = true,
+                        allowsTemplate = true,
+                        backslashEscapes = false,
+                        startLine = line
+                    )
+                )
+                i += 3
+                continue
+            }
             when (c) {
-                '\'' -> inSingle = true
-                '"' -> inDouble = true
-                '`' -> if (!isCss) inTemplate = true
+                '\'' -> stack.addLast(
+                    LexFrame.StringLit(
+                        delim = '\'',
+                        isTriple = false,
+                        isMultiline = false,
+                        allowsTemplate = false,
+                        backslashEscapes = true,
+                        startLine = line
+                    )
+                )
+                '"' -> stack.addLast(
+                    LexFrame.StringLit(
+                        delim = '"',
+                        isTriple = false,
+                        isMultiline = false,
+                        allowsTemplate = isKotlin,
+                        backslashEscapes = true,
+                        startLine = line
+                    )
+                )
+                '`' -> if (isKotlin) {
+                    inBacktickIdent = true
+                    backtickLine = line
+                } else if (!isCss) {
+                    stack.addLast(
+                        LexFrame.StringLit(
+                            delim = '`',
+                            isTriple = false,
+                            isMultiline = true,
+                            allowsTemplate = true,
+                            backslashEscapes = true,
+                            startLine = line
+                        )
+                    )
+                }
                 '{' -> {
-                    if (balance == 0) firstUnmatchedLine = line
-                    balance++
+                    if (topFrame is LexFrame.TemplateExpr) {
+                        topFrame.braceDepth++
+                    } else {
+                        if (braceBal == 0) braceLine = line
+                        braceBal++
+                    }
                 }
                 '}' -> {
-                    balance--
-                    if (balance < 0) return line to balance
+                    if (topFrame is LexFrame.TemplateExpr) {
+                        topFrame.braceDepth--
+                        if (topFrame.braceDepth <= 0) {
+                            stack.removeLast()
+                        }
+                    } else {
+                        braceBal--
+                        if (braceBal < 0) {
+                            findings.add(DuskCheckFinding(filePath, line, "Unexpected extra '}' brace.", FindingSeverity.ERROR))
+                            return findings
+                        }
+                    }
+                }
+                '(' -> {
+                    if (parenBal == 0) parenLine = line
+                    parenBal++
+                }
+                ')' -> {
+                    parenBal--
+                    if (parenBal < 0) {
+                        findings.add(DuskCheckFinding(filePath, line, "Unexpected extra ')' parenthesis.", FindingSeverity.ERROR))
+                        return findings
+                    }
+                }
+                '[' -> {
+                    if (bracketBal == 0) bracketLine = line
+                    bracketBal++
+                }
+                ']' -> {
+                    bracketBal--
+                    if (bracketBal < 0) {
+                        findings.add(DuskCheckFinding(filePath, line, "Unexpected extra ']' bracket.", FindingSeverity.ERROR))
+                        return findings
+                    }
                 }
             }
             i++
         }
-        return firstUnmatchedLine to balance
+
+        if (blockCommentDepth > 0) {
+            findings.add(DuskCheckFinding(filePath, line, "Unclosed '/* ... */' block comment.", FindingSeverity.ERROR))
+        }
+        if (inBacktickIdent) {
+            findings.add(DuskCheckFinding(filePath, backtickLine, "Unclosed '`' identifier literal.", FindingSeverity.ERROR))
+        }
+        while (stack.isNotEmpty()) {
+            when (val frame = stack.removeLast()) {
+                is LexFrame.StringLit -> {
+                    val label = if (frame.isTriple) "\"\"\"" else "'${frame.delim}'"
+                    findings.add(DuskCheckFinding(filePath, frame.startLine, "Unclosed $label string literal.", FindingSeverity.ERROR))
+                }
+                is LexFrame.TemplateExpr -> {
+                    findings.add(DuskCheckFinding(filePath, frame.startLine, "Unclosed '\${' template expression.", FindingSeverity.ERROR))
+                }
+            }
+        }
+        if (braceBal > 0) findings.add(DuskCheckFinding(filePath, braceLine, "Unclosed '{' brace.", FindingSeverity.ERROR))
+        if (parenBal > 0) findings.add(DuskCheckFinding(filePath, parenLine, "Unclosed '(' parenthesis.", FindingSeverity.ERROR))
+        if (bracketBal > 0) findings.add(DuskCheckFinding(filePath, bracketLine, "Unclosed '[' bracket.", FindingSeverity.ERROR))
+        return findings
     }
 
     private fun resolveRelativeAssetKey(entryPath: String, rawRef: String, files: Map<String, String>): String? {

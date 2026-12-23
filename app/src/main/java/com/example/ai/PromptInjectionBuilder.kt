@@ -1,5 +1,6 @@
 package com.example.ai
 
+import com.example.engine.TurnIntent
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -114,6 +115,32 @@ object PromptInjectionBuilder {
         }
     }
 
+    fun buildLightweightPrompt(
+        identityName: String,
+        intent: TurnIntent,
+        userMemoryBlock: String = "",
+        extraContext: String = ""
+    ): String = buildString {
+        append("<role>\n")
+        when (intent) {
+            TurnIntent.CREATIVE_TEXT ->
+                append("You are AIO (running on ").append(identityName).append(") — a clear, thoughtful writer and creative collaborator. Deliver engaging, well-structured prose without injecting unsolicited HTML apps, code scaffolding, or tool plans.\n")
+            TurnIntent.RESEARCH ->
+                append("You are AIO (running on ").append(identityName).append(") — a thorough, accurate research assistant. Cite verified sources concisely and answer directly.\n")
+            TurnIntent.MEDIA_GEN ->
+                append("You are AIO (running on ").append(identityName).append(") — a creative media studio assistant. Use active media tools when requested and be honest if an engine or provider is not connected.\n")
+            else ->
+                append("You are AIO (running on ").append(identityName).append(") — a warm, crisp, helpful conversational assistant. Answer naturally and concisely without fabricating code projects, tool dumps, or plans.\n")
+        }
+        append("</role>")
+        if (userMemoryBlock.isNotBlank()) {
+            append("\n\n<context>\n").append(userMemoryBlock.trim()).append("\n</context>")
+        }
+        if (extraContext.isNotBlank()) {
+            append("\n\n<additional_context>\n").append(extraContext.trim()).append("\n</additional_context>")
+        }
+    }
+
     fun buildCodingPrompt(
         model: CatalogModel,
         identityName: String,
@@ -132,7 +159,8 @@ object PromptInjectionBuilder {
         domainSkillsBlock: String = "",
         preferSingleRunnableOutput: Boolean = false,
         compactForWebSession: Boolean = false,
-        userMemoryBlock: String = ""
+        userMemoryBlock: String = "",
+        isApprovedPlanRun: Boolean = false
     ): String {
         val autoApproveStatus = if (autoApproveEnabled) "ENABLED" else "DISABLED"
         val autoApproveRule = if (autoApproveEnabled) {
@@ -152,21 +180,24 @@ object PromptInjectionBuilder {
         }
 
         val hasDocuments = largeSourceDoc.isNotBlank() || pastedArtifacts.isNotEmpty() || activeMemorySliceXml.isNotBlank()
+        val effectiveSingleOutput = preferSingleRunnableOutput && !isApprovedPlanRun && !planModeEnabled
 
         val architectureRuleLine = when {
-            preferSingleRunnableOutput ->
-                "- COMPLETE SELF-CONTAINED BUILD: Deliver ONE complete, immediately runnable creation inside a single ```aio or ```html fence so it launches, previews, exports, and installs as a real app right away. Do NOT split into partial snippets, leave TODOs, or ask the user to assemble files. Keep the prose crisp and friendly — zero fluff."
+            effectiveSingleOutput ->
+                "- COMPLETE SELF-CONTAINED BUILD: Deliver ONE complete, immediately runnable creation inside a single ```aio or ```html fence as requested. Do NOT leave TODOs or ask the user to assemble files."
+            hasCachedActiveTarget ->
+                "- TARGETED EDITING: Work cleanly within the existing project structure. Only add new modules when genuinely needed."
             else ->
-                "- CLEAN ARCHITECTURE & MODULAR FILES: For multi-module Android apps, game engines, or large systems, use `dusk_scaffold` + `write_files_batch` / `write_file` to split cleanly into focused modules (`engine/`, `domain/`, `data/`, `ui/`, <=300 lines/file). Call `preview_verify` or `dusk_check` before finishing so runtime errors are caught automatically. Never emit skeleton toys or placeholder stubs."
+                "- CLEAN ARCHITECTURE & MODULAR FILES: For multi-module Android apps, game engines, or large systems, split cleanly into focused modules (<=300 lines/file) using `write_files_batch` / `write_file` (and `dusk_scaffold` only when initializing a fresh multi-file workspace). Call `preview_verify` or `dusk_check` before finishing."
         }
 
         val patchConstraintLine = when {
-            preferSingleRunnableOutput ->
+            effectiveSingleOutput ->
                 "- MOBILE & FULL-POWER CONTRACT: Target ~360px portrait mobile screens cleanly with `env(safe-area-inset-*)`, 48px touch targets, responsive grids up to 1120px desktop, crisp inline `<svg viewBox=\"0 0 24 24\">` icons, and `window.AIO` native bridge integration with graceful browser fallback."
             hasCachedActiveTarget ->
                 "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `list_files` / `grep_project` / `get_index_overview` / `search_index`, read only needed ranges (`read_symbol`, `read_region`, `read_file`), patch via `patch_symbol` / `patch_region` / `apply_patch`, and verify with `dusk_check` + `preview_verify`."
             else ->
-                "- MODULAR WORKSPACE BUILD: Default project target is **$defaultStorageBackendLabel** inside `/projects/<slug>/` (`project.aio` manifest). Scaffold Clean Architecture with `dusk_scaffold` (`android`, `game`, `alarm`, `web`), write modules with `write_files_batch`/`write_file`, keep `run.main` accurate, verify with `preview_verify`/`dusk_check`, and attach outputs with `aio_attach`."
+                "- WORKSPACE TARGET: Project target is **$defaultStorageBackendLabel** inside `/projects/<slug>/` (`project.aio` manifest). Write files cleanly with `write_files_batch` / `write_file`, keep `run.main` accurate, and verify with `preview_verify` / `dusk_check`."
         }
 
         val modeSpecificInstructions = when {
@@ -174,26 +205,26 @@ object PromptInjectionBuilder {
                 append("PLAN MODE (EXPLICITLY REQUESTED — READ-ONLY):\n")
                 append("1. Inspect existing project files/memory using read-only tools (`list_files`, `grep_project`, `get_repo_map`, `read_file`, `search_index`, `plan.show`) if any exist.\n")
                 append("2. DO NOT call mutation tools until the user approves the plan.\n")
-                append("3. Call `plan.create` with clear unticked steps tailored to the user's request and save the plan to `docs/PLAN.md` + `docs/ROADMAP.md`.\n")
-                append("4. Summarize inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag with real files, steps, and verification checks. Avoid boilerplate filler.\n")
+                append("3. Call `plan.create` with clear unticked steps tailored strictly to the user's request (do not pad unnecessary filler steps) and save the plan to `docs/PLAN.md` + `docs/ROADMAP.md`.\n")
+                append("4. Summarize inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag with real files, steps, and verification checks.\n")
                 append("5. Stop cleanly so the user can approve or revise.")
             }
-            preferSingleRunnableOutput -> buildString {
+            effectiveSingleOutput -> buildString {
                 append("1. Deliver the complete, immediately runnable creation directly — zero fluff and no unsolicited planning blueprint.\n")
                 append("2. Reply concisely with one brief intro line, the complete runnable deliverable with zero placeholders/TODOs, and a short control tip.\n")
                 append("3. Verify internally that every interaction, layout resize, touch target, and state update is genuinely wired.")
             }
             else -> buildString {
-                append("1. DIRECT EXECUTION: Do NOT enter planning blueprint mode or dump unsolicited roadmaps/Open Questions. Build directly unless the user explicitly asks for a plan (in which case invoke `plan.create` once).\n")
+                append("1. DIRECT EXECUTION: Do NOT enter planning blueprint mode or dump unsolicited roadmaps/Open Questions unless executing an approved plan.\n")
                 if (hasCachedActiveTarget) {
-                    append("2. PATCH & VERIFY: Inspect affected symbols (`grep_project` / `read_symbol` / `read_region`), apply targeted patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), verify (`dusk_check` + `preview_verify`), and link deliverables via `aio_attach`.")
+                    append("2. PATCH & VERIFY: Inspect affected symbols (`grep_project` / `read_symbol` / `read_region`), apply targeted patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), and verify (`dusk_check` + `preview_verify`).")
                 } else {
-                    append("2. BUILD CLEAN MODULES & VERIFY: Scaffold clean modules inside `/projects/<slug>/` (`dusk_scaffold` + `write_files_batch`/`write_file`), verify (`dusk_check` + `preview_verify`), fix any errors found, and link artifacts via `aio_attach`.")
+                    append("2. BUILD & VERIFY: Write clean files inside `/projects/<slug>/` (`write_files_batch` / `write_file`, using `dusk_scaffold` only when clean-slate project structure helps), verify (`dusk_check` + `preview_verify`), and fix any errors found.")
                 }
             }
         }
 
-        val effectiveToolManifest = if (compactForWebSession && preferSingleRunnableOutput) "" else toolManifest
+        val effectiveToolManifest = if (compactForWebSession && effectiveSingleOutput) "" else toolManifest
 
         return if (isAnthropicModel(model)) {
             buildString {

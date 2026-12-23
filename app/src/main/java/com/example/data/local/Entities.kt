@@ -105,9 +105,12 @@ data class ModelCollectionEntity(
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "recent_models")
+@Entity(
+    tableName = "recent_models",
+    primaryKeys = ["providerId", "modelId"]
+)
 data class RecentModelEntity(
-    @PrimaryKey val modelId: String,
+    val modelId: String,
     val providerId: String,
     val displayName: String,
     val lastUsedMillis: Long = System.currentTimeMillis()
@@ -249,10 +252,11 @@ data class LocalSourceArtifactEntity(
 
 @Entity(
     tableName = "file_cache",
+    primaryKeys = ["projectId", "path"],
     indices = [androidx.room.Index(value = ["projectId", "lastModifiedAt"])]
 )
 data class FileCacheEntity(
-    @PrimaryKey val path: String,
+    val path: String,
     val projectId: String,
     val content: String,
     val contentHash: String,

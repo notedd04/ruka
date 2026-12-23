@@ -127,8 +127,8 @@ object AioKit {
   function ac() { if (!ctx) { var C = g.AudioContext || g.webkitAudioContext; if (!C) return null; try { ctx = new C(); } catch (e) { return null; } } if (ctx.state === 'suspended') ctx.resume(); return ctx; }
   function tone(freq, t0, dur, type, vol, slideTo) {
     var c = ac(); if (!c) return; var o = c.createOscillator(), gn = c.createGain(), t = c.currentTime + t0;
-    o.type = type || 'sine'; o.frequency.setValueAtTime(freq, t); if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
-    gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(vol || 0.2, t + 0.012); gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.type = type || 'sine'; o.frequency.setValueAtTime(Math.max(20, freq || 220), t); if (slideTo !== null && slideTo !== undefined) o.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t + dur);
+    gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol || 0.2), t + 0.012); gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(gn); gn.connect(c.destination); o.start(t); o.stop(t + dur + 0.02);
   }
   var LIB = {
@@ -141,9 +141,30 @@ object AioKit {
     level: function () { [392, 523, 659, 784, 1047].forEach(function (f, i) { tone(f, i * .08, .16, 'triangle', .16); }); },
     hit: function () { tone(160, 0, .14, 'square', .2, 60); }
   };
+  /** aio.sfx.fx({freq,slide,dur,wave,vol,pitchVar,combo}) -> parametric offline game SFX (zero harsh repeats). */
+  function fx(o) {
+    if (muted) return; o = o || {}; var c = ac(); if (!c) return;
+    var comboBoost = o.combo ? Math.pow(1.06, Math.min(12, o.combo)) : 1;
+    var jitter = o.pitchVar ? (1 + (Math.random() * 2 - 1) * o.pitchVar) : 1;
+    var f0 = Math.max(40, (o.freq || 320) * comboBoost * jitter);
+    var dur = Math.max(0.03, Math.min(2.5, o.dur || 0.16));
+    var t = c.currentTime + (o.delay || 0);
+    if (o.noise) {
+      var len = Math.floor(c.sampleRate * dur), buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
+      for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, o.decay || 1.6);
+      var src = c.createBufferSource(), flt = c.createBiquadFilter(), gN = c.createGain();
+      src.buffer = buf; flt.type = o.filter || 'lowpass'; flt.frequency.setValueAtTime(f0, t);
+      if (o.slide) flt.frequency.exponentialRampToValueAtTime(Math.max(40, o.slide), t + dur);
+      gN.gain.setValueAtTime(Math.max(0.001, o.vol || 0.22), t); gN.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(flt); flt.connect(gN); gN.connect(c.destination); src.start(t); src.stop(t + dur + 0.02);
+    } else {
+      tone(f0, o.delay || 0, dur, o.wave || 'triangle', o.vol || 0.2, o.slide ? Math.max(40, o.slide * comboBoost) : null);
+    }
+  }
   /** aio.sfx.play('pop'). Names: click pop success error coin whoosh level hit. Works offline (synthesised). */
   aio.sfx = {
     play: function (name) { if (muted) return; var f = LIB[name]; if (f) { try { f(); } catch (e) { } } },
+    fx: function (opts) { try { fx(opts); } catch (e) { } },
     note: function (freq, dur, type, vol) { if (!muted) tone(freq, 0, dur || .3, type || 'sine', vol || .2); },
     mute: function (v) { muted = !!v; try { g.localStorage.setItem(MUTE_KEY, muted ? '1' : '0'); } catch (e) { } return muted; },
     isMuted: function () { return muted; },
@@ -273,28 +294,546 @@ object AioKit {
 })(window);
 """
 
+    private val JUICE_JS: String = """(function (g) {
+  'use strict';
+  var aio = g.aio;
+  var _stopUntil = 0, _particles = [], _popups = [];
+  function ensureCss() {
+    aio._style('aio-juice-css',
+      '@keyframes aio-flash-kf{0%{opacity:.78}100%{opacity:0}}' +
+      '@keyframes aio-pop-kf{0%{transform:scale(.86)}55%{transform:scale(1.08)}100%{transform:scale(1)}}' +
+      '@keyframes aio-shake-kf{0%,100%{transform:translate(0,0)}20%{transform:translate(-5px,2px)}40%{transform:translate(5px,-3px)}60%{transform:translate(-4px,-2px)}80%{transform:translate(3px,3px)}}' +
+      '.aio-flash-ov{position:fixed;inset:0;pointer-events:none;z-index:9998;animation:aio-flash-kf .18s ease-out forwards}' +
+      '.aio-jpop{animation:aio-pop-kf .22s cubic-bezier(.3,1.5,.5,1)}.aio-jshake{animation:aio-shake-kf .22s ease-out}');
+  }
+  aio.juice = {
+    /** Brief impact freeze frame; returns true while frozen so game loop skips physics step. */
+    hitstop: function (ms) { _stopUntil = Math.max(_stopUntil, performance.now() + (ms || 55)); },
+    isFrozen: function () { return performance.now() < _stopUntil; },
+    /** Screen shake on a DOM element (CSS) or call offset(intensity) inside Canvas draw. */
+    shake: function (el, ms) {
+      ensureCss();
+      if (el && el.classList) { el.classList.remove('aio-jshake'); void el.offsetWidth; el.classList.add('aio-jshake'); setTimeout(function () { el.classList.remove('aio-jshake'); }, ms || 240); }
+    },
+    offset: function (mag) { var m = mag || 0; return { x: (Math.random() * 2 - 1) * m, y: (Math.random() * 2 - 1) * m }; },
+    /** Punchy scale pop on score counters, cards, or buttons. */
+    pop: function (el) { ensureCss(); if (el && el.classList) { el.classList.remove('aio-jpop'); void el.offsetWidth; el.classList.add('aio-jpop'); } },
+    /** Brief full-screen impact flash. */
+    flash: function (color, ms) {
+      ensureCss(); if (aio.reduceMotion()) return;
+      var d = document.createElement('div'); d.className = 'aio-flash-ov';
+      d.style.background = color || '#FFFFFF'; d.style.animationDuration = (ms || 180) + 'ms';
+      document.body.appendChild(d); setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, (ms || 180) + 40);
+    },
+    /** Spawn pooled burst particles (sparks, confetti, impacts) for Canvas 2D games. */
+    burst: function (x, y, count, o) {
+      o = o || {}; var colors = o.colors || aio.palette(4), spd = o.speed || 220, life = o.life || 0.55;
+      for (var i = 0; i < (count || 14); i++) {
+        if (_particles.length > 320) _particles.shift();
+        var ang = (o.angle !== undefined ? o.angle : Math.random() * Math.PI * 2) + (o.spread ? (Math.random() - 0.5) * o.spread : 0);
+        var s = spd * (0.35 + Math.random() * 0.85);
+        _particles.push({ x: x, y: y, vx: Math.cos(ang) * s, vy: Math.sin(ang) * s, r: (o.size || 3.5) * (0.6 + Math.random() * 0.9), life: life * (0.65 + Math.random() * 0.6), max: life, c: colors[i % colors.length], g: o.gravity === undefined ? 280 : o.gravity });
+      }
+    },
+    /** Spawn crisp floating score/damage/combo text popup. */
+    floatText: function (x, y, text, o) {
+      o = o || {}; _popups.push({ x: x, y: y, vy: o.vy || -68, text: String(text), c: o.color || '#FFFFFF', size: o.size || 18, life: o.life || 0.72, max: o.life || 0.72 });
+      if (_popups.length > 48) _popups.shift();
+    },
+    /** Advance and paint all active particles & popups on your 2D canvas context. */
+    stepAndDraw: function (ctx, dt) {
+      var i, p;
+      for (i = _particles.length - 1; i >= 0; i--) {
+        p = _particles[i]; p.life -= dt; if (p.life <= 0) { _particles.splice(i, 1); continue; }
+        p.vy += p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+        ctx.globalAlpha = Math.max(0, p.life / p.max); ctx.fillStyle = p.c;
+        ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(0.8, p.r * (p.life / p.max)), 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (i = _popups.length - 1; i >= 0; i--) {
+        p = _popups[i]; p.life -= dt; if (p.life <= 0) { _popups.splice(i, 1); continue; }
+        p.y += p.vy * dt; p.vy *= 0.94;
+        var a = Math.max(0, p.life / p.max); ctx.globalAlpha = a;
+        ctx.font = '800 ' + Math.round(p.size * (0.9 + (1 - a) * 0.25)) + 'px var(--disp,system-ui,sans-serif)';
+        ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.65)'; ctx.strokeText(p.text, p.x, p.y);
+        ctx.fillStyle = p.c; ctx.fillText(p.text, p.x, p.y);
+      }
+      ctx.globalAlpha = 1;
+    },
+    clear: function () { _particles.length = 0; _popups.length = 0; _stopUntil = 0; }
+  };
+})(window);
+"""
+
+    private val TIMELINE_JS: String = """(function (g) {
+  'use strict';
+  var aio = g.aio;
+  /**
+   * Keyframe motion choreography timeline (for showreels, intros, cutscenes, style shifts).
+   * aio.timeline([{at:0, dur:500, ease:'outBack', onUpdate:fn(v,p), onStart:fn}], {loop:false, onDone:fn})
+   */
+  aio.timeline = function (tracks, opts) {
+    opts = opts || {}; var list = (tracks || []).map(function (tr) { return Object.assign({ _started: false, _done: false }, tr); });
+    var total = list.reduce(function (m, tr) { return Math.max(m, (tr.at || 0) + (tr.dur || 0)); }, 0);
+    var raf = 0, playing = false, tStart = 0, elapsed = 0;
+    function applyAt(ms) {
+      list.forEach(function (tr) {
+        var at = tr.at || 0, dur = Math.max(1, tr.dur || 1);
+        if (ms >= at && !tr._started) { tr._started = true; if (tr.onStart) tr.onStart(); }
+        if (ms >= at && !tr._done) {
+          var p = Math.min(1, Math.max(0, (ms - at) / dur));
+          var easeFn = typeof tr.ease === 'function' ? tr.ease : ((aio.ease && aio.ease[tr.ease]) || function (t) { return 1 - Math.pow(1 - t, 3); });
+          if (tr.onUpdate) tr.onUpdate(easeFn(p), p);
+          if (p >= 1) { tr._done = true; if (tr.onDone) tr.onDone(); }
+        }
+      });
+    }
+    function resetFlags() { list.forEach(function (tr) { tr._started = false; tr._done = false; }); }
+    function tick(now) {
+      if (!playing) return; elapsed = now - tStart; applyAt(elapsed);
+      if (elapsed >= total) {
+        if (opts.loop) { resetFlags(); tStart = now; elapsed = 0; raf = requestAnimationFrame(tick); }
+        else { playing = false; if (opts.onDone) opts.onDone(); }
+      } else raf = requestAnimationFrame(tick);
+    }
+    return {
+      play: function () { if (playing) return this; playing = true; tStart = performance.now() - elapsed; raf = requestAnimationFrame(tick); return this; },
+      pause: function () { playing = false; cancelAnimationFrame(raf); return this; },
+      seek: function (ms) { elapsed = Math.max(0, Math.min(total, ms)); resetFlags(); applyAt(elapsed); return this; },
+      restart: function () { resetFlags(); elapsed = 0; playing = false; return this.play(); },
+      duration: function () { return total; }
+    };
+  };
+})(window);
+"""
+
+    private val NET_JS: String = """(function (g) {
+  'use strict';
+  var aio = g.aio;
+  var ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  var _room = null, _bc = null, _self = { id: 'p_' + aio.uid(), name: 'Player', isHost: false }, _players = [], _handlers = {};
+  function genCode() { var s = ''; for (var i = 0; i < 6; i++) s += ALPHA[Math.floor(Math.random() * ALPHA.length)]; return s; }
+  function emit(type, payload, senderId) { (_handlers[type] || []).forEach(function (fn) { try { fn(payload, senderId); } catch (e) { } }); }
+  function nativeLib() { return g.AIONativeLib || (g.AIO && g.AIO.net) || null; }
+  function mode() { if (nativeLib() && nativeLib().createRoom) return 'native-bridge'; if (typeof BroadcastChannel !== 'undefined') return 'broadcast-local'; return 'solo-bot'; }
+  function openChannel(code) {
+    if (_bc) { try { _bc.close(); } catch (e) { } _bc = null; }
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        _bc = new BroadcastChannel('aio_room_' + code);
+        _bc.onmessage = function (ev) {
+          var d = ev.data || {}; if (d.senderId === _self.id) return;
+          if (d.type === '__join' && d.payload && !_players.some(function (p) { return p.id === d.payload.id; })) { _players.push(d.payload); emit('players', _players.slice(), d.senderId); }
+          else if (d.type === '__leave') { _players = _players.filter(function (p) { return p.id !== d.senderId; }); emit('players', _players.slice(), d.senderId); }
+          else emit(d.type, d.payload, d.senderId);
+        };
+      } catch (e) { }
+    }
+  }
+  /** Unified room-code multiplayer helper backed by Android AIONativeLib bridge, BroadcastChannel, or honest solo-bot mode. */
+  aio.net = {
+    mode: mode,
+    roomCode: function () { return _room; },
+    self: function () { return _self; },
+    players: function () { return _players.slice(); },
+    createRoom: function (opts) {
+      opts = opts || {}; _self.name = opts.name || 'Host'; _self.isHost = true;
+      var nl = nativeLib();
+      _room = (nl && nl.createRoom) ? String(nl.createRoom(_self.name) || genCode()) : genCode();
+      _players = [Object.assign({}, _self)]; openChannel(_room); emit('players', _players.slice(), _self.id);
+      return _room;
+    },
+    joinRoom: function (code, opts) {
+      opts = opts || {}; var norm = String(code || '').trim().toUpperCase(); if (!norm) return false;
+      _self.name = opts.name || 'Guest'; _self.isHost = false;
+      var nl = nativeLib();
+      if (nl && nl.joinRoom && !nl.joinRoom(norm, _self.name)) { _room = null; return false; }
+      _room = norm;
+      _players = [Object.assign({}, _self)]; openChannel(_room);
+      this.send('__join', Object.assign({}, _self));
+      emit('players', _players.slice(), _self.id); return true;
+    },
+    send: function (type, payload) {
+      if (!_room) return false;
+      var nl = nativeLib();
+      if (nl && nl.sendPacket) { try { nl.sendPacket(type, JSON.stringify(payload || {})); } catch (e) { } }
+      if (_bc) { try { _bc.postMessage({ room: _room, senderId: _self.id, type: type, payload: payload }); } catch (e) { } }
+      return true;
+    },
+    on: function (type, fn) { if (!_handlers[type]) _handlers[type] = []; _handlers[type].push(fn); return function () { _handlers[type] = (_handlers[type] || []).filter(function (f) { return f !== fn; }); }; },
+    leave: function () {
+      if (!_room) return;
+      var nl = nativeLib(); if (nl && nl.leaveRoom) { try { nl.leaveRoom(); } catch (e) { } }
+      if (_bc) { try { _bc.postMessage({ room: _room, senderId: _self.id, type: '__leave' }); _bc.close(); } catch (e) { } _bc = null; }
+      _room = null; _players = []; emit('players', [], _self.id);
+    }
+  };
+})(window);
+"""
+
+    private val BIND_JS: String = """(function (g) {
+  'use strict';
+  var aio = g.aio;
+  /** Declarative HTML/CSS hooks: data-aio-sfx, data-aio-haptic, data-aio-juice, data-aio-share, data-aio-action. */
+  function wire() {
+    document.addEventListener('pointerdown', function (e) {
+      var el = e.target && e.target.closest ? e.target.closest('[data-aio-sfx],[data-aio-haptic],[data-aio-juice],[data-aio-share],[data-aio-action]') : null;
+      if (!el) return;
+      var sfx = el.getAttribute('data-aio-sfx'); if (sfx && aio.sfx) aio.sfx.play(sfx);
+      var hap = el.getAttribute('data-aio-haptic'); if (hap && aio.haptic) aio.haptic(hap);
+      var jc = el.getAttribute('data-aio-juice');
+      if (jc && aio.juice) { if (jc === 'pop') aio.juice.pop(el); else if (jc === 'shake') aio.juice.shake(document.body); else if (jc === 'flash') aio.juice.flash('#ffffff', 140); }
+      if (el.hasAttribute('data-aio-share')) {
+        var text = el.getAttribute('data-aio-share') || document.title;
+        if (g.AIO && g.AIO.share) g.AIO.share(document.title, text);
+        else if (navigator.share) navigator.share({ title: document.title, text: text }).catch(function () {});
+        else if (aio.toast) aio.toast('Share text ready');
+      }
+      var act = el.getAttribute('data-aio-action');
+      if (act && g.AIONativeLib && g.AIONativeLib.triggerAction) { try { g.AIONativeLib.triggerAction(act); } catch (er) { } }
+    }, true);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire); else wire();
+})(window);
+"""
+
+    private val VECTOR_JS: String = """(function (g) {
+  'use strict';
+  var aio = g.aio;
+  var NS = 'http://www.w3.org/2000/svg';
+  function samplePath(d, n) {
+    n = Math.max(8, n || 64);
+    var p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', d);
+    var len = 0; try { len = p.getTotalLength(); } catch (e) { len = 0; }
+    var pts = [];
+    for (var i = 0; i < n; i++) {
+      var pt = len > 0 ? p.getPointAtLength((i / (n - 1)) * len) : { x: 0, y: 0 };
+      pts.push([pt.x, pt.y]);
+    }
+    return pts;
+  }
+  function ptsToD(pts, close) {
+    if (!pts.length) return '';
+    var s = 'M' + pts[0][0].toFixed(2) + ',' + pts[0][1].toFixed(2);
+    for (var i = 1; i < pts.length; i++) s += ' L' + pts[i][0].toFixed(2) + ',' + pts[i][1].toFixed(2);
+    return close ? s + ' Z' : s;
+  }
+  function easeVal(t, name) {
+    if (name === 'inOut') return t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    if (name === 'outBack') { var c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); }
+    return 1 - Math.pow(1 - t, 3);
+  }
+  /** Offline vector animation kit: draw-on, path morphing, springs, and articulated 2D rigs. */
+  aio.vector = {
+    drawPath: function (el, ms, opts) {
+      if (!el || !el.getTotalLength) return Promise.resolve();
+      opts = opts || {}; ms = Math.max(1, ms || 650);
+      var len = 0; try { len = el.getTotalLength(); } catch (e) { return Promise.resolve(); }
+      if (!isFinite(len) || len <= 0) return Promise.resolve();
+      el.style.strokeDasharray = String(len);
+      el.style.strokeDashoffset = opts.reverse ? '0' : String(len);
+      var t0 = performance.now();
+      return new Promise(function (res) {
+        function tick(now) {
+          var p = aio.clamp((now - t0) / ms, 0, 1), e = easeVal(p, opts.ease);
+          el.style.strokeDashoffset = String(opts.reverse ? len * e : len * (1 - e));
+          if (p < 1) requestAnimationFrame(tick); else res();
+        }
+        requestAnimationFrame(tick);
+      });
+    },
+    morph: function (fromD, toD, samples) {
+      var a = samplePath(fromD, samples || 64), b = samplePath(toD, samples || 64);
+      var close = /[Zz]\s*${'$'}/.test(fromD) || /[Zz]\s*${'$'}/.test(toD);
+      return function (t) {
+        var u = aio.clamp(isFinite(t) ? t : 0, 0, 1), out = [];
+        for (var i = 0; i < a.length; i++) out.push([a[i][0] + (b[i][0] - a[i][0]) * u, a[i][1] + (b[i][1] - a[i][1]) * u]);
+        return ptsToD(out, close);
+      };
+    },
+    animateMorph: function (el, fromD, toD, ms, opts) {
+      if (!el) return Promise.resolve();
+      opts = opts || {}; ms = Math.max(1, ms || 520);
+      var fn = aio.vector.morph(fromD, toD, opts.samples || 64), t0 = performance.now();
+      return new Promise(function (res) {
+        function tick(now) {
+          var p = aio.clamp((now - t0) / ms, 0, 1);
+          el.setAttribute('d', fn(easeVal(p, opts.ease)));
+          if (p < 1) requestAnimationFrame(tick); else res();
+        }
+        requestAnimationFrame(tick);
+      });
+    },
+    spring: function (opts) {
+      opts = opts || {};
+      var k = opts.stiffness === undefined ? 220 : opts.stiffness, d = opts.damping === undefined ? 18 : opts.damping, m = Math.max(0.01, opts.mass || 1);
+      var x = isFinite(opts.value) ? opts.value : 0, v = 0, target = x;
+      return {
+        to: function (n) { if (isFinite(n)) target = n; return this; },
+        get: function () { return x; },
+        step: function (dt) {
+          var h = aio.clamp(dt === undefined ? 0.016 : dt, 0, 0.05);
+          if (h === 0) return x;
+          var f = -k * (x - target) - d * v;
+          v += (f / m) * h; x += v * h;
+          return x;
+        }
+      };
+    },
+    rig: function (joints) {
+      var map = {}; (joints || []).forEach(function (j) { map[j.id] = Object.assign({ x: 0, y: 0, rot: 0, sx: 1, sy: 1, len: 0, parent: null }, j); });
+      function solveOne(id, cache, visiting) {
+        if (cache[id]) return cache[id];
+        var j = map[id]; if (!j || visiting[id]) return { wx: 0, wy: 0, wrot: 0, wsx: 1, wsy: 1, ex: 0, ey: 0, len: 0 };
+        visiting[id] = true;
+        var p = j.parent ? solveOne(j.parent, cache, visiting) : { wx: 0, wy: 0, wrot: 0, wsx: 1, wsy: 1 };
+        delete visiting[id];
+        var c = Math.cos(p.wrot), s = Math.sin(p.wrot), lx = j.x * p.wsx, ly = j.y * p.wsy;
+        var wx = p.wx + (lx * c - ly * s), wy = p.wy + (lx * s + ly * c), wrot = p.wrot + j.rot;
+        var wsx = p.wsx * (j.sx === undefined ? 1 : j.sx), wsy = p.wsy * (j.sy === undefined ? 1 : j.sy);
+        var ex = wx + Math.cos(wrot) * j.len * wsx, ey = wy + Math.sin(wrot) * j.len * wsy;
+        cache[id] = { id: id, wx: wx, wy: wy, wrot: wrot, wsx: wsx, wsy: wsy, ex: ex, ey: ey, len: j.len };
+        return cache[id];
+      }
+      return {
+        joints: map,
+        set: function (id, patch) { if (map[id]) Object.assign(map[id], patch); },
+        solve: function () { var out = {}; Object.keys(map).forEach(function (id) { solveOne(id, out, {}); }); return out; },
+        sway: function (id, time, freq, amp, phase) { if (map[id]) map[id].rot = Math.sin(time * (freq || 2) + (phase || 0)) * (amp || 0.14); }
+      };
+    }
+  };
+})(window);
+"""
+
+    private val SPATIAL_JS: String = """(function (g) {
+  'use strict';
+  var aio = g.aio;
+  var ctx = null, master = null, reverb = null, hbTimer = null, drone = null;
+  function ensure() {
+    if (ctx) { if (ctx.state === 'suspended') ctx.resume().catch(function () {}); return ctx; }
+    var AC = g.AudioContext || g.webkitAudioContext; if (!AC) return null;
+    ctx = new AC(); master = ctx.createGain(); master.gain.value = 0.85;
+    reverb = ctx.createConvolver(); reverb.buffer = makeImpulse('corridor', 2.4, 3.6);
+    var revGain = ctx.createGain(); revGain.gain.value = 0.35;
+    reverb.connect(revGain); revGain.connect(master); master.connect(ctx.destination);
+    return ctx;
+  }
+  function makeImpulse(preset, dur, decay) {
+    var p = { smallroom: [0.9, 5.5], corridor: [2.6, 3.4], cavern: [4.2, 2.2], metal: [1.5, 4.2] }[preset] || [dur || 2.0, decay || 3.5];
+    var c = ctx || ensure(); if (!c) return null;
+    var sr = c.sampleRate, len = Math.floor(sr * p[0]), buf = c.createBuffer(2, len, sr);
+    for (var ch = 0; ch < 2; ch++) {
+      var data = buf.getChannelData(ch);
+      for (var i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-p[1] * (i / len));
+    }
+    return buf;
+  }
+  /** Offline 3D HRTF spatial audio + procedural reverb + wall occlusion + horror heartbeat/drone. */
+  aio.spatial = {
+    init: function () { return !!ensure(); },
+    setRoom: function (preset, dur, decay) { var c = ensure(); if (c && reverb) reverb.buffer = makeImpulse(preset, dur, decay); },
+    setListener: function (pos, fwd, up) {
+      var c = ensure(); if (!c) return; var l = c.listener;
+      pos = pos || [0, 0, 0]; fwd = fwd || [0, 0, -1]; up = up || [0, 1, 0];
+      if (l.positionX) { l.positionX.value = pos[0]; l.positionY.value = pos[1]; l.positionZ.value = pos[2]; l.forwardX.value = fwd[0]; l.forwardY.value = fwd[1]; l.forwardZ.value = fwd[2]; l.upX.value = up[0]; l.upY.value = up[1]; l.upZ.value = up[2]; }
+      else if (l.setPosition) { l.setPosition(pos[0], pos[1], pos[2]); l.setOrientation(fwd[0], fwd[1], fwd[2], up[0], up[1], up[2]); }
+    },
+    createSource: function (opts) {
+      var c = ensure(); if (!c) return null; opts = opts || {};
+      var filter = c.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = opts.cutoff || 14000; filter.Q.value = 1.2;
+      var panner = c.createPanner(); panner.panningModel = 'HRTF'; panner.distanceModel = 'inverse';
+      panner.refDistance = opts.refDistance || 1.2; panner.maxDistance = opts.maxDistance || 40; panner.rolloffFactor = opts.rolloff || 1.4;
+      var dry = c.createGain(); dry.gain.value = opts.gain === undefined ? 0.9 : opts.gain;
+      filter.connect(panner); panner.connect(dry); dry.connect(master); panner.connect(reverb);
+      function setPos(x, y, z) {
+        if (panner.positionX) { panner.positionX.value = x; panner.positionY.value = y; panner.positionZ.value = z; }
+        else if (panner.setPosition) panner.setPosition(x, y, z);
+      }
+      if (opts.pos) setPos(opts.pos[0], opts.pos[1], opts.pos[2]);
+      return {
+        input: filter, filter: filter, panner: panner, gain: dry,
+        setPos: setPos,
+        setOcclusion: function (occ) {
+          var v = isFinite(occ) ? aio.clamp(occ, 0, 1) : 0;
+          var f = 14000 * Math.pow(0.025, v);
+          filter.frequency.setTargetAtTime(Math.max(220, f), c.currentTime, 0.06);
+        },
+        playTone: function (freq, dur, wave) {
+          var o = c.createOscillator(), g = c.createGain(), t = c.currentTime;
+          o.type = wave || 'sawtooth'; o.frequency.setValueAtTime(Math.max(20, freq || 120), t);
+          g.gain.setValueAtTime(0.001, t); g.gain.exponentialRampToValueAtTime(0.35, t + 0.02); g.gain.exponentialRampToValueAtTime(0.001, t + Math.max(0.04, dur || 0.45));
+          o.connect(g); g.connect(filter); o.start(t); o.stop(t + Math.max(0.04, dur || 0.45) + 0.05);
+        },
+        dispose: function () { try { dry.disconnect(); panner.disconnect(); filter.disconnect(); } catch (e) { } }
+      };
+    },
+    heartbeat: function (bpm, intensity) {
+      var c = ensure(); if (!c) return; aio.spatial.stopHeartbeat();
+      bpm = aio.clamp(bpm || 72, 40, 175); intensity = aio.clamp(intensity === undefined ? 0.5 : intensity, 0.05, 1);
+      var interval = 60000 / bpm;
+      function beat(at, vol, f) {
+        var o = c.createOscillator(), gn = c.createGain(); o.type = 'sine';
+        o.frequency.setValueAtTime(f, at); o.frequency.exponentialRampToValueAtTime(28, at + 0.14);
+        gn.gain.setValueAtTime(0.001, at); gn.gain.linearRampToValueAtTime(vol * intensity, at + 0.02); gn.gain.exponentialRampToValueAtTime(0.001, at + 0.18);
+        o.connect(gn); gn.connect(master); o.start(at); o.stop(at + 0.22);
+      }
+      function loop() { if (document.hidden) return; var t = c.currentTime; beat(t, 0.6, 78); beat(t + 0.22, 0.42, 64); }
+      loop(); hbTimer = setInterval(loop, interval);
+    },
+    stopHeartbeat: function () { if (hbTimer) { clearInterval(hbTimer); hbTimer = null; } },
+    drone: function (fear01) {
+      var c = ensure(); if (!c) return; var f = aio.clamp(isFinite(fear01) ? fear01 : 0.4, 0, 1);
+      if (!drone) {
+        var o1 = c.createOscillator(), o2 = c.createOscillator(), lp = c.createBiquadFilter(), gn = c.createGain();
+        o1.type = 'sawtooth'; o2.type = 'triangle'; o1.frequency.value = 41.2; o2.frequency.value = 42.1;
+        lp.type = 'lowpass'; lp.frequency.value = 180; gn.gain.value = 0.001;
+        o1.connect(lp); o2.connect(lp); lp.connect(gn); gn.connect(master); gn.connect(reverb);
+        o1.start(); o2.start(); drone = { o1: o1, o2: o2, lp: lp, gn: gn };
+      }
+      drone.o2.frequency.setTargetAtTime(41.2 + 0.8 + f * 4.5, c.currentTime, 0.3);
+      drone.lp.frequency.setTargetAtTime(140 + f * 520, c.currentTime, 0.25);
+      drone.gn.gain.setTargetAtTime(0.04 + f * 0.16, c.currentTime, 0.25);
+    },
+    stopDrone: function () { if (drone) { try { drone.o1.stop(); drone.o2.stop(); drone.gn.disconnect(); } catch (e) { } drone = null; } },
+    stopAll: function () { aio.spatial.stopHeartbeat(); aio.spatial.stopDrone(); }
+  };
+  document.addEventListener('visibilitychange', function () {
+    if (!ctx) return;
+    if (document.hidden && ctx.state === 'running') { try { ctx.suspend(); } catch (e) { } }
+    else if (!document.hidden && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) { } }
+  });
+})(window);
+"""
+
+    private val STAGE3D_JS: String = """(function (g) {
+  'use strict';
+  var aio = g.aio;
+  function copyVec3(dst, src) {
+    if (!src) return;
+    if (typeof src.x === 'number') dst.set(src.x, src.y || 0, src.z || 0);
+    else if (Array.isArray(src)) dst.set(src[0] || 0, src[1] || 0, src[2] || 0);
+  }
+  /** Three.js companion for seamless 2D<->3D matrix transitions, HD-2D sprites & horror rigs. */
+  aio.stage3d = {
+    createHybridCamera: function (THREE, w, h, opts) {
+      opts = opts || {}; var aspect = w / Math.max(1, h), zoom = opts.orthoSize || 12;
+      var ortho = new THREE.OrthographicCamera(-zoom * aspect, zoom * aspect, zoom, -zoom, 0.1, opts.far || 400);
+      var persp = new THREE.PerspectiveCamera(opts.fov || 58, aspect, 0.1, opts.far || 400);
+      ortho.position.set(opts.orthoPos ? opts.orthoPos[0] : 0, opts.orthoPos ? opts.orthoPos[1] : 0, opts.orthoPos ? opts.orthoPos[2] : 40);
+      persp.position.set(opts.perspPos ? opts.perspPos[0] : 0, opts.perspPos ? opts.perspPos[1] : 7, opts.perspPos ? opts.perspPos[2] : 18);
+      ortho.lookAt(0, 0, 0); persp.lookAt(0, 0, 0);
+      var cam = persp.clone(), mode = opts.startMode === 'ortho' ? 'ortho' : 'persp', animId = 0;
+      function updateInverse() {
+        if (cam.projectionMatrixInverse && cam.projectionMatrixInverse.copy) {
+          cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert();
+        }
+      }
+      function syncInstant() {
+        var src = mode === 'ortho' ? ortho : persp; src.updateProjectionMatrix();
+        cam.position.copy(src.position); cam.quaternion.copy(src.quaternion); cam.projectionMatrix.copy(src.projectionMatrix);
+        updateInverse();
+      }
+      syncInstant();
+      return {
+        camera: cam, ortho: ortho, persp: persp, getMode: function () { return mode; },
+        resize: function (nw, nh) {
+          animId++;
+          var a = nw / Math.max(1, nh);
+          ortho.left = -zoom * a; ortho.right = zoom * a; ortho.top = zoom; ortho.bottom = -zoom; ortho.updateProjectionMatrix();
+          persp.aspect = a; persp.updateProjectionMatrix(); syncInstant();
+        },
+        transition: function (nextMode, ms) {
+          mode = nextMode === 'ortho' ? 'ortho' : 'persp'; ms = Math.max(1, ms || 950);
+          var target = mode === 'ortho' ? ortho : persp; target.updateProjectionMatrix();
+          var m0 = cam.projectionMatrix.clone(), p0 = cam.position.clone(), q0 = cam.quaternion.clone();
+          var t0 = performance.now(), myId = ++animId;
+          return new Promise(function (resolve) {
+            function tick(now) {
+              if (myId !== animId) return resolve(false);
+              var u = aio.clamp((now - t0) / ms, 0, 1);
+              var e = u < 0.5 ? 2 * u * u : -1 + (4 - 2 * u) * u;
+              for (var i = 0; i < 16; i++) cam.projectionMatrix.elements[i] = m0.elements[i] + (target.projectionMatrix.elements[i] - m0.elements[i]) * e;
+              updateInverse();
+              cam.position.lerpVectors(p0, target.position, e);
+              cam.quaternion.slerpQuaternions(q0, target.quaternion, e);
+              if (u < 1) requestAnimationFrame(tick); else resolve(true);
+            }
+            requestAnimationFrame(tick);
+          });
+        }
+      };
+    },
+    hd2dSprite: function (THREE, texture, opts) {
+      opts = opts || {};
+      if (opts.pixel !== false && texture) { texture.magFilter = THREE.NearestFilter; texture.minFilter = THREE.NearestFilter; texture.needsUpdate = true; }
+      var mat = new THREE.MeshStandardMaterial({ map: texture || null, transparent: true, alphaTest: opts.alphaTest === undefined ? 0.5 : opts.alphaTest, side: THREE.DoubleSide, roughness: 0.85, metalness: 0.05 });
+      var mesh = new THREE.Mesh(new THREE.PlaneGeometry(opts.w || 2, opts.h || 2), mat);
+      mesh.castShadow = opts.castShadow !== false; mesh.receiveShadow = opts.receiveShadow !== false;
+      return mesh;
+    },
+    horrorRig: function (THREE, scene, opts) {
+      opts = opts || {};
+      scene.fog = new THREE.FogExp2(opts.fogColor || 0x05070a, opts.fogDensity || 0.055);
+      var ambient = new THREE.AmbientLight(opts.ambientColor || 0x0d1520, opts.ambientIntensity || 0.35);
+      var bulb = new THREE.SpotLight(opts.bulbColor || 0xffaa66, opts.bulbIntensity || 6, 36, Math.PI / 4, 0.55, 1.8);
+      bulb.position.set(0, 12, 0); bulb.castShadow = true; bulb.shadow.bias = -0.0002;
+      var flash = new THREE.SpotLight(opts.flashColor || 0xfff5e0, 9, 34, Math.PI / 5.5, 0.45, 1.4);
+      flash.castShadow = true; flash.shadow.bias = -0.0002;
+      scene.add(ambient, bulb, flash, flash.target);
+      return {
+        ambient: ambient, bulb: bulb, flashlight: flash,
+        setFlashlightOn: function (on) { flash.visible = !!on; },
+        aimFlashlight: function (pos, lookAt) { copyVec3(flash.position, pos); copyVec3(flash.target.position, lookAt); flash.target.updateMatrixWorld(); },
+        update: function (time, flickerChance) {
+          var ch = flickerChance === undefined ? 0.06 : flickerChance;
+          if (Math.random() < ch) bulb.intensity = (opts.bulbIntensity || 6) * (0.2 + Math.random() * 1.15);
+          else bulb.intensity += ((opts.bulbIntensity || 6) - bulb.intensity) * 0.14;
+          bulb.position.x = Math.sin(time * 0.7) * 0.18;
+        }
+      };
+    }
+  };
+})(window);
+"""
+
     /** Module name -> source, in injection order (core is added automatically). */
     val MODULES: Map<String, String> = linkedMapOf(
         "store" to STORE_JS,
         "ui" to UI_JS,
         "sfx" to SFX_JS,
         "motion" to MOTION_JS,
+        "juice" to JUICE_JS,
+        "timeline" to TIMELINE_JS,
+        "vector" to VECTOR_JS,
+        "spatial" to SPATIAL_JS,
+        "stage3d" to STAGE3D_JS,
+        "net" to NET_JS,
         "gesture" to GESTURE_JS,
         "dom" to DOM_JS,
         "router" to ROUTER_JS,
-        "charts" to CHARTS_JS
+        "charts" to CHARTS_JS,
+        "bind" to BIND_JS
     )
 
     /** Calls that pull a module in even when the author forgot `@use`. */
     private val TRIGGERS: Map<String, Regex> = mapOf(
         "store" to Regex("aio\\.store\\s*\\("),
         "ui" to Regex("aio\\.(?:toast|dialog|confirm|prompt)\\s*\\("),
-        "sfx" to Regex("aio\\.(?:sfx|haptic)\\b"),
+        "sfx" to Regex("aio\\.(?:sfx|haptic)\\b|data-aio-sfx\\s*="),
         "motion" to Regex("aio\\.(?:tween|ease|countUp|reveal|squish)\\b"),
+        "juice" to Regex("aio\\.juice\\b|data-aio-juice\\s*="),
+        "timeline" to Regex("aio\\.timeline\\s*\\("),
+        "vector" to Regex("aio\\.vector\\b"),
+        "spatial" to Regex("aio\\.spatial\\b"),
+        "stage3d" to Regex("aio\\.stage3d\\b"),
+        "net" to Regex("aio\\.net\\b|@multiplayer\\b"),
         "gesture" to Regex("aio\\.(?:swipe|hold)\\s*\\("),
         "dom" to Regex("aio\\.(?:h|mount)\\s*\\("),
         "router" to Regex("aio\\.(?:router|go)\\s*\\("),
-        "charts" to Regex("aio\\.charts\\b")
+        "charts" to Regex("aio\\.charts\\b"),
+        "bind" to Regex("data-aio-(?:sfx|haptic|juice|share|action)\\s*=")
     )
 
     /** Names in `@use` that are not modules (so the compiler can say so). */
@@ -307,6 +846,11 @@ object AioKit {
         if ("all" in declared) wanted.addAll(MODULES.keys)
         declared.filterTo(wanted) { it in MODULES }
         TRIGGERS.forEach { (name, rx) -> if (rx.containsMatchIn(code)) wanted.add(name) }
+        // Declarative bindings call sfx/juice/haptic when attributes are present
+        if ("bind" in wanted) {
+            if (code.contains("data-aio-sfx") || code.contains("data-aio-haptic")) wanted.add("sfx")
+            if (code.contains("data-aio-juice")) wanted.add("juice")
+        }
         if (wanted.isEmpty() && !Regex("\\baio\\.").containsMatchIn(code)) return ""
         return buildString {
             append(CORE).append('\n')
@@ -315,13 +859,18 @@ object AioKit {
     }
 
     /** The prompt section that teaches the model what the kit offers. */
-    val PROMPT: String = "AIO KIT (offline, preloaded when you call it; prefer it over hand-rolled code): " +
-        "aio.store(key, initial) persistent state with get/set/update/subscribe/reset; " +
-        "aio.toast(msg,{tone:'ok'|'bad'}); aio.dialog({title,body,actions}), aio.confirm(msg), aio.prompt(title) all return Promises (never use alert/confirm/prompt); " +
-        "aio.sfx.play('click|pop|success|error|coin|whoosh|level|hit') and aio.haptic('light|medium|heavy|success|error'); " +
-        "aio.tween, aio.countUp(el,n), aio.reveal(selector), aio.squish(selector); " +
-        "aio.charts.line|bar|donut(el,{labels,values},opts); aio.router({el,routes,start}) with aio.go(name); " +
-        "aio.swipe(el,{left,right,up,down}); aio.h('div.card',{onclick},...children) builds DOM with escaped text; " +
-        "aio.palette(n) returns n colours that follow your palette (use for charts, tags, categories); helpers aio.\$, aio.\$\$, aio.clamp, aio.rand, aio.pick, aio.shuffle, aio.fmt.money|number|percent|time. " +
-        "Header options: @palette #accent [#accent2] dark|light warm|cool|neutral, @use store,ui,sfx (optional), @theme obsidian|paper|neon|sunset|forest|mono, @font serif|mono|rounded."
+    val PROMPT: String = "AIO KIT v2.1 (offline, auto-loaded on use; prefer over boilerplate): " +
+        "aio.store(key, initial) persistent state; " +
+        "aio.toast/dialog/confirm/prompt (Promises, never alert/confirm/prompt); " +
+        "aio.sfx.play('click|pop|success|error|coin|whoosh|level|hit') + parametric aio.sfx.fx({freq,slide,dur,wave,noise,combo,pitchVar}) + aio.haptic('light|medium|heavy|success|error'); " +
+        "aio.juice (hitstop, isFrozen, shake(el), offset(mag), pop(el), flash(color,ms), burst(x,y,n,opts), floatText(x,y,txt,opts), stepAndDraw(ctx,dt)); " +
+        "aio.timeline([{at,dur,ease,onUpdate,onStart}],{loop,onDone}) for motion choreography, intros & style shifts; " +
+        "aio.vector (drawPath(el,ms,opts), morph(fromD,toD,samples), animateMorph(el,fromD,toD,ms), spring({stiffness,damping}), rig(joints) with sway) for 100% offline vector rigs & SVG morphing; " +
+        "aio.spatial (init, setRoom('smallroom|corridor|cavern|metal'), setListener, createSource -> setPos/setOcclusion(0..1)/playTone, heartbeat(bpm,intensity), drone(fear01)) for HRTF 3D horror audio; " +
+        "aio.stage3d (createHybridCamera(THREE,w,h) for smooth ortho<->persp matrix transitions, hd2dSprite(THREE,tex,opts), horrorRig(THREE,scene) with FogExp2 + flickering spot + flashlight); " +
+        "aio.net (createRoom, joinRoom, send, on, players, leave, mode) for honest room-code multiplayer bridged to Kotlin AIONativeLib / BroadcastChannel / solo-bot; " +
+        "Declarative HTML hooks: data-aio-sfx, data-aio-haptic, data-aio-juice='pop|shake|flash', data-aio-share, data-aio-action; " +
+        "aio.tween, aio.countUp, aio.reveal, aio.squish, aio.charts.line|bar|donut, aio.router, aio.swipe, aio.h, aio.palette(n). " +
+        "Header directives: @kind, @title, @subtitle, @orientation landscape|portrait|auto, @aspect 16:9|9:16|auto, @fps 60, @multiplayer local|room|p2p|colyseus|off, @target web|itch|crazygames|poki|android, @palette #accent [#accent2] dark|light warm|cool|neutral, @use vector,spatial,stage3d,juice,timeline,net,sfx,three, @lib gsap,anime,flubber,rive,dotlottie,rough,paper,two,pixi, @theme, @font. " +
+        "Optional <native lang=\"kotlin|java\" file=\"GameHook.kt\"> blocks export straight into the generated Android/Kotlin/Java library."
 }

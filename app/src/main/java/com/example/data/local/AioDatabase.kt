@@ -91,7 +91,7 @@ abstract class AioDatabase : RoomDatabase() {
     abstract fun agentPersistenceDao(): AgentPersistenceDao
 
     companion object {
-        const val CURRENT_VERSION = 12
+        const val CURRENT_VERSION = 13
         const val DB_NAME = "aio_mobile_studio.db"
         private const val MAX_BACKUPS = 3
 
@@ -755,6 +755,67 @@ abstract class AioDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13: Migration = object : Migration(12, 13) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `file_cache_new` (
+                        `path` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `contentHash` TEXT NOT NULL,
+                        `lineCount` INTEGER NOT NULL,
+                        `structureSummary` TEXT NOT NULL,
+                        `lastReadAt` INTEGER NOT NULL,
+                        `lastModifiedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`projectId`, `path`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `file_cache_new` (
+                        `path`, `projectId`, `content`, `contentHash`, `lineCount`,
+                        `structureSummary`, `lastReadAt`, `lastModifiedAt`
+                    )
+                    SELECT
+                        `path`, `projectId`, `content`, `contentHash`, `lineCount`,
+                        `structureSummary`, `lastReadAt`, `lastModifiedAt`
+                    FROM `file_cache`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `file_cache`")
+                db.execSQL("ALTER TABLE `file_cache_new` RENAME TO `file_cache`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_file_cache_projectId_lastModifiedAt` ON `file_cache` (`projectId`, `lastModifiedAt`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recent_models_new` (
+                        `modelId` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `lastUsedMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`providerId`, `modelId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `recent_models_new` (
+                        `modelId`, `providerId`, `displayName`, `lastUsedMillis`
+                    )
+                    SELECT
+                        `modelId`, `providerId`, `displayName`, `lastUsedMillis`
+                    FROM `recent_models`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `recent_models`")
+                db.execSQL("ALTER TABLE `recent_models_new` RENAME TO `recent_models`")
+            }
+        }
+
         /**
          * Every schema change from here on must add a [Migration] to this list and a matching
          * schema JSON (exported to app/schemas). Destructive fallback is deliberately NOT enabled
@@ -771,7 +832,8 @@ abstract class AioDatabase : RoomDatabase() {
             MIGRATION_8_9,
             MIGRATION_9_10,
             MIGRATION_10_11,
-            MIGRATION_11_12
+            MIGRATION_11_12,
+            MIGRATION_12_13
         )
 
         @Volatile
@@ -784,7 +846,7 @@ abstract class AioDatabase : RoomDatabase() {
                     backupBeforeUpgrade(appContext)
                     Room.databaseBuilder(appContext, AioDatabase::class.java, DB_NAME)
                         .addMigrations(*MIGRATIONS)
-                        .fallbackToDestructiveMigrationFrom(1)
+                        .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1)
                         .build()
                 }.also { INSTANCE = it }
             }

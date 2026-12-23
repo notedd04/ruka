@@ -101,7 +101,9 @@ object AioModelCapabilityRouter {
                     .thenByDescending { it.providerId in connectedProviderIds }
                     .thenByDescending { if (needsVision) ModelCapability.VISION in it.capabilities else true }
                     .thenByDescending { ModelCapability.CODING in it.capabilities || ModelCapability.REASONING in it.capabilities }
-                    .thenByDescending { it.providerId == ProviderId.OPENROUTER && it.isFree }
+                    .thenByDescending { it.providerId == failedModel.providerId }
+                    .thenByDescending { it.isFree == failedModel.isFree }
+                    .thenByDescending { it.supportsTools }
                     .thenByDescending { it.contextLength }
             )
             .take(limit)
@@ -137,18 +139,17 @@ object AioModelCapabilityRouter {
             }
             .sortedWith(
                 compareByDescending<CatalogModel> {
-                    val hay = "${it.id} ${it.displayName}".lowercase()
+                    val hasCoding = ModelCapability.CODING in it.capabilities
+                    val hasReasoning = ModelCapability.REASONING in it.capabilities
                     when {
-                        it.id == "gemini-4-helium" || it.id == "gemini-4-argon" || it.id == "gemini-4-hydrogen" -> 10
-                        "deepseek" in hay && "r1" in hay -> 9
-                        "qwen" in hay && ("coder" in hay || "32b" in hay || "72b" in hay || "3-" in hay) -> 8
-                        "deepseek" in hay -> 7
-                        "llama-3.3-70b" in hay -> 6
-                        ModelCapability.CODING in it.capabilities -> 5
-                        ModelCapability.REASONING in it.capabilities -> 4
+                        hasCoding && hasReasoning -> 8
+                        hasCoding -> 6
+                        hasReasoning -> 5
+                        it.supportsTools -> 3
                         else -> 1
                     }
                 }
+                    .thenByDescending { it.providerId == currentModel.providerId }
                     .thenByDescending { it.providerId in connectedProviderIds }
                     .thenByDescending { it.contextLength }
             )
@@ -156,10 +157,8 @@ object AioModelCapabilityRouter {
     }
 
     /**
-     * Selects the lowest-latency free conversational model for Live Voice Calls:
-     * 1. Connected Groq (`llama-3.1-8b-instant` or fastest Groq text model)
-     * 2. Gemini Helium / Neon / Flash Lite
-     * 3. Fast OpenRouter `:free` model (Llama 3.1 8B / Flash / Mistral)
+     * Selects the lowest-latency free conversational model for Live Voice Calls
+     * based on discovered capabilities and latency hints.
      */
     fun selectFastVoiceModel(
         catalog: List<CatalogModel>,
@@ -179,18 +178,23 @@ object AioModelCapabilityRouter {
         }
         return candidates.maxByOrNull { m ->
             val idLower = m.id.lowercase()
-            when {
-                m.providerId == ProviderId.GROQ && "llama-3.1-8b" in idLower -> 100
-                m.providerId == ProviderId.GROQ && ("instant" in idLower || "8b" in idLower || "70b" in idLower) -> 95
-                m.providerId == ProviderId.GROQ -> 90
-                m.providerId == ProviderId.GEMINI && idLower == "gemini-4-neon" -> 86
-                m.providerId == ProviderId.GEMINI && idLower == "gemini-3.5-flash-lite" -> 84
-                m.providerId == ProviderId.GEMINI && idLower == "gemini-4-helium" -> 82
-                m.providerId == ProviderId.GEMINI && idLower.contains("flash") -> 76
-                m.providerId == ProviderId.OPENROUTER && ("8b" in idLower || "flash" in idLower || "mistral" in idLower) -> 68
-                m.providerId == ProviderId.OPENROUTER -> 60
-                else -> 20
+            val capabilityBonus = when {
+                ModelCapability.LIVE_VOICE in m.capabilities && ModelCapability.FAST in m.capabilities -> 40
+                ModelCapability.LIVE_VOICE in m.capabilities -> 30
+                ModelCapability.FAST in m.capabilities -> 25
+                else -> 0
             }
+            val latencyHintScore = when {
+                "instant" in idLower -> 50
+                "flash-lite" in idLower || "lite" in idLower -> 45
+                "8b" in idLower -> 42
+                "flash" in idLower -> 36
+                "mini" in idLower -> 30
+                "70b" in idLower -> 24
+                else -> 12
+            }
+            val providerBonus = if (m.providerId == fallbackModel.providerId) 5 else 0
+            capabilityBonus + latencyHintScore + providerBonus
         } ?: fallbackModel
     }
 }

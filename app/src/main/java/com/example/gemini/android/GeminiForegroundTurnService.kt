@@ -1,5 +1,6 @@
 package com.example.gemini.android
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
@@ -49,6 +51,7 @@ class GeminiForegroundTurnService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val activeBuildIds = ConcurrentHashMap.newKeySet<String>()
 
     override fun onCreate() {
         super.onCreate()
@@ -59,18 +62,55 @@ class GeminiForegroundTurnService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_START_BUILD -> {
+                val buildId = intent.getStringExtra(EXTRA_BUILD_ID).orEmpty().ifBlank { "build_default" }
+                val status = intent.getStringExtra(EXTRA_BUILD_STATUS).orEmpty().ifBlank { "Running project build…" }
+                activeBuildIds.add(buildId)
+                startForegroundSafely(buildOngoingNotification(status, buildId, isBuildLoop = true))
+                return START_NOT_STICKY
+            }
+            ACTION_UPDATE_BUILD -> {
+                val buildId = intent.getStringExtra(EXTRA_BUILD_ID).orEmpty().ifBlank { "build_default" }
+                val status = intent.getStringExtra(EXTRA_BUILD_STATUS).orEmpty().ifBlank { "Running project build…" }
+                if (buildId in activeBuildIds) {
+                    updateOngoingNotification(status, buildId, isBuildLoop = true)
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_STOP_BUILD -> {
+                val buildId = intent.getStringExtra(EXTRA_BUILD_ID).orEmpty()
+                val fromUser = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false)
+                if (fromUser) {
+                    onBuildStopRequested?.invoke(buildId)
+                }
+                if (buildId.isBlank()) {
+                    activeBuildIds.clear()
+                } else {
+                    activeBuildIds.remove(buildId)
+                }
+                if (activeJobs.isEmpty() && activeBuildIds.isEmpty()) {
+                    stopForegroundAndSelf()
+                }
+                return START_NOT_STICKY
+            }
             ACTION_STOP_TURN -> {
                 val targetReqId = intent.getStringExtra(EXTRA_REQUEST_ID).orEmpty()
+                val fromUser = intent.getBooleanExtra(EXTRA_FROM_NOTIFICATION, false)
+                if (fromUser) {
+                    onBuildStopRequested?.invoke(targetReqId)
+                }
                 val container = AioContainer.getInstance(applicationContext)
                 if (targetReqId.isBlank()) {
                     activeJobs.keys.forEach { id -> container.requestJournalStore.delete(id) }
                     activeJobs.values.forEach { it.cancel() }
                     activeJobs.clear()
+                    activeBuildIds.clear()
                     stopForegroundAndSelf()
                 } else {
                     container.requestJournalStore.delete(targetReqId)
                     activeJobs.remove(targetReqId)?.cancel()
-                    if (activeJobs.isEmpty()) stopForegroundAndSelf()
+                    activeBuildIds.remove(targetReqId)
+                    if (activeJobs.isEmpty() && activeBuildIds.isEmpty()) stopForegroundAndSelf()
                 }
                 return START_NOT_STICKY
             }
@@ -81,7 +121,7 @@ class GeminiForegroundTurnService : Service() {
                 startForegroundSafely(buildOngoingNotification("AIO is working with Gemini", reqId))
 
                 if (pendingReq == null) {
-                    if (activeJobs.isEmpty()) stopForegroundAndSelf()
+                    if (activeJobs.isEmpty() && activeBuildIds.isEmpty()) stopForegroundAndSelf()
                     return START_NOT_STICKY
                 }
 
@@ -117,7 +157,7 @@ class GeminiForegroundTurnService : Service() {
                         }
                     } finally {
                         activeJobs.remove(reqId)
-                        if (activeJobs.isEmpty()) {
+                        if (activeJobs.isEmpty() && activeBuildIds.isEmpty()) {
                             stopForegroundAndSelf()
                         }
                     }
@@ -131,12 +171,14 @@ class GeminiForegroundTurnService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
+        activeBuildIds.clear()
         stopForegroundAndSelf()
     }
 
     override fun onDestroy() {
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
+        activeBuildIds.clear()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -153,12 +195,18 @@ class GeminiForegroundTurnService : Service() {
         }
     }
 
-    private fun updateOngoingNotification(status: String, reqId: String) {
+    private fun updateOngoingNotification(status: String, reqId: String, isBuildLoop: Boolean = false) {
+        if (!hasNotificationPermission(this)) return
         val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(ONGOING_NOTIF_ID, buildOngoingNotification(status.ifBlank { "AIO is working with Gemini" }, reqId))
+        runCatching {
+            nm.notify(
+                ONGOING_NOTIF_ID,
+                buildOngoingNotification(status.ifBlank { "AIO is working with Gemini" }, reqId, isBuildLoop = isBuildLoop)
+            )
+        }
     }
 
-    private fun buildOngoingNotification(status: String, reqId: String): Notification {
+    private fun buildOngoingNotification(status: String, reqId: String, isBuildLoop: Boolean = false): Notification {
         val openApp = PendingIntent.getActivity(
             this,
             601,
@@ -171,14 +219,15 @@ class GeminiForegroundTurnService : Service() {
             this,
             602,
             Intent(this, GeminiForegroundTurnService::class.java).apply {
-                action = ACTION_STOP_TURN
-                putExtra(EXTRA_REQUEST_ID, reqId)
+                action = if (isBuildLoop) ACTION_STOP_BUILD else ACTION_STOP_TURN
+                if (isBuildLoop) putExtra(EXTRA_BUILD_ID, reqId) else putExtra(EXTRA_REQUEST_ID, reqId)
+                putExtra(EXTRA_FROM_NOTIFICATION, true)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ONGOING)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("AIO is working with Gemini")
+            .setContentTitle(if (isBuildLoop) "AIO is building your project" else "AIO is working with Gemini")
             .setContentText(status.take(140))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -189,6 +238,7 @@ class GeminiForegroundTurnService : Service() {
     }
 
     private fun postCompletionNotification(conversationId: String, title: String, preview: String) {
+        if (!hasNotificationPermission(this)) return
         val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val openIntent = PendingIntent.getActivity(
             this,
@@ -207,7 +257,9 @@ class GeminiForegroundTurnService : Service() {
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setContentIntent(openIntent)
             .build()
-        nm.notify(DONE_NOTIF_BASE + (conversationId.hashCode() and 0x7FFF), notif)
+        runCatching {
+            nm.notify(DONE_NOTIF_BASE + (conversationId.hashCode() and 0x7FFF), notif)
+        }
     }
 
     private fun ensureChannels() {
@@ -262,15 +314,32 @@ class GeminiForegroundTurnService : Service() {
         private const val DONE_NOTIF_BASE = 4700
         const val ACTION_START_TURN = "com.example.gemini.android.START_TURN"
         const val ACTION_STOP_TURN = "com.example.gemini.android.STOP_TURN"
+        const val ACTION_START_BUILD = "com.example.gemini.android.START_BUILD"
+        const val ACTION_UPDATE_BUILD = "com.example.gemini.android.UPDATE_BUILD"
+        const val ACTION_STOP_BUILD = "com.example.gemini.android.STOP_BUILD"
         const val EXTRA_REQUEST_ID = "extra_request_id"
         const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
+        const val EXTRA_BUILD_ID = "extra_build_id"
+        const val EXTRA_BUILD_STATUS = "extra_build_status"
+        const val EXTRA_FROM_NOTIFICATION = "extra_from_notification"
 
         @Volatile
         var isAppInForeground: Boolean = true
 
+        @Volatile
+        var onBuildStopRequested: ((String) -> Unit)? = null
+
         private val pendingRequests = ConcurrentHashMap<String, PendingTurn>()
         private val _events = MutableSharedFlow<TurnServiceEvent>(extraBufferCapacity = 64)
         val events: SharedFlow<TurnServiceEvent> = _events.asSharedFlow()
+
+        fun hasNotificationPermission(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        }
 
         fun startTurn(
             context: Context,
@@ -292,6 +361,46 @@ class GeminiForegroundTurnService : Service() {
             val intent = Intent(context.applicationContext, GeminiForegroundTurnService::class.java).apply {
                 action = ACTION_STOP_TURN
                 if (!requestId.isNullOrBlank()) putExtra(EXTRA_REQUEST_ID, requestId)
+            }
+            runCatching { context.applicationContext.startService(intent) }
+        }
+
+        fun startBuildLoop(
+            context: Context,
+            buildId: String,
+            conversationId: String,
+            status: String = "Running project build…"
+        ) {
+            val intent = Intent(context.applicationContext, GeminiForegroundTurnService::class.java).apply {
+                action = ACTION_START_BUILD
+                putExtra(EXTRA_BUILD_ID, buildId)
+                putExtra(EXTRA_CONVERSATION_ID, conversationId)
+                putExtra(EXTRA_BUILD_STATUS, status)
+            }
+            runCatching {
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+            }
+        }
+
+        fun updateBuildLoop(
+            context: Context,
+            buildId: String,
+            status: String
+        ) {
+            if (!hasNotificationPermission(context)) return
+            val intent = Intent(context.applicationContext, GeminiForegroundTurnService::class.java).apply {
+                action = ACTION_UPDATE_BUILD
+                putExtra(EXTRA_BUILD_ID, buildId)
+                putExtra(EXTRA_BUILD_STATUS, status)
+            }
+            runCatching { context.applicationContext.startService(intent) }
+        }
+
+        fun stopBuildLoop(context: Context, buildId: String) {
+            val intent = Intent(context.applicationContext, GeminiForegroundTurnService::class.java).apply {
+                action = ACTION_STOP_BUILD
+                putExtra(EXTRA_BUILD_ID, buildId)
+                putExtra(EXTRA_FROM_NOTIFICATION, false)
             }
             runCatching { context.applicationContext.startService(intent) }
         }

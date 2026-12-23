@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -117,6 +119,10 @@ class PlanRoadmapManager(
     private val vfs: AioSandboxVfs
 ) {
     private val statesByProject = java.util.concurrent.ConcurrentHashMap<String, PlanState>()
+    private val projectLocks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    private fun mutexFor(projectId: String): Mutex =
+        projectLocks.computeIfAbsent(projectId.ifBlank { "_default" }) { Mutex() }
 
     private val _activePlanState = MutableStateFlow<PlanState?>(null)
     val activePlanState: StateFlow<PlanState?> = _activePlanState.asStateFlow()
@@ -125,26 +131,74 @@ class PlanRoadmapManager(
         private val ROADMAP_LINE_REGEX = Regex(
             """^\s*-\s*\[([ /~xX!\-])\]\s*(P\d+)\s+([^\n]+?)\s*$"""
         )
+
+        private fun escapeMetaValue(raw: String): String = raw
+            .replace("\\", "\\\\")
+            .replace(";", "\\;")
+            .replace(")", "\\)")
+
+        private fun unescapeMetaValue(raw: String): String = buildString {
+            var i = 0
+            while (i < raw.length) {
+                val c = raw[i]
+                if (c == '\\' && i + 1 < raw.length) {
+                    append(raw[i + 1])
+                    i += 2
+                } else {
+                    append(c)
+                    i++
+                }
+            }
+        }
+
+        private fun splitUnescapedSemicolons(raw: String): List<String> {
+            val parts = mutableListOf<String>()
+            val cur = StringBuilder()
+            var escaped = false
+            for (c in raw) {
+                if (escaped) {
+                    cur.append('\\').append(c)
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == ';') {
+                    parts += cur.toString()
+                    cur.clear()
+                } else {
+                    cur.append(c)
+                }
+            }
+            if (escaped) cur.append('\\')
+            if (cur.isNotEmpty()) parts += cur.toString()
+            return parts
+        }
+
         private fun extractTrailingMetaParen(raw: String): Pair<String, String>? {
-            if (!raw.endsWith(')')) return null
+            if (!raw.endsWith(')') || (raw.length >= 2 && raw[raw.lastIndex - 1] == '\\')) return null
             var depth = 0
-            for (i in raw.lastIndex downTo 0) {
-                when (raw[i]) {
-                    ')' -> depth++
-                    '(' -> {
-                        depth--
-                        if (depth == 0) {
-                            val inner = raw.substring(i + 1, raw.lastIndex).trim()
-                            val isMeta = inner.startsWith("check:") ||
-                                inner.startsWith("deliverable:") ||
-                                inner.startsWith("reason:") ||
-                                inner.startsWith("evidence:")
-                            return if (isMeta) {
-                                raw.substring(0, i).trim() to inner
-                            } else null
+            var i = raw.lastIndex
+            while (i >= 0) {
+                val c = raw[i]
+                val isEscaped = i > 0 && raw[i - 1] == '\\' && !(i > 1 && raw[i - 2] == '\\')
+                if (!isEscaped) {
+                    when (c) {
+                        ')' -> depth++
+                        '(' -> {
+                            depth--
+                            if (depth == 0) {
+                                val inner = raw.substring(i + 1, raw.lastIndex).trim()
+                                val isMeta = inner.startsWith("check:") ||
+                                    inner.startsWith("deliverable:") ||
+                                    inner.startsWith("reason:") ||
+                                    inner.startsWith("evidence:")
+                                return if (isMeta) {
+                                    raw.substring(0, i).trim() to inner
+                                } else null
+                            }
                         }
                     }
                 }
+                i--
             }
             return null
         }
@@ -152,15 +206,36 @@ class PlanRoadmapManager(
         private val PLAN_MODE_MUTATION_TOOLS = setOf(
             "write_file", "write_files_batch", "dusk_scaffold",
             "apply_patch", "apply_patch_hunks", "patch_symbol", "patch_region",
-            "rollback_file", "dusk_sync", "dusk_build_apk",
+            "delete_file", "move_file", "rename_file",
+            "rollback_file", "dusk_sync", "dusk_build_apk", "shell", "aio_shell",
             "github_write_file", "github_create_repo", "github_delete_repo",
             "github_trigger_workflow", "drive_upload", "drive_backup"
         )
 
         private val WORK_MUTATION_TOOLS = setOf(
             "write_file", "write_files_batch", "dusk_scaffold",
-            "apply_patch", "apply_patch_hunks", "patch_symbol", "patch_region"
+            "apply_patch", "apply_patch_hunks", "patch_symbol", "patch_region",
+            "delete_file", "move_file", "rename_file"
         )
+
+        private val READ_ONLY_SHELL_PREFIXES = listOf(
+            "ls", "cat", "head", "tail", "grep", "rg", "find", "pwd", "which",
+            "echo", "wc", "stat", "git status", "git diff", "git log",
+            "aio plan show", "aio plan status", "aio check", "dusk doctor", "dusk status"
+        )
+
+        private val MUTATING_SHELL_TOKENS = Regex(
+            """(?:^|\s)(?:rm|mv|cp|mkdir|rmdir|touch|chmod|chown|git\s+(?:commit|push|reset|checkout|clean)|npm\s+install|pip\s+install|aio\s+plan\s+update|dusk\s+rollback)\b|[>|]"""
+        )
+
+        fun isReadOnlyShellCommand(cmd: String): Boolean {
+            val norm = cmd.trim().lowercase()
+            if (norm.isBlank()) return true
+            if (MUTATING_SHELL_TOKENS.containsMatchIn(norm)) return false
+            return READ_ONLY_SHELL_PREFIXES.any { prefix ->
+                norm == prefix || norm.startsWith("$prefix ")
+            }
+        }
 
         fun serializeRoadmapMarkdown(title: String, points: List<PlanPoint>): String = buildString {
             append("# Roadmap — ").append(title.ifBlank { "Implementation Plan" }).append("\n\n")
@@ -168,10 +243,10 @@ class PlanRoadmapManager(
                 append("- ").append(pt.status.checkbox).append(' ')
                     .append(pt.id).append(' ').append(pt.title.trim())
                 val metaParts = mutableListOf<String>()
-                if (pt.checkHint.isNotBlank()) metaParts += "check: ${pt.checkHint.trim()}"
-                if (pt.deliverable.isNotBlank()) metaParts += "deliverable: ${pt.deliverable.trim()}"
-                if (pt.reason.isNotBlank()) metaParts += "reason: ${pt.reason.replace(";", ",")}"
-                if (pt.evidence.isNotBlank()) metaParts += "evidence: ${pt.evidence.replace(";", ",")}"
+                if (pt.checkHint.isNotBlank()) metaParts += "check: ${escapeMetaValue(pt.checkHint.trim())}"
+                if (pt.deliverable.isNotBlank()) metaParts += "deliverable: ${escapeMetaValue(pt.deliverable.trim())}"
+                if (pt.reason.isNotBlank()) metaParts += "reason: ${escapeMetaValue(pt.reason.trim())}"
+                if (pt.evidence.isNotBlank()) metaParts += "evidence: ${escapeMetaValue(pt.evidence.trim())}"
                 if (metaParts.isNotEmpty()) {
                     append(" (").append(metaParts.joinToString("; ")).append(')')
                 }
@@ -194,11 +269,11 @@ class PlanRoadmapManager(
                 val extracted = extractTrailingMetaParen(rawRest)
                 val cleanTitle = if (extracted != null) {
                     val (titlePart, metaStr) = extracted
-                    metaStr.split(';').forEach { part ->
+                    splitUnescapedSemicolons(metaStr).forEach { part ->
                         val kv = part.split(':', limit = 2)
                         if (kv.size == 2) {
                             val k = kv[0].trim().lowercase()
-                            val v = kv[1].trim()
+                            val v = unescapeMetaValue(kv[1].trim())
                             when (k) {
                                 "check" -> checkHint = v
                                 "deliverable" -> deliverable = v
@@ -270,31 +345,60 @@ class PlanRoadmapManager(
     }
 
     suspend fun loadOrRehydrate(projectId: String): PlanState = withContext(Dispatchers.IO) {
+        mutexFor(projectId).withLock { loadOrRehydrateLocked(projectId) }
+    }
+
+    private suspend fun loadOrRehydrateLocked(projectId: String): PlanState {
         val existing = statesByProject[projectId]
         if (existing != null && existing.points.isNotEmpty()) {
             _activePlanState.value = existing
-            return@withContext existing
+            return existing
         }
 
         val roadmapMd = vfs.readDocFile(projectId, "ROADMAP.md").orEmpty()
         val planMd = vfs.readDocFile(projectId, "PLAN.md").orEmpty()
-        val parsedPoints = parseRoadmapMarkdown(roadmapMd)
+        val canonicalJsonState = readCanonicalPlanStateSync(projectId)
+        val parsedMdPoints = parseRoadmapMarkdown(roadmapMd)
+        val parsedPoints = when {
+            canonicalJsonState != null && canonicalJsonState.points.isNotEmpty() && parsedMdPoints.isEmpty() ->
+                canonicalJsonState.points
+            canonicalJsonState != null && canonicalJsonState.points.isNotEmpty() -> {
+                val jsonById = canonicalJsonState.points.associateBy { it.id }
+                parsedMdPoints.map { mdPt ->
+                    val saved = jsonById[mdPt.id]
+                    if (saved != null && saved.title == mdPt.title) {
+                        mdPt.copy(
+                            retryCount = saved.retryCount,
+                            ownerEdited = saved.ownerEdited,
+                            checkHint = mdPt.checkHint.ifBlank { saved.checkHint },
+                            deliverable = mdPt.deliverable.ifBlank { saved.deliverable },
+                            reason = mdPt.reason.ifBlank { saved.reason },
+                            evidence = mdPt.evidence.ifBlank { saved.evidence }
+                        )
+                    } else {
+                        mdPt
+                    }
+                }
+            }
+            else -> parsedMdPoints
+        }
         val manifest = vfs.readManifest(projectId)
         val activity = readActivityLogSync(projectId)
 
-        val inferredPhase = when {
+        val inferredPhase = canonicalJsonState?.phase ?: when {
             parsedPoints.isEmpty() -> PlanPhase.PLAN
             parsedPoints.all { it.status == PlanPointStatus.PENDING } -> PlanPhase.PLAN
             parsedPoints.all { it.status == PlanPointStatus.DONE || it.status == PlanPointStatus.SKIPPED } -> PlanPhase.REPORT
             parsedPoints.any { it.status == PlanPointStatus.VERIFYING } -> PlanPhase.VERIFY
             else -> PlanPhase.EXECUTE
         }
-        val activePt = parsedPoints.firstOrNull { it.id == manifest?.activePointId }
+        val activePt = parsedPoints.firstOrNull { it.id == (canonicalJsonState?.activePointId ?: manifest?.activePointId) }
             ?: parsedPoints.firstOrNull {
                 it.status == PlanPointStatus.IN_PROGRESS || it.status == PlanPointStatus.VERIFYING
             }
 
-        val titleFromPlan = Regex("""^#\s+(.+)$""", RegexOption.MULTILINE).find(planMd)?.groupValues?.getOrNull(1)?.trim()
+        val titleFromPlan = canonicalJsonState?.planTitle?.takeIf { it.isNotBlank() }
+            ?: Regex("""^#\s+(.+)$""", RegexOption.MULTILINE).find(planMd)?.groupValues?.getOrNull(1)?.trim()
             ?: manifest?.title?.let { "$it Plan" }
             ?: "Implementation Plan"
 
@@ -305,10 +409,14 @@ class PlanRoadmapManager(
                 parsedPoints.isNotEmpty() &&
                 inferredPhase == PlanPhase.PLAN
         } else {
-            false
+            canonicalJsonState?.awaitingApproval == true &&
+                parsedPoints.isNotEmpty() &&
+                inferredPhase == PlanPhase.PLAN
         }
         val effectiveApproved = if (persistedMeta != null && inferredPhase != PlanPhase.PLAN) {
             true
+        } else if (canonicalJsonState != null) {
+            canonicalJsonState.planApproved || inferredPhase != PlanPhase.PLAN
         } else {
             inferredPhase != PlanPhase.PLAN || !effectiveAwaiting
         }
@@ -322,11 +430,13 @@ class PlanRoadmapManager(
             activePointId = activePt?.id,
             awaitingApproval = effectiveAwaiting,
             planApproved = effectiveApproved,
-            activityByPoint = activity
+            activityByPoint = activity,
+            bookkeepingCalls = canonicalJsonState?.bookkeepingCalls ?: 0,
+            workCalls = canonicalJsonState?.workCalls ?: 0
         )
         statesByProject[projectId] = state
         _activePlanState.value = state
-        state
+        return state
     }
 
     fun getCachedState(projectId: String): PlanState? = statesByProject[projectId]
@@ -343,7 +453,8 @@ class PlanRoadmapManager(
         planMarkdown: String = "",
         isPlanMode: Boolean = false
     ): PlanOperationResult = withContext(Dispatchers.IO) {
-        val current = loadOrRehydrate(projectId)
+        mutexFor(projectId).withLock {
+            val current = loadOrRehydrateLocked(projectId)
         val nextBookkeeping = current.bookkeepingCalls + 1
 
         // PS8: A plan CANNOT be created with any item pre-ticked [x] or [/]
@@ -442,50 +553,55 @@ class PlanRoadmapManager(
             message = "[PLAN_CREATE OK] Wrote docs/ROADMAP.md (${committedPoints.size} points) & docs/PLAN.md. Phase=${nextPhase.label}.",
             state = nextState
         )
+        }
     }
 
     suspend fun approvePlan(projectId: String): PlanOperationResult = withContext(Dispatchers.IO) {
-        val current = loadOrRehydrate(projectId)
-        if (current.points.isEmpty()) {
-            return@withContext PlanOperationResult(
-                ok = false,
-                message = "No roadmap points to approve.",
-                state = current
+        mutexFor(projectId).withLock {
+            val current = loadOrRehydrateLocked(projectId)
+            if (current.points.isEmpty()) {
+                return@withLock PlanOperationResult(
+                    ok = false,
+                    message = "No roadmap points to approve.",
+                    state = current
+                )
+            }
+            val startedPoints = current.points.mapIndexed { idx, pt ->
+                when {
+                    idx == 0 && pt.status == PlanPointStatus.PENDING -> pt.copy(status = PlanPointStatus.IN_PROGRESS)
+                    idx > 0 && pt.status == PlanPointStatus.IN_PROGRESS -> pt.copy(status = PlanPointStatus.PENDING)
+                    else -> pt
+                }
+            }
+            val activePt = startedPoints.firstOrNull { it.status == PlanPointStatus.IN_PROGRESS } ?: startedPoints.first()
+            val next = current.copy(
+                phase = PlanPhase.EXECUTE,
+                points = startedPoints,
+                activePointId = activePt.id,
+                awaitingApproval = false,
+                planApproved = true
+            )
+            persistPlanFilesSync(next)
+            ensurePointBriefExistsSync(projectId, activePt)
+            PlanOperationResult(
+                ok = true,
+                message = "Plan approved. Active point is ${activePt.id}: ${activePt.title}.",
+                state = next
             )
         }
-        val startedPoints = current.points.mapIndexed { idx, pt ->
-            when {
-                idx == 0 && pt.status == PlanPointStatus.PENDING -> pt.copy(status = PlanPointStatus.IN_PROGRESS)
-                idx > 0 && pt.status == PlanPointStatus.IN_PROGRESS -> pt.copy(status = PlanPointStatus.PENDING)
-                else -> pt
-            }
-        }
-        val activePt = startedPoints.firstOrNull { it.status == PlanPointStatus.IN_PROGRESS } ?: startedPoints.first()
-        val next = current.copy(
-            phase = PlanPhase.EXECUTE,
-            points = startedPoints,
-            activePointId = activePt.id,
-            awaitingApproval = false,
-            planApproved = true
-        )
-        persistPlanFilesSync(next)
-        ensurePointBriefExistsSync(projectId, activePt)
-        PlanOperationResult(
-            ok = true,
-            message = "Plan approved. Active point is ${activePt.id}: ${activePt.title}.",
-            state = next
-        )
     }
 
     suspend fun enterPlanRevision(projectId: String): PlanState = withContext(Dispatchers.IO) {
-        val current = loadOrRehydrate(projectId)
-        val next = current.copy(
-            phase = PlanPhase.PLAN,
-            awaitingApproval = false,
-            planApproved = false
-        )
-        persistPlanFilesSync(next)
-        next
+        mutexFor(projectId).withLock {
+            val current = loadOrRehydrateLocked(projectId)
+            val next = current.copy(
+                phase = PlanPhase.PLAN,
+                awaitingApproval = false,
+                planApproved = false
+            )
+            persistPlanFilesSync(next)
+            next
+        }
     }
 
     /**
@@ -493,14 +609,17 @@ class PlanRoadmapManager(
      * or block subsequent normal build turns.
      */
     suspend fun dismissProposal(projectId: String): PlanState = withContext(Dispatchers.IO) {
-        val current = loadOrRehydrate(projectId)
-        val next = current.copy(
-            awaitingApproval = false,
-            planApproved = false
-        )
-        saveStateSync(next)
-        writePlanMetaSync(projectId, awaitingApproval = false, dismissed = true)
-        next
+        mutexFor(projectId).withLock {
+            val current = loadOrRehydrateLocked(projectId)
+            val next = current.copy(
+                awaitingApproval = false,
+                planApproved = false
+            )
+            saveStateSync(next)
+            writePlanMetaSync(projectId, awaitingApproval = false, dismissed = true)
+            writeCanonicalPlanStateSync(next)
+            next
+        }
     }
 
     suspend fun updatePlanPoint(
@@ -517,10 +636,41 @@ class PlanRoadmapManager(
         newIndex: Int? = null,
         verificationCheck: (suspend (PlanPoint) -> Pair<Boolean, String>)? = null
     ): PlanOperationResult = withContext(Dispatchers.IO) {
-        val current = loadOrRehydrate(projectId)
+        mutexFor(projectId).withLock {
+            updatePlanPointLocked(
+                projectId = projectId,
+                pointId = pointId,
+                action = action,
+                requestedStatus = requestedStatus,
+                newTitle = newTitle,
+                newCheckHint = newCheckHint,
+                newDeliverable = newDeliverable,
+                reason = reason,
+                evidence = evidence,
+                insertAfterId = insertAfterId,
+                newIndex = newIndex,
+                verificationCheck = verificationCheck
+            )
+        }
+    }
+
+    private suspend fun updatePlanPointLocked(
+        projectId: String,
+        pointId: String,
+        action: String = "status",
+        requestedStatus: PlanPointStatus? = null,
+        newTitle: String? = null,
+        newCheckHint: String? = null,
+        newDeliverable: String? = null,
+        reason: String = "",
+        evidence: String = "",
+        insertAfterId: String? = null,
+        newIndex: Int? = null,
+        verificationCheck: (suspend (PlanPoint) -> Pair<Boolean, String>)? = null
+    ): PlanOperationResult {
+        val current = loadOrRehydrateLocked(projectId)
         val nextBookkeeping = current.bookkeepingCalls + 1
 
-        // PS15: Check bookkeeping budget once task has >= 10 tool calls
         if (current.workCalls >= 10 &&
             action.lowercase() == "status" &&
             requestedStatus == PlanPointStatus.IN_PROGRESS &&
@@ -528,7 +678,7 @@ class PlanRoadmapManager(
         ) {
             val blockedBudget = current.copy(bookkeepingCalls = nextBookkeeping)
             saveStateSync(blockedBudget)
-            return@withContext PlanOperationResult(
+            return PlanOperationResult(
                 ok = false,
                 message = "Rejected (PS15): Bookkeeping share exceeded 15%. Engine advances routine status automatically; execute real work tools.",
                 state = blockedBudget
@@ -543,14 +693,18 @@ class PlanRoadmapManager(
             "add" -> {
                 val title = newTitle?.trim().orEmpty()
                 if (title.isBlank()) {
-                    return@withContext PlanOperationResult(false, "Rejected: new point title cannot be blank.", current.copy(bookkeepingCalls = nextBookkeeping))
+                    return PlanOperationResult(false, "Rejected: new point title cannot be blank.", current.copy(bookkeepingCalls = nextBookkeeping))
+                }
+                val candidateCheck = newCheckHint?.trim().orEmpty().ifBlank { "aio check" }
+                if (candidateCheck.lowercase().startsWith("aio plan")) {
+                    return PlanOperationResult(false, "Rejected: recursive 'aio plan' check command is not allowed.", current.copy(bookkeepingCalls = nextBookkeeping))
                 }
                 val newNum = (working.mapNotNull { it.id.removePrefix("P").toIntOrNull() }.maxOrNull() ?: working.size) + 1
                 val added = PlanPoint(
                     id = pointId.takeIf { it.matches(Regex("P\\d+")) && working.none { p -> p.id == it } } ?: "P$newNum",
                     title = title,
                     status = PlanPointStatus.PENDING,
-                    checkHint = newCheckHint?.trim().orEmpty().ifBlank { "aio check" },
+                    checkHint = candidateCheck,
                     deliverable = newDeliverable?.trim().orEmpty(),
                     reason = reason.trim()
                 )
@@ -564,17 +718,17 @@ class PlanRoadmapManager(
                     revertSnapshotPlanMd = current.planMarkdown
                 )
                 persistPlanFilesSync(next)
-                return@withContext PlanOperationResult(true, "Added ${added.id} ${added.title}.", next)
+                return PlanOperationResult(true, "Added ${added.id} ${added.title}.", next)
             }
 
             "remove" -> {
-                if (idx < 0) return@withContext PlanOperationResult(false, "Point $pointId not found.", current.copy(bookkeepingCalls = nextBookkeeping))
+                if (idx < 0) return PlanOperationResult(false, "Point $pointId not found.", current.copy(bookkeepingCalls = nextBookkeeping))
                 val target = working[idx]
                 // PS12: Removing a started point requires a reason
                 if (target.status != PlanPointStatus.PENDING && reason.isBlank()) {
                     val rej = current.copy(bookkeepingCalls = nextBookkeeping)
                     saveStateSync(rej)
-                    return@withContext PlanOperationResult(
+                    return PlanOperationResult(
                         ok = false,
                         message = "Rejected (PS12): Removing started point ${target.id} requires a non-empty reason.",
                         state = rej
@@ -590,16 +744,16 @@ class PlanRoadmapManager(
                     revertSnapshotPlanMd = current.planMarkdown
                 )
                 persistPlanFilesSync(next)
-                return@withContext PlanOperationResult(true, "Removed ${target.id}.", next)
+                return PlanOperationResult(true, "Removed ${target.id}.", next)
             }
 
             "reorder" -> {
-                if (idx < 0) return@withContext PlanOperationResult(false, "Point $pointId not found.", current.copy(bookkeepingCalls = nextBookkeeping))
+                if (idx < 0) return PlanOperationResult(false, "Point $pointId not found.", current.copy(bookkeepingCalls = nextBookkeeping))
                 val target = working[idx]
                 if (target.status != PlanPointStatus.PENDING && reason.isBlank()) {
                     val rej = current.copy(bookkeepingCalls = nextBookkeeping)
                     saveStateSync(rej)
-                    return@withContext PlanOperationResult(
+                    return PlanOperationResult(
                         ok = false,
                         message = "Rejected (PS12): Reordering started point ${target.id} requires a reason.",
                         state = rej
@@ -616,15 +770,19 @@ class PlanRoadmapManager(
                     revertSnapshotPlanMd = current.planMarkdown
                 )
                 persistPlanFilesSync(next)
-                return@withContext PlanOperationResult(true, "Reordered ${target.id}.", next)
+                return PlanOperationResult(true, "Reordered ${target.id}.", next)
             }
 
-            "reword" -> {
-                if (idx < 0) return@withContext PlanOperationResult(false, "Point $pointId not found.", current.copy(bookkeepingCalls = nextBookkeeping))
+            "reword", "edit" -> {
+                if (idx < 0) return PlanOperationResult(false, "Point $pointId not found.", current.copy(bookkeepingCalls = nextBookkeeping))
                 val target = working[idx]
+                val candidateCheck = newCheckHint?.trim()?.takeIf { it.isNotBlank() } ?: target.checkHint
+                if (candidateCheck.lowercase().startsWith("aio plan")) {
+                    return PlanOperationResult(false, "Rejected: recursive 'aio plan' check command is not allowed.", current.copy(bookkeepingCalls = nextBookkeeping))
+                }
                 val updated = target.copy(
                     title = newTitle?.trim()?.takeIf { it.isNotBlank() } ?: target.title,
-                    checkHint = newCheckHint?.trim()?.takeIf { it.isNotBlank() } ?: target.checkHint,
+                    checkHint = candidateCheck,
                     deliverable = newDeliverable?.trim()?.takeIf { it.isNotBlank() } ?: target.deliverable,
                     reason = reason.trim().ifBlank { target.reason }
                 )
@@ -637,7 +795,7 @@ class PlanRoadmapManager(
                     revertSnapshotPlanMd = current.planMarkdown
                 )
                 persistPlanFilesSync(next)
-                return@withContext PlanOperationResult(true, "Updated ${updated.id}.", next)
+                return PlanOperationResult(true, "Updated ${updated.id}.", next)
             }
 
             else -> {
@@ -645,10 +803,16 @@ class PlanRoadmapManager(
                 if (idx < 0) {
                     val rej = current.copy(bookkeepingCalls = nextBookkeeping)
                     saveStateSync(rej)
-                    return@withContext PlanOperationResult(false, "Point $pointId not found in docs/ROADMAP.md.", rej)
+                    return PlanOperationResult(false, "Point $pointId not found in docs/ROADMAP.md.", rej)
                 }
                 val target = working[idx]
-                val nextSt = requestedStatus ?: PlanPointStatus.IN_PROGRESS
+                val nextSt = requestedStatus ?: when (normalizedAction) {
+                    "block", "blocked" -> PlanPointStatus.BLOCKED
+                    "done", "complete" -> PlanPointStatus.DONE
+                    "skip", "skipped" -> PlanPointStatus.SKIPPED
+                    "pending" -> PlanPointStatus.PENDING
+                    else -> PlanPointStatus.IN_PROGRESS
+                }
 
                 when (nextSt) {
                     PlanPointStatus.IN_PROGRESS -> {
@@ -659,7 +823,7 @@ class PlanRoadmapManager(
                         if (otherActive != null) {
                             val rej = current.copy(bookkeepingCalls = nextBookkeeping)
                             saveStateSync(rej)
-                            return@withContext PlanOperationResult(
+                            return PlanOperationResult(
                                 ok = false,
                                 message = "Rejected (PS9): You are on ${otherActive.id} (${otherActive.title}). Finish or block it first.",
                                 state = rej
@@ -672,7 +836,7 @@ class PlanRoadmapManager(
                         if (earlierUnfinished != null) {
                             val rej = current.copy(bookkeepingCalls = nextBookkeeping)
                             saveStateSync(rej)
-                            return@withContext PlanOperationResult(
+                            return PlanOperationResult(
                                 ok = false,
                                 message = "Rejected (PS11): ${target.id} cannot start until ${earlierUnfinished.id} (${earlierUnfinished.title}) is [x] or [-] with a reason.",
                                 state = rej
@@ -687,14 +851,14 @@ class PlanRoadmapManager(
                             bookkeepingCalls = nextBookkeeping
                         )
                         persistPlanFilesSync(next)
-                        return@withContext PlanOperationResult(true, "${target.id} is now in progress.", next)
+                        return PlanOperationResult(true, "${target.id} is now in progress.", next)
                     }
 
                     PlanPointStatus.SKIPPED -> {
                         if (reason.isBlank()) {
                             val rej = current.copy(bookkeepingCalls = nextBookkeeping)
                             saveStateSync(rej)
-                            return@withContext PlanOperationResult(
+                            return PlanOperationResult(
                                 ok = false,
                                 message = "Rejected (PS2/PS11): Skipping ${target.id} requires a non-blank reason.",
                                 state = rej
@@ -716,7 +880,7 @@ class PlanRoadmapManager(
                             bookkeepingCalls = nextBookkeeping
                         )
                         persistPlanFilesSync(next)
-                        return@withContext PlanOperationResult(true, "Skipped ${target.id}: $reason", next)
+                        return PlanOperationResult(true, "Skipped ${target.id}: $reason", next)
                     }
 
                     PlanPointStatus.BLOCKED -> {
@@ -728,7 +892,7 @@ class PlanRoadmapManager(
                             bookkeepingCalls = nextBookkeeping
                         )
                         persistPlanFilesSync(next)
-                        return@withContext PlanOperationResult(true, "Marked ${target.id} blocked: $blockReason", next)
+                        return PlanOperationResult(true, "Marked ${target.id} blocked: $blockReason", next)
                     }
 
                     PlanPointStatus.DONE -> {
@@ -739,9 +903,20 @@ class PlanRoadmapManager(
                         if (earlierUnfinished != null) {
                             val rej = current.copy(bookkeepingCalls = nextBookkeeping)
                             saveStateSync(rej)
-                            return@withContext PlanOperationResult(
+                            return PlanOperationResult(
                                 ok = false,
                                 message = "Rejected (PS11): Cannot complete ${target.id} before ${earlierUnfinished.id}.",
+                                state = rej
+                            )
+                        }
+
+                        // Guard against recursive aio plan checkHint loops
+                        if (target.checkHint.trim().lowercase().startsWith("aio plan")) {
+                            val rej = current.copy(bookkeepingCalls = nextBookkeeping)
+                            saveStateSync(rej)
+                            return PlanOperationResult(
+                                ok = false,
+                                message = "Rejected: recursive 'aio plan' check command is not allowed.",
                                 state = rej
                             )
                         }
@@ -783,7 +958,7 @@ class PlanRoadmapManager(
                             )
                             persistPlanFilesSync(failedState)
                             val suffix = if (failStatus == PlanPointStatus.BLOCKED) " (auto-blocked after 3 retries)" else ""
-                            return@withContext PlanOperationResult(
+                            return PlanOperationResult(
                                 ok = false,
                                 message = "${target.id} not done: $failMsg$suffix",
                                 state = failedState
@@ -813,7 +988,7 @@ class PlanRoadmapManager(
                             activePointId = nextActiveId
                         )
                         persistPlanFilesSync(doneState)
-                        return@withContext PlanOperationResult(
+                        return PlanOperationResult(
                             ok = true,
                             message = "${target.id} verified and marked [x]: $proof",
                             state = doneState
@@ -824,7 +999,7 @@ class PlanRoadmapManager(
                         working[idx] = target.copy(status = nextSt)
                         val next = current.copy(points = working, bookkeepingCalls = nextBookkeeping)
                         persistPlanFilesSync(next)
-                        return@withContext PlanOperationResult(true, "Updated ${target.id}.", next)
+                        return PlanOperationResult(true, "Updated ${target.id}.", next)
                     }
                 }
             }
@@ -841,60 +1016,68 @@ class PlanRoadmapManager(
         explicitTargetPointId: String? = null,
         isPlanRun: Boolean = false
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val state = loadOrRehydrate(projectId)
-        val normTool = toolName.lowercase().trim()
+        mutexFor(projectId).withLock {
+            val state = loadOrRehydrateLocked(projectId)
+            val normTool = toolName.lowercase().trim()
+            val isPlanPhaseLocked = isPlanRun ||
+                (state.points.isNotEmpty() && state.phase == PlanPhase.PLAN && state.awaitingApproval)
 
-        // 1. Plan Phase Read-Only Guard (allow normal builds after owner dismisses an unapproved proposal)
-        if ((isPlanRun || (state.points.isNotEmpty() && state.phase == PlanPhase.PLAN && state.awaitingApproval)) &&
-            normTool in PLAN_MODE_MUTATION_TOOLS
-        ) {
-            return@withContext Result.failure(
-                IllegalStateException("Phase is PLAN. Tool '$normTool' is blocked until the user approves the plan.")
-            )
-        }
-
-        // 2. If active point is BLOCKED [!], refuse further work mutations until resolved/skipped/retried
-        val blocked = state.blockedPoint
-        if (blocked != null && normTool in WORK_MUTATION_TOOLS) {
-            return@withContext Result.failure(
-                IllegalStateException("${blocked.id} (${blocked.title}) is BLOCKED [!]: ${blocked.reason}. Retry, skip, or edit plan first.")
-            )
-        }
-
-        // 3. PS9 Explicit point target guard
-        val active = state.activePoint
-        if (active != null && !explicitTargetPointId.isNullOrBlank() &&
-            !explicitTargetPointId.equals(active.id, ignoreCase = true)
-        ) {
-            return@withContext Result.failure(
-                IllegalStateException("You are on ${active.id} (${active.title}). Finish or block it first — do not jump to $explicitTargetPointId.")
-            )
-        }
-
-        // 4. PS9 Deliverable path guard: if targetPath explicitly matches a LATER point's distinct deliverable file
-        if (active != null && normTool in WORK_MUTATION_TOOLS && targetPathOrCmd.isNotBlank()) {
-            val cleanTarget = targetPathOrCmd.substringAfterLast('/').lowercase()
-            val sharedEntryFiles = setOf(
-                "build.gradle.kts", "build.gradle", "settings.gradle.kts",
-                "androidmanifest.xml", "mainactivity.kt", "index.html", "package.json"
-            )
-            val activeIdx = state.points.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
-            val mentionsInActive = active.deliverable.lowercase().contains(cleanTarget) ||
-                active.title.lowercase().contains(cleanTarget)
-            if (cleanTarget !in sharedEntryFiles && !mentionsInActive && cleanTarget.contains('.')) {
-                val laterMatch = state.points.drop(activeIdx + 1).firstOrNull { later ->
-                    val d = later.deliverable.trim().lowercase()
-                    d.isNotBlank() && (d == targetPathOrCmd.lowercase() || d.substringAfterLast('/') == cleanTarget)
-                }
-                if (laterMatch != null) {
-                    return@withContext Result.failure(
-                        IllegalStateException("You are on ${active.id} (${active.title}). Finish or block it first before editing '${targetPathOrCmd}' (deliverable of ${laterMatch.id}).")
+            // 1. Plan Phase Read-Only Guard (allow read-only shell commands; allow normal builds after dismissal)
+            if (isPlanPhaseLocked && normTool in PLAN_MODE_MUTATION_TOOLS) {
+                val allowedReadOnlyShell = (normTool == "shell" || normTool == "aio_shell") && isReadOnlyShellCommand(targetPathOrCmd)
+                if (!allowedReadOnlyShell) {
+                    return@withLock Result.failure(
+                        IllegalStateException("Phase is PLAN. Tool '$normTool' is blocked until the user approves the plan.")
                     )
                 }
             }
-        }
 
-        Result.success(Unit)
+            // 2. If active point is BLOCKED [!], refuse further work mutations until resolved/skipped/retried
+            val blocked = state.blockedPoint
+            if (blocked != null && normTool in WORK_MUTATION_TOOLS) {
+                return@withLock Result.failure(
+                    IllegalStateException("${blocked.id} (${blocked.title}) is BLOCKED [!]: ${blocked.reason}. Retry, skip, or edit plan first.")
+                )
+            }
+
+            // 3. PS9 Explicit point target guard
+            val active = state.activePoint
+            if (active != null && !explicitTargetPointId.isNullOrBlank() &&
+                !explicitTargetPointId.equals(active.id, ignoreCase = true)
+            ) {
+                return@withLock Result.failure(
+                    IllegalStateException("You are on ${active.id} (${active.title}). Finish or block it first — do not jump to $explicitTargetPointId.")
+                )
+            }
+
+            // 4. PS9 Deliverable path guard (supports multi-line targetPathOrCmd for write_files_batch)
+            if (active != null && normTool in WORK_MUTATION_TOOLS && targetPathOrCmd.isNotBlank()) {
+                val sharedEntryFiles = setOf(
+                    "build.gradle.kts", "build.gradle", "settings.gradle.kts",
+                    "androidmanifest.xml", "mainactivity.kt", "index.html", "package.json"
+                )
+                val activeIdx = state.points.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
+                val candidatePaths = targetPathOrCmd.lines().map { it.trim() }.filter { it.isNotBlank() }
+                for (pathItem in candidatePaths) {
+                    val cleanTarget = pathItem.substringAfterLast('/').lowercase()
+                    val mentionsInActive = active.deliverable.lowercase().contains(cleanTarget) ||
+                        active.title.lowercase().contains(cleanTarget)
+                    if (cleanTarget !in sharedEntryFiles && !mentionsInActive && cleanTarget.contains('.')) {
+                        val laterMatch = state.points.drop(activeIdx + 1).firstOrNull { later ->
+                            val d = later.deliverable.trim().lowercase()
+                            d.isNotBlank() && (d == pathItem.lowercase() || d.substringAfterLast('/') == cleanTarget)
+                        }
+                        if (laterMatch != null) {
+                            return@withLock Result.failure(
+                                IllegalStateException("You are on ${active.id} (${active.title}). Finish or block it first before editing '$pathItem' (deliverable of ${laterMatch.id}).")
+                            )
+                        }
+                    }
+                }
+            }
+
+            Result.success(Unit)
+        }
     }
 
     suspend fun recordToolOutcome(
@@ -907,68 +1090,70 @@ class PlanRoadmapManager(
         syntaxOk: Boolean = true,
         targetPath: String = ""
     ): PlanState = withContext(Dispatchers.IO) {
-        val current = loadOrRehydrate(projectId)
-        val normTool = toolName.lowercase().trim()
-        val isPlanBookkeeping = normTool.startsWith("plan.") || normTool.startsWith("plan_")
+        mutexFor(projectId).withLock {
+            val current = loadOrRehydrateLocked(projectId)
+            val normTool = toolName.lowercase().trim()
+            val isPlanBookkeeping = normTool.startsWith("plan.") || normTool.startsWith("plan_")
 
-        var updatedPoints = current.points.toMutableList()
-        var activePt = current.activePoint
+            val updatedPoints = current.points.toMutableList()
+            var activePt = current.activePoint
 
-        // PS14: Engine starts first pending point automatically on first real work call if approved/not in plan mode
-        if (!isPlanBookkeeping && activePt == null && current.phase != PlanPhase.PLAN && updatedPoints.isNotEmpty()) {
-            val firstPendingIdx = updatedPoints.indexOfFirst { it.status == PlanPointStatus.PENDING }
-            if (firstPendingIdx >= 0) {
-                updatedPoints[firstPendingIdx] = updatedPoints[firstPendingIdx].copy(status = PlanPointStatus.IN_PROGRESS)
-                activePt = updatedPoints[firstPendingIdx]
-                ensurePointBriefExistsSync(projectId, activePt)
-            }
-        }
-
-        val ownerPointId = activePt?.id ?: "general"
-        val entry = PlanActivityEntry(
-            pointId = ownerPointId,
-            toolName = toolName,
-            title = title.ifBlank { toolName },
-            detail = detail.take(240),
-            durationMs = durationMs.coerceAtLeast(0L),
-            ok = ok && syntaxOk
-        )
-        val newActivityMap = current.activityByPoint.toMutableMap()
-        val existingList = newActivityMap[ownerPointId].orEmpty()
-        newActivityMap[ownerPointId] = (existingList + entry).takeLast(50)
-
-        // PS13: Track consecutive failures on the active point during EXECUTE; reset on success
-        if (!isPlanBookkeeping && activePt != null && (normTool in WORK_MUTATION_TOOLS || normTool == "dusk_check" || normTool == "preview_verify")) {
-            val ptIdx = updatedPoints.indexOfFirst { it.id == activePt.id }
-            if (ptIdx >= 0) {
-                val curPt = updatedPoints[ptIdx]
-                if (!ok || !syntaxOk) {
-                    if (normTool in WORK_MUTATION_TOOLS) {
-                        val nextRetries = curPt.retryCount + 1
-                        val nextStatus = if (nextRetries >= 3) PlanPointStatus.BLOCKED else curPt.status
-                        updatedPoints[ptIdx] = curPt.copy(
-                            status = nextStatus,
-                            retryCount = nextRetries,
-                            reason = detail.take(180).ifBlank { "Tool or syntax error ($toolName)" }
-                        )
-                    }
-                } else if (curPt.retryCount > 0 && curPt.status != PlanPointStatus.BLOCKED) {
-                    updatedPoints[ptIdx] = curPt.copy(retryCount = 0, reason = "")
+            // PS14: Engine starts first pending point automatically on first real work call if approved/not in plan mode
+            if (!isPlanBookkeeping && activePt == null && current.phase != PlanPhase.PLAN && updatedPoints.isNotEmpty()) {
+                val firstPendingIdx = updatedPoints.indexOfFirst { it.status == PlanPointStatus.PENDING }
+                if (firstPendingIdx >= 0) {
+                    updatedPoints[firstPendingIdx] = updatedPoints[firstPendingIdx].copy(status = PlanPointStatus.IN_PROGRESS)
+                    activePt = updatedPoints[firstPendingIdx]
+                    ensurePointBriefExistsSync(projectId, activePt)
                 }
             }
-        }
 
-        val next = current.copy(
-            points = updatedPoints,
-            activePointId = updatedPoints.firstOrNull { it.status == PlanPointStatus.IN_PROGRESS || it.status == PlanPointStatus.VERIFYING }?.id
-                ?: activePt?.id,
-            activityByPoint = newActivityMap,
-            bookkeepingCalls = current.bookkeepingCalls + if (isPlanBookkeeping) 1 else 0,
-            workCalls = current.workCalls + if (isPlanBookkeeping) 0 else 1
-        )
-        persistPlanFilesSync(next)
-        appendActivityEntrySync(projectId, newActivityMap)
-        next
+            val ownerPointId = activePt?.id ?: "general"
+            val entry = PlanActivityEntry(
+                pointId = ownerPointId,
+                toolName = toolName,
+                title = title.ifBlank { toolName },
+                detail = detail.take(240),
+                durationMs = durationMs.coerceAtLeast(0L),
+                ok = ok && syntaxOk
+            )
+            val newActivityMap = current.activityByPoint.toMutableMap()
+            val existingList = newActivityMap[ownerPointId].orEmpty()
+            newActivityMap[ownerPointId] = (existingList + entry).takeLast(50)
+
+            // PS13: Track consecutive failures on the active point during EXECUTE; reset on success
+            if (!isPlanBookkeeping && activePt != null && (normTool in WORK_MUTATION_TOOLS || normTool == "dusk_check" || normTool == "preview_verify")) {
+                val ptIdx = updatedPoints.indexOfFirst { it.id == activePt.id }
+                if (ptIdx >= 0) {
+                    val curPt = updatedPoints[ptIdx]
+                    if (!ok || !syntaxOk) {
+                        if (normTool in WORK_MUTATION_TOOLS) {
+                            val nextRetries = curPt.retryCount + 1
+                            val nextStatus = if (nextRetries >= 3) PlanPointStatus.BLOCKED else curPt.status
+                            updatedPoints[ptIdx] = curPt.copy(
+                                status = nextStatus,
+                                retryCount = nextRetries,
+                                reason = detail.take(180).ifBlank { "Tool or syntax error ($toolName)" }
+                            )
+                        }
+                    } else if (curPt.retryCount > 0 && curPt.status != PlanPointStatus.BLOCKED) {
+                        updatedPoints[ptIdx] = curPt.copy(retryCount = 0, reason = "")
+                    }
+                }
+            }
+
+            val next = current.copy(
+                points = updatedPoints,
+                activePointId = updatedPoints.firstOrNull { it.status == PlanPointStatus.IN_PROGRESS || it.status == PlanPointStatus.VERIFYING }?.id
+                    ?: activePt?.id,
+                activityByPoint = newActivityMap,
+                bookkeepingCalls = current.bookkeepingCalls + if (isPlanBookkeeping) 1 else 0,
+                workCalls = current.workCalls + if (isPlanBookkeeping) 0 else 1
+            )
+            persistPlanFilesSync(next)
+            appendActivityEntrySync(projectId, newActivityMap)
+            next
+        }
     }
 
     /**
@@ -980,60 +1165,70 @@ class PlanRoadmapManager(
         newTitle: String,
         newCheckHint: String? = null
     ): PlanState = withContext(Dispatchers.IO) {
-        val current = loadOrRehydrate(projectId)
-        val cleanTitle = newTitle.trim()
-        if (cleanTitle.isBlank()) return@withContext current
-        val updated = current.points.map { pt ->
-            if (pt.id.equals(pointId, true)) {
-                pt.copy(
-                    title = cleanTitle,
-                    checkHint = newCheckHint?.trim()?.takeIf { it.isNotBlank() } ?: pt.checkHint,
-                    ownerEdited = true
-                )
-            } else pt
+        mutexFor(projectId).withLock {
+            val current = loadOrRehydrateLocked(projectId)
+            val cleanTitle = newTitle.trim()
+            if (cleanTitle.isBlank()) return@withLock current
+            val updated = current.points.map { pt ->
+                if (pt.id.equals(pointId, true)) {
+                    pt.copy(
+                        title = cleanTitle,
+                        checkHint = newCheckHint?.trim()?.takeIf { it.isNotBlank() } ?: pt.checkHint,
+                        ownerEdited = true
+                    )
+                } else pt
+            }
+            val notice = "$pointId: \"$cleanTitle\""
+            val next = current.copy(
+                points = updated,
+                ownerEditedNotice = notice,
+                recentChangeNotice = "Owner edited $pointId",
+                revertSnapshotPoints = current.points,
+                revertSnapshotPlanMd = current.planMarkdown
+            )
+            persistPlanFilesSync(next)
+            next
         }
-        val notice = "$pointId: \"$cleanTitle\""
-        val next = current.copy(
-            points = updated,
-            ownerEditedNotice = notice,
-            recentChangeNotice = "Owner edited $pointId",
-            revertSnapshotPoints = current.points,
-            revertSnapshotPlanMd = current.planMarkdown
-        )
-        persistPlanFilesSync(next)
-        next
     }
 
     suspend fun revertLastPlanChange(projectId: String): PlanOperationResult = withContext(Dispatchers.IO) {
-        val current = loadOrRehydrate(projectId)
-        val snapPts = current.revertSnapshotPoints
-            ?: return@withContext PlanOperationResult(false, "Nothing to revert.", current)
-        val next = current.copy(
-            points = snapPts,
-            planMarkdown = current.revertSnapshotPlanMd ?: current.planMarkdown,
-            activePointId = snapPts.firstOrNull { it.status == PlanPointStatus.IN_PROGRESS }?.id,
-            recentChangeNotice = "Reverted last plan change",
-            revertSnapshotPoints = null,
-            revertSnapshotPlanMd = null
-        )
-        persistPlanFilesSync(next)
-        PlanOperationResult(true, "Reverted plan to previous snapshot.", next)
+        mutexFor(projectId).withLock {
+            val current = loadOrRehydrateLocked(projectId)
+            val snapPts = current.revertSnapshotPoints
+                ?: return@withLock PlanOperationResult(false, "Nothing to revert.", current)
+            val next = current.copy(
+                points = snapPts,
+                planMarkdown = current.revertSnapshotPlanMd ?: current.planMarkdown,
+                activePointId = snapPts.firstOrNull { it.status == PlanPointStatus.IN_PROGRESS }?.id,
+                recentChangeNotice = "Reverted last plan change",
+                revertSnapshotPoints = null,
+                revertSnapshotPlanMd = null
+            )
+            persistPlanFilesSync(next)
+            PlanOperationResult(true, "Reverted plan to previous snapshot.", next)
+        }
     }
 
     suspend fun retryBlockedPoint(projectId: String, pointId: String): PlanState = withContext(Dispatchers.IO) {
-        val current = loadOrRehydrate(projectId)
-        val updated = current.points.map { pt ->
-            if (pt.id.equals(pointId, true)) {
-                pt.copy(status = PlanPointStatus.IN_PROGRESS, retryCount = 0, reason = "")
-            } else pt
+        mutexFor(projectId).withLock {
+            val current = loadOrRehydrateLocked(projectId)
+            val updated = current.points.map { pt ->
+                when {
+                    pt.id.equals(pointId, true) -> pt.copy(status = PlanPointStatus.IN_PROGRESS, retryCount = 0, reason = "")
+                    pt.status == PlanPointStatus.IN_PROGRESS || pt.status == PlanPointStatus.VERIFYING -> pt.copy(status = PlanPointStatus.PENDING)
+                    else -> pt
+                }
+            }
+            val activeId = updated.firstOrNull { it.id.equals(pointId, true) }?.id ?: pointId
+            val next = current.copy(
+                phase = PlanPhase.EXECUTE,
+                points = updated,
+                activePointId = activeId
+            )
+            persistPlanFilesSync(next)
+            ensurePointBriefExistsSync(projectId, updated.firstOrNull { it.id == activeId } ?: return@withLock next)
+            next
         }
-        val next = current.copy(
-            phase = PlanPhase.EXECUTE,
-            points = updated,
-            activePointId = pointId
-        )
-        persistPlanFilesSync(next)
-        next
     }
 
     suspend fun skipBlockedPoint(projectId: String, pointId: String, reason: String = "Skipped by user"): PlanOperationResult =
@@ -1069,63 +1264,72 @@ class PlanRoadmapManager(
      */
     suspend fun buildTailRecitation(projectId: String, consumeOwnerNotice: Boolean = false): String =
         withContext(Dispatchers.IO) {
-            val state = loadOrRehydrate(projectId)
-            if (state.points.isEmpty()) return@withContext ""
-            val active = state.activePoint
-            val nextPending = state.points.firstOrNull { it.status == PlanPointStatus.PENDING }
-            val doneCount = state.points.count { it.status == PlanPointStatus.DONE || it.status == PlanPointStatus.SKIPPED }
-            val briefMd = active?.let { readWorkDoc(projectId, "${it.id}.md") }.orEmpty().take(900)
-            val findings = readWorkDoc(projectId, "findings.md").take(500)
+            mutexFor(projectId).withLock {
+                val state = loadOrRehydrateLocked(projectId)
+                if (state.points.isEmpty()) return@withLock ""
+                val active = state.activePoint
+                val nextPending = state.points.firstOrNull { it.status == PlanPointStatus.PENDING }
+                val doneCount = state.points.count { it.status == PlanPointStatus.DONE || it.status == PlanPointStatus.SKIPPED }
+                val briefMd = active?.let {
+                    val f = File(vfs.projectDir(projectId), ".aio/work/${it.id}.md")
+                    if (f.exists() && f.isFile) f.readText() else ""
+                }.orEmpty().take(900)
+                val findings = File(vfs.projectDir(projectId), ".aio/work/findings.md").let {
+                    if (it.exists() && it.isFile) it.readText() else ""
+                }.take(500)
 
-            val ownerNotice = state.ownerEditedNotice
-            if (consumeOwnerNotice && ownerNotice != null) {
-                saveStateSync(state.copy(ownerEditedNotice = null))
+                val ownerNotice = state.ownerEditedNotice
+                if (consumeOwnerNotice && ownerNotice != null) {
+                    val cleared = state.copy(ownerEditedNotice = null)
+                    saveStateSync(cleared)
+                    writeCanonicalPlanStateSync(cleared)
+                }
+
+                buildString {
+                    append("\n[PLAN GOAL & STATE — ACTIVE PLAN RECITATION — PHASE: ").append(state.phase.name).append("]\n")
+                    if (ownerNotice != null) {
+                        append("OWNER EDIT NOTICE: Owner edited ").append(ownerNotice).append(". You MUST follow this edit.\n")
+                    }
+                    if (doneCount > 0) {
+                        val doneIds = state.points.filter { it.status == PlanPointStatus.DONE || it.status == PlanPointStatus.SKIPPED }
+                            .joinToString(", ") { "${it.id}${it.status.checkbox}" }
+                        append("Completed/Skipped (").append(doneCount).append('/').append(state.points.size).append("): ").append(doneIds).append('\n')
+                    }
+                    if (active != null) {
+                        append("CURRENT ACTIVE POINT: ").append(active.status.checkbox).append(' ')
+                            .append(active.id).append(' ').append(active.title)
+                        if (active.checkHint.isNotBlank()) append(" (check: ").append(active.checkHint).append(')')
+                        if (active.deliverable.isNotBlank()) append(" [deliverable: ").append(active.deliverable).append(']')
+                        append('\n')
+                        if (briefMd.isNotBlank()) {
+                            append("Point Brief (.aio/work/").append(active.id).append(".md):\n").append(briefMd.trim()).append('\n')
+                        } else {
+                            append("Tip (PS6): Before editing, save a short 3–6 line point brief to `.aio/work/").append(active.id).append(".md` (via `save_memory` or `write_file`).\n")
+                        }
+                    }
+                    val pending = state.points.filter { it.status == PlanPointStatus.PENDING || it.status == PlanPointStatus.BLOCKED }
+                    if (pending.isNotEmpty()) {
+                        append("Remaining points:\n")
+                        pending.forEach { pt ->
+                            append("  - ").append(pt.status.checkbox).append(' ').append(pt.id).append(' ').append(pt.title).append('\n')
+                        }
+                    }
+                    if (findings.isNotBlank()) {
+                        append("Recent Findings (.aio/work/findings.md):\n").append(findings.trim()).append('\n')
+                    }
+                    when {
+                        state.phase == PlanPhase.PLAN ->
+                            append("Phase Instruction: Finish plan via `plan.create` (>=4 points + PLAN.md) and pause for user Proceed approval. Do NOT mutate code files yet.")
+                        active != null -> {
+                            val nextLabel = nextPending?.id ?: "subsequent points"
+                            append("You are on ").append(active.id).append(": ").append(active.title)
+                                .append(". Your next action must advance ").append(active.id)
+                                .append(". Do not start ").append(nextLabel).append('.')
+                        }
+                        else -> append("All roadmap points complete. Run final verification checks and report attachments cleanly.")
+                    }
+                }.trim()
             }
-
-            buildString {
-                append("\n[PLAN GOAL & STATE — ACTIVE PLAN RECITATION — PHASE: ").append(state.phase.name).append("]\n")
-                if (ownerNotice != null) {
-                    append("OWNER EDIT NOTICE: Owner edited ").append(ownerNotice).append(". You MUST follow this edit.\n")
-                }
-                if (doneCount > 0) {
-                    val doneIds = state.points.filter { it.status == PlanPointStatus.DONE || it.status == PlanPointStatus.SKIPPED }
-                        .joinToString(", ") { "${it.id}${it.status.checkbox}" }
-                    append("Completed/Skipped (").append(doneCount).append('/').append(state.points.size).append("): ").append(doneIds).append('\n')
-                }
-                if (active != null) {
-                    append("CURRENT ACTIVE POINT: ").append(active.status.checkbox).append(' ')
-                        .append(active.id).append(' ').append(active.title)
-                    if (active.checkHint.isNotBlank()) append(" (check: ").append(active.checkHint).append(')')
-                    if (active.deliverable.isNotBlank()) append(" [deliverable: ").append(active.deliverable).append(']')
-                    append('\n')
-                    if (briefMd.isNotBlank()) {
-                        append("Point Brief (.aio/work/").append(active.id).append(".md):\n").append(briefMd.trim()).append('\n')
-                    } else {
-                        append("Tip (PS6): Before editing, save a short 3–6 line point brief to `.aio/work/").append(active.id).append(".md` (via `save_memory` or `write_file`).\n")
-                    }
-                }
-                val pending = state.points.filter { it.status == PlanPointStatus.PENDING || it.status == PlanPointStatus.BLOCKED }
-                if (pending.isNotEmpty()) {
-                    append("Remaining points:\n")
-                    pending.forEach { pt ->
-                        append("  - ").append(pt.status.checkbox).append(' ').append(pt.id).append(' ').append(pt.title).append('\n')
-                    }
-                }
-                if (findings.isNotBlank()) {
-                    append("Recent Findings (.aio/work/findings.md):\n").append(findings.trim()).append('\n')
-                }
-                when {
-                    state.phase == PlanPhase.PLAN ->
-                        append("Phase Instruction: Finish plan via `plan.create` (>=4 points + PLAN.md) and pause for user Proceed approval. Do NOT mutate code files yet.")
-                    active != null -> {
-                        val nextLabel = nextPending?.id ?: "subsequent points"
-                        append("You are on ").append(active.id).append(": ").append(active.title)
-                            .append(". Your next action must advance ").append(active.id)
-                            .append(". Do not start ").append(nextLabel).append('.')
-                    }
-                    else -> append("All roadmap points complete. Run final verification checks and report attachments cleanly.")
-                }
-            }.trim()
         }
 
     fun formatRoadmapForDisplay(state: PlanState): String = buildString {
@@ -1164,12 +1368,89 @@ class PlanRoadmapManager(
             awaitingApproval = state.awaitingApproval,
             dismissed = false
         )
+        writeCanonicalPlanStateSync(state)
     }
 
     private fun saveStateSync(state: PlanState) {
         statesByProject[state.projectId] = state
         _activePlanState.value = state
     }
+
+    private fun writeCanonicalPlanStateSync(state: PlanState) {
+        runCatching {
+            val root = vfs.projectDir(state.projectId)
+            val stateFile = File(root, ".aio/work/plan_state.json")
+            stateFile.parentFile?.mkdirs()
+            val ptsArr = JSONArray()
+            state.points.forEach { pt ->
+                ptsArr.put(
+                    JSONObject()
+                        .put("id", pt.id)
+                        .put("title", pt.title)
+                        .put("status", pt.status.name)
+                        .put("checkHint", pt.checkHint)
+                        .put("deliverable", pt.deliverable)
+                        .put("retryCount", pt.retryCount)
+                        .put("reason", pt.reason)
+                        .put("evidence", pt.evidence)
+                        .put("ownerEdited", pt.ownerEdited)
+                )
+            }
+            val payload = JSONObject()
+                .put("planTitle", state.planTitle)
+                .put("phase", state.phase.name)
+                .put("activePointId", state.activePointId ?: JSONObject.NULL)
+                .put("awaitingApproval", state.awaitingApproval)
+                .put("planApproved", state.planApproved)
+                .put("bookkeepingCalls", state.bookkeepingCalls)
+                .put("workCalls", state.workCalls)
+                .put("ownerEditedNotice", state.ownerEditedNotice ?: JSONObject.NULL)
+                .put("points", ptsArr)
+                .put("updatedAtMillis", System.currentTimeMillis())
+            stateFile.writeText(payload.toString(2))
+        }
+    }
+
+    private fun readCanonicalPlanStateSync(projectId: String): PlanState? = runCatching {
+        val root = vfs.projectDir(projectId)
+        val stateFile = File(root, ".aio/work/plan_state.json")
+        if (!stateFile.exists() || !stateFile.isFile) return@runCatching null
+        val obj = JSONObject(stateFile.readText())
+        val ptsArr = obj.optJSONArray("points") ?: JSONArray()
+        val pts = mutableListOf<PlanPoint>()
+        for (i in 0 until ptsArr.length()) {
+            val item = ptsArr.optJSONObject(i) ?: continue
+            val statusName = item.optString("status", PlanPointStatus.PENDING.name)
+            val status = runCatching { PlanPointStatus.valueOf(statusName) }.getOrDefault(PlanPointStatus.PENDING)
+            pts += PlanPoint(
+                id = item.optString("id", "P${i + 1}"),
+                title = item.optString("title", ""),
+                status = status,
+                checkHint = item.optString("checkHint", "aio check"),
+                deliverable = item.optString("deliverable", ""),
+                retryCount = item.optInt("retryCount", 0),
+                reason = item.optString("reason", ""),
+                evidence = item.optString("evidence", ""),
+                ownerEdited = item.optBoolean("ownerEdited", false)
+            )
+        }
+        val phaseName = obj.optString("phase", PlanPhase.PLAN.name)
+        val phase = runCatching { PlanPhase.valueOf(phaseName) }.getOrDefault(PlanPhase.PLAN)
+        val activePointId = obj.optString("activePointId", "").takeIf { it.isNotBlank() && it != "null" }
+        val ownerNotice = obj.optString("ownerEditedNotice", "").takeIf { it.isNotBlank() && it != "null" }
+        PlanState(
+            projectId = projectId,
+            planTitle = obj.optString("planTitle", "Implementation Plan"),
+            phase = phase,
+            points = pts,
+            activePointId = activePointId,
+            awaitingApproval = obj.optBoolean("awaitingApproval", false),
+            planApproved = obj.optBoolean("planApproved", false),
+            bookkeepingCalls = obj.optInt("bookkeepingCalls", 0),
+            workCalls = obj.optInt("workCalls", 0),
+            ownerEditedNotice = ownerNotice
+        )
+    }.getOrNull()
 
     private fun writePlanMetaSync(projectId: String, awaitingApproval: Boolean, dismissed: Boolean) {
         runCatching {

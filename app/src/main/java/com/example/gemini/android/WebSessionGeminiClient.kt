@@ -316,7 +316,7 @@ class WebSessionGeminiClient(
     }
 
     override fun send(req: SendRequest): Flow<GeminiEvent> = channelFlow {
-        val acctId = activeAccount.id
+        val acctId = req.accountId.ifBlank { activeAccount.id }
         if (acctId.isBlank() || !vault.hasCookies(acctId)) {
             send(GeminiEvent.Error(GeminiErrorCode.AUTH_EXPIRED, "No connected Gemini account. Connect in Settings."))
             return@channelFlow
@@ -463,6 +463,8 @@ class WebSessionGeminiClient(
                                             }
                                         }
                                     }
+
+                                    if (terminalError != null || retryDirective != null) break
 
                                     val now = System.currentTimeMillis()
                                     latestPartialText = parser.currentText()
@@ -633,19 +635,6 @@ class WebSessionGeminiClient(
                     throw ce
                 } catch (io: java.net.SocketTimeoutException) {
                     val salvaged = GeminiTextSanitizer.sanitizeFinalText(latestPartialText)
-                    if (salvaged.length >= 160 && hasStructurallyCompleteReply(salvaged)) {
-                        journalStore.delete(req.requestId)
-                        vault.updateAccountState(acctId, WebAccountState.ACTIVE)
-                        send(
-                            GeminiEvent.Done(
-                                finalText = salvaged,
-                                fullThought = latestPartialThought,
-                                handle = latestHandle,
-                                modelUsed = req.modelId.ifBlank { models().firstOrNull()?.id ?: "gemini-4-hydrogen" }
-                            )
-                        )
-                        return@withLock
-                    }
                     if (!stallRetried && salvaged.isBlank()) {
                         stallRetried = true
                         send(GeminiEvent.Status(StreamPhase.CONNECTING, "Connection stalled; retrying once…"))
@@ -668,23 +657,17 @@ class WebSessionGeminiClient(
                         )
                     }
                     diagnostics.recordFailure(GeminiErrorCode.NETWORK)
-                    send(GeminiEvent.Error(GeminiErrorCode.NETWORK, "Connection stalled waiting for Gemini (${io.message ?: "timeout"})."))
+                    send(
+                        GeminiEvent.Error(
+                            code = GeminiErrorCode.NETWORK,
+                            message = "Connection stalled waiting for Gemini (${io.message ?: "timeout"}).",
+                            isTimeout = true
+                        )
+                    )
                     return@withLock
                 } catch (t: Throwable) {
                     val salvaged = GeminiTextSanitizer.sanitizeFinalText(latestPartialText)
-                    if (t is java.io.IOException && salvaged.length >= 160 && hasStructurallyCompleteReply(salvaged)) {
-                        journalStore.delete(req.requestId)
-                        vault.updateAccountState(acctId, WebAccountState.ACTIVE)
-                        send(
-                            GeminiEvent.Done(
-                                finalText = salvaged,
-                                fullThought = latestPartialThought,
-                                handle = latestHandle,
-                                modelUsed = req.modelId.ifBlank { models().firstOrNull()?.id ?: "gemini-4-hydrogen" }
-                            )
-                        )
-                        return@withLock
-                    }
+                    val isIoTimeout = t is java.io.InterruptedIOException || t is java.net.SocketTimeoutException
                     if (t is java.io.IOException && salvaged.isBlank() && !stallRetried) {
                         stallRetried = true
                         send(GeminiEvent.Status(StreamPhase.CONNECTING, "Reconnecting to Gemini…"))
@@ -712,7 +695,8 @@ class WebSessionGeminiClient(
                         GeminiEvent.Error(
                             code = GeminiErrorCode.NETWORK,
                             message = "Connection interrupted: ${t.message ?: "network error"}",
-                            redactedSample = ProtocolRedactor.redact(t.stackTraceToString().take(800))
+                            redactedSample = ProtocolRedactor.redact(t.stackTraceToString().take(800)),
+                            isTimeout = isIoTimeout
                         )
                     )
                     return@withLock

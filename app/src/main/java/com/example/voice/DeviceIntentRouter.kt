@@ -75,15 +75,17 @@ object DeviceIntentRouter {
 
     fun classifyUtterance(
         transcript: String,
-        confidence: Float = 1.0f
+        confidence: Float = 1.0f,
+        inputSource: IntentInputSource = IntentInputSource.VOICE_TURN
     ): ClassifiedIntent? {
         val trimmed = transcript.trim()
         if (trimmed.isEmpty() || trimmed.length > 160) return null
+        if (inputSource == IntentInputSource.TEXT_CHAT && trimmed.length > 64) return null
         val lower = trimmed.lowercase(Locale.ROOT)
 
-        // Never intercept coding / explanation queries
-        val isCodingOrQa = Regex(
-            """\b(build|create|code|write a script|design|develop|explain|how does|why is|html|css|javascript|python|kotlin)\b"""
+        // Never intercept coding / creation / explanation queries
+        val isCodingOrQa = TEXT_CREATION_EXCLUSION_REGEX.containsMatchIn(lower) || Regex(
+            """\b(code|explain|how\s+does|why\s+is|javascript)\b"""
         ).containsMatchIn(lower)
         if (isCodingOrQa) return null
 
@@ -146,7 +148,7 @@ object DeviceIntentRouter {
         }
 
         // Match direct safe command payloads
-        val safeMatch = matchSafeAction(lower) ?: return null
+        val safeMatch = matchSafeAction(lower, inputSource) ?: return null
         val isAmbiguous = confidence < LOW_CONFIDENCE_THRESHOLD ||
             Regex("""\b(open something|play something|turn it on|do that thing)\b""").containsMatchIn(lower)
 
@@ -171,7 +173,8 @@ object DeviceIntentRouter {
         dao: PendingVoiceActionDao,
         transcript: String,
         confidence: Float = 1.0f,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        inputSource: IntentInputSource = IntentInputSource.VOICE_TURN
     ): VoiceIntentResolution? {
         dao.expireOld(nowMillis)
 
@@ -204,7 +207,7 @@ object DeviceIntentRouter {
             }
         }
 
-        val classified = classifyUtterance(transcript, confidence) ?: return null
+        val classified = classifyUtterance(transcript, confidence, inputSource) ?: return null
         return when (classified.tier) {
             IntentRiskTier.SAFE_IMMEDIATE -> {
                 val outcome = DeviceActionHelper.executeActionJson(context, classified.actionJson)
@@ -243,39 +246,65 @@ object DeviceIntentRouter {
         }
     }
 
+    enum class IntentInputSource {
+        VOICE_TURN,
+        TEXT_CHAT
+    }
+
+    private val TEXT_CREATION_EXCLUSION_REGEX = Regex(
+        """\b(build|create|make\s+(?:a|an|me)|write\s+(?:code|a|an|the)|html|css|javascript|react|vue|svelte|kotlin|python|component|button|page|website|web\s+app|app\s+that|game\s+that|script|song\s+about)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val POLITE_PREFIX_REGEX = Regex(
+        """^(?:hey\s+aio[\s,!.]*|aio[\s,!.]*|please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+)+""",
+        RegexOption.IGNORE_CASE
+    )
+
     /** Direct zero-button safe match for text chat and voice turn fast-path. */
-    fun matchSafeAction(lower: String): Pair<String, String>? {
+    fun matchSafeAction(
+        lower: String,
+        source: IntentInputSource = IntentInputSource.VOICE_TURN
+    ): Pair<String, String>? {
+        val trimmed = lower.trim().replace(Regex("""[.!?]+$"""), "").trim()
+        if (trimmed.isBlank()) return null
+        if (source == IntentInputSource.TEXT_CHAT && trimmed.length > 64) return null
+        if (TEXT_CREATION_EXCLUSION_REGEX.containsMatchIn(trimmed)) return null
+
+        val cmd = trimmed.replace(POLITE_PREFIX_REGEX, "").trim()
+        if (cmd.isBlank()) return null
+
         return when {
-            Regex("""\b(turn on|switch on|enable|start)\b.*\b(flashlight|flash\s+light|torch)\b|\b(flashlight|flash\s+light|torch)\b.*\b(on)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:turn\s+on|switch\s+on|enable|start)\s+(?:the\s+)?(?:flashlight|flash\s*light|torch)$|^(?:flashlight|flash\s*light|torch)\s+on$""").matches(cmd) ->
                 "flashlight_on" to """{"type":"flashlight","state":"on"}"""
-            Regex("""\b(turn off|switch off|disable|stop)\b.*\b(flashlight|flash\s+light|torch)\b|\b(flashlight|flash\s+light|torch)\b.*\b(off)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:turn\s+off|switch\s+off|disable|stop)\s+(?:the\s+)?(?:flashlight|flash\s*light|torch)$|^(?:flashlight|flash\s*light|torch)\s+off$""").matches(cmd) ->
                 "flashlight_off" to """{"type":"flashlight","state":"off"}"""
-            Regex("""\b(toggle|flash)\b.*\b(flashlight|flash\s+light|torch)\b""").containsMatchIn(lower) || lower == "flashlight" || lower == "torch" ->
+            Regex("""^(?:toggle|flash)\s+(?:the\s+)?(?:flashlight|flash\s*light|torch)$""").matches(cmd) || cmd == "flashlight" || cmd == "torch" ->
                 "flashlight_toggle" to """{"type":"flashlight","state":"toggle"}"""
-            Regex("""\b(volume up|turn up(?:\s+the)?\s+volume|louder|increase(?:\s+the)?\s+volume)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:volume\s+up|turn\s+up(?:\s+the)?\s+volume|louder|increase(?:\s+the)?\s+volume)$""").matches(cmd) ->
                 "volume_up" to """{"type":"volume","direction":"up"}"""
-            Regex("""\b(volume down|lower(?:\s+the)?\s+volume|quieter|decrease(?:\s+the)?\s+volume|turn down(?:\s+the)?\s+volume)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:volume\s+down|lower(?:\s+the)?\s+volume|quieter|decrease(?:\s+the)?\s+volume|turn\s+down(?:\s+the)?\s+volume)$""").matches(cmd) ->
                 "volume_down" to """{"type":"volume","direction":"down"}"""
-            Regex("""\b(mute(?:\s+the)?\s+(?:volume|sound|audio)|silence volume)\b""").containsMatchIn(lower) || lower == "mute" ->
+            Regex("""^(?:mute(?:\s+the)?\s+(?:volume|sound|audio)|silence\s+volume)$""").matches(cmd) || cmd == "mute" ->
                 "volume_mute" to """{"type":"volume","direction":"mute"}"""
-            Regex("""\b(unmute|restore sound)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:unmute(?:\s+the)?\s*(?:volume|sound|audio)?|restore\s+sound)$""").matches(cmd) ->
                 "volume_unmute" to """{"type":"volume","direction":"unmute"}"""
-            Regex("""\b(pause music|stop music|pause media|pause song)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:pause\s+music|stop\s+music|pause\s+media|pause\s+song)$""").matches(cmd) ->
                 "media_pause" to """{"type":"media_control","command":"pause"}"""
-            Regex("""\b(resume music|resume media|play music)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:resume\s+music|resume\s+media|play\s+music)$""").matches(cmd) ->
                 "media_play" to """{"type":"media_control","command":"play"}"""
-            Regex("""\b(next song|skip song|skip track|next track)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:next\s+song|skip\s+song|skip\s+track|next\s+track)$""").matches(cmd) ->
                 "media_next" to """{"type":"media_control","command":"next"}"""
-            Regex("""\b(previous song|prev song|previous track|last track)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:previous\s+song|prev\s+song|previous\s+track|last\s+track)$""").matches(cmd) ->
                 "media_previous" to """{"type":"media_control","command":"previous"}"""
-            Regex("""\b(open wifi|wifi settings|open wi-fi|wi-fi settings)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:open\s+)?(?:wifi|wi-fi)(?:\s+settings)?$""").matches(cmd) ->
                 "open_settings_wifi" to """{"type":"open_settings","section":"wifi"}"""
-            Regex("""\b(open bluetooth|bluetooth settings)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:open\s+)?bluetooth(?:\s+settings)?$""").matches(cmd) ->
                 "open_settings_bluetooth" to """{"type":"open_settings","section":"bluetooth"}"""
-            Regex("""\b(open settings|phone settings|device settings)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:open\s+)?(?:phone|device)\s+settings$|^open\s+settings$""").matches(cmd) ->
                 "open_settings_main" to """{"type":"open_settings","section":"main"}"""
-            Regex("""^(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)(?:\s+(?:called|for|named)\s+(.+))?$""").find(lower) != null -> {
-                val m = Regex("""^(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)(?:\s+(?:called|for|named)\s+(.+))?$""").find(lower)!!
+            Regex("""^(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)(?:\s+(?:called|for|named)\s+(.+))?$""").find(cmd) != null -> {
+                val m = Regex("""^(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?)(?:\s+(?:called|for|named)\s+(.+))?$""").find(cmd)!!
                 val num = (m.groupValues[1].toIntOrNull() ?: 5).coerceAtLeast(1)
                 val unit = m.groupValues[2].lowercase(Locale.ROOT)
                 val secs = when {
@@ -291,8 +320,8 @@ object DeviceIntentRouter {
                 }.toString()
                 "set_timer" to json
             }
-            Regex("""^(?:open|launch)\s+([a-z0-9 ._-]{2,32})$""").find(lower) != null -> {
-                val m = Regex("""^(?:open|launch)\s+([a-z0-9 ._-]{2,32})$""").find(lower)!!
+            Regex("""^(?:open|launch)\s+([a-z0-9 ._-]{2,32})$""").find(cmd) != null -> {
+                val m = Regex("""^(?:open|launch)\s+([a-z0-9 ._-]{2,32})$""").find(cmd)!!
                 val appName = m.groupValues[1].trim()
                 val json = JSONObject().apply {
                     put("type", "open_app")
@@ -300,7 +329,7 @@ object DeviceIntentRouter {
                 }.toString()
                 "open_app" to json
             }
-            Regex("""\b(check device health|device health|battery status|phone diagnostics|check ram|check storage)\b""").containsMatchIn(lower) ->
+            Regex("""^(?:check\s+)?(?:device\s+health|battery\s+status|phone\s+diagnostics|check\s+ram|check\s+storage)$""").matches(cmd) ->
                 "device_diagnostics" to """{"type":"device_diagnostics"}"""
             else -> null
         }

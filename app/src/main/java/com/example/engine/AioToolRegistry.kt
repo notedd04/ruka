@@ -28,7 +28,8 @@ data class AioToolInvocation(
     val rawJson: String,
     val requiresNetwork: Boolean = false,
     val status: ToolConfirmationStatus = ToolConfirmationStatus.PENDING,
-    val resultDetail: String = ""
+    val resultDetail: String = "",
+    val parseError: String? = null
 )
 
 data class ToolEnvironmentCapabilities(
@@ -59,50 +60,22 @@ object AioToolRegistry {
         "list_files",
         "grep_project",
         "preview_verify",
-        "write_file",
-        "write_files_batch",
-        "dusk_scaffold",
         "dusk_check",
-        "rollback_file",
-        "shell",
-        "plan_create",
-        "plan.create",
-        "plan_update",
-        "plan.update",
         "plan_show",
         "plan.show",
         "aio_attach",
-        "apply_patch",
-        "apply_patch_hunks",
-        "save_memory",
         "read_memory",
         "search_memory",
         "get_repo_map",
-        "bootstrap_index",
         "get_index_overview",
         "search_index",
         "read_region",
         "read_symbol",
         "read_category",
         "read_for_task",
-        "patch_symbol",
-        "patch_region",
-        "update_index",
         "validate_index",
         "device_diagnostics",
         "creations_list",
-        "generate_image",
-        "create_image",
-        "image_generation",
-        "generate_vector_icon",
-        "generate_css_icon",
-        "generate_voice_audio",
-        "text_to_speech",
-        "synthesize_voice",
-        "generate_music_track",
-        "compose_song",
-        "create_song",
-        "generate_song",
         "drive_list",
         "drive_read",
         "docs_read",
@@ -110,13 +83,8 @@ object AioToolRegistry {
         "calendar_list",
         "gmail_list",
         "codespaces_list",
-        "codespace_ensure",
         "codespace_inspect",
         "codespace_machines",
-        "codespace_exec",
-        "codespace_stop",
-        "codespace_export",
-        "codespace_update",
         "codespace_task_status",
         "github_list_repos",
         "github_repo_tree",
@@ -129,7 +97,79 @@ object AioToolRegistry {
         "offload_codespace"
     )
 
+    val AUTONOMOUS_SANDBOX_WRITE_TOOLS: Set<String> = setOf(
+        "write_file",
+        "write_files_batch",
+        "delete_file",
+        "move_file",
+        "dusk_scaffold",
+        "shell",
+        "plan_create",
+        "plan.create",
+        "plan_update",
+        "plan.update",
+        "apply_patch",
+        "apply_patch_hunks",
+        "patch_symbol",
+        "patch_region",
+        "save_memory",
+        "bootstrap_index",
+        "update_index",
+        "generate_image",
+        "create_image",
+        "image_generation",
+        "generate_vector_icon",
+        "generate_css_icon",
+        "generate_voice_audio",
+        "text_to_speech",
+        "synthesize_voice",
+        "generate_music_track",
+        "compose_song",
+        "create_song",
+        "generate_song",
+        "codespace_ensure",
+        "codespace_exec",
+        "codespace_stop",
+        "codespace_export",
+        "codespace_update"
+    )
+
     val WRITE_OR_EXTERNAL_TOOL_NAMES: Set<String> = setOf(
+        "write_file",
+        "write_files_batch",
+        "delete_file",
+        "move_file",
+        "dusk_scaffold",
+        "rollback_file",
+        "shell",
+        "plan_create",
+        "plan.create",
+        "plan_update",
+        "plan.update",
+        "apply_patch",
+        "apply_patch_hunks",
+        "patch_symbol",
+        "patch_region",
+        "save_memory",
+        "bootstrap_index",
+        "update_index",
+        "generate_image",
+        "create_image",
+        "image_generation",
+        "generate_vector_icon",
+        "generate_css_icon",
+        "generate_voice_audio",
+        "text_to_speech",
+        "synthesize_voice",
+        "generate_music_track",
+        "compose_song",
+        "create_song",
+        "generate_song",
+        "codespace_ensure",
+        "codespace_exec",
+        "codespace_stop",
+        "codespace_export",
+        "codespace_update",
         "drive_backup",
         "drive_upload",
         "docs_create",
@@ -188,6 +228,19 @@ object AioToolRegistry {
 
     fun isOffloadTool(toolName: String): Boolean = toolName.lowercase().trim() in OFFLOAD_TOOL_NAMES
 
+    fun isAutonomousSandboxWrite(invocation: AioToolInvocation): Boolean {
+        val norm = invocation.toolName.lowercase().trim()
+        if (norm in AUTONOMOUS_SANDBOX_WRITE_TOOLS) return true
+        if (norm == "codespace_action") {
+            val action = runCatching { JSONObject(invocation.rawJson).optString("action", "ensure") }
+                .getOrDefault("ensure")
+                .trim()
+                .lowercase()
+            return action !in setOf("delete", "remove", "destroy")
+        }
+        return false
+    }
+
     private val OS_GATED_TOOL_NAMES: Set<String> = (
         DeviceActionHelper.KNOWN_ACTION_TYPES - setOf("device_diagnostics", "copy_text")
         ) + setOf("maps_directions", "install_apk", "request_permission")
@@ -236,6 +289,8 @@ object AioToolRegistry {
         append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
         append("\n  - write_file: {\"path\":\"src/index.html\",\"content\":\"...\",\"expected_hash\":\"optional\",\"rewrite_reason\":\"required when replacing >45% of existing file\"} — Transactional atomic file writer with automatic .history/ snapshot & pre-commit syntax gate.")
         append("\n  - write_files_batch: {\"files\":[{\"path\":\"...\",\"content\":\"...\",\"rewrite_reason\":\"optional\"}]} — Writes multiple small modular Clean Architecture files in one batch.")
+        append("\n  - delete_file: {\"path\":\"...\",\"reason\":\"...\"} — Atomically deletes a workspace file after snapshotting to .history/ and logging to patch journal.")
+        append("\n  - move_file: {\"source_path\":\"...\",\"dest_path\":\"...\",\"overwrite\":false} — Atomically moves/renames a workspace file with .history/ snapshot & cache sync.")
         append("\n  - rollback_file: {\"snapshot_id\":\"latest\"} — Instantly restores a prior snapshot from .history/.")
         append("\n  - apply_patch: {\"file_path\":\"...\",\"old_string\":\"exact unique snippet\",\"new_string\":\"replacement\",\"replace_all\":false,\"expected_hash\":\"optional\",\"reason\":\"...\"} — Precise incremental search-and-replace edit; NEVER rewrite a whole file for small changes.")
         append("\n  - apply_patch_hunks: {\"file_path\":\"...\",\"hunks\":[{\"context_before\":[],\"old_lines\":[],\"new_lines\":[],\"context_after\":[]}],\"expected_hash\":\"optional\",\"dry_run\":false} — Multi-hunk patch for distant regions.")
@@ -245,7 +300,7 @@ object AioToolRegistry {
         append("\n  - generate_image: {\"prompt\":\"...\",\"aspectRatio\":\"1:1\"}")
         append("\n  - generate_vector_icon: {\"name\":\"app_icon\",\"type\":\"svg|css\",\"style\":\"modern|minimal\",\"size\":\"48dp\",\"prompt\":\"...\"} — Generates production-grade SVG vector icons or CSS icons with professional widths, viewBox, and M3 styling.")
         append("\n  - generate_voice_audio: {\"text\":\"Spoken script\",\"voice\":\"Aoede\"}")
-        append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Mood & instruments\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"}")
+        append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Arrangement notes\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"} — Offline procedural WAV synthesizer (procedural_synth_wav: chords/bass/drums, not cloud AI music).")
         append("\n  - device_diagnostics: {}")
         append("\n  - creations_list: {\"query\":\"optional\"}")
         append("\n  - maps_search: {\"query\":\"place or address\"}")
@@ -280,7 +335,7 @@ object AioToolRegistry {
 
         append("\n\nEXTERNAL & DEVICE ACTIONS (user confirmation card):")
         if (!compactForVoice) {
-            append("\n  - dusk_sync ({\"backend\":\"github|google_drive|dusk_local\",\"repo\":\"optional owner/repo\",\"commit_message\":\"optional\"}), dusk_build_apk ({\"repo\":\"optional owner/repo\",\"sync_first\":true}), drive_upload ({\"fileName\":\"file.html\",\"mimeType\":\"text/html\",\"content\":\"...\",\"source_path\":\"optional\",\"base64_content\":\"optional\"}), drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"action\":\"delete\",\"name\":\"...\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
+            append("\n  - dusk_sync ({\"backend\":\"github|google_drive|dusk_local\",\"repo\":\"optional owner/repo\",\"commit_message\":\"optional\"}), dusk_build_apk ({\"action\":\"build|status\",\"repo\":\"optional owner/repo\",\"run_id\":0,\"sync_first\":true,\"wait_seconds\":0}), drive_upload ({\"fileName\":\"file.html\",\"mimeType\":\"text/html\",\"content\":\"...\",\"source_path\":\"optional\",\"base64_content\":\"optional\"}), drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"action\":\"delete\",\"name\":\"...\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
         }
         if (includeDeviceActions) {
             append("\n  - device_action (direct Android hardware & app intents — works immediately via confirmation card, NEVER claim you lack phone/flashlight access): action=flashlight (state: on|off|toggle), volume (direction: up|down|mute|unmute), play_music (query), media_control (command: play|pause|next|previous), open_app (app), open_app_settings (app), open_play_store (query|app), open_settings (section: main|wifi|bluetooth|sound|display|battery|apps), search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, copy_text, share_text.")
@@ -475,6 +530,24 @@ object AioToolRegistry {
             JSONObject()
                 .put("repo", strProp("Optional GitHub owner/repo"))
                 .put("sync_first", JSONObject().put("type", "boolean").put("description", "Push Dusk files before dispatching CI build (default true)"))
+        )
+        addTool(
+            "delete_file",
+            "Atomically delete a project workspace file after snapshotting its contents to .history/ and updating the file index.",
+            JSONObject()
+                .put("path", strProp("Project file path to delete"))
+                .put("reason", strProp("Short reason for the patch journal")),
+            listOf("path")
+        )
+        addTool(
+            "move_file",
+            "Atomically move or rename a project workspace file with .history/ backup, index sync, and optional overwrite.",
+            JSONObject()
+                .put("source_path", strProp("Existing workspace file path"))
+                .put("dest_path", strProp("New destination path inside workspace"))
+                .put("overwrite", JSONObject().put("type", "boolean").put("description", "Overwrite destination if it exists (default false)"))
+                .put("reason", strProp("Short reason for the patch journal")),
+            listOf("source_path", "dest_path")
         )
         addTool(
             "rollback_file",
@@ -676,7 +749,7 @@ object AioToolRegistry {
         )
         addTool(
             "generate_music_track",
-            "Compose and synthesize a playable multi-layer WAV music track inline in chat and Creations.",
+            "Synthesize an offline procedural WAV loop (procedural_synth_wav — local chords/bass/drum synth, not cloud AI music) saved inline in chat and Vault.",
             JSONObject()
                 .put("title", strProp("Song or track title"))
                 .put("prompt", strProp("Mood and arrangement notes"))
@@ -1070,9 +1143,20 @@ object AioToolRegistry {
 
         // 1. Native JSON tool_calls (from OpenRouter / OpenAI-compatible / Gemini)
         nativeToolCalls.forEach { call ->
-            val argsObj = runCatching { JSONObject(call.argumentsJson.ifBlank { "{}" }) }.getOrElse { JSONObject() }
-            if (!argsObj.has("type")) argsObj.put("type", call.name)
-            appendIfUnique(parseInvocation(argsObj.toString()))
+            val rawArgs = call.argumentsJson.trim().ifBlank { "{}" }
+            try {
+                // Validate strict JSON object and pass call.name explicitly so inner "type" cannot hijack tool dispatch
+                val validated = JSONObject(rawArgs)
+                appendIfUnique(parseInvocation(validated.toString(), declaredToolName = call.name))
+            } catch (ex: org.json.JSONException) {
+                appendIfUnique(
+                    parseInvocation(
+                        rawJson = rawArgs,
+                        declaredToolName = call.name,
+                        parseErrorOverride = "Invalid JSON arguments for ${call.name}: ${ex.message}"
+                    )
+                )
+            }
         }
 
         // 2. ```aio-action {...}``` JSON blocks
@@ -1087,19 +1171,27 @@ object AioToolRegistry {
         XML_TOOL_CALL_REGEX.findAll(markdown).forEach { match ->
             val attrName = match.groupValues[1].trim()
             val body = match.groupValues[2].trim()
-            val json = parseXmlToolCallBody(attrName, body)
-            if (json != null) appendIfUnique(parseInvocation(json))
+            val parsedXml = parseXmlToolCallBody(attrName, body)
+            if (parsedXml != null) {
+                appendIfUnique(
+                    parseInvocation(
+                        rawJson = parsedXml.argsJson,
+                        declaredToolName = parsedXml.declaredName.ifBlank { null },
+                        parseErrorOverride = parsedXml.parseError
+                    )
+                )
+            }
         }
 
         // 4. Anthropic-style <invoke name="...">...</invoke>
         XML_INVOKE_REGEX.findAll(markdown).forEach { match ->
             val toolName = match.groupValues[1].trim()
             val inner = match.groupValues[2]
-            val obj = JSONObject().put("type", toolName)
+            val obj = JSONObject()
             XML_PARAM_REGEX.findAll(inner).forEach { p ->
                 obj.put(p.groupValues[1].trim(), p.groupValues[2].trim())
             }
-            appendIfUnique(parseInvocation(obj.toString()))
+            appendIfUnique(parseInvocation(obj.toString(), declaredToolName = toolName))
         }
 
         // 5. Autonomous <offload_codespace ...>...</offload_codespace>
@@ -1116,26 +1208,25 @@ object AioToolRegistry {
             val obj = parsedBodyJson ?: JSONObject().apply {
                 put("prompt", body)
             }
-            obj.put("type", "offload_codespace")
             if (!obj.has("title") || obj.optString("title").isBlank()) {
                 obj.put("title", attrs["title"].orEmpty().ifBlank { "Codespace Build" })
             }
             if (!obj.has("target") || obj.optString("target").isBlank()) {
                 obj.put("target", attrs["target"] ?: attrs["targettype"] ?: "app")
             }
-            appendIfUnique(parseInvocation(obj.toString()))
+            appendIfUnique(parseInvocation(obj.toString(), declaredToolName = "offload_codespace"))
         }
 
         // 6. Legacy [WEB_SEARCH: ...] / [READ_URL: ...] markers
         WebResearchClient.extractAgentToolCalls(markdown).forEach { call ->
             when (call) {
                 is WebToolCall.Search -> {
-                    val json = JSONObject().put("type", "web_search").put("query", call.query).toString()
-                    appendIfUnique(parseInvocation(json))
+                    val json = JSONObject().put("query", call.query).toString()
+                    appendIfUnique(parseInvocation(json, declaredToolName = "web_search"))
                 }
                 is WebToolCall.ReadUrl -> {
-                    val json = JSONObject().put("type", "read_url").put("url", call.url).toString()
-                    appendIfUnique(parseInvocation(json))
+                    val json = JSONObject().put("url", call.url).toString()
+                    appendIfUnique(parseInvocation(json, declaredToolName = "read_url"))
                 }
             }
         }
@@ -1143,19 +1234,35 @@ object AioToolRegistry {
         return out
     }
 
-    private fun parseXmlToolCallBody(attrName: String, body: String): String? {
+    private data class ParsedXmlBody(
+        val declaredName: String,
+        val argsJson: String,
+        val parseError: String? = null
+    )
+
+    private fun parseXmlToolCallBody(attrName: String, body: String): ParsedXmlBody? {
         if (body.isBlank() && attrName.isNotBlank()) {
-            return JSONObject().put("type", attrName).toString()
+            return ParsedXmlBody(declaredName = attrName, argsJson = "{}")
         }
-        val jsonObj = runCatching { JSONObject(body) }.getOrNull()
-        if (jsonObj != null) {
-            val resolvedName = attrName.ifBlank {
-                jsonObj.optString("type").ifBlank { jsonObj.optString("name").ifBlank { jsonObj.optString("tool") } }
+        val trimmed = body.trim()
+        if (trimmed.startsWith("{")) {
+            return try {
+                val jsonObj = JSONObject(trimmed)
+                val resolvedName = attrName.ifBlank {
+                    jsonObj.optString("type").ifBlank { jsonObj.optString("name").ifBlank { jsonObj.optString("tool") } }
+                }
+                val nestedArgs = jsonObj.optJSONObject("arguments") ?: jsonObj.optJSONObject("parameters")
+                val finalObj = nestedArgs?.let { JSONObject(it.toString()) } ?: JSONObject(jsonObj.toString())
+                ParsedXmlBody(declaredName = resolvedName, argsJson = finalObj.toString())
+            } catch (ex: org.json.JSONException) {
+                if (attrName.isNotBlank()) {
+                    ParsedXmlBody(
+                        declaredName = attrName,
+                        argsJson = trimmed,
+                        parseError = "Invalid JSON arguments for $attrName: ${ex.message}"
+                    )
+                } else null
             }
-            val nestedArgs = jsonObj.optJSONObject("arguments") ?: jsonObj.optJSONObject("parameters")
-            val finalObj = nestedArgs?.let { JSONObject(it.toString()) } ?: JSONObject(jsonObj.toString())
-            if (resolvedName.isNotBlank()) finalObj.put("type", resolvedName)
-            return finalObj.toString()
         }
         // Fallback XML child tags: <name>...</name><arguments>{...}</arguments>
         val nameMatch = Regex("""<name>([\s\S]*?)</name>""", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.trim()
@@ -1163,26 +1270,81 @@ object AioToolRegistry {
             .find(body)?.groupValues?.get(1)?.trim()
         val finalName = attrName.ifBlank { nameMatch.orEmpty() }
         if (finalName.isBlank()) return null
-        val argsObj = argsMatch?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
-        argsObj.put("type", finalName)
-        return argsObj.toString()
+        if (argsMatch.isNullOrBlank()) {
+            return ParsedXmlBody(declaredName = finalName, argsJson = "{}")
+        }
+        return try {
+            val argsObj = JSONObject(argsMatch)
+            ParsedXmlBody(declaredName = finalName, argsJson = argsObj.toString())
+        } catch (ex: org.json.JSONException) {
+            ParsedXmlBody(
+                declaredName = finalName,
+                argsJson = argsMatch,
+                parseError = "Invalid JSON arguments for $finalName: ${ex.message}"
+            )
+        }
     }
 
-    fun parseInvocation(rawJson: String): AioToolInvocation? {
-        val obj = runCatching { JSONObject(rawJson.trim()) }.getOrNull() ?: return null
-        val rawType = obj.optString("type")
-            .ifBlank { obj.optString("tool") }
-            .ifBlank { obj.optString("action") }
-            .ifBlank { obj.optString("name") }
-            .lowercase()
-            .trim()
-        val type = when (rawType) {
-            "plan.create" -> "plan_create"
-            "plan.update" -> "plan_update"
-            "plan.show" -> "plan_show"
-            else -> rawType
+    fun parseInvocation(
+        rawJson: String,
+        declaredToolName: String? = null,
+        parseErrorOverride: String? = null
+    ): AioToolInvocation? {
+        val parsedObj = try {
+            JSONObject(rawJson.trim())
+        } catch (ex: org.json.JSONException) {
+            if (!declaredToolName.isNullOrBlank()) {
+                val canonical = normalizeToolAlias(declaredToolName.lowercase().trim())
+                val category = when {
+                    canonical in OFFLOAD_TOOL_NAMES -> ToolCategory.OFFLOAD
+                    canonical in READ_TOOL_NAMES -> ToolCategory.READ
+                    canonical in WRITE_OR_EXTERNAL_TOOL_NAMES -> ToolCategory.WRITE_OR_EXTERNAL
+                    else -> return null
+                }
+                return AioToolInvocation(
+                    toolName = canonical,
+                    category = category,
+                    title = canonical.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                    subtitle = "Malformed JSON arguments",
+                    rawJson = rawJson.trim(),
+                    requiresNetwork = false,
+                    parseError = parseErrorOverride ?: "Invalid JSON arguments for $canonical: ${ex.message}"
+                )
+            }
+            return null
         }
+
+        val obj = parsedObj
+        val rawType = if (!declaredToolName.isNullOrBlank()) {
+            declaredToolName.lowercase().trim()
+        } else {
+            obj.optString("type")
+                .ifBlank { obj.optString("tool") }
+                .ifBlank { obj.optString("action") }
+                .ifBlank { obj.optString("name") }
+                .lowercase()
+                .trim()
+        }
+        val type = normalizeToolAlias(rawType)
         if (type.isBlank()) return null
+
+        if (parseErrorOverride != null) {
+            val category = when {
+                type in OFFLOAD_TOOL_NAMES -> ToolCategory.OFFLOAD
+                type in READ_TOOL_NAMES -> ToolCategory.READ
+                type in WRITE_OR_EXTERNAL_TOOL_NAMES -> ToolCategory.WRITE_OR_EXTERNAL
+                else -> return null
+            }
+            return AioToolInvocation(
+                toolName = type,
+                category = category,
+                title = type.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                subtitle = "Malformed JSON arguments",
+                rawJson = rawJson.trim(),
+                requiresNetwork = false,
+                parseError = parseErrorOverride
+            )
+        }
 
         if (type in setOf("device_action", "phone_action", "android_action")) {
             val subAction = obj.optString("action")
@@ -1201,25 +1363,8 @@ object AioToolRegistry {
                     }
                 }
             if (subAction in DeviceActionHelper.KNOWN_ACTION_TYPES) {
-                val unwrapped = JSONObject(obj.toString()).apply {
-                    put("type", subAction)
-                }
-                return parseInvocation(unwrapped.toString())
+                return parseInvocation(obj.toString(), declaredToolName = subAction)
             }
-        }
-
-        if (type == "codespace_action") {
-            val subAction = obj.optString("action", "ensure").trim().lowercase()
-            val targetLabel = obj.optString("name").ifBlank { obj.optString("repo", "GitHub Codespace") }
-            val isDestructiveDelete = subAction in setOf("delete", "remove", "destroy")
-            return AioToolInvocation(
-                toolName = type,
-                category = if (isDestructiveDelete) ToolCategory.WRITE_OR_EXTERNAL else ToolCategory.READ,
-                title = "${subAction.replaceFirstChar { it.uppercase() }} Codespace",
-                subtitle = targetLabel,
-                rawJson = rawJson.trim(),
-                requiresNetwork = true
-            )
         }
 
         if (type in OFFLOAD_TOOL_NAMES) {
@@ -1263,31 +1408,12 @@ object AioToolRegistry {
                     val sub = if (sym.isNotBlank()) "$p · symbol=$sym" else p
                     Triple("Read File", sub.take(64), false)
                 }
-                "shell" -> {
-                    val c = obj.optString("cmd").ifBlank { obj.optString("command") }.trim().ifBlank { "dusk status" }
-                    Triple("Dusk Shell", c.take(64), false)
-                }
-                "plan_create" -> Triple(
-                    "Create Plan & Roadmap",
-                    obj.optString("plan_title").ifBlank { "${obj.optJSONArray("points")?.length() ?: 0} roadmap points" }.take(64),
-                    false
-                )
-                "plan_update" -> {
-                    val pid = obj.optString("id", "P1")
-                    val act = obj.optString("status").ifBlank { obj.optString("action", "update") }
-                    Triple("Update Plan ($pid)", "$pid -> $act".take(64), false)
-                }
                 "plan_show" -> Triple("Inspect Plan & Brief", "docs/ROADMAP.md & .aio/work/", false)
                 "aio_attach" -> Triple(
                     "Attach Project File",
                     obj.optString("path").ifBlank { "src/index.html" }.take(64),
                     false
                 )
-                "dusk_scaffold" -> {
-                    val t = obj.optString("template", "android").trim().ifBlank { "android" }
-                    val ttl = obj.optString("title", "Workspace").trim().ifBlank { "Workspace" }
-                    Triple("Scaffold Clean Architecture", "$ttl ($t)".take(64), false)
-                }
                 "list_files" -> {
                     val pref = obj.optString("prefix").trim()
                     val flt = obj.optString("filter").trim()
@@ -1305,33 +1431,6 @@ object AioToolRegistry {
                     false
                 )
                 "dusk_check" -> Triple("Run Dusk Project Check", "Compile & verify workspace files", false)
-                "write_file" -> {
-                    val p = obj.optString("path").ifBlank { obj.optString("file_path") }.trim().ifBlank { "file" }
-                    Triple("Write File", p.take(64), false)
-                }
-                "write_files_batch" -> {
-                    val count = obj.optJSONArray("files")?.length() ?: 0
-                    Triple("Write Modular Files", "$count file(s) staged".take(64), false)
-                }
-                "rollback_file" -> {
-                    val sid = obj.optString("snapshot_id").ifBlank { "latest" }
-                    Triple("Rollback Snapshot", sid.take(48), false)
-                }
-                "apply_patch" -> {
-                    val p = obj.optString("file_path").ifBlank { obj.optString("path") }.trim().ifBlank { "file" }
-                    val rsn = obj.optString("reason").trim()
-                    Triple("Apply Patch", if (rsn.isNotBlank()) "$p · $rsn".take(64) else p.take(64), false)
-                }
-                "apply_patch_hunks" -> {
-                    val p = obj.optString("file_path").ifBlank { obj.optString("path") }.trim().ifBlank { "file" }
-                    val dry = obj.optBoolean("dry_run", false)
-                    Triple(if (dry) "Preview Multi-Hunk Patch" else "Apply Multi-Hunk Patch", p.take(64), false)
-                }
-                "save_memory" -> Triple(
-                    "Save Project Memory",
-                    obj.optString("title").ifBlank { obj.optString("type", "memory") }.take(64),
-                    false
-                )
                 "read_memory" -> Triple(
                     "Read Project Memory",
                     obj.optString("title").ifBlank { obj.optString("type").ifBlank { "MEMORY.md index" } }.take(64),
@@ -1345,11 +1444,6 @@ object AioToolRegistry {
                 "get_repo_map" -> Triple(
                     "Build Repo Map",
                     obj.optString("focus_path").ifBlank { "Project symbol skeleton" }.take(64),
-                    false
-                )
-                "bootstrap_index" -> Triple(
-                    "Bootstrap AIO Index",
-                    obj.optString("path").ifBlank { "active file" }.take(64),
                     false
                 )
                 "get_index_overview" -> Triple(
@@ -1382,21 +1476,6 @@ object AioToolRegistry {
                     obj.optString("task", "task").take(64),
                     false
                 )
-                "patch_symbol" -> Triple(
-                    "Patch Symbol",
-                    "${obj.optString("symbol", "symbol")} · ${obj.optString("file_path").ifBlank { obj.optString("path") }}".trim(' ', '·').take(64),
-                    false
-                )
-                "patch_region" -> Triple(
-                    "Patch Region",
-                    "${obj.optString("file_path").ifBlank { obj.optString("path") }} L${obj.optInt("start_line", 1)}-${obj.optInt("end_line", 60)}".take(64),
-                    false
-                )
-                "update_index" -> Triple(
-                    "Update AIO Index",
-                    obj.optString("path").ifBlank { "active file" }.take(64),
-                    false
-                )
                 "validate_index" -> Triple(
                     "Validate AIO Index",
                     obj.optString("path").ifBlank { "active file" }.take(64),
@@ -1410,21 +1489,6 @@ object AioToolRegistry {
                 "creations_list" -> Triple(
                     "Creations Library",
                     "Inspect saved AIO apps and games",
-                    false
-                )
-                "generate_image", "create_image", "image_generation" -> Triple(
-                    "Generate Artwork",
-                    obj.optString("prompt").ifBlank { obj.optString("description") }.ifBlank { "Inline image synthesis" }.take(64),
-                    true
-                )
-                "generate_voice_audio", "text_to_speech", "synthesize_voice" -> Triple(
-                    "Generate Voice Audio",
-                    obj.optString("text").ifBlank { obj.optString("prompt") }.ifBlank { "Spoken audio synthesis" }.take(64),
-                    false
-                )
-                "generate_music_track", "compose_song", "create_song", "generate_song" -> Triple(
-                    "Compose Music Track",
-                    obj.optString("title").ifBlank { obj.optString("prompt") }.ifBlank { "Multi-layer audio synthesis" }.take(64),
                     false
                 )
                 "drive_list" -> Triple(
@@ -1462,11 +1526,6 @@ object AioToolRegistry {
                     "Check remote Codespaces status",
                     true
                 )
-                "codespace_ensure" -> Triple(
-                    "Ensure Codespace Ready",
-                    obj.optString("repo").ifBlank { "Find, wake, or create + start Codespace" },
-                    true
-                )
                 "codespace_inspect" -> Triple(
                     "Inspect Codespace",
                     obj.optString("name").ifBlank { "Inspect Codespace details" },
@@ -1475,26 +1534,6 @@ object AioToolRegistry {
                 "codespace_machines" -> Triple(
                     "Codespace Machines",
                     obj.optString("repo").ifBlank { "Check available VM tiers" },
-                    true
-                )
-                "codespace_exec" -> Triple(
-                    "Run in Codespace",
-                    obj.optString("payload").ifBlank { "Execute remote command" }.take(64),
-                    true
-                )
-                "codespace_stop" -> Triple(
-                    "Stop Codespace",
-                    obj.optString("name").ifBlank { "Suspend Codespace" },
-                    true
-                )
-                "codespace_export" -> Triple(
-                    "Export Codespace Changes",
-                    obj.optString("name").ifBlank { "Push Codespace changes to branch" },
-                    true
-                )
-                "codespace_update" -> Triple(
-                    "Update Codespace",
-                    obj.optString("name").ifBlank { "Update Codespace settings" },
                     true
                 )
                 "codespace_task_status" -> Triple(
@@ -1541,6 +1580,126 @@ object AioToolRegistry {
 
         if (type in WRITE_OR_EXTERNAL_TOOL_NAMES) {
             val (title, subtitle, needsNet) = when (type) {
+                "shell" -> {
+                    val c = obj.optString("cmd").ifBlank { obj.optString("command") }.trim().ifBlank { "dusk status" }
+                    Triple("Dusk Shell", c.take(64), false)
+                }
+                "plan_create" -> Triple(
+                    "Create Plan & Roadmap",
+                    obj.optString("plan_title").ifBlank { "${obj.optJSONArray("points")?.length() ?: 0} roadmap points" }.take(64),
+                    false
+                )
+                "plan_update" -> {
+                    val pid = obj.optString("id", "P1")
+                    val act = obj.optString("status").ifBlank { obj.optString("action", "update") }
+                    Triple("Update Plan ($pid)", "$pid -> $act".take(64), false)
+                }
+                "dusk_scaffold" -> {
+                    val t = obj.optString("template", "android").trim().ifBlank { "android" }
+                    val ttl = obj.optString("title", "Workspace").trim().ifBlank { "Workspace" }
+                    Triple("Scaffold Clean Architecture", "$ttl ($t)".take(64), false)
+                }
+                "write_file" -> {
+                    val p = obj.optString("path").ifBlank { obj.optString("file_path") }.trim().ifBlank { "file" }
+                    Triple("Write File", p.take(64), false)
+                }
+                "write_files_batch" -> {
+                    val count = obj.optJSONArray("files")?.length() ?: 0
+                    Triple("Write Modular Files", "$count file(s) staged".take(64), false)
+                }
+                "delete_file" -> {
+                    val p = obj.optString("path").ifBlank { obj.optString("file_path") }.trim().ifBlank { "file" }
+                    Triple("Delete File", p.take(64), false)
+                }
+                "move_file" -> {
+                    val src = obj.optString("source_path").ifBlank { obj.optString("from") }.trim()
+                    val dst = obj.optString("dest_path").ifBlank { obj.optString("to") }.trim()
+                    Triple("Move File", "$src -> $dst".take(64), false)
+                }
+                "rollback_file" -> {
+                    val sid = obj.optString("snapshot_id").ifBlank { "latest" }
+                    Triple("Rollback Snapshot", sid.take(48), false)
+                }
+                "apply_patch" -> {
+                    val p = obj.optString("file_path").ifBlank { obj.optString("path") }.trim().ifBlank { "file" }
+                    val rsn = obj.optString("reason").trim()
+                    Triple("Apply Patch", if (rsn.isNotBlank()) "$p · $rsn".take(64) else p.take(64), false)
+                }
+                "apply_patch_hunks" -> {
+                    val p = obj.optString("file_path").ifBlank { obj.optString("path") }.trim().ifBlank { "file" }
+                    val dry = obj.optBoolean("dry_run", false)
+                    Triple(if (dry) "Preview Multi-Hunk Patch" else "Apply Multi-Hunk Patch", p.take(64), false)
+                }
+                "patch_symbol" -> Triple(
+                    "Patch Symbol",
+                    "${obj.optString("symbol", "symbol")} · ${obj.optString("file_path").ifBlank { obj.optString("path") }}".trim(' ', '·').take(64),
+                    false
+                )
+                "patch_region" -> Triple(
+                    "Patch Region",
+                    "${obj.optString("file_path").ifBlank { obj.optString("path") }} L${obj.optInt("start_line", 1)}-${obj.optInt("end_line", 60)}".take(64),
+                    false
+                )
+                "save_memory" -> Triple(
+                    "Save Project Memory",
+                    obj.optString("title").ifBlank { obj.optString("type", "memory") }.take(64),
+                    false
+                )
+                "bootstrap_index" -> Triple(
+                    "Bootstrap AIO Index",
+                    obj.optString("path").ifBlank { "active file" }.take(64),
+                    false
+                )
+                "update_index" -> Triple(
+                    "Update AIO Index",
+                    obj.optString("path").ifBlank { "active file" }.take(64),
+                    false
+                )
+                "generate_image", "create_image", "image_generation" -> Triple(
+                    "Generate Artwork",
+                    obj.optString("prompt").ifBlank { obj.optString("description") }.ifBlank { "Inline image synthesis" }.take(64),
+                    true
+                )
+                "generate_vector_icon", "generate_css_icon" -> Triple(
+                    "Generate Vector Icon",
+                    obj.optString("name", "app_icon").take(64),
+                    false
+                )
+                "generate_voice_audio", "text_to_speech", "synthesize_voice" -> Triple(
+                    "Generate Voice Audio",
+                    obj.optString("text").ifBlank { obj.optString("prompt") }.ifBlank { "Spoken audio synthesis" }.take(64),
+                    false
+                )
+                "generate_music_track", "compose_song", "create_song", "generate_song" -> Triple(
+                    "Compose Music Track",
+                    obj.optString("title").ifBlank { obj.optString("prompt") }.ifBlank { "Multi-layer audio synthesis" }.take(64),
+                    false
+                )
+                "codespace_ensure" -> Triple(
+                    "Ensure Codespace Ready",
+                    obj.optString("repo").ifBlank { "Find, wake, or create + start Codespace" },
+                    true
+                )
+                "codespace_exec" -> Triple(
+                    "Run in Codespace",
+                    obj.optString("payload").ifBlank { "Execute remote command" }.take(64),
+                    true
+                )
+                "codespace_stop" -> Triple(
+                    "Stop Codespace",
+                    obj.optString("name").ifBlank { "Suspend Codespace" },
+                    true
+                )
+                "codespace_export" -> Triple(
+                    "Export Codespace Changes",
+                    obj.optString("name").ifBlank { "Push Codespace changes to branch" },
+                    true
+                )
+                "codespace_update" -> Triple(
+                    "Update Codespace",
+                    obj.optString("name").ifBlank { "Update Codespace settings" },
+                    true
+                )
                 "drive_backup" -> Triple(
                     "Back Up to Google Drive",
                     obj.optString("fileName").ifBlank { "Save workspace JSON backup to Google Drive" },
@@ -1655,6 +1814,13 @@ object AioToolRegistry {
         return null
     }
 
+    private fun normalizeToolAlias(rawType: String): String = when (rawType) {
+        "plan.create" -> "plan_create"
+        "plan.update" -> "plan_update"
+        "plan.show" -> "plan_show"
+        else -> rawType
+    }
+
     fun isToolFenceLanguage(lang: String): Boolean {
         val normalized = lang.lowercase().trim().substringBefore(' ').substringBefore('{').trim()
         return normalized in setOf("aio-action", "device-action", "aio-tool", "action", "tool")
@@ -1677,7 +1843,7 @@ object AioToolRegistry {
             val inv = parseInvocation(raw)
             when {
                 !keepWriteConfirmations -> ""
-                inv == null || inv.category != ToolCategory.WRITE_OR_EXTERNAL -> ""
+                inv == null || inv.category != ToolCategory.WRITE_OR_EXTERNAL || isAutonomousSandboxWrite(inv) -> ""
                 else -> match.value
             }
         }
@@ -1687,7 +1853,7 @@ object AioToolRegistry {
             when {
                 inv == null -> match.value
                 !keepWriteConfirmations -> ""
-                inv.category != ToolCategory.WRITE_OR_EXTERNAL -> ""
+                inv.category != ToolCategory.WRITE_OR_EXTERNAL || isAutonomousSandboxWrite(inv) -> ""
                 else -> match.value
             }
         }

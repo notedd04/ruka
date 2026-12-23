@@ -62,17 +62,17 @@ class Step3PlanModeAndMemoryTest {
     }
 
     @Test
-    fun `preference synthesizer extracts user directives and prior workspace intent`() {
+    fun `preference synthesizer extracts user directives without leaking unrelated prior prompts`() {
         val extracted = WorkspacePreferenceMemorySynthesizer.extractPreferencesFromPrompt(
-            "Stop verbose planning and yapping, and stop one-shot HTML dumps. Save that in memory."
+            "Keep responses concise and brief. Save that in memory."
         )
-        assertTrue("Should detect concise_no_verbose_planning", extracted.any { it.key == "concise_no_verbose_planning" })
-        assertTrue("Should detect no_one_shot_html", extracted.any { it.key == "no_one_shot_html" })
+        assertTrue("Should detect concise_responses", extracted.any { it.key == "concise_responses" })
+        assertTrue("Should detect save_in_memory", extracted.any { it.key == "save_in_memory" })
         val block = WorkspacePreferenceMemorySynthesizer.synthesizeMemoryBlock(
             preferences = extracted,
-            priorUserPrompts = listOf("Build a serious native AIO mobile experience that feels like magic")
+            priorUserPrompts = listOf("Unrelated prior chat prompt from another session")
         )
         assertTrue(block.contains("<user_memory>"))
-        assertTrue(block.contains("native AIO mobile experience"))
+        assertFalse("Must not leak unrelated priorUserPrompts into global <user_memory>", block.contains("Unrelated prior chat prompt"))
     }
 }

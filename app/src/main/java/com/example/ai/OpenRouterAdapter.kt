@@ -27,8 +27,14 @@ class OpenRouterAdapter(
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
-        .build()
+        .build(),
+    private val customBearerOverride: (() -> String)? = null
 ) : ProviderAdapter {
+
+    private fun resolveApiKey(): String {
+        if (customBearerOverride != null) return customBearerOverride.invoke().trim()
+        return keyVault.getKey(SecretProviderKey.OPENROUTER).trim()
+    }
 
     override val providerId: ProviderId = ProviderId.OPENROUTER
 
@@ -40,7 +46,7 @@ class OpenRouterAdapter(
     }
 
     override suspend fun checkHealth(): ProviderHealth {
-        val hasKey = keyVault.getKey(SecretProviderKey.OPENROUTER).isNotBlank()
+        val hasKey = resolveApiKey().isNotBlank()
         val count = if (hasKey) cachedModels.size else 0
         return ProviderHealth(
             providerId = ProviderId.OPENROUTER,
@@ -56,7 +62,7 @@ class OpenRouterAdapter(
 
     override suspend fun discoverModels(forceRefresh: Boolean): Result<List<CatalogModel>> =
         withContext(Dispatchers.IO) {
-            val apiKey = keyVault.getKey(SecretProviderKey.OPENROUTER).trim()
+            val apiKey = resolveApiKey()
             if (apiKey.isBlank()) {
                 cachedModels = emptyList()
                 return@withContext Result.success(emptyList())
@@ -126,7 +132,7 @@ class OpenRouterAdapter(
         }
 
     override fun streamChat(request: NormalizedChatRequest): Flow<NormalizedStreamEvent> = flow {
-        val apiKey = keyVault.getKey(SecretProviderKey.OPENROUTER)
+        val apiKey = resolveApiKey()
         if (apiKey.isBlank()) {
             emit(
                 NormalizedStreamEvent.Error(
@@ -147,9 +153,10 @@ class OpenRouterAdapter(
 
         val combinedText = StringBuilder()
         val combinedReason = StringBuilder()
+        val combinedReasoningBlocks = mutableListOf<ReasoningBlock>()
         var currentRequest = request
         var ultraCompact = false
-        var forceDisableReasoning = false
+        var forceDisableReasoning = request.forceDisableReasoning
         var continuationPasses = 0
         var lastPromptTokens = 0
         var lastCachedTokens = 0
@@ -172,6 +179,9 @@ class OpenRouterAdapter(
                         if (combinedReason.isNotEmpty()) combinedReason.append("\n")
                         combinedReason.append(attempt.reasoningTrace)
                     }
+                    if (attempt.reasoningBlocks.isNotEmpty()) {
+                        combinedReasoningBlocks.addAll(attempt.reasoningBlocks)
+                    }
                     if (attempt.promptTokens > 0) lastPromptTokens = attempt.promptTokens
                     if (attempt.cachedTokens > 0) lastCachedTokens = attempt.cachedTokens
                     if (attempt.outputTokens > 0) totalOutputTokens += attempt.outputTokens
@@ -182,7 +192,7 @@ class OpenRouterAdapter(
                         continuationPasses++
                         val continuationTurns = if (combinedText.isNotBlank()) {
                             currentRequest.messages + listOf(
-                                ChatTurn("assistant", combinedText.toString()),
+                                ChatTurn("assistant", combinedText.toString(), reasoningBlocks = combinedReasoningBlocks.toList()),
                                 ChatTurn("user", "Continue seamlessly and deliver your complete final answer now without repeating prior content.")
                             )
                         } else {
@@ -207,6 +217,7 @@ class OpenRouterAdapter(
                         emit(
                             NormalizedStreamEvent.Error(
                                 message = reasonHint,
+                                errorKind = if (attempt.finishReason == "length") ProviderErrorKind.CONTEXT_OVERFLOW else ProviderErrorKind.UNKNOWN,
                                 routePath = "openrouter_sse"
                             )
                         )
@@ -215,6 +226,8 @@ class OpenRouterAdapter(
                             NormalizedStreamEvent.Completed(
                                 fullText = finalText,
                                 reasoningTrace = combinedReason.toString(),
+                                reasoningBlocks = combinedReasoningBlocks.toList(),
+                                stopReason = attempt.finishReason,
                                 estimatedTokens = totalOutputTokens.takeIf { it > 0 }
                                     ?: (finalText.length / 4).coerceAtLeast(1),
                                 toolCalls = attempt.toolCalls,
@@ -239,6 +252,7 @@ class OpenRouterAdapter(
                     emit(
                         NormalizedStreamEvent.Error(
                             message = attempt.message,
+                            errorKind = ProviderErrorKind.CONTEXT_OVERFLOW,
                             statusCode = 413,
                             routePath = "openrouter_sse"
                         )
@@ -249,6 +263,7 @@ class OpenRouterAdapter(
                     emit(
                         NormalizedStreamEvent.Error(
                             message = attempt.message,
+                            errorKind = attempt.errorKind,
                             isRateLimit = attempt.isRateLimit,
                             isUnavailable = attempt.isUnavailable,
                             statusCode = attempt.statusCode,
@@ -270,6 +285,7 @@ class OpenRouterAdapter(
             val reasoningTrace: String,
             val finishReason: String,
             val toolCalls: List<StructuredToolCall> = emptyList(),
+            val reasoningBlocks: List<ReasoningBlock> = emptyList(),
             val promptTokens: Int = 0,
             val cachedTokens: Int = 0,
             val outputTokens: Int = 0
@@ -278,6 +294,7 @@ class OpenRouterAdapter(
         data class ContextOverflowRetryable(val message: String) : AttemptOutcome
         data class Failure(
             val message: String,
+            val errorKind: ProviderErrorKind = ProviderErrorKind.UNKNOWN,
             val isRateLimit: Boolean = false,
             val isUnavailable: Boolean = false,
             val statusCode: Int = 0,
@@ -294,13 +311,27 @@ class OpenRouterAdapter(
         forceDisableReasoning: Boolean,
         emitDelta: suspend (String, String) -> Unit
     ): AttemptOutcome {
-        val compacted = ConversationContextCompactor.compactForRequest(
-            messages = request.messages,
-            systemPrompt = request.systemPrompt,
-            model = request.model,
-            maxRecentTurns = if (ultraCompact) 4 else 8,
-            ultraCompact = ultraCompact
-        )
+        val rawEstTokens = (request.systemPrompt.length + request.messages.sumOf {
+            it.content.length + it.toolResults.sumOf { tr -> tr.content.length }
+        }) / 3 + 256
+        val compacted = if (!ultraCompact &&
+            request.messages.size <= 12 &&
+            rawEstTokens < (request.model.contextLength * 0.40).toInt().coerceIn(3_600, 32_000)
+        ) {
+            ConversationContextCompactor.CompactedHistory(
+                turns = request.messages,
+                summarizedTurnCount = 0,
+                estimatedInputTokens = rawEstTokens
+            )
+        } else {
+            ConversationContextCompactor.compactForRequest(
+                messages = request.messages,
+                systemPrompt = request.systemPrompt,
+                model = request.model,
+                maxRecentTurns = if (ultraCompact) 4 else 8,
+                ultraCompact = ultraCompact
+            )
+        }
 
         val messagesJson = JSONArray()
         val effectiveSystem = if (ultraCompact) request.systemPrompt.take(700) else request.systemPrompt
@@ -312,41 +343,97 @@ class OpenRouterAdapter(
         }
 
         val imageAttachments = request.attachments.filter { it.bitmap != null }
+        val unsupportedBinaryAttachments = request.attachments.filter {
+            it.bitmap == null && it.textSnippet.isNullOrBlank() && it.bytes != null
+        }
         val lastUserIdx = compacted.turns.indexOfLast { it.role == "user" }
         compacted.turns.forEachIndexed { idx, turn ->
-            val isLastUser = idx == lastUserIdx && turn.role == "user"
-            val textBody = if (isLastUser && request.attachments.any { !it.textSnippet.isNullOrBlank() }) {
-                buildString {
-                    append(turn.content)
-                    request.attachments.filter { !it.textSnippet.isNullOrBlank() }.forEach { att ->
-                        append("\n\n[Attached File: ${att.name}]\n")
-                        append(att.textSnippet)
+            when (turn.role) {
+                "tool" -> {
+                    if (turn.toolResults.isNotEmpty()) {
+                        turn.toolResults.forEach { tr ->
+                            messagesJson.put(JSONObject().apply {
+                                put("role", "tool")
+                                put("tool_call_id", tr.toolCallId)
+                                if (tr.name.isNotBlank()) put("name", tr.name)
+                                put("content", tr.content)
+                            })
+                        }
                     }
-                }
-            } else {
-                turn.content
-            }
-            messagesJson.put(JSONObject().apply {
-                put("role", turn.role)
-                if (isLastUser && imageAttachments.isNotEmpty()) {
-                    val parts = JSONArray()
-                    parts.put(JSONObject().apply {
-                        put("type", "text")
-                        put("text", textBody.ifBlank { "Inspect and answer questions about the attached image(s)." })
-                    })
-                    imageAttachments.forEach { att ->
-                        val bmp = att.bitmap ?: return@forEach
-                        val dataUrl = AttachmentMediaEncoder.toDataUrl(bmp)
-                        parts.put(JSONObject().apply {
-                            put("type", "image_url")
-                            put("image_url", JSONObject().put("url", dataUrl))
+                    if (turn.content.isNotBlank()) {
+                        messagesJson.put(JSONObject().apply {
+                            put("role", "user")
+                            put("content", turn.content)
                         })
                     }
-                    put("content", parts)
-                } else {
-                    put("content", textBody)
                 }
-            })
+                "assistant" -> {
+                    messagesJson.put(JSONObject().apply {
+                        put("role", "assistant")
+                        if (turn.toolCalls.isNotEmpty()) {
+                            put("content", if (turn.content.isBlank()) JSONObject.NULL else turn.content)
+                            put("tool_calls", JSONArray().apply {
+                                turn.toolCalls.forEachIndexed { tcIdx, tc ->
+                                    put(JSONObject().apply {
+                                        put("id", tc.id.ifBlank { "call_${idx}_$tcIdx" })
+                                        put("type", "function")
+                                        put("function", JSONObject().apply {
+                                            put("name", tc.name)
+                                            put("arguments", tc.argumentsJson.ifBlank { "{}" })
+                                        })
+                                    })
+                                }
+                            })
+                        } else {
+                            put("content", turn.content)
+                        }
+                        val details = turn.reasoningBlocks.mapNotNull { blk ->
+                            blk.rawJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+                        }
+                        if (details.isNotEmpty()) {
+                            put("reasoning_details", JSONArray(details))
+                        }
+                    })
+                }
+                else -> {
+                    val isLastUser = idx == lastUserIdx && turn.role == "user"
+                    val textBody = if (isLastUser && (request.attachments.any { !it.textSnippet.isNullOrBlank() } || unsupportedBinaryAttachments.isNotEmpty())) {
+                        buildString {
+                            append(turn.content)
+                            request.attachments.filter { !it.textSnippet.isNullOrBlank() }.forEach { att ->
+                                append("\n\n[Attached File: ${att.name}]\n")
+                                append(att.textSnippet)
+                            }
+                            unsupportedBinaryAttachments.forEach { att ->
+                                append("\n\n[Attachment Note: Binary attachment \"${att.name}\" (${att.mimeType}) is not directly supported as inline media on OpenRouter and was omitted.]")
+                            }
+                        }
+                    } else {
+                        turn.content
+                    }
+                    messagesJson.put(JSONObject().apply {
+                        put("role", "user")
+                        if (isLastUser && imageAttachments.isNotEmpty()) {
+                            val parts = JSONArray()
+                            parts.put(JSONObject().apply {
+                                put("type", "text")
+                                put("text", textBody.ifBlank { "Inspect and answer questions about the attached image(s)." })
+                            })
+                            imageAttachments.forEach { att ->
+                                val bmp = att.bitmap ?: return@forEach
+                                val dataUrl = AttachmentMediaEncoder.toDataUrl(bmp)
+                                parts.put(JSONObject().apply {
+                                    put("type", "image_url")
+                                    put("image_url", JSONObject().put("url", dataUrl))
+                                })
+                            }
+                            put("content", parts)
+                        } else {
+                            put("content", textBody)
+                        }
+                    })
+                }
+            }
         }
 
         val maxOutputTokens = ConversationContextCompactor.recommendedMaxOutputTokens(
@@ -357,30 +444,37 @@ class OpenRouterAdapter(
         val parsedToolsArray = request.toolsSchemaJson?.takeIf { it.isNotBlank() }?.let {
             runCatching { JSONArray(it) }.getOrNull()?.takeIf { arr -> arr.length() > 0 }
         }
-        val wantsReasoningEffort = !forceDisableReasoning &&
-            (request.enableHighThinking || ModelCapability.REASONING in request.model.capabilities)
-        fun buildPayload(includeReasoning: Boolean, includeTools: Boolean): JSONObject = JSONObject().apply {
+        val wantsHighReasoning = request.enableHighThinking && !forceDisableReasoning && !request.forceDisableReasoning
+        val strippedFields = mutableSetOf<String>()
+        val includeTools = parsedToolsArray != null && request.model.supportsTools
+
+        fun buildPayload(): JSONObject = JSONObject().apply {
             put("model", request.model.id)
             put("messages", messagesJson)
             put("stream", true)
+            if ("stream_options" !in strippedFields) {
+                put("stream_options", JSONObject().put("include_usage", true))
+            }
             put("max_tokens", maxOutputTokens)
             if (request.model.isFree) {
                 put("provider", JSONObject().apply {
                     put("allow_fallbacks", false)
                 })
             }
-            if (includeReasoning) {
-                put("reasoning", JSONObject().apply {
-                    put("effort", if (request.enableHighThinking) "high" else "medium")
-                    put("exclude", false)
-                })
-            } else if (forceDisableReasoning) {
-                put("reasoning", JSONObject().apply {
-                    put("effort", "low")
-                    put("exclude", true)
-                })
+            if ("reasoning" !in strippedFields) {
+                if (wantsHighReasoning) {
+                    put("reasoning", JSONObject().apply {
+                        put("effort", "high")
+                        put("exclude", false)
+                    })
+                } else if (forceDisableReasoning || request.forceDisableReasoning) {
+                    put("reasoning", JSONObject().apply {
+                        put("effort", "low")
+                        put("exclude", true)
+                    })
+                }
             }
-            if (includeTools && parsedToolsArray != null) {
+            if (includeTools) {
                 put("tools", parsedToolsArray)
             }
             request.temperature?.let { put("temperature", it.toDouble()) }
@@ -388,6 +482,7 @@ class OpenRouterAdapter(
 
         val textAcc = StringBuilder()
         val reasonAcc = StringBuilder()
+        val reasoningDetailBlocks = mutableListOf<ReasoningBlock>()
         val toolCallIds = mutableMapOf<Int, String>()
         val toolCallNames = mutableMapOf<Int, StringBuilder>()
         val toolCallArgs = mutableMapOf<Int, StringBuilder>()
@@ -395,38 +490,32 @@ class OpenRouterAdapter(
         var promptTokens = 0
         var cachedTokens = 0
         var outputTokens = 0
-        var includeReasoning = wantsReasoningEffort
-        var includeTools = parsedToolsArray != null && request.model.supportsTools
 
         return try {
-            for (attemptIdx in 0..2) {
+            for (attemptIdx in 0..3) {
                 val httpReq = Request.Builder()
                     .url("https://openrouter.ai/api/v1/chat/completions")
                     .header("Authorization", "Bearer $apiKey")
                     .header("Content-Type", "application/json")
                     .header("HTTP-Referer", "https://aio-mobile.app")
                     .header("X-Title", "AIO Mobile")
-                    .post(buildPayload(includeReasoning, includeTools).toString().toRequestBody("application/json".toMediaType()))
+                    .post(buildPayload().toString().toRequestBody("application/json".toMediaType()))
                     .build()
 
                 var retryWithoutOptionalField = false
                 client.newCall(httpReq).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val errText = resp.body?.string().orEmpty()
-                        if (attemptIdx < 2 && (resp.code == 400 || resp.code == 422 || resp.code == 404)) {
-                            if (includeTools && (errText.contains("tool", ignoreCase = true) ||
-                                    errText.contains("function", ignoreCase = true) ||
-                                    errText.contains("support tool use", ignoreCase = true))
-                            ) {
-                                includeTools = false
+                        if (attemptIdx < 3 && (resp.code == 400 || resp.code == 422)) {
+                            if ("stream_options" !in strippedFields && errText.contains("stream_options", ignoreCase = true)) {
+                                strippedFields += "stream_options"
                                 retryWithoutOptionalField = true
                                 return@use
                             }
-                            if (includeReasoning && (errText.contains("reasoning", ignoreCase = true) ||
-                                    errText.contains("unsupported", ignoreCase = true) ||
+                            if ("reasoning" !in strippedFields && (errText.contains("reasoning", ignoreCase = true) ||
                                     errText.contains("unknown field", ignoreCase = true))
                             ) {
-                                includeReasoning = false
+                                strippedFields += "reasoning"
                                 retryWithoutOptionalField = true
                                 return@use
                             }
@@ -446,8 +535,20 @@ class OpenRouterAdapter(
                             429 -> "OpenRouter rate limit reached for ${request.model.displayName} (retry in ${waitSec}s)."
                             else -> ProviderTelemetryUtils.sanitizeHttpErrorBody(resp.code, errText, "OpenRouter", request.model.displayName)
                         }
+                        val kind = when (resp.code) {
+                            401, 403 -> ProviderErrorKind.AUTH_EXPIRED
+                            402 -> ProviderErrorKind.PAYMENT_REQUIRED
+                            404 -> ProviderErrorKind.MODEL_NOT_FOUND
+                            413 -> ProviderErrorKind.CONTEXT_OVERFLOW
+                            429 -> ProviderErrorKind.RATE_LIMIT
+                            504 -> ProviderErrorKind.TIMEOUT
+                            400, 422 -> ProviderErrorKind.BAD_REQUEST
+                            in 500..599 -> ProviderErrorKind.UNAVAILABLE
+                            else -> ProviderErrorKind.UNKNOWN
+                        }
                         return AttemptOutcome.Failure(
                             message = msg,
+                            errorKind = kind,
                             isRateLimit = resp.code == 429,
                             isUnavailable = resp.code in listOf(404, 500, 502, 503, 504),
                             statusCode = resp.code,
@@ -457,7 +558,10 @@ class OpenRouterAdapter(
                         )
                     }
 
-                    val body = resp.body ?: return AttemptOutcome.Failure("Empty response stream from OpenRouter.")
+                    val body = resp.body ?: return AttemptOutcome.Failure(
+                        message = "Empty response stream from OpenRouter.",
+                        errorKind = ProviderErrorKind.UNAVAILABLE
+                    )
 
                     BufferedReader(InputStreamReader(body.byteStream())).use { reader ->
                         while (true) {
@@ -477,8 +581,18 @@ class OpenRouterAdapter(
                                 if (!ultraCompact && textAcc.isEmpty() && isContextLengthError(parsedErr.statusCode.takeIf { it > 0 } ?: 400, parsedErr.message)) {
                                     return AttemptOutcome.ContextOverflowRetryable(parsedErr.message)
                                 }
+                                val kind = when {
+                                    parsedErr.isRateLimit -> ProviderErrorKind.RATE_LIMIT
+                                    parsedErr.isTimeout -> ProviderErrorKind.TIMEOUT
+                                    parsedErr.statusCode in listOf(401, 403) -> ProviderErrorKind.AUTH_EXPIRED
+                                    parsedErr.statusCode == 402 -> ProviderErrorKind.PAYMENT_REQUIRED
+                                    parsedErr.statusCode == 404 -> ProviderErrorKind.MODEL_NOT_FOUND
+                                    parsedErr.isUnavailable -> ProviderErrorKind.UNAVAILABLE
+                                    else -> ProviderErrorKind.UNKNOWN
+                                }
                                 return AttemptOutcome.Failure(
                                     message = parsedErr.message,
+                                    errorKind = kind,
                                     isRateLimit = parsedErr.isRateLimit,
                                     isUnavailable = parsedErr.isUnavailable,
                                     statusCode = parsedErr.statusCode,
@@ -501,7 +615,7 @@ class OpenRouterAdapter(
 
                             val delta = firstChoice.optJSONObject("delta") ?: firstChoice.optJSONObject("message") ?: continue
                             val contentDelta = optStringNonNull(delta, "content")
-                            val reasoningDelta = extractReasoningDelta(delta)
+                            val reasoningDelta = extractReasoningDelta(delta, reasoningDetailBlocks)
                             val tcArr = delta.optJSONArray("tool_calls")
                             if (tcArr != null) {
                                 for (i in 0 until tcArr.length()) {
@@ -535,7 +649,7 @@ class OpenRouterAdapter(
                 val fnName = toolCallNames[idx]?.toString()?.trim().orEmpty()
                 if (fnName.isBlank()) null
                 else StructuredToolCall(
-                    id = toolCallIds[idx].orEmpty(),
+                    id = toolCallIds[idx].orEmpty().ifBlank { "call_$idx" },
                     name = fnName,
                     argumentsJson = toolCallArgs[idx]?.toString().orEmpty().ifBlank { "{}" }
                 )
@@ -550,6 +664,7 @@ class OpenRouterAdapter(
                 reasoningTrace = reasonAcc.toString(),
                 finishReason = finishReason,
                 toolCalls = parsedCalls,
+                reasoningBlocks = reasoningDetailBlocks,
                 promptTokens = promptTokens,
                 cachedTokens = cachedTokens,
                 outputTokens = outputTokens
@@ -559,6 +674,7 @@ class OpenRouterAdapter(
         } catch (e: java.net.SocketTimeoutException) {
             AttemptOutcome.Failure(
                 message = "OpenRouter stream timed out waiting for ${request.model.displayName}.",
+                errorKind = ProviderErrorKind.TIMEOUT,
                 isUnavailable = true,
                 statusCode = 504,
                 isTimeout = true
@@ -566,19 +682,42 @@ class OpenRouterAdapter(
         } catch (e: java.io.InterruptedIOException) {
             AttemptOutcome.Failure(
                 message = "OpenRouter stream interrupted waiting for next token.",
+                errorKind = ProviderErrorKind.TIMEOUT,
                 isUnavailable = true,
                 statusCode = 504,
                 isTimeout = true
             )
         } catch (e: Exception) {
-            AttemptOutcome.Failure(e.localizedMessage ?: "OpenRouter request failed")
+            AttemptOutcome.Failure(
+                message = e.localizedMessage ?: "OpenRouter request failed",
+                errorKind = ProviderErrorKind.NETWORK
+            )
         }
     }
 
-    private fun extractReasoningDelta(delta: JSONObject): String {
+    private fun extractReasoningDelta(
+        delta: JSONObject,
+        reasoningDetailBlocks: MutableList<ReasoningBlock>
+    ): String {
+        val details = delta.optJSONArray("reasoning_details")
+        if (details != null) {
+            for (i in 0 until details.length()) {
+                val item = details.optJSONObject(i) ?: continue
+                val t = optStringNonNull(item, "text").ifEmpty { optStringNonNull(item, "summary") }
+                reasoningDetailBlocks.add(
+                    ReasoningBlock(
+                        type = optStringNonNull(item, "type").ifBlank { "reasoning" },
+                        text = t,
+                        signature = optStringNonNull(item, "signature").ifBlank { null },
+                        data = optStringNonNull(item, "data").ifBlank { null },
+                        rawJson = item.toString()
+                    )
+                )
+            }
+        }
         val direct = optStringNonNull(delta, "reasoning").ifEmpty { optStringNonNull(delta, "reasoning_content") }
         if (direct.isNotEmpty()) return direct
-        val details = delta.optJSONArray("reasoning_details") ?: return ""
+        if (details == null) return ""
         return buildString {
             for (i in 0 until details.length()) {
                 val item = details.optJSONObject(i) ?: continue
