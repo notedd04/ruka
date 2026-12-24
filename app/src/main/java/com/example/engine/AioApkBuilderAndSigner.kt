@@ -119,11 +119,22 @@ object AioApkBuilderAndSigner {
                 updated[name] = data to storeRaw
             }
 
-            // Bundle offline Three.js runtime assets inside standalone APKs whenever referenced
-            if (normalizedHtml.contains("vendor/three", ignoreCase = true) ||
+            // Bundle offline Three.js and Muse Motion 3.0.0 assets inside standalone APKs whenever referenced
+            val needsThreeAssets = normalizedHtml.contains("vendor/three", ignoreCase = true) ||
                 THREE_JS_REGEX.containsMatchIn(normalizedHtml)
-            ) {
+            val needsMuseAssets = normalizedHtml.contains("muse-motion", ignoreCase = true) ||
+                Regex("""\b(?:window\.)?Muse\s*\.""").containsMatchIn(normalizedHtml)
+            if (needsThreeAssets) {
                 listVendorAssetPaths(context).forEach { relPath ->
+                    runCatching {
+                        context.assets.open(relPath).use { it.readBytes() }
+                    }.getOrNull()?.let { bytes ->
+                        updated["assets/$relPath"] = bytes to false
+                    }
+                }
+            }
+            if (needsMuseAssets) {
+                listOf("vendor/muse-motion.global.js", "vendor/muse-motion.js").forEach { relPath ->
                     runCatching {
                         context.assets.open(relPath).use { it.readBytes() }
                     }.getOrNull()?.let { bytes ->

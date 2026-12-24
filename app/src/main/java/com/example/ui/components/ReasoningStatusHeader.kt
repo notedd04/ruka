@@ -56,9 +56,13 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Verified
 import com.example.ai.MilestoneStatus
 import com.example.ai.RoadmapMilestone
+import com.example.engine.AutoTodoItem
+import com.example.engine.AutoTodoParser
+import com.example.engine.AutoTodoStatus
 import com.example.engine.PlanActivityEntry
 import com.example.engine.PlanPoint
 import com.example.engine.PlanPointStatus
+import com.example.engine.ToolActivityFormatter
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -93,6 +97,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -154,26 +159,27 @@ object ReasoningStatusParser {
 
     /** Returns de-duplicated, ordered step headings extracted from a reasoning trace. */
     fun extractHeadings(trace: String): List<String> {
-        if (trace.isBlank()) return emptyList()
+        val clean = AutoTodoParser.stripTraceMarker(trace)
+        if (clean.isBlank()) return emptyList()
         val ordered = mutableListOf<Pair<Int, String>>()
 
-        TAG_HEADER_REGEX.findAll(trace).forEach { m ->
+        TAG_HEADER_REGEX.findAll(clean).forEach { m ->
             cleanHeading(m.groupValues[1])?.let { ordered.add(m.range.first to it) }
         }
-        MD_HEADER_REGEX.findAll(trace).forEach { m ->
+        MD_HEADER_REGEX.findAll(clean).forEach { m ->
             cleanHeading(m.groupValues[1])?.let { ordered.add(m.range.first to it) }
         }
-        BOLD_HEADER_REGEX.findAll(trace).forEach { m ->
+        BOLD_HEADER_REGEX.findAll(clean).forEach { m ->
             val start = m.range.first
-            val atLineStart = start == 0 || trace[start - 1] == '\n' ||
-                (start >= 2 && trace.substring((start - 4).coerceAtLeast(0), start).trim().let { it.isEmpty() || it == "-" || it == "*" || it.endsWith(".") })
+            val atLineStart = start == 0 || clean[start - 1] == '\n' ||
+                (start >= 2 && clean.substring((start - 4).coerceAtLeast(0), start).trim().let { it.isEmpty() || it == "-" || it == "*" || it.endsWith(".") })
             val candidate = m.groupValues[1]
             if (atLineStart || candidate.split(' ').size <= 7) {
                 cleanHeading(candidate)?.let { ordered.add(start to it) }
             }
         }
         if (ordered.isEmpty()) {
-            NUMBERED_HEADER_REGEX.findAll(trace).forEach { m ->
+            NUMBERED_HEADER_REGEX.findAll(clean).forEach { m ->
                 cleanHeading(m.groupValues[1])?.let { ordered.add(m.range.first to it) }
             }
         }
@@ -196,7 +202,7 @@ object ReasoningStatusParser {
         streamingContent: String = "",
         isStreaming: Boolean = false
     ): ReasoningSummary {
-        val cleanTrace = reasoningTrace.trim()
+        val cleanTrace = AutoTodoParser.stripTraceMarker(reasoningTrace).trim()
         val headings = extractHeadings(cleanTrace)
         val hasTrace = cleanTrace.isNotBlank()
 
@@ -282,16 +288,12 @@ object ReasoningStatusParser {
         isStreaming: Boolean = false,
         activeToolStatus: String? = null
     ): List<TimelineStepNode> {
-        val cleanTrace = reasoningTrace.trim()
+        val cleanTrace = AutoTodoParser.stripTraceMarker(reasoningTrace).trim()
         val nodes = mutableListOf<TimelineStepNode>()
         val seen = HashSet<String>()
 
         fun addStep(rawLabel: String, isActive: Boolean = false, overrideStyle: TimelineNodeStyle? = null) {
-            val clean = rawLabel
-                .replace(Regex("""\s+"""), " ")
-                .trim()
-                .trimEnd('…')
-                .trim()
+            val clean = ToolActivityFormatter.humanizeStepLabel(rawLabel)
             if (clean.length < 3) return
             val key = clean.lowercase()
             if (!seen.add(key)) return
@@ -346,10 +348,8 @@ object ReasoningStatusParser {
         // 3. Append active tool or live thinking node while streaming
         if (isStreaming) {
             val cleanTool = activeToolStatus
-                ?.replace("Running ", "")
-                ?.trim()
-                ?.trimEnd('…', '.')
-                ?.trim()
+                ?.let { ToolActivityFormatter.humanizeStepLabel(it) }
+                ?.takeIf { it.isNotBlank() }
             if (!cleanTool.isNullOrBlank()) {
                 val existingIdx = nodes.indexOfLast { it.label.equals(cleanTool, ignoreCase = true) }
                 if (existingIdx >= 0) {
@@ -490,6 +490,7 @@ object ReasoningStatusParser {
             lower.startsWith("critical output rule") ||
             lower.startsWith("engineering checklist") ||
             lower.startsWith("silent staged architecture") ||
+            lower.startsWith("creative direction") ||
             lower.startsWith("final synthesis rule") ||
             lower.startsWith("autonomous read rule")
         if (isPromptInstructionLeak) return null
@@ -525,11 +526,13 @@ fun ReasoningStatusHeader(
     streamingContent: String = "",
     isStreaming: Boolean = false,
     activeToolStatus: String? = null,
+    autoTodos: List<AutoTodoItem> = emptyList(),
     messageKey: Any = "stream",
     elapsedSeconds: Int? = null,
     waitingModelLabel: String? = null,
     focusingStepHint: String? = null,
     onOpenSummarySheet: (() -> Unit)? = null,
+    onOpenTimelineSheet: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalAioVisualTokens.current
@@ -544,6 +547,10 @@ fun ReasoningStatusHeader(
             delay(1000L)
             liveElapsedSec++
         }
+    }
+
+    val effectiveTodos = remember(autoTodos, reasoningTrace) {
+        autoTodos.ifEmpty { AutoTodoParser.extractFromTrace(reasoningTrace) }
     }
 
     val summary = remember(reasoningTrace, streamingContent, isStreaming) {
@@ -563,21 +570,24 @@ fun ReasoningStatusHeader(
         )
     }
 
-    val hasAnyTimeline = summary.hasExpandableTrace || timelineNodes.isNotEmpty()
+    val hasAnyTimeline = summary.hasExpandableTrace || timelineNodes.isNotEmpty() || effectiveTodos.isNotEmpty()
     if (!isStreaming && !hasAnyTimeline) return
 
     val canOpenSummary = hasAnyTimeline || isStreaming
     val accent = when (summary.kind) {
-        ActivityKind.THINKING -> tokens.glowPrimary
-        ActivityKind.BUILDING -> tokens.highlightRim
-        ActivityKind.VERIFYING -> Color(0xFF34D399)
-        ActivityKind.RESPONDING -> tokens.glowSecondary
+        ActivityKind.THINKING -> MaterialTheme.colorScheme.primary
+        ActivityKind.BUILDING -> MaterialTheme.colorScheme.primary
+        ActivityKind.VERIFYING -> MaterialTheme.colorScheme.tertiary
+        ActivityKind.RESPONDING -> MaterialTheme.colorScheme.secondary
         ActivityKind.DONE -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val todoHint = remember(effectiveTodos) { AutoTodoParser.formatCompactStatus(effectiveTodos) }
     val displayStatus = remember(
         summary,
         activeToolStatus,
+        todoHint,
+        effectiveTodos,
         focusingStepHint,
         isStreaming,
         liveElapsedSec,
@@ -587,27 +597,32 @@ fun ReasoningStatusHeader(
         streamingContent
     ) {
         if (isStreaming) {
-            val cleanFocus = focusingStepHint?.trim()?.takeIf { it.isNotBlank() }
-            val cleanTool = activeToolStatus?.trim()?.trimEnd('…')?.trim()
+            val cleanTool = activeToolStatus?.let { ToolActivityFormatter.humanizeStepLabel(it) }?.takeIf { it.isNotBlank() }
             val base = when {
-                cleanFocus != null -> cleanFocus
-                !cleanTool.isNullOrBlank() &&
-                    (summary.kind == ActivityKind.THINKING || summary.kind == ActivityKind.RESPONDING) -> cleanTool
+                !cleanTool.isNullOrBlank() -> cleanTool
+                !todoHint.isNullOrBlank() -> todoHint
                 reasoningTrace.isBlank() && streamingContent.isBlank() && !waitingModelLabel.isNullOrBlank() ->
-                    "Waiting for $waitingModelLabel"
-                else -> summary.statusLabel
+                    "Thinking"
+                else -> ToolActivityFormatter.humanizeStepLabel(summary.statusLabel).ifBlank { "Working on it" }
             }
             if (liveElapsedSec > 0) "$base · ${liveElapsedSec}s" else base
         } else {
             val completedSec = elapsedSeconds?.takeIf { it > 0 }
+            val humanLabel = ToolActivityFormatter.humanizeStepLabel(summary.statusLabel)
             when {
+                effectiveTodos.isNotEmpty() -> {
+                    val done = effectiveTodos.count { it.status == AutoTodoStatus.COMPLETED }
+                    if (completedSec != null) "Completed $done of ${effectiveTodos.size} steps · ${completedSec}s"
+                    else "Completed $done of ${effectiveTodos.size} steps"
+                }
                 completedSec != null && summary.steps.size >= 2 ->
-                    "Worked for ${completedSec}s · ${summary.steps.size} steps"
-                completedSec != null && summary.statusLabel.equals("Thought process", ignoreCase = true) ->
-                    "Worked for ${completedSec}s"
-                completedSec != null ->
-                    "Worked for ${completedSec}s · ${summary.statusLabel}"
-                else -> summary.statusLabel
+                    "Worked through ${summary.steps.size} steps · ${completedSec}s"
+                completedSec != null && humanLabel.equals("Thought process", ignoreCase = true) ->
+                    "Thought for ${completedSec}s"
+                completedSec != null && humanLabel.isNotBlank() ->
+                    "$humanLabel · ${completedSec}s"
+                humanLabel.isNotBlank() -> humanLabel
+                else -> "Completed"
             }
         }
     }
@@ -722,20 +737,34 @@ fun ReasoningStatusHeader(
             enter = fadeIn(tween(160)) + expandVertically(tween(180)),
             exit = fadeOut(tween(130)) + shrinkVertically(tween(150))
         ) {
-            val cleanRaw = reasoningTrace.trim()
             val effectiveNodes = timelineNodes.ifEmpty {
                 listOf(
                     TimelineStepNode(
-                        label = displayStatus,
+                        label = displayStatus.substringBefore(" · "),
                         style = ReasoningStatusParser.classifyNodeStyle(displayStatus),
                         isActive = isStreaming
                     )
                 )
             }
+            val pastLabels = effectiveNodes.filter { !it.isActive }.map { it.label }
+            val activeLabel = effectiveNodes.firstOrNull { it.isActive }?.label
+                ?: activeToolStatus?.let { ToolActivityFormatter.humanizeStepLabel(it) }
+            val proseSummary = remember(pastLabels, activeLabel, isStreaming, effectiveTodos) {
+                if (effectiveTodos.isNotEmpty()) {
+                    val done = effectiveTodos.filter { it.status == AutoTodoStatus.COMPLETED }.map { it.content }
+                    val current = effectiveTodos.firstOrNull { it.status == AutoTodoStatus.IN_PROGRESS }?.content
+                    ToolActivityFormatter.buildSummarySentence(done, current)
+                } else {
+                    ToolActivityFormatter.buildSummarySentence(
+                        pastLabels = pastLabels,
+                        activeLabel = if (isStreaming) activeLabel else null
+                    )
+                }
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(12.dp),
                 shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -747,47 +776,141 @@ fun ReasoningStatusHeader(
                         .fillMaxWidth()
                         .heightIn(max = 260.dp)
                         .verticalScroll(rememberScrollState())
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .testTag("reasoning_trace_panel"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    effectiveNodes.forEach { node ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Text(
-                                text = if (node.isActive && isStreaming) "▸" else "•",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (node.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = node.label,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp,
-                                color = if (node.isActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                    if (cleanRaw.isNotBlank()) {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                        )
+                    if (proseSummary.isNotBlank()) {
                         Text(
-                            text = formatReasoningBody(cleanRaw, MaterialTheme.colorScheme.onSurface),
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 11.sp,
-                            lineHeight = 16.5.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = proseSummary,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = SpaceGroteskFamily,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (effectiveTodos.isNotEmpty()) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("reasoning_trace_panel")
-                        )
+                                .testTag("auto_todo_checklist")
+                        ) {
+                            effectiveTodos.forEach { todo ->
+                                val isDone = todo.status == AutoTodoStatus.COMPLETED
+                                val isCurrent = todo.status == AutoTodoStatus.IN_PROGRESS
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    when {
+                                        isDone -> Icon(
+                                            imageVector = Icons.Outlined.CheckCircle,
+                                            contentDescription = "Completed",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        isCurrent -> Box(
+                                            modifier = Modifier
+                                                .size(14.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                            )
+                                        }
+                                        else -> Box(
+                                            modifier = Modifier.size(14.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.outlineVariant)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = todo.content,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = SpaceGroteskFamily,
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                            textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None
+                                        ),
+                                        color = when {
+                                            isCurrent -> MaterialTheme.colorScheme.onSurface
+                                            isDone -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    } else if (effectiveNodes.size > 1 || proseSummary.isBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            effectiveNodes.take(8).forEach { node ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (node.isActive && isStreaming) 7.dp else 5.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (node.isActive && isStreaming) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                            )
+                                    )
+                                    Text(
+                                        text = node.label,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = SpaceGroteskFamily,
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 17.sp,
+                                            fontWeight = if (node.isActive && isStreaming) FontWeight.Medium else FontWeight.Normal
+                                        ),
+                                        color = if (node.isActive && isStreaming) MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val timelineOpener = onOpenTimelineSheet ?: onOpenSummarySheet
+                    if (timelineOpener != null && (effectiveNodes.size >= 2 || effectiveTodos.isNotEmpty())) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = timelineOpener,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reasoning_open_timeline_btn")
+                            ) {
+                                Text(
+                                    text = "View timeline",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1901,7 +2024,7 @@ private val TRACE_INTERNAL_TAG_REGEX = Regex(
 )
 
 private fun sanitizeTraceForDisplay(trace: String): String =
-    TRACE_INTERNAL_TAG_REGEX.replace(trace, "")
+    TRACE_INTERNAL_TAG_REGEX.replace(AutoTodoParser.stripTraceMarker(trace), "")
         .replace(Regex("""\n{3,}"""), "\n\n")
         .trim()
 

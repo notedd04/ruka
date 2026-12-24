@@ -44,7 +44,7 @@ object TurnIntentRouter {
         hasAttachments: Boolean = false,
         isDeviceActionMatch: Boolean = false
     ): TurnIntent {
-        if (planModeEnabled) return TurnIntent.PLAN_MODE
+        // Plan Mode is frozen: route straight to execution/build/media/chat instead of blocking.
         if (isDeviceActionMatch) return TurnIntent.DEVICE_ACTION
 
         val trimmed = prompt.trim()

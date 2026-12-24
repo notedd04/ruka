@@ -93,17 +93,15 @@ object PromptInjectionBuilder {
     fun defaultMilestones(isRevision: Boolean = false): List<RoadmapMilestone> {
         val labels = if (isRevision) {
             listOf(
-                "Inspect existing modules",
-                "Apply targeted patches",
-                "Verify build & syntax",
-                "Sync Dusk workspace"
+                "Read affected code",
+                "Apply targeted changes",
+                "Verify preview"
             )
         } else {
             listOf(
-                "Design Clean Architecture",
-                "Scaffold Dusk workspace",
-                "Implement core modules & UI",
-                "Verify build & checks"
+                "Design visual direction",
+                "Build core creation",
+                "Verify preview"
             )
         }
         return labels.mapIndexed { idx, label ->
@@ -180,48 +178,42 @@ object PromptInjectionBuilder {
         }
 
         val hasDocuments = largeSourceDoc.isNotBlank() || pastedArtifacts.isNotEmpty() || activeMemorySliceXml.isNotBlank()
-        val effectiveSingleOutput = preferSingleRunnableOutput && !isApprovedPlanRun && !planModeEnabled
+        // Plan Mode is frozen: never suppress domain skills or block creation behind an approval gate.
+        val effectivePlanMode = false
+        val effectiveSingleOutput = preferSingleRunnableOutput && !isApprovedPlanRun
 
         val architectureRuleLine = when {
             effectiveSingleOutput ->
-                "- SINGLE ARTIFACT: ONE complete runnable ```html or ```aio fence. No plan, no scaffold, no multi-file workspace unless the user explicitly asked for Android/Kotlin multi-module code."
+                "- COMPLETE SELF-CONTAINED BUILD: Output ONE complete runnable ```html or ```aio file. Animations, motion graphics, vector art, games, and web visuals are NOT app projects — do NOT create folders, call `dusk_scaffold`, or emit plans."
             hasCachedActiveTarget ->
                 "- TARGETED EDITING: Work cleanly within the existing project structure. Only add new modules when genuinely needed."
             else ->
-                "- CLEAN ARCHITECTURE & MODULAR FILES: For multi-module Android apps, game engines, or large systems, split cleanly into focused modules (<=300 lines/file) using `write_files_batch` / `write_file` (and `dusk_scaffold` only when initializing a fresh multi-file workspace). Call `preview_verify` or `dusk_check` before finishing."
+                "- BUILD CLEANLY: Keep animations, games, and visual toys as ONE runnable ```html or ```aio fence. Only split into multi-file folders inside `/projects/<slug>/` when the user explicitly asks for a multi-file Android/Kotlin/backend app."
         }
 
         val patchConstraintLine = when {
             effectiveSingleOutput ->
-                "- CRAFT OVER CHECKLIST: Match the user's requested mood and medium. Prefer distinctive type, limited palette, and one signature detail (motion, texture, or layout) over feature lists. Mobile-safe (`viewport-fit=cover`, safe-area). Use inline SVG only when icons are actually needed — pure editorial/text pages may omit icon chrome. `window.AIO` only when hardware genuinely helps."
+                "- CRAFT OVER CHECKLIST: Match the user's requested mood and medium. Prefer distinctive type, cohesive colour, and one signature detail (motion, texture, or layout) over feature bloat. Mobile-safe (`viewport-fit=cover`, safe-area). For motion/kinetic pieces, prefer `window.Muse` (Muse Motion 3.0) when it elevates craft."
             hasCachedActiveTarget ->
-                "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `list_files` / `grep_project` / `get_index_overview` / `search_index`, read only needed ranges (`read_symbol`, `read_region`, `read_file`), patch via `patch_symbol` / `patch_region` / `apply_patch`, and verify with `dusk_check` + `preview_verify`."
+                "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `list_files` / `grep_project` / `read_file`, patch via `apply_patch` / `patch_symbol`, and verify with `dusk_check` or `preview_verify`."
             else ->
-                "- WORKSPACE TARGET: Project target is **$defaultStorageBackendLabel** inside `/projects/<slug>/` (`project.aio` manifest). Write files cleanly with `write_files_batch` / `write_file`, keep `run.main` accurate, and verify with `preview_verify` / `dusk_check`."
+                "- WORKSPACE TARGET: Multi-file project target is **$defaultStorageBackendLabel** inside `/projects/<slug>/`. Keep `run.main` accurate, and verify with `preview_verify` / `dusk_check`."
         }
 
         val modeSpecificInstructions = when {
-            planModeEnabled -> buildString {
-                append("PLAN MODE (EXPLICITLY REQUESTED — READ-ONLY):\n")
-                append("1. Inspect existing project files/memory using read-only tools (`list_files`, `grep_project`, `get_repo_map`, `read_file`, `search_index`, `plan.show`) if any exist.\n")
-                append("2. DO NOT call mutation tools until the user approves the plan.\n")
-                append("3. Call `plan.create` with 2–8 concrete unticked steps tailored strictly to the user's request (never invent filler milestones like \"Confirm requirements\" or \"Structure files\") and save to `docs/PLAN.md` + `docs/ROADMAP.md`.\n")
-                append("4. Summarize inside ONE `<aio_plan title=\"Short Plan Title\">...</aio_plan>` tag with real files, steps, and verification checks.\n")
-                append("5. Stop cleanly so the user can approve or revise.")
-            }
             effectiveSingleOutput -> buildString {
-                append("1. ONE fence only — no roadmap, no dusk_scaffold, no tool calls unless editing an existing project file.\n")
-                append("2. Visual direction is the product. Ambitious and passionate by default. Never grey-box geometry, random particle noise, or generic AI template chrome.\n")
-                append("3. Personal/bio pages: voice + craft; no forced FAQ/nav/pricing. Games: readable characters/props + juice, not stock cubes. Motion: a clear visual thesis.\n")
-                append("4. Geometry/math explorers only if the user explicitly asked for math/science — never as a fallback.\n")
-                append("5. First frame finished; limited palette; one signature moment. Reply: short intro, full runnable HTML/aio, one tip.")
+                append("1. Deliver ONE complete self-contained ```aio or ```html fence right away — no project folder, no scaffold, no blocking plan, no approval pause.\n")
+                append("2. For complex multi-step work, optionally maintain a crisp live checklist via `todo_write` (`pending` / `in_progress` / `completed`) and keep going autonomously; skip `todo_write` for quick single-pass creations.\n")
+                append("3. Write like a focused engineer (Claude style): open with one crisp sentence stating what you are creating, deliver the runnable artifact, and close with 1–2 plain sentences summarizing what works — zero raw tool chatter.\n")
+                append("4. Visual direction is the product. First frame finished; subject-authentic palette; one unforgettable motion or craft detail. Zero grey-box slop or generic template chrome.")
             }
             else -> buildString {
-                append("1. DIRECT EXECUTION: Do NOT enter planning blueprint mode or dump unsolicited roadmaps/Open Questions unless executing an approved plan.\n")
+                append("1. DIRECT EXECUTION: Execute right away — do NOT pause in Plan Mode, do NOT emit `<aio_plan>` approval blocks, and do NOT force project folders for animations, games, or single-file visuals.\n")
+                append("2. AUTO-TODOS: For multi-step tasks, call `todo_write` to maintain a concise live checklist (max one `in_progress` item) and update items as you complete them without waiting for approval.\n")
                 if (hasCachedActiveTarget) {
-                    append("2. PATCH & VERIFY: Inspect affected symbols (`grep_project` / `read_symbol` / `read_region`), apply targeted patches (`patch_symbol` / `patch_region` / `apply_patch` / `write_file`), and verify (`dusk_check` + `preview_verify`).")
+                    append("3. PATCH & VERIFY: Inspect affected code (`grep_project` / `read_file`), apply targeted patches (`apply_patch` / `write_file`), and verify (`dusk_check` + `preview_verify`).")
                 } else {
-                    append("2. BUILD & VERIFY: For single playable web/game/motion artifacts deliver one ```aio/html fence and verify with `preview_verify`. For real multi-file Android/Kotlin/backend work only, write into `/projects/<slug>/` (`write_files_batch` / `write_file`; `dusk_scaffold` only on empty greenfield multi-file work), then `dusk_check`.")
+                    append("3. BUILD & VERIFY: Single playable web/game/motion pieces use one ```aio/html fence. Real multi-file Android/Kotlin/backend apps use `/projects/<slug>/` (`write_files_batch` / `write_file`), then `dusk_check`.")
                 }
             }
         }
@@ -279,7 +271,7 @@ object PromptInjectionBuilder {
                 }
                 append("</constraints>\n\n")
 
-                if (domainSkillsBlock.isNotBlank() && !planModeEnabled) {
+                if (domainSkillsBlock.isNotBlank() && !effectivePlanMode) {
                     append("<domain_skills>\n").append(domainSkillsBlock).append("\n</domain_skills>\n\n")
                 }
 
@@ -292,9 +284,9 @@ object PromptInjectionBuilder {
                 append("</thinking>")
 
                 if (userMemoryBlock.isNotBlank()) append("\n\n").append(userMemoryBlock)
-                if (stagedWorkflowInstruction.isNotBlank() && !planModeEnabled) append("\n\n").append(stagedWorkflowInstruction)
+                if (stagedWorkflowInstruction.isNotBlank() && !effectivePlanMode) append("\n\n").append(stagedWorkflowInstruction)
                 if (effectiveToolManifest.isNotBlank()) append(effectiveToolManifest)
-                if (creationCatalogSuffix.isNotBlank() && !planModeEnabled) append(creationCatalogSuffix)
+                if (creationCatalogSuffix.isNotBlank() && !effectivePlanMode) append(creationCatalogSuffix)
                 if (extraWorkspaceContext.isNotBlank()) append("\n\n").append(extraWorkspaceContext)
             }
         } else {
@@ -314,13 +306,13 @@ object PromptInjectionBuilder {
                 }
                 append("</constraints>\n\n")
 
-                if (domainSkillsBlock.isNotBlank() && !planModeEnabled) {
+                if (domainSkillsBlock.isNotBlank() && !effectivePlanMode) {
                     append("<domain_skills>\n").append(domainSkillsBlock).append("\n</domain_skills>\n\n")
                 }
 
-                if (stagedWorkflowInstruction.isNotBlank() && !planModeEnabled) append(stagedWorkflowInstruction).append("\n\n")
+                if (stagedWorkflowInstruction.isNotBlank() && !effectivePlanMode) append(stagedWorkflowInstruction).append("\n\n")
                 if (effectiveToolManifest.isNotBlank()) append(effectiveToolManifest).append("\n\n")
-                if (creationCatalogSuffix.isNotBlank() && !planModeEnabled) append(creationCatalogSuffix).append("\n\n")
+                if (creationCatalogSuffix.isNotBlank() && !effectivePlanMode) append(creationCatalogSuffix).append("\n\n")
 
                 if (hasDocuments || extraWorkspaceContext.isNotBlank() || userMemoryBlock.isNotBlank()) {
                     append("<context>\n")

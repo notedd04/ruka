@@ -37,8 +37,9 @@ object WorkModeResolver {
 
     private val SINGLE_SHOT_ARTIFACT_RE = Regex(
         """\b(?:game|arcade|platformer|shooter|racer|runner|puzzle\s*game|flappy|snake|tetris|pong|""" +
-            """3d|three\.?js|webgl|open\s*world|solar\s*system|galaxy|universe|cosmos|""" +
-            """animation|motion\s*graphic|generative\s*art|visual\s*toy|visual\s*direction|""" +
+            """3d|three\.?js|webgl|shader|visualizer|open\s*world|solar\s*system|galaxy|universe|cosmos|""" +
+            """animat(?:e|ed|ion|ions)|motion\s*graphic|living\s*ink|muse(?:\s*motion)?|kinetic|showreel|title\s*sequence|""" +
+            """svg\s*(?:morph|anim|draw)|vector\s*(?:art|motion|anim)|morph(?:ing)?|canvas|generative\s*art|visual\s*toy|visual\s*direction|""" +
             """html\s*(?:page|file|game)?|landing\s*page|mini\s*app|widget|synth|drum\s*machine|""" +
             """visual\s*novel|interactive\s*fiction|canvas\s*game|""" +
             """(?:personal\s+)?(?:bio|portfolio|profile)\s*page|link[\s-]?in[\s-]?bio|""" +
@@ -102,7 +103,8 @@ object WorkModeResolver {
         if (isWebArtifact || prefersSingleShotCreation(prompt)) "preview_verify" else "dusk_check"
 
     /**
-     * Canonical mode for the turn. Call after intent classification flags are known.
+     * Canonical mode for the turn. Plan Mode is frozen so requests execute directly
+     * using lightweight auto-todos instead of blocking approval cards or workspace folders.
      */
     fun resolve(
         prompt: String,
@@ -113,24 +115,15 @@ object WorkModeResolver {
         isCasual: Boolean
     ): WorkMode {
         if (isDeviceAction) return WorkMode.DEVICE
-        if (isCasual && !planModeEnabled && !planApproved) return WorkMode.CHAT
+        if (isCasual && !hasActiveProjectTarget) return WorkMode.CHAT
 
-        if (planModeEnabled && !planApproved) return WorkMode.PLAN_DRAFT
-        if (planApproved) return WorkMode.PLAN_EXECUTE
-
-        // Explicit "plan this first" without UI plan toggle
-        if (EXPLICIT_PLAN_RE.containsMatchIn(prompt) && !hasActiveProjectTarget) {
-            return WorkMode.PLAN_DRAFT
-        }
-
-        if (hasActiveProjectTarget && !prefersSingleShotCreation(prompt)) {
-            return WorkMode.TARGETED_EDIT
-        }
-
+        // Animations, motion pieces, games, visuals, and single-file creations ALWAYS ship
+        // directly as a single runnable artifact — never a project folder or blocking plan.
         if (prefersSingleShotCreation(prompt)) return WorkMode.SINGLE_SHOT
 
-        // Strong multi-file native request without plan approval → still execute, not scaffold-by-default
-        if (MULTI_FILE_RE.containsMatchIn(prompt)) return WorkMode.TARGETED_EDIT
+        if (hasActiveProjectTarget || MULTI_FILE_RE.containsMatchIn(prompt)) {
+            return WorkMode.TARGETED_EDIT
+        }
 
         return if (isCasual) WorkMode.CHAT else WorkMode.SINGLE_SHOT
     }

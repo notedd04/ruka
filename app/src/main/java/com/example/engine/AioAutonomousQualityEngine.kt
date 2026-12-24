@@ -148,20 +148,34 @@ object AioAutonomousQualityEngine {
             issues += "Interactive UI lacks sufficient JavaScript state and event logic (need richer behaviour, not stubs)."
             structural -= 0.9f
         }
+        val isMotionCategory = cat in listOf("motion", "animation_motion")
+        val hasMotionRuntime = htmlContent.contains("requestAnimationFrame", true) ||
+            htmlContent.contains("setAnimationLoop", true) ||
+            htmlContent.contains("window.Muse", true) ||
+            htmlContent.contains("Muse.", false) ||
+            htmlContent.contains("muse-motion", true) ||
+            htmlContent.contains("@keyframes", true) ||
+            htmlContent.contains(".animate(", true) ||
+            htmlContent.contains("<animate", true)
+
         // Game / animation loop & input heuristics (usability of the playable artifact)
-        if (cat in listOf("game", "open_world", "motion", "simulation")) {
-            val hasRaf = htmlContent.contains("requestAnimationFrame", true) ||
-                htmlContent.contains("setAnimationLoop", true)
+        if (cat in listOf("game", "open_world", "motion", "animation_motion", "simulation")) {
+            val hasRaf = if (isMotionCategory) {
+                hasMotionRuntime
+            } else {
+                htmlContent.contains("requestAnimationFrame", true) ||
+                    htmlContent.contains("setAnimationLoop", true)
+            }
             val hasTouchOrPointer = Regex(
                 """\b(?:touchstart|touchmove|pointerdown|pointermove|mousedown|keydown|addEventListener\s*\(\s*['"](?:touch|pointer|key))""",
                 RegexOption.IGNORE_CASE
             ).containsMatchIn(htmlContent)
             if (!hasRaf) {
-                issues += "Missing animation/game loop (requestAnimationFrame or Three.js setAnimationLoop) — scene will feel static."
+                issues += "Missing animation/game loop (requestAnimationFrame, Muse Motion, or CSS/WAAPI keyframes) — scene will feel static."
                 structural -= 0.85f
                 visual -= 0.4f
             }
-            if (!hasTouchOrPointer && cat != "motion") {
+            if (!hasTouchOrPointer && !isMotionCategory) {
                 issues += "Missing mobile touch/pointer input handlers — unplayable on phone."
                 structural -= 0.7f
             }
@@ -179,35 +193,37 @@ object AioAutonomousQualityEngine {
         // --- Visual / design-quality heuristics ---
         val styleBlockLen = Regex("""<style\b[^>]*>([\s\S]*?)</style>""", RegexOption.IGNORE_CASE)
             .findAll(htmlContent).sumOf { it.groupValues[1].length }
-        // Editorial pages can be intentionally tight; games/apps still need denser CSS
+        // Editorial pages and canvas/Muse motion pieces can be intentionally lean in CSS
         val minCss = when {
             cat in listOf("document", "story") -> 120
+            isMotionCategory -> 120
             cat in listOf("website", "presentation") -> 180
             else -> 280
         }
         if (styleBlockLen < minCss) {
             issues += "CSS is too sparse for a polished visual surface (need intentional layout, type scale, and spacing)."
-            visual -= if (cat in listOf("website", "story", "document")) 0.35f else 0.7f
+            visual -= if (cat in listOf("website", "story", "document", "motion", "animation_motion")) 0.35f else 0.7f
         }
         // Discourage pure generic neon dark gradients without editorial restraint
         val neonHits = Regex(
             """(?:#0[0-9a-f]{5}|#1[0-2][0-9a-f]{4}).*(?:#f[0-9a-f]{5}|#e[0-9a-f]{5}|linear-gradient)""",
             RegexOption.IGNORE_CASE
         ).findAll(htmlContent).count()
-        if (neonHits >= 3 && !htmlContent.contains("editorial", true) && cat !in listOf("game", "open_world", "motion")) {
+        if (neonHits >= 3 && !htmlContent.contains("editorial", true) && cat !in listOf("game", "open_world", "motion", "animation_motion")) {
             visual -= 0.35f
         }
         // Prefer presence of at least one distinctive visual element
         val hasCanvasOrSvgOrThree = htmlContent.contains("<canvas", true) ||
             htmlContent.contains("<svg", true) ||
             htmlContent.contains("three", true) ||
-            htmlContent.contains("WebGL", true)
-        if (!hasCanvasOrSvgOrThree && cat in listOf("game", "open_world", "motion", "geometry", "music")) {
-            issues += "Missing primary visual surface (canvas, SVG art, or Three.js scene)."
+            htmlContent.contains("WebGL", true) ||
+            (isMotionCategory && hasMotionRuntime)
+        if (!hasCanvasOrSvgOrThree && cat in listOf("game", "open_world", "motion", "animation_motion", "geometry", "music")) {
+            issues += "Missing primary visual surface (canvas, SVG art, or motion keyframes)."
             visual -= 0.9f
         }
         // Penalize effortless grey-box / default-geometry aesthetic (user bar: no lazy geometry)
-        if (cat in listOf("game", "open_world", "motion") && hasCanvasOrSvgOrThree) {
+        if (cat in listOf("game", "open_world", "motion", "animation_motion") && hasCanvasOrSvgOrThree) {
             val greyBoxSignals = listOf(
                 "MeshBasicMaterial", "BoxGeometry", "PlaneGeometry",
                 "#808080", "#888888", "#999999", "fill:gray", "fill:grey",
@@ -224,7 +240,7 @@ object AioAutonomousQualityEngine {
         }
         // Typography hierarchy signal
         val headingCount = Regex("""<h[1-3]\b""", RegexOption.IGNORE_CASE).findAll(htmlContent).count()
-        if (headingCount == 0 && cat !in listOf("music", "motion")) {
+        if (headingCount == 0 && cat !in listOf("music", "motion", "animation_motion")) {
             visual -= 0.3f
         }
 

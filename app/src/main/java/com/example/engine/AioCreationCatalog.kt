@@ -167,9 +167,15 @@ object AioCreationCatalog {
         val lower = code.lowercase()
         val slideCount = Regex("class=\"[^\"]*\\bslide\\b").findAll(lower).count()
         val hasCanvas = lower.contains("<canvas") || lower.contains("requestanimationframe")
+        val hasMuseMotion = lower.contains("muse-motion") ||
+            lower.contains("window.muse") ||
+            Regex("""\bmuse\.(?:createplayer|compile|validate|direct|seedblock|defineseed|riot|posters|drawcanvas|tosvg|shadesolid)\b""").containsMatchIn(lower) ||
+            lower.contains("aio.motionstage") ||
+            lower.contains("aio.vector.createmotion")
         return when {
             lower.contains("pointflow") || lower.contains("pointscape") -> CreationCategory.OPEN_WORLD
             slideCount >= 3 -> CreationCategory.PRESENTATION
+            hasMuseMotion -> CreationCategory.MOTION_GRAPHIC
             hasCanvas && (lower.contains("boid") || lower.contains("simulation") || lower.contains("particles")) -> CreationCategory.SIMULATION
             hasCanvas -> CreationCategory.GAME
             lower.contains("<nav") && (lower.contains("<footer") || lower.contains("hero")) -> CreationCategory.WEBSITE

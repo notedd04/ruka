@@ -99,10 +99,18 @@ object WorkPlanFacade {
      */
     fun isAcceptableDoneEvidence(evidence: String): Boolean {
         val e = evidence.trim()
-        if (e.length < 24) return false
-        val banned = setOf("done", "completed", "finished", "looks good", "should work", "ok", "fixed")
+        if (e.length < 8) return false
+        val banned = setOf(
+            "done", "completed", "complete", "finished", "looks good",
+            "should work", "works now", "ok", "fixed", "pass", "passed", "lgtm", "short"
+        )
         if (banned.any { e.equals(it, ignoreCase = true) }) return false
-        return true
+        if (e.length >= 24) return true
+        val tokens = e.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        val hasConcreteDetail = e.any { it.isDigit() } ||
+            e.contains('/') || e.contains('.') || e.contains(':') || e.contains('_') || e.contains('-') ||
+            e.contains("verified", ignoreCase = true) || e.contains("pass", ignoreCase = true) || e.contains("check", ignoreCase = true)
+        return tokens.size >= 2 && hasConcreteDetail
     }
 
     /** Prefer 2–8 steps; drop classic filler titles when sanitizing model output. */

@@ -421,15 +421,28 @@ class GameWindowActivity : ComponentActivity() {
         internal fun resolveBundledVendorAssetPath(uri: Uri): String? {
             val host = uri.host?.lowercase().orEmpty()
             val path = uri.path.orEmpty()
-            if (host == "aio.ark.local" && path.startsWith("/vendor/three/")) {
+            if (host == "aio.ark.local" && (
+                    path.startsWith("/vendor/three/") ||
+                        path == "/vendor/muse-motion.global.js" ||
+                        path == "/vendor/muse-motion.js"
+                    )
+            ) {
                 return path.removePrefix("/")
             }
-            val isThreeCdn = host.contains("cdn.jsdelivr.net") ||
+            val isCuratedCdn = host.contains("cdn.jsdelivr.net") ||
                 host.contains("unpkg.com") ||
                 host.contains("cdnjs.cloudflare.com") ||
                 host.contains("esm.sh")
-            if (!isThreeCdn || !path.contains("three", ignoreCase = true)) return null
+            if (!isCuratedCdn) return null
             val clean = path.substringBefore('?')
+            if (path.contains("muse-motion", ignoreCase = true)) {
+                return if (clean.contains(".global.", ignoreCase = true) || clean.endsWith("muse-motion.global.js", ignoreCase = true)) {
+                    "vendor/muse-motion.global.js"
+                } else {
+                    "vendor/muse-motion.js"
+                }
+            }
+            if (!path.contains("three", ignoreCase = true)) return null
             return when {
                 clean.endsWith("/three.module.min.js") || clean.endsWith("/three.module.js") ->
                     "vendor/three/three.module.min.js"

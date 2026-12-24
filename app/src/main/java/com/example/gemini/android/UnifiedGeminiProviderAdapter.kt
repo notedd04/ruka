@@ -296,12 +296,12 @@ class UnifiedGeminiProviderAdapter(
         // and exact parameter schemas for active tools.
         fun buildPrompt(useBinding: Boolean): String = buildString {
             val lastMsg = request.messages.lastOrNull()?.let(::formatTurnForWeb).orEmpty()
-            val isPlanPrompt = request.isExplicitPlanMode
-            val toolsActive = !request.toolsSchemaJson.isNullOrBlank() && !isPlanPrompt
+            val isPlanPrompt = false
+            val toolsActive = !request.toolsSchemaJson.isNullOrBlank()
             if (!useBinding) {
                 val adaptedSystem = adaptSystemPromptForWebSession(
                     rawSystemPrompt = request.systemPrompt,
-                    isPlanMode = isPlanPrompt,
+                    isPlanMode = false,
                     toolsActive = toolsActive,
                     toolsSchemaJson = request.toolsSchemaJson
                 )
@@ -324,12 +324,15 @@ class UnifiedGeminiProviderAdapter(
                     }
                     append("\n")
                 }
-            } else if (isPlanPrompt) {
-                append("Create a concise, actionable plan wrapped in <aio_plan title=\"Short Title\">...</aio_plan> tailored specifically to the user's request before writing code. Do not include raw Google search URLs or [cite:] markers.\n\n")
             } else if (toolsActive) {
-                append("Follow-up note: When you need to inspect, edit, or verify Dusk workspace files, emit <tool_call name=\"TOOL_NAME\">{\"arg\":\"val\"}</tool_call> directly (e.g. read_file, write_file, apply_patch, list_files, grep_project, shell, dusk_check, dusk_build_apk). Otherwise answer cleanly in markdown without raw [cite:] tags or google.com/search links.\n\n")
+                val followUpTools = buildCompactToolSignatureList(request.toolsSchemaJson, maxLen = 900)
+                append("Follow-up note: Keep animations, motion graphics, and single-file games as one complete ```aio or ```html block with no project folder. Only emit <tool_call name=\"TOOL_NAME\">{\"arg\":\"val\"}</tool_call> when inspecting/editing an existing project or updating your checklist (todo_write)")
+                if (followUpTools.isNotBlank()) {
+                    append(" [tools: ").append(followUpTools).append("]")
+                }
+                append(". Never emit raw [cite:] tags or google.com/search links.\n\n")
             } else {
-                append("Follow-up note: Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls, raw [cite:] tags, or googleusercontent/google.com/search links.\n\n")
+                append("Follow-up note: Answer directly in clean markdown or runnable code. Do NOT emit XML tool calls, plan approval blocks, raw [cite:] tags, or googleusercontent/google.com/search links.\n\n")
             }
             if (failedAttachmentNames.isNotEmpty()) {
                 append("[Attachment Notice: Could not upload binary file(s) ${failedAttachmentNames.joinToString(", ")} to Gemini Web.]\n\n")
@@ -561,40 +564,24 @@ class UnifiedGeminiProviderAdapter(
         } else ""
 
         val compactToolList = if (toolsActive && !toolsSchemaJson.isNullOrBlank()) {
-            runCatching {
-                val arr = org.json.JSONArray(toolsSchemaJson)
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val fn = arr.optJSONObject(i)?.optJSONObject("function") ?: continue
-                        val name = fn.optString("name").trim()
-                        if (name.isBlank()) continue
-                        val props = fn.optJSONObject("parameters")?.optJSONObject("properties")
-                        val keys = props?.keys()?.asSequence()?.take(4)?.joinToString(",") ?: ""
-                        add(if (keys.isNotBlank()) "$name($keys)" else name)
-                    }
-                }.joinToString(", ").take(1_600)
-            }.getOrDefault("")
+            buildCompactToolSignatureList(toolsSchemaJson, maxLen = 1_600)
         } else ""
 
         return buildString {
             when {
-                isPlanMode -> {
-                    append("You are AIO, a senior software architect. Create a concise, actionable plan tailored to the user's request before writing code.\n")
-                    append("Wrap the plan inside ONE <aio_plan title=\"Concise Plan Title\">...</aio_plan> block with real steps and verification checks. Avoid boilerplate or unnecessary open questions.\n")
-                    append("Do NOT write full application code yet, do NOT emit JSON/XML tool calls, and do NOT emit raw Google search URLs or [cite:] markers.")
-                }
                 toolsActive -> {
-                    append("You are AIO, a senior engineering and creative assistant with live Dusk workspace tools.\n")
-                    append("To read, edit, run, or verify project files, emit concise XML calls: <tool_call name=\"TOOL_NAME\">{\"arg\":\"value\"}</tool_call>")
+                    append("You are AIO, a senior engineering and creative assistant.\n")
+                    append("Animations, motion graphics, vector art, and single-file games ship as ONE self-contained ```aio or ```html block — never create a project folder or block on plan approval.\n")
+                    append("When inspecting/editing existing files or tracking steps with `todo_write`, emit concise XML calls: <tool_call name=\"TOOL_NAME\">{\"arg\":\"value\"}</tool_call>")
                     if (compactToolList.isNotBlank()) {
                         append(" (tools: ").append(compactToolList).append(")")
                     } else {
-                        append(" (available: list_files, read_file, write_file, write_files_batch, apply_patch, delete_file, move_file, grep_project, dusk_scaffold, shell, dusk_check, preview_verify, dusk_build_apk, web_search, read_url, plan_create, plan_update, plan_show, generate_image, generate_music_track, generate_voice_audio)")
+                        append(" (available: todo_write, list_files, read_file, write_file, apply_patch, grep_project, preview_verify, web_search, read_url, generate_image, generate_music_track, generate_voice_audio)")
                     }
-                    append(".\nNever claim a file changed or compiled unless a tool result confirmed it. Do NOT emit raw [cite:] markers or google.com/search placeholder links.")
+                    append(".\nWrite brief natural progress sentences (e.g. \"Searched the project — now creating your animation.\") rather than raw tool jargon. Never claim a file changed or compiled unless a tool result confirmed it. Do NOT emit raw [cite:] markers or google.com/search placeholder links.")
                 }
                 else -> {
-                    append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or runnable code. Do NOT enter planning blueprint mode unless asked, and do NOT emit XML tool calls (<tool_call>, <invoke>, etc.), raw [cite:] markers, or google.com/search / googleusercontent.com placeholder links.")
+                    append("You are AIO, a concise, accurate engineering and creative assistant. Answer directly in clean markdown or a single runnable ```html/```aio creation. Do NOT enter blocking plan mode, and do NOT emit XML tool calls (<tool_call>, <invoke>, etc.), raw [cite:] markers, or google.com/search / googleusercontent.com placeholder links.")
                 }
             }
             if (userMemory.isNotBlank()) append("\n").append(userMemory)
@@ -603,5 +590,37 @@ class UnifiedGeminiProviderAdapter(
             if (workspaceBlock.isNotBlank()) append("\nContext: ").append(workspaceBlock)
             if (userInstructions.isNotBlank()) append("\nPreferences: ").append(userInstructions)
         }.trim()
+    }
+
+    private fun buildCompactToolSignatureList(toolsSchemaJson: String?, maxLen: Int): String {
+        if (toolsSchemaJson.isNullOrBlank()) return ""
+        return runCatching {
+            val arr = org.json.JSONArray(toolsSchemaJson)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val fn = arr.optJSONObject(i)?.optJSONObject("function") ?: continue
+                    val name = fn.optString("name").trim()
+                    if (name.isBlank()) continue
+                    val params = fn.optJSONObject("parameters")
+                    val requiredSet = hashSetOf<String>().apply {
+                        val reqArr = params?.optJSONArray("required")
+                        if (reqArr != null) {
+                            for (r in 0 until reqArr.length()) {
+                                reqArr.optString(r).trim().takeIf { it.isNotBlank() }?.let { add(it) }
+                            }
+                        }
+                    }
+                    val props = params?.optJSONObject("properties")
+                    val sigs = props?.keys()?.asSequence()?.take(5)?.map { key ->
+                        val pObj = props.optJSONObject(key)
+                        val isArray = pObj?.optString("type").equals("array", ignoreCase = true)
+                        val reqStar = if (key in requiredSet) "*" else ""
+                        val arrSuffix = if (isArray) "[]" else ""
+                        "$key$arrSuffix$reqStar"
+                    }?.joinToString(",") ?: ""
+                    add(if (sigs.isNotBlank()) "$name($sigs)" else name)
+                }
+            }.joinToString(", ").take(maxLen)
+        }.getOrDefault("")
     }
 }

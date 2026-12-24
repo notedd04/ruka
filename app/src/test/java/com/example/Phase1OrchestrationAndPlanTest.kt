@@ -194,7 +194,7 @@ class Phase1OrchestrationAndPlanTest {
         assertEquals(TurnIntent.CASUAL_CHAT, TurnIntentRouter.classify("hey what's the difference between StateFlow and SharedFlow?"))
         assertEquals(TurnIntent.CREATIVE_TEXT, TurnIntentRouter.classify("write a short poem about coding in Compose"))
         assertEquals(TurnIntent.PROJECT_BUILD, TurnIntentRouter.classify("build a multi-file notes app in Dusk"))
-        assertEquals(TurnIntent.PLAN_MODE, TurnIntentRouter.classify("hello", planModeEnabled = true))
+        assertEquals(TurnIntent.CASUAL_CHAT, TurnIntentRouter.classify("hello", planModeEnabled = true))
 
         val lightPrompt = PromptInjectionBuilder.buildLightweightPrompt(
             identityName = "AIO Fast",

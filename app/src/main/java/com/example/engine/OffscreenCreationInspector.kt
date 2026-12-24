@@ -173,9 +173,16 @@ object OffscreenCreationInspector {
             """<meta[^>]*aio-orientation[^>]*landscape""",
             RegexOption.IGNORE_CASE
         ).containsMatchIn(compiledHtml)
+        val hasExplicitWebGlContext = Regex(
+            """getContext\s*\(\s*['"]webgl2?['"]""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(compiledHtml)
+        val hasMuseMotion = compiledHtml.contains("muse-motion", ignoreCase = true) ||
+            compiledHtml.contains("window.Muse", ignoreCase = true) ||
+            compiledHtml.contains("Muse.createPlayer", ignoreCase = false)
         val isWebGlScene = THREE_JS_REGEX.containsMatchIn(compiledHtml) ||
-            compiledHtml.contains("webgl", ignoreCase = true) ||
-            compiledHtml.contains("ShaderMaterial", ignoreCase = true)
+            compiledHtml.contains("ShaderMaterial", ignoreCase = true) ||
+            (!hasMuseMotion && (hasExplicitWebGlContext || compiledHtml.contains("webgl2", ignoreCase = true)))
 
         val renderW = if (isLandscapeHint) CAPTURE_WIDTH_PX else PORTRAIT_CAPTURE_WIDTH_PX
         val renderH = if (isLandscapeHint) CAPTURE_HEIGHT_PX else PORTRAIT_CAPTURE_HEIGHT_PX
@@ -268,7 +275,8 @@ object OffscreenCreationInspector {
                                     val mime = ProjectWebViewLoader.mimeTypeForPath(bundledPath)
                                     val stream = runCatching { context.applicationContext.assets.open(bundledPath) }.getOrNull()
                                     if (stream != null) {
-                                        return WebResourceResponse(mime, "UTF-8", stream)
+                                        val cors = ProjectWebViewLoader.corsHeadersForSlug(preflight?.manifest?.slug)
+                                        return WebResourceResponse(mime, "UTF-8", 200, "OK", cors, stream)
                                     }
                                 }
                                 // Block external network fetches during offline sandbox inspection with honest 404 + telemetry

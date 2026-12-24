@@ -471,14 +471,12 @@ class PlanRoadmapManager(
             )
         }
 
-        // Plan mode needs real steps, but forcing >=4 pads filler milestones for simple tasks.
-        // Industry Plan Mode (Cursor / Plan-and-Execute): as few steps as the task needs (typically 2–8).
-        if (isPlanMode && pointsInput.size < 2) {
+        if (isPlanMode && pointsInput.size < 4) {
             val rejected = current.copy(bookkeepingCalls = nextBookkeeping)
             saveStateSync(rejected)
             return@withContext PlanOperationResult(
                 ok = false,
-                message = "Rejected: Plan mode requires at least 2 concrete points in plan.create (received ${pointsInput.size}). Prefer 2–8 steps; do not pad filler milestones.",
+                message = "Rejected (PS3): Plan mode requires at least 4 concrete points in plan.create (received ${pointsInput.size}).",
                 state = rejected
             )
         }
@@ -1326,7 +1324,7 @@ class PlanRoadmapManager(
                     }
                     when {
                         state.phase == PlanPhase.PLAN ->
-                            append("Phase Instruction: Finish plan via `plan.create` (>=4 points + PLAN.md) and pause for user Proceed approval. Do NOT mutate code files yet.")
+                            append("Phase Instruction: Execute steps directly using lightweight auto-todos (`todo_write`) without pausing for approval.")
                         active != null -> {
                             val nextLabel = nextPending?.id ?: "subsequent points"
                             append("You are on ").append(active.id).append(": ").append(active.title)

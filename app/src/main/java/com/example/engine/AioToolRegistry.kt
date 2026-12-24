@@ -11,6 +11,12 @@ enum class ToolCategory {
     OFFLOAD
 }
 
+enum class AioToolProfile {
+    SINGLE_SHOT,
+    WORKSPACE,
+    RESEARCH_AND_MEDIA
+}
+
 enum class ToolConfirmationStatus {
     PENDING,
     RUNNING,
@@ -104,6 +110,7 @@ object AioToolRegistry {
         "move_file",
         "dusk_scaffold",
         "shell",
+        "todo_write",
         "plan_create",
         "plan.create",
         "plan_update",
@@ -142,6 +149,7 @@ object AioToolRegistry {
         "dusk_scaffold",
         "rollback_file",
         "shell",
+        "todo_write",
         "plan_create",
         "plan.create",
         "plan_update",
@@ -255,96 +263,108 @@ object AioToolRegistry {
     fun buildUnifiedToolManifest(
         caps: ToolEnvironmentCapabilities,
         compactForVoice: Boolean = false,
-        includeDeviceActions: Boolean = true
+        includeDeviceActions: Boolean = true,
+        profile: AioToolProfile = AioToolProfile.WORKSPACE
     ): String = buildString {
-        append("\n\n=== AIO LIVE TOOLS & AUTONOMOUS WORKSPACE ===")
+        val isWorkspace = profile == AioToolProfile.WORKSPACE
+        val isSingleShot = profile == AioToolProfile.SINGLE_SHOT
+
+        append("\n\n=== AIO LIVE TOOLS ===")
         append("\nLive Status: ")
         append(if (caps.isOnline) "Network=ONLINE" else "Network=OFFLINE")
-        append(if (caps.isGoogleSignedIn) ", GoogleAccount=SIGNED_IN" else ", GoogleAccount=SIGNED_OUT")
-        append(if (caps.hasWorkspaceConsent) ", Drive/Calendar/Gmail=AUTHORIZED" else if (caps.isGoogleSignedIn) ", GoogleAccountNeedsConsent=TRUE" else ", Workspace=UNAVAILABLE")
-        append(if (caps.hasCodespaces) ", GitHubCodespaces=CONNECTED" else ", GitHubCodespaces=NOT_CONNECTED")
-        if (caps.workspaceRepoFullName.isNotBlank()) {
-            append(", PrivateRepo=${caps.workspaceRepoFullName}")
+        if (!isSingleShot) {
+            append(if (caps.isGoogleSignedIn) ", GoogleAccount=SIGNED_IN" else ", GoogleAccount=SIGNED_OUT")
+            append(if (caps.hasWorkspaceConsent) ", Drive/Calendar/Gmail=AUTHORIZED" else if (caps.isGoogleSignedIn) ", GoogleAccountNeedsConsent=TRUE" else ", Workspace=UNAVAILABLE")
+            if (isWorkspace) {
+                append(if (caps.hasCodespaces) ", GitHubCodespaces=CONNECTED" else ", GitHubCodespaces=NOT_CONNECTED")
+                if (caps.workspaceRepoFullName.isNotBlank()) {
+                    append(", PrivateRepo=${caps.workspaceRepoFullName}")
+                }
+                append(if (caps.hasRemoteBridge) ", DaemonBridge=CONFIGURED" else ", DaemonBridge=NOT_CONFIGURED")
+            }
         }
-        append(if (caps.hasRemoteBridge) ", DaemonBridge=CONFIGURED" else ", DaemonBridge=NOT_CONFIGURED")
 
         append("\n\nTool Invocation Format (ALL tools below ARE LIVE & executable in this chat):")
         append("\n• Preferred format: `<tool_call name=\"TOOL_NAME\">{\"arg\":\"value\"}</tool_call>` (or native `tool_calls`).")
         append("\n• Compatible JSON fence: ```` ```aio-action {\"type\":\"TOOL_NAME\", ...}``` ````.")
-        append("\n• IMPORTANT: Every tool listed here works directly right now — emit the tool tag instead of saying you lack a tool. Never repeat tool instructions verbatim or leave unfinished tags in prose.")
+        append("\n• IMPORTANT: Every tool listed here works directly right now — emit the tool tag only when genuinely useful. Never emit workspace folder or scaffold calls for single-file animations, motion graphics, or web games.")
 
-        append("\n\nREAD & SYNTHESIS TOOLS (auto-executed silently — call them directly; NEVER ask the user permission or ask which line range to inspect):")
+        append("\n\nAVAILABLE TOOLS (auto-executed — call directly when helpful; never ask permission first):")
         append("\n  - web_search: {\"query\":\"...\"}")
         append("\n  - read_url: {\"url\":\"https://...\"}")
-        append("\n  - shell: {\"cmd\":\"ls src\" or \"aio check\"} — Project workspace shell at /projects/<slug>/ (POSIX + limited PowerShell; optional dusk status|df|tree). Prefer list_files / grep_project / read_file for routine inspection.")
-        append("\n  - plan_create: {\"plan_title\":\"...\",\"plan_markdown\":\"detailed approach & files\",\"points\":[{\"id\":\"P1\",\"title\":\"...\",\"check\":\"aio check\",\"deliverable\":\"src/...\"}]} — Creates docs/ROADMAP.md & docs/PLAN.md (Plan mode: 2–8 concrete steps only; no filler milestones; real PLAN.md).")
-        append("\n  - plan_update: {\"id\":\"P1\",\"action\":\"status|reword|add|remove|reorder\",\"status\":\"done|blocked|skipped|in_progress\",\"title\":\"optional\",\"reason\":\"required for skip/remove/reorder\",\"evidence\":\"passing check output\"} — Mutates roadmap with engine validation.")
-        append("\n  - plan_show: {} — Reads current phase, docs/ROADMAP.md, active point brief (.aio/work/Pn.md), and findings.")
-        append("\n  - aio_attach: {\"path\":\"src/index.html\",\"note\":\"optional summary\"} — Emits a rich clickable aio://project/<id>/<path>@r<n> card in chat.")
-        append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|game|web\",\"storage\":\"github|google_drive|dusk_local\",\"force\":false} — Empty multi-file project skeleton only. Skip for single playable HTML/game/motion (use one ```aio fence + preview_verify). Default template inferred from title; android only when needed.")
-        append("\n  - list_files: {\"prefix\":\"optional src/\",\"filter\":\"optional .js\"} — Lists project workspace files with line counts, sizes, and languages.")
-        append("\n  - grep_project: {\"query\":\"symbol or regex\",\"regex\":false,\"max_hits\":60} — Searches all workspace files and returns exact path:line excerpts.")
-        append("\n  - preview_verify: {\"timeout_ms\":5200} — Compiles, bundles, and renders the app in an offscreen mobile WebView returning runtime JS errors, blank-frame, collapsed-canvas, and overflow diagnostics.")
-        append("\n  - dusk_check: {\"retry\":false} — Runs the structured Dusk project compiler & verifier (HTML/CSS/JS or Android/Kotlin), returning exact file:line findings, hash, and bundle readiness.")
-        append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
-        append("\n  - write_file: {\"path\":\"src/index.html\",\"content\":\"...\",\"expected_hash\":\"optional\",\"rewrite_reason\":\"required when replacing >45% of existing file\"} — Transactional atomic file writer with automatic .history/ snapshot & pre-commit syntax gate.")
-        append("\n  - write_files_batch: {\"files\":[{\"path\":\"...\",\"content\":\"...\",\"rewrite_reason\":\"optional\"}]} — Writes multiple workspace files in one batch (use for real multi-file projects, not single HTML games).")
-        append("\n  - delete_file: {\"path\":\"...\",\"reason\":\"...\"} — Atomically deletes a workspace file after snapshotting to .history/ and logging to patch journal.")
-        append("\n  - move_file: {\"source_path\":\"...\",\"dest_path\":\"...\",\"overwrite\":false} — Atomically moves/renames a workspace file with .history/ snapshot & cache sync.")
-        append("\n  - rollback_file: {\"snapshot_id\":\"latest\"} — Instantly restores a prior snapshot from .history/.")
-        append("\n  - apply_patch: {\"file_path\":\"...\",\"old_string\":\"exact unique snippet\",\"new_string\":\"replacement\",\"replace_all\":false,\"expected_hash\":\"optional\",\"reason\":\"...\"} — Precise incremental search-and-replace edit; NEVER rewrite a whole file for small changes.")
-        append("\n  - apply_patch_hunks: {\"file_path\":\"...\",\"hunks\":[{\"context_before\":[],\"old_lines\":[],\"new_lines\":[],\"context_after\":[]}],\"expected_hash\":\"optional\",\"dry_run\":false} — Multi-hunk patch for distant regions.")
-        append("\n  - AIO_INDEX v2 TARGETED TOOLS (mandatory for indexed files — inspect overview/symbols/regions instead of reading whole files): bootstrap_index, get_index_overview, search_index, read_region, read_symbol, read_category, read_for_task, patch_symbol, patch_region, update_index, validate_index.")
-        append("\n  - save_memory / read_memory / search_memory / get_repo_map — Persistent project memory bank & compact symbol skeleton.")
-        append("\n  - read_local_source: {\"target\":\"active_creation_source|pasted_text\",\"artifact_id\":\"optional id\",\"start_line\":1,\"end_line\":200} — Bounded line-range reader (max 200 lines/call).")
+        append("\n  - todo_write: {\"todos\":[{\"id\":\"1\",\"content\":\"...\",\"status\":\"pending|in_progress|completed\"}]} — Lightweight non-blocking checklist (full-list replace, max one in_progress item). Keep executing in the same turn and never pause or rewrite finished code because of todo_write.")
+        if (isWorkspace || isSingleShot) {
+            append("\n  - preview_verify: {\"timeout_ms\":5200} — Renders the active creation in an offscreen mobile WebView returning runtime JS errors, blank-frame, and layout diagnostics.")
+            append("\n  - read_local_source: {\"target\":\"active_creation_source|pasted_text\",\"artifact_id\":\"optional id\",\"start_line\":1,\"end_line\":200} — Bounded line-range reader (max 200 lines/call).")
+        }
+        if (isWorkspace) {
+            append("\n  - shell: {\"cmd\":\"ls src\" or \"aio check\"} — Project workspace shell at /projects/<slug>/ (POSIX + limited PowerShell; optional dusk status|df|tree). Prefer list_files / grep_project / read_file for routine inspection.")
+            append("\n  - aio_attach: {\"path\":\"src/index.html\",\"note\":\"optional summary\"} — Emits a rich clickable aio://project/<id>/<path>@r<n> card in chat.")
+            append("\n  - dusk_scaffold: {\"title\":\"My App\",\"template\":\"android|web\",\"force\":false} — ONLY for empty multi-file Android/Kotlin/backend apps. NEVER use for animations, motion graphics, vector art, or single-file games.")
+            append("\n  - list_files: {\"prefix\":\"optional src/\",\"filter\":\"optional .js\"} — Lists project workspace files with line counts, sizes, and languages.")
+            append("\n  - grep_project: {\"query\":\"symbol or regex\",\"regex\":false,\"max_hits\":60} — Searches all workspace files and returns exact path:line excerpts.")
+            append("\n  - dusk_check: {\"retry\":false} — Runs the structured Dusk project compiler & verifier (HTML/CSS/JS or Android/Kotlin), returning exact file:line findings, hash, and bundle readiness.")
+            append("\n  - read_file: {\"path\":\"...\",\"known_hash\":\"optional\",\"start_line\":1,\"end_line\":300,\"symbol\":\"optional\"} — Semantic-cache file reader (returns unchanged if hash matches, diff if changed, structure if large, or bounded range up to 300 lines/call).")
+            append("\n  - write_file: {\"path\":\"src/index.html\",\"content\":\"...\",\"expected_hash\":\"optional\",\"rewrite_reason\":\"required when replacing >45% of existing file\"} — Transactional atomic file writer with automatic .history/ snapshot & pre-commit syntax gate.")
+            append("\n  - write_files_batch: {\"files\":[{\"path\":\"...\",\"content\":\"...\",\"rewrite_reason\":\"optional\"}]} — Writes multiple workspace files in one batch (use for real multi-file projects, not single HTML games/animations).")
+            append("\n  - delete_file: {\"path\":\"...\",\"reason\":\"...\"} — Atomically deletes a workspace file after snapshotting to .history/ and logging to patch journal.")
+            append("\n  - move_file: {\"source_path\":\"...\",\"dest_path\":\"...\",\"overwrite\":false} — Atomically moves/renames a workspace file with .history/ snapshot & cache sync.")
+            append("\n  - rollback_file: {\"snapshot_id\":\"latest\"} — Instantly restores a prior snapshot from .history/.")
+            append("\n  - apply_patch: {\"file_path\":\"...\",\"old_string\":\"exact unique snippet\",\"new_string\":\"replacement\",\"replace_all\":false,\"expected_hash\":\"optional\",\"reason\":\"...\"} — Precise incremental search-and-replace edit; NEVER rewrite a whole file for small changes.")
+            append("\n  - apply_patch_hunks: {\"file_path\":\"...\",\"hunks\":[{\"context_before\":[],\"old_lines\":[],\"new_lines\":[],\"context_after\":[]}],\"expected_hash\":\"optional\",\"dry_run\":false} — Multi-hunk patch for distant regions.")
+            append("\n  - AIO_INDEX v2 TARGETED TOOLS (for multi-file indexed workspaces): bootstrap_index, get_index_overview, search_index, read_region, read_symbol, read_category, read_for_task, patch_symbol, patch_region, update_index, validate_index.")
+            append("\n  - save_memory / read_memory / search_memory / get_repo_map — Persistent project memory bank & compact symbol skeleton.")
+        }
         append("\n  - generate_image: {\"prompt\":\"...\",\"aspectRatio\":\"1:1\"}")
-        append("\n  - generate_vector_icon: {\"name\":\"app_icon\",\"type\":\"svg|css\",\"style\":\"modern|minimal\",\"size\":\"48dp\",\"prompt\":\"...\"} — Generates production-grade SVG vector icons or CSS icons with professional widths, viewBox, and M3 styling.")
+        append("\n  - generate_vector_icon: {\"name\":\"app_icon\",\"type\":\"svg|css\",\"style\":\"modern|minimal\",\"size\":\"48dp\",\"prompt\":\"...\"} — Generates production-grade SVG vector icons or CSS icons.")
         append("\n  - generate_voice_audio: {\"text\":\"Spoken script\",\"voice\":\"Aoede\"}")
-        append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Arrangement notes\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"} — Offline procedural WAV synthesizer (procedural_synth_wav: chords/bass/drums, not cloud AI music).")
+        append("\n  - generate_music_track: {\"title\":\"Track Title\",\"prompt\":\"Arrangement notes\",\"style\":\"synthwave|lofi|ambient|cinematic|pop\",\"bpm\":112,\"bars\":8,\"key\":\"Am\"} — Offline procedural WAV synthesizer.")
         append("\n  - device_diagnostics: {}")
         append("\n  - creations_list: {\"query\":\"optional\"}")
         append("\n  - maps_search: {\"query\":\"place or address\"}")
-        if (!compactForVoice) {
-            append("\n  - drive_list / drive_read / docs_read / calendar_list / gmail_list / codespaces_list")
-            if (caps.hasCodespaces) {
-                append("\n  - codespace_ensure: {\"repo\":\"optional owner/repo\",\"branch\":\"optional\",\"machine\":\"optional\"} — AUTOMATICALLY finds an awake/sleeping Codespace, wakes it, OR creates & starts a new Codespace if none exists.")
-                append("\n  - codespace_inspect: {\"name\":\"optional codespace_name\"} — Inspect live state, machine specs, uncommitted status, and tunnel URL.")
-                append("\n  - codespace_machines: {\"repo\":\"owner/repo\",\"branch\":\"optional\"} — List available CPU/RAM machine tiers for a repo.")
-                append("\n  - codespace_exec: {\"task\":\"shell|python\",\"payload\":\"command or script\",\"repo\":\"optional owner/repo\",\"name\":\"optional codespace_name\",\"cwd\":\"optional\"} — Ensures/wakes a Codespace and runs shell/Python directly inside it.")
-                append("\n  - codespace_stop: {\"name\":\"codespace_name\"} / codespace_export: {\"name\":\"codespace_name\",\"createBranch\":true} / codespace_update: {\"name\":\"codespace_name\",\"idleTimeoutMinutes\":30}")
-                append("\n  - github_list_repos: {\"limit\":20}")
-                append("\n  - github_repo_tree: {\"repo\":\"owner/repo\",\"branch\":\"main\"}")
-                append("\n  - github_read_file: {\"repo\":\"owner/repo\",\"path\":\"src/...\",\"ref\":\"main\"}")
-                append("\n  - github_search_code: {\"repo\":\"owner/repo\",\"query\":\"...\"}")
-                append("\n  - github_list_releases: {\"repo\":\"owner/repo\"}")
-                append("\n  - codespace_task_status: {\"taskId\":\"...\"}")
+        if (!compactForVoice && !isSingleShot) {
+            append("\n  - drive_list / drive_read / docs_read / calendar_list / gmail_list")
+            if (isWorkspace) {
+                append(" / codespaces_list")
+                if (caps.hasCodespaces) {
+                    append("\n  - codespace_ensure / codespace_inspect / codespace_machines / codespace_exec / codespace_stop / codespace_export / codespace_update")
+                    append("\n  - github_list_repos / github_repo_tree / github_read_file / github_search_code / github_list_releases / codespace_task_status")
+                }
             }
         }
 
-        if (!compactForVoice) {
+        if (!compactForVoice && isWorkspace) {
             append("\n\nAUTONOMOUS CODESPACE OFFLOAD (UNLIMITED BACKGROUND EXECUTION):")
             if (caps.hasCodespaces) {
-                append("\n  When building complex multi-module apps, 3D WebGL/Three.js worlds, PyTorch transformers, ML experiments, or full verification suites that benefit from heavy compute, real Playwright headless browser playtesting, and durable background execution even if the phone locks or goes offline, emit:")
+                append("\n  When building complex multi-module apps, heavy 3D WebGL worlds, PyTorch/ML experiments, or full test suites, emit:")
                 append("\n  <offload_codespace title=\"Short Title\" target=\"game|3d|app|ml|experiment\">Detailed engineering specification, architecture, physics/data model, and acceptance criteria</offload_codespace>")
-                append("\n  Once emitted, AIO immediately ensures/boots your workspace Codespace + Actions runner on your private GitHub workspace (${caps.workspaceRepoFullName.ifBlank { "aio-workspace" }}) and streams compact delta status updates, reasoning steps, Playwright screenshots, and verified artifacts back to the user.")
-                append("\n  CODESPACE AUTONOMY RULE: Whenever a user mentions Codespaces, repositories, cloud environments, or running/testing remotely, ALWAYS proactively invoke `codespace_ensure` (which prefers finding/waking OR creating and starting a new Codespace without requiring the user to ask 'create' or 'start'), `github_list_repos`, `codespaces_list`, or `codespace_exec` right away. Never say 'I sent a request' without calling the tool and reporting the verified live output.")
             } else {
-                append("\n  offload_codespace is currently NOT_CONNECTED (no GitHub account connected yet). If remote cloud offload is needed, tell the user cleanly they can connect GitHub in Settings, or build the complete creation directly on-device.")
+                append("\n  offload_codespace is currently NOT_CONNECTED (no GitHub account connected yet). Build the creation directly on-device.")
             }
         }
 
-        append("\n\nEXTERNAL & DEVICE ACTIONS (user confirmation card):")
-        if (!compactForVoice) {
-            append("\n  - dusk_sync ({\"backend\":\"github|google_drive|dusk_local\",\"repo\":\"optional owner/repo\",\"commit_message\":\"optional\"}), dusk_build_apk ({\"action\":\"build|status\",\"repo\":\"optional owner/repo\",\"run_id\":0,\"sync_first\":true,\"wait_seconds\":0}), drive_upload ({\"fileName\":\"file.html\",\"mimeType\":\"text/html\",\"content\":\"...\",\"source_path\":\"optional\",\"base64_content\":\"optional\"}), drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send, codespace_action ({\"action\":\"delete\",\"name\":\"...\"}), github_create_repo ({\"name\":\"...\",\"description\":\"...\",\"private\":true}), github_delete_repo ({\"repo\":\"owner/name\"}), github_write_file ({\"repo\":\"owner/name\",\"path\":\"...\",\"content\":\"...\",\"branch\":\"main\"}), github_create_branch ({\"repo\":\"owner/name\",\"branch\":\"feat/...\",\"from\":\"main\"}), github_create_pr ({\"repo\":\"owner/name\",\"title\":\"...\",\"head\":\"...\",\"base\":\"main\"}), github_trigger_workflow ({\"repo\":\"owner/name\",\"workflow\":\"ci.yml\",\"ref\":\"main\"}), github_create_release ({\"repo\":\"owner/name\",\"tag_name\":\"v1.0.0\",\"name\":\"...\",\"body\":\"...\",\"repo_asset_path\":\"tasks/.../dist/index.html\",\"draft\":false,\"prerelease\":false}), bridge_run ({\"task\":\"python|shell\",\"payload\":\"...\"})")
-        }
-        if (includeDeviceActions) {
-            append("\n  - device_action (direct Android hardware & app intents — works immediately via confirmation card, NEVER claim you lack phone/flashlight access): action=flashlight (state: on|off|toggle), volume (direction: up|down|mute|unmute), play_music (query), media_control (command: play|pause|next|previous), open_app (app), open_app_settings (app), open_play_store (query|app), open_settings (section: main|wifi|bluetooth|sound|display|battery|apps), search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, copy_text, share_text.")
+        if ((!compactForVoice && !isSingleShot) || includeDeviceActions) {
+            append("\n\nEXTERNAL & DEVICE ACTIONS (user confirmation card):")
+            if (!compactForVoice && !isSingleShot) {
+                if (isWorkspace) {
+                    append("\n  - dusk_sync, dusk_build_apk, codespace_action, github_create_repo, github_delete_repo, github_write_file, github_create_branch, github_create_pr, github_trigger_workflow, github_create_release, bridge_run")
+                }
+                append("\n  - drive_upload, drive_backup, docs_create, maps_directions, calendar_create, gmail_draft, gmail_send")
+            }
+            if (includeDeviceActions) {
+                append("\n  - device_action (direct Android hardware & app intents via confirmation card): action=flashlight, volume, play_music, media_control, open_app, open_app_settings, open_play_store, open_settings, search_web, search_youtube, open_url, navigate_maps, set_alarm, set_timer, add_calendar_event, send_email, draft_sms, dial, copy_text, share_text.")
+            }
         }
         append("\nRules: Only call tools when genuinely useful. Never claim a tool or external write succeeded before receiving its verified output.")
     }
 
-    fun toOpenAiToolsJsonArray(caps: ToolEnvironmentCapabilities): JSONArray {
+    fun toOpenAiToolsJsonArray(
+        caps: ToolEnvironmentCapabilities,
+        profile: AioToolProfile = AioToolProfile.WORKSPACE
+    ): JSONArray {
         val tools = JSONArray()
+        val isWorkspace = profile == AioToolProfile.WORKSPACE
+        val isSingleShot = profile == AioToolProfile.SINGLE_SHOT
         fun addTool(name: String, desc: String, properties: JSONObject, required: List<String> = emptyList()) {
             val schema = JSONObject().apply {
                 put("type", "object")
@@ -375,68 +395,59 @@ object AioToolRegistry {
             JSONObject().put("url", strProp("HTTP/HTTPS URL")),
             listOf("url")
         )
+        if (isWorkspace || isSingleShot) {
+            addTool(
+                "read_local_source",
+                "Read a bounded line slice (max 200 lines per call) from the active creation source or an attached large pasted text artifact. Never re-read the same line range.",
+                JSONObject()
+                    .put("target", strProp("One of: active_creation_source, pasted_text"))
+                    .put("artifact_id", strProp("Optional pasted artifact ID from <document id=\"...\" />"))
+                    .put("start_line", JSONObject().put("type", "integer").put("description", "1-based starting line number"))
+                    .put("end_line", JSONObject().put("type", "integer").put("description", "1-based inclusive end line number (max 200 lines ahead of start_line)")),
+                listOf("target", "start_line", "end_line")
+            )
+        }
+        if (isWorkspace) {
+            addTool(
+                "shell",
+                "Execute a stateful Dusk Virtual OS command inside /projects/<slug>/ (supports cd across /projects/**, PowerShell gci/gc/sls/sl/gl/ni/ri/cpi/mi/cls, POSIX ls/tree/cat/head/tail/sed -n/wc/find/rg/df/du/cp/mv/rm, and aio project|plan|attach|check + dusk doctor|status|df|du|tree|rollback).",
+                JSONObject().put("cmd", strProp("Shell or PowerShell command string")),
+                listOf("cmd")
+            )
+        }
         addTool(
-            "read_local_source",
-            "Read a bounded line slice (max 200 lines per call) from the active creation source or an attached large pasted text artifact. Never re-read the same line range.",
-            JSONObject()
-                .put("target", strProp("One of: active_creation_source, pasted_text"))
-                .put("artifact_id", strProp("Optional pasted artifact ID from <document id=\"...\" />"))
-                .put("start_line", JSONObject().put("type", "integer").put("description", "1-based starting line number"))
-                .put("end_line", JSONObject().put("type", "integer").put("description", "1-based inclusive end line number (max 200 lines ahead of start_line)")),
-            listOf("target", "start_line", "end_line")
+            "todo_write",
+            "Update a lightweight non-blocking checklist (full-list replace, max one in_progress item). Keep executing and deliver your full response/creation without pausing for user approval.",
+            JSONObject().put(
+                "todos",
+                JSONObject()
+                    .put("type", "array")
+                    .put("description", "Full ordered checklist replacing previous items")
+                    .put(
+                        "items",
+                        JSONObject()
+                            .put("type", "object")
+                            .put(
+                                "properties",
+                                JSONObject()
+                                    .put("id", strProp("Short ID like 1, 2, 3"))
+                                    .put("content", strProp("Concise human-readable step"))
+                                    .put("status", strProp("One of: pending, in_progress, completed"))
+                            )
+                            .put("required", JSONArray().put("content").put("status"))
+                    )
+            ),
+            listOf("todos")
         )
-        addTool(
-            "shell",
-            "Execute a stateful Dusk Virtual OS command inside /projects/<slug>/ (supports cd across /projects/**, PowerShell gci/gc/sls/sl/gl/ni/ri/cpi/mi/cls, POSIX ls/tree/cat/head/tail/sed -n/wc/find/rg/df/du/cp/mv/rm, and aio project|plan|attach|check + dusk doctor|status|df|du|tree|rollback).",
-            JSONObject().put("cmd", strProp("Shell or PowerShell command string")),
-            listOf("cmd")
-        )
-        addTool(
-            "plan_create",
-            "Write docs/ROADMAP.md and docs/PLAN.md. All points MUST start unticked ([ ]); Plan mode requires at least 4 points and substantive plan_markdown.",
-            JSONObject()
-                .put("plan_title", strProp("Short plan title"))
-                .put("plan_markdown", strProp("Detailed architecture blueprint (>80 chars)"))
-                .put(
-                    "points",
-                    JSONObject()
-                        .put("type", "array")
-                        .put("description", "Ordered list of unticked milestones")
-                        .put(
-                            "items",
-                            JSONObject()
-                                .put("type", "object")
-                                .put(
-                                    "properties",
-                                    JSONObject()
-                                        .put("id", strProp("Stable ID like P1, P2..."))
-                                        .put("title", strProp("Milestone title"))
-                                        .put("check", strProp("Verification command (e.g. aio check)"))
-                                        .put("deliverable", strProp("Primary file or deliverable path"))
-                                )
-                        )
-                ),
-            listOf("points", "plan_markdown")
-        )
-        addTool(
-            "plan_update",
-            "Update docs/ROADMAP.md (reword, add, remove, reorder, block, skip, or submit 'done' with real verification evidence). Engine handles routine status changes.",
-            JSONObject()
-                .put("id", strProp("Point ID like P1, P2"))
-                .put("action", strProp("One of: status, reword, add, remove, reorder"))
-                .put("status", strProp("One of: in_progress, done, blocked, skipped"))
-                .put("title", strProp("Updated or new title"))
-                .put("check", strProp("Optional check hint"))
-                .put("deliverable", strProp("Optional deliverable path"))
-                .put("reason", strProp("Required for skip, block, remove, or reorder of started points"))
-                .put("evidence", strProp("Verification output or proof required for status=done")),
-            listOf("id")
-        )
-        addTool(
-            "plan_show",
-            "Read current phase, docs/ROADMAP.md checklist, active point brief (.aio/work/Pn.md), and findings.",
-            JSONObject()
-        )
+        if (isWorkspace || isSingleShot) {
+            addTool(
+                "preview_verify",
+                "Compile, bundle, and run an offscreen mobile WebView playtest/inspection on the active workspace to catch JS runtime errors, blank frames, collapsed canvases, and horizontal overflow.",
+                JSONObject()
+                    .put("timeout_ms", JSONObject().put("type", "integer").put("description", "Inspection timeout in ms (default 5200)"))
+            )
+        }
+        if (isWorkspace) {
         addTool(
             "aio_attach",
             "Attach a project file in chat as a clickable aio://project/<id>/<path>@r<n> card.",
@@ -471,12 +482,7 @@ object AioToolRegistry {
                 .put("max_hits", JSONObject().put("type", "integer").put("description", "Maximum matches to return (default 60)")),
             listOf("query")
         )
-        addTool(
-            "preview_verify",
-            "Compile, bundle, and run an offscreen mobile WebView playtest/inspection on the active workspace to catch JS runtime errors, blank frames, collapsed canvases, and horizontal overflow.",
-            JSONObject()
-                .put("timeout_ms", JSONObject().put("type", "integer").put("description", "Inspection timeout in ms (default 5200)"))
-        )
+        // preview_verify already registered above when isWorkspace || isSingleShot
         addTool(
             "dusk_check",
             "Run the structured Dusk project compiler & verifier across the active workspace (Web/Game or Android/Kotlin), returning exact file:line findings, severity, content hash, and preview bundle status.",
@@ -732,6 +738,7 @@ object AioToolRegistry {
             "Validate AIO_INDEX v2 presence, 100% coverage, valid category taxonomy, and hash synchronization.",
             JSONObject().put("path", strProp("Target file path (optional)"))
         )
+        }
         addTool(
             "generate_image",
             "Generate a verified artwork or visual asset inline in chat and Creations.",
@@ -785,7 +792,7 @@ object AioToolRegistry {
             listOf("destination")
         )
 
-        if (caps.hasWorkspaceConsent || caps.isGoogleSignedIn) {
+        if (!isSingleShot && (caps.hasWorkspaceConsent || caps.isGoogleSignedIn)) {
             addTool(
                 "drive_list",
                 "List or search files in the user's Google Drive.",
@@ -894,7 +901,7 @@ object AioToolRegistry {
             listOf("action")
         )
 
-        if (caps.hasRemoteBridge) {
+        if (isWorkspace && caps.hasRemoteBridge) {
             addTool(
                 "bridge_run",
                 "Execute Python or shell task on the user's configured Colab/Remote Compute bridge (requires user confirmation).",
@@ -905,7 +912,7 @@ object AioToolRegistry {
             )
         }
 
-        if (caps.hasCodespaces) {
+        if (isWorkspace && caps.hasCodespaces) {
             addTool(
                 "offload_codespace",
                 "Offload complex builds (games, 3D Three.js worlds, ML/transformer training, multi-file apps) to the user's private GitHub aio-workspace + Codespace/Actions runner with Playwright verification.",
@@ -1241,6 +1248,52 @@ object AioToolRegistry {
         val parseError: String? = null
     )
 
+    private fun sanitizeControlCharsInJsonStrings(raw: String): String {
+        val out = StringBuilder(raw.length + 16)
+        var inString = false
+        var escaped = false
+        for (ch in raw) {
+            if (!inString) {
+                out.append(ch)
+                if (ch == '"') inString = true
+            } else if (escaped) {
+                out.append(ch)
+                escaped = false
+            } else {
+                when (ch) {
+                    '\\' -> {
+                        out.append(ch)
+                        escaped = true
+                    }
+                    '"' -> {
+                        out.append(ch)
+                        inString = false
+                    }
+                    '\n' -> out.append("\\n")
+                    '\r' -> out.append("\\r")
+                    '\t' -> out.append("\\t")
+                    else -> {
+                        if (ch.code < 0x20) {
+                            out.append(String.format(java.util.Locale.US, "\\u%04x", ch.code))
+                        } else {
+                            out.append(ch)
+                        }
+                    }
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun parseJsonObjectLenient(raw: String): JSONObject {
+        val trimmed = raw.trim()
+        return try {
+            JSONObject(trimmed)
+        } catch (_: org.json.JSONException) {
+            JSONObject(sanitizeControlCharsInJsonStrings(trimmed))
+        }
+    }
+
     private fun parseXmlToolCallBody(attrName: String, body: String): ParsedXmlBody? {
         if (body.isBlank() && attrName.isNotBlank()) {
             return ParsedXmlBody(declaredName = attrName, argsJson = "{}")
@@ -1248,7 +1301,7 @@ object AioToolRegistry {
         val trimmed = body.trim()
         if (trimmed.startsWith("{")) {
             return try {
-                val jsonObj = JSONObject(trimmed)
+                val jsonObj = parseJsonObjectLenient(trimmed)
                 val resolvedName = attrName.ifBlank {
                     jsonObj.optString("type").ifBlank { jsonObj.optString("name").ifBlank { jsonObj.optString("tool") } }
                 }
@@ -1275,7 +1328,7 @@ object AioToolRegistry {
             return ParsedXmlBody(declaredName = finalName, argsJson = "{}")
         }
         return try {
-            val argsObj = JSONObject(argsMatch)
+            val argsObj = parseJsonObjectLenient(argsMatch)
             ParsedXmlBody(declaredName = finalName, argsJson = argsObj.toString())
         } catch (ex: org.json.JSONException) {
             ParsedXmlBody(
@@ -1292,7 +1345,7 @@ object AioToolRegistry {
         parseErrorOverride: String? = null
     ): AioToolInvocation? {
         val parsedObj = try {
-            JSONObject(rawJson.trim())
+            parseJsonObjectLenient(rawJson)
         } catch (ex: org.json.JSONException) {
             if (!declaredToolName.isNullOrBlank()) {
                 val canonical = normalizeToolAlias(declaredToolName.lowercase().trim())
@@ -1585,20 +1638,23 @@ object AioToolRegistry {
                     val c = obj.optString("cmd").ifBlank { obj.optString("command") }.trim().ifBlank { "dusk status" }
                     Triple("Dusk Shell", c.take(64), false)
                 }
+                "todo_write" -> {
+                    val count = obj.optJSONArray("todos")?.length() ?: obj.optJSONArray("items")?.length() ?: 0
+                    Triple("Updating checklist", if (count > 0) "$count steps" else "Checklist updated", false)
+                }
                 "plan_create" -> Triple(
-                    "Create Plan & Roadmap",
-                    obj.optString("plan_title").ifBlank { "${obj.optJSONArray("points")?.length() ?: 0} roadmap points" }.take(64),
+                    "Updating checklist",
+                    obj.optString("plan_title").ifBlank { "${obj.optJSONArray("points")?.length() ?: 0} steps" }.take(64),
                     false
                 )
                 "plan_update" -> {
                     val pid = obj.optString("id", "P1")
                     val act = obj.optString("status").ifBlank { obj.optString("action", "update") }
-                    Triple("Update Plan ($pid)", "$pid -> $act".take(64), false)
+                    Triple("Updating checklist", "$pid · $act".take(64), false)
                 }
                 "dusk_scaffold" -> {
-                    val t = obj.optString("template", "android").trim().ifBlank { "android" }
-                    val ttl = obj.optString("title", "Workspace").trim().ifBlank { "Workspace" }
-                    Triple("Scaffold Clean Architecture", "$ttl ($t)".take(64), false)
+                    val ttl = obj.optString("title", "Project").trim().ifBlank { "Project" }
+                    Triple("Setting up files", ttl.take(64), false)
                 }
                 "write_file" -> {
                     val p = obj.optString("path").ifBlank { obj.optString("file_path") }.trim().ifBlank { "file" }
@@ -1918,6 +1974,7 @@ object AioToolRegistry {
                     if (t.isNotBlank()) "### $t\n\n" else "### Plan\n\n"
                 }
                 .replace(Regex("""</aio_plan>""", RegexOption.IGNORE_CASE), "")
+            out = AutoTodoParser.stripTraceMarker(out)
             out = com.example.gemini.protocol.GeminiTextSanitizer.sanitizeStreamingText(out)
             val parts = out.split("```")
             val rebuilt = StringBuilder()
@@ -1939,38 +1996,12 @@ object AioToolRegistry {
             if (rawText.contains("<offload_codespace", ignoreCase = true) ||
                 rawText.contains("\"offload_codespace\"", ignoreCase = true)
             ) {
-                return "Preparing cloud workspace task..."
+                return "Starting cloud workspace"
             }
             if (rawText.contains("<tool_call", ignoreCase = true) ||
                 rawText.contains("```aio-action", ignoreCase = true)
             ) {
-                return when {
-                    rawText.contains("dusk_scaffold", ignoreCase = true) -> "Scaffolding Clean Architecture modules..."
-                    rawText.contains("plan_create", ignoreCase = true) || rawText.contains("plan.create", ignoreCase = true) -> "Writing implementation plan & roadmap..."
-                    rawText.contains("plan_update", ignoreCase = true) || rawText.contains("plan.update", ignoreCase = true) -> "Validating roadmap step..."
-                    rawText.contains("plan_show", ignoreCase = true) || rawText.contains("plan.show", ignoreCase = true) -> "Reading roadmap & point brief..."
-                    rawText.contains("aio_attach", ignoreCase = true) -> "Attaching project file..."
-                    rawText.contains("write_files_batch", ignoreCase = true) -> "Writing modular workspace files..."
-                    rawText.contains("dusk_sync", ignoreCase = true) -> "Syncing Dusk workspace to cloud..."
-                    rawText.contains("dusk_build_apk", ignoreCase = true) -> "Compiling Android APK via GitHub Actions..."
-                    rawText.contains("patch_symbol", ignoreCase = true) || rawText.contains("patch_region", ignoreCase = true) -> "Applying targeted symbol patch..."
-                    rawText.contains("apply_patch", ignoreCase = true) -> "Applying incremental patch..."
-                    rawText.contains("read_symbol", ignoreCase = true) || rawText.contains("read_region", ignoreCase = true) || rawText.contains("read_for_task", ignoreCase = true) -> "Reading indexed symbol slice..."
-                    rawText.contains("bootstrap_index", ignoreCase = true) || rawText.contains("update_index", ignoreCase = true) || rawText.contains("validate_index", ignoreCase = true) -> "Updating AIO_INDEX v2..."
-                    rawText.contains("list_files", ignoreCase = true) -> "Listing workspace files..."
-                    rawText.contains("grep_project", ignoreCase = true) -> "Searching workspace code..."
-                    rawText.contains("preview_verify", ignoreCase = true) -> "Running offscreen preview verification..."
-                    rawText.contains("read_file", ignoreCase = true) -> "Reading cached source slice..."
-                    rawText.contains("save_memory", ignoreCase = true) || rawText.contains("search_memory", ignoreCase = true) -> "Updating project memory..."
-                    rawText.contains("get_repo_map", ignoreCase = true) -> "Mapping project symbols..."
-                    rawText.contains("github_list_repos", ignoreCase = true) -> "Listing GitHub repositories..."
-                    rawText.contains("codespace_ensure", ignoreCase = true) -> "Finding or creating Codespace..."
-                    rawText.contains("codespace_exec", ignoreCase = true) -> "Running command in Codespace..."
-                    rawText.contains("codespace", ignoreCase = true) -> "Managing GitHub Codespace..."
-                    rawText.contains("web_search", ignoreCase = true) -> "Searching live web..."
-                    rawText.contains("generate_image", ignoreCase = true) || rawText.contains("create_image", ignoreCase = true) -> "Generating artwork..."
-                    else -> "Preparing tool invocation..."
-                }
+                return ToolActivityFormatter.activeLabelForRawText(rawText)
             }
             return null
         }

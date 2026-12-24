@@ -255,7 +255,8 @@ fun DotMatrixDraftCard(
         1f
     }
 
-    val focusStep = remember(roadmapState, activeCursor, draftTitle, effectivePhase, isFinalizing, isVerifying, resolvedCategory) {
+    val hasWorkspaceRoadmap = roadmapState != null || activeCursor != null
+    val focusStep = remember(roadmapState, activeCursor, draftTitle, effectivePhase, isFinalizing, isVerifying, resolvedCategory, hasWorkspaceRoadmap) {
         roadmapState?.focusingOnStep?.trim()?.takeIf { it.isNotBlank() }
             ?: activeCursor?.focusingOn?.trim()?.takeIf { it.isNotBlank() }
             ?: draftTitle.trim().takeIf {
@@ -266,15 +267,18 @@ fun DotMatrixDraftCard(
             ?: when {
                 isFinalizing -> "Finalizing package & runtime"
                 isVerifying -> "Inspecting DOM & runtime checks"
-                else -> "${effectivePhase.label} · ${resolvedCategory.label}"
+                hasWorkspaceRoadmap -> "${effectivePhase.label} · ${resolvedCategory.label}"
+                else -> "Writing ${resolvedCategory.label.lowercase()}"
             }
     }
 
     val stageStatusTag = when {
         verifyFailed -> "CHECK ISSUE"
         isFinalizing -> "READY"
+        isVerifying -> "CHECKING"
         isRevision -> stringResource(R.string.revise_pill_label).uppercase()
-        else -> effectivePhase.label.uppercase()
+        hasWorkspaceRoadmap -> effectivePhase.label.uppercase()
+        else -> "WRITING"
     }
 
     Surface(
@@ -339,56 +343,63 @@ fun DotMatrixDraftCard(
                 }
             }
 
-            if (isRevision) {
-                val reviseSteps = listOf(
-                    "Read" to (effectivePhase.index > AgenticPhase.DESIGN.index),
-                    "Patch" to (effectivePhase.index > AgenticPhase.BUILD.index),
-                    "Check" to isFinalizing
-                )
-                val activeReviseIdx = when (effectivePhase) {
-                    AgenticPhase.PLAN, AgenticPhase.DESIGN -> 0
-                    AgenticPhase.BUILD -> 1
-                    AgenticPhase.CHECK -> 2
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    reviseSteps.forEachIndexed { idx, (label, done) ->
-                        val isCurrent = !isFinalizing && idx == activeReviseIdx
-                        StageStepPill(
-                            label = label,
-                            isDone = done,
-                            isCurrent = isCurrent,
-                            pulseAlpha = pulseAlpha,
-                            modifier = Modifier.weight(1f)
-                        )
+            if (hasWorkspaceRoadmap) {
+                if (isRevision) {
+                    val reviseSteps = listOf(
+                        "Read" to (effectivePhase.index > AgenticPhase.DESIGN.index),
+                        "Patch" to (effectivePhase.index > AgenticPhase.BUILD.index),
+                        "Check" to isFinalizing
+                    )
+                    val activeReviseIdx = when (effectivePhase) {
+                        AgenticPhase.PLAN, AgenticPhase.DESIGN -> 0
+                        AgenticPhase.BUILD -> 1
+                        AgenticPhase.CHECK -> 2
                     }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AgenticPhase.entries.forEach { phase ->
-                        val isDone = isFinalizing || phase.index < effectivePhase.index
-                        val isCurrent = !isFinalizing && phase.index == effectivePhase.index
-                        StageStepPill(
-                            label = phase.label,
-                            isDone = isDone,
-                            isCurrent = isCurrent,
-                            pulseAlpha = pulseAlpha,
-                            modifier = Modifier.weight(1f)
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        reviseSteps.forEachIndexed { idx, (label, done) ->
+                            val isCurrent = !isFinalizing && idx == activeReviseIdx
+                            StageStepPill(
+                                label = label,
+                                isDone = done,
+                                isCurrent = isCurrent,
+                                pulseAlpha = pulseAlpha,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AgenticPhase.entries.forEach { phase ->
+                            val isDone = isFinalizing || phase.index < effectivePhase.index
+                            val isCurrent = !isFinalizing && phase.index == effectivePhase.index
+                            StageStepPill(
+                                label = phase.label,
+                                isDone = isDone,
+                                isCurrent = isCurrent,
+                                pulseAlpha = pulseAlpha,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
 
+            val barFraction = if (hasWorkspaceRoadmap) {
+                animatedFraction
+            } else {
+                (progressPercent.coerceIn(8, 100) / 100f)
+            }
             LinearProgressIndicator(
-                progress = { animatedFraction },
-                color = if (verifyFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                progress = { barFraction },
+                color = if (verifyFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 strokeCap = StrokeCap.Round,
                 modifier = Modifier
@@ -666,7 +677,9 @@ fun DotMatrixDraftCard(
                 }
             }
 
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+            if (hasWorkspaceRoadmap) {
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -674,11 +687,15 @@ fun DotMatrixDraftCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.roadmap_focusing_prefix, focusStep),
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 11.5.sp,
+                    text = if (hasWorkspaceRoadmap) {
+                        stringResource(R.string.roadmap_focusing_prefix, focusStep)
+                    } else {
+                        focusStep
+                    },
+                    fontFamily = if (hasWorkspaceRoadmap) JetBrainsMonoFamily else SpaceGroteskFamily,
+                    fontSize = if (hasWorkspaceRoadmap) 11.5.sp else 12.5.sp,
                     lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (hasWorkspaceRoadmap) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier

@@ -36,6 +36,8 @@ data class ToolExecResult(
 class AioToolExecutor(
     private val container: AioContainer
 ) {
+    val autoTodoTracker = AutoTodoTracker()
+
     suspend fun currentCapabilities(): ToolEnvironmentCapabilities {
         val online = container.networkMonitor.refresh().isOnline
         val user = safeCurrentFirebaseUser(container.appContext)
@@ -1722,6 +1724,16 @@ class AioToolExecutor(
                     success = res.exitCode == 0,
                     summary = res.summary,
                     outputForModel = "[SHELL cwd=${res.currentCwd} exit=${res.exitCode}]:\n${res.output}"
+                )
+            }
+
+            "todo_write" -> {
+                val updated = autoTodoTracker.replaceFromJson(invocation.rawJson)
+                val summary = AutoTodoParser.formatCompactStatus(updated) ?: "Checklist cleared"
+                ToolExecResult(
+                    success = true,
+                    summary = summary,
+                    outputForModel = AutoTodoParser.formatModelReceipt(updated)
                 )
             }
 

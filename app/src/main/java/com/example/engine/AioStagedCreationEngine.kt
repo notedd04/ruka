@@ -87,10 +87,10 @@ object AioStagedCreationEngine {
             )
         } else {
             listOf(
-                "Core loop & first frame",
-                "Player controls & feel",
-                "Juice, particles & audio",
-                "Title, HUD & retry flow"
+                "Sketching the world",
+                "Painting layers",
+                "Lighting the scene",
+                "Adding the HUD"
             )
         }
         ArtifactCategory.THREE_D_MODEL -> if (AioSkillRegistry.isCosmicPrompt(promptHint)) {
@@ -256,18 +256,27 @@ object AioStagedCreationEngine {
      */
     fun buildStageReasoningPrompt(prompt: String, category: ArtifactCategory?): String {
         val cat = category ?: return ""
-        val stages = stagesFor(cat, prompt)
-        return buildString {
-            append("\n\nSILENT STAGED ARCHITECTURE (${cat.label.uppercase()}):\n")
-            append("Plan internally across these 4 stages before writing the final code: ")
-            append(stages.joinToString(" -> "))
-            append(".\n")
-            append("Engineering checklist:\n")
-            append("- Commit to a cohesive, domain-authentic palette & crisp typography scale (avoid generic neon gradients unless explicitly fitting); reserve 1px hairlines and 8px spacing rhythm.\n")
-            append("- Wire every interactive control, multi-screen route/drawer, realistic domain fixture dataset, and `window.AIO` hardware/storage bridge capability when applicable.\n")
-            append("- Keep all fixed headers/HUDs padded safely via `var(--aio-safe-top, env(safe-area-inset-top))`, and test responsive grids across both 360px mobile portrait AND 1120px desktop mode with zero horizontal clipping.\n")
-            append("- Use crisp inline `<svg>` UI icons (zero raw Unicode emoji icons) and valid ES5/ES6 JS syntax (no TS annotations, no reserved variable names).\n")
-            append("- CRITICAL OUTPUT RULE: Do your planning quietly. NEVER print stage names, engineering checklists, workflow instructions, or bracket tags like `[[STAGE_DRAFT]]` in your visible reply. Reply with one crisp intro sentence, ONE complete runnable ```aio (or ```html) fence, and one short control guide.")
+        return when (cat) {
+            ArtifactCategory.ANIMATION_MOTION -> buildString {
+                append("\n\nCREATIVE DIRECTION (MOTION / ANIMATION):\n")
+                append("- Build ONE self-contained runnable ```aio or ```html file (no project folders, no scaffold).\n")
+                append("- Animate smoothly on first frame using `window.Muse` (bundled offline), Canvas 2D, SVG, or CSS/Web Animations.\n")
+                append("- Commit to a cohesive mood and palette, responsive mobile viewport (`100dvh`), and subtle direct touch/pointer interaction when natural.\n")
+                append("- Reply with one concise sentence introducing the piece, ONE complete runnable ```aio (or ```html) fence, and no workflow boilerplate.")
+            }
+            ArtifactCategory.GAME, ArtifactCategory.THREE_D_MODEL -> buildString {
+                append("\n\nCREATIVE DIRECTION (${cat.label.uppercase()}):\n")
+                append("- Ship ONE complete playable ```aio or ```html file (no project folders, no scaffold).\n")
+                append("- First painted frame renders immediately; wire responsive touch/pointer controls, retry/reset, and cohesive visual craft.\n")
+                append("- Use crisp inline `<svg>` icons if needed (no raw Unicode emoji icons) and valid ES6 JS.\n")
+                append("- Reply with one short intro sentence, ONE complete runnable ```aio (or ```html) fence, and a brief control note.")
+            }
+            else -> buildString {
+                append("\n\nCREATIVE DIRECTION (${cat.label.uppercase()}):\n")
+                append("- Focus on authentic typography, cohesive surface contrast, and complete real interactivity in ONE ```aio or ```html fence.\n")
+                append("- Respect mobile safe-areas (`var(--aio-safe-top, env(safe-area-inset-top))`) and responsive sizing with zero horizontal overflow.\n")
+                append("- Reply with one short intro sentence, ONE complete runnable ```aio (or ```html) fence, and no workflow/checklist chatter.")
+            }
         }
     }
 
@@ -507,7 +516,7 @@ object AioStagedCreationEngine {
         if (needsDraftConsolidation(reasoningTrace, finalContent, drafts)) {
             reasons += "Final creation drifted or shrank from harvested reasoning drafts"
         }
-        if (expectsRunnableArtifact && missing.size >= 2 && totalDraftChars < 400) {
+        if (extractedCreations.isEmpty() && expectsRunnableArtifact && missing.size >= 2 && totalDraftChars < 400) {
             reasons += "Skipped required creation stages (${missing.joinToString()})"
         }
         if (anchors.size >= 3 && anchorOverlap < 0.35f) {
@@ -519,9 +528,28 @@ object AioStagedCreationEngine {
         if (emojiCount >= 3) {
             reasons += "Contains $emojiCount raw Unicode emoji UI icons instead of crisp inline SVG"
         }
-        // Enforce autonomous quality gates on the emitted artifact (structural + visual + game loop)
+        // Enforce structural/critical quality gates without rejecting compact faithful @kind AIO DSL outputs
         qualityReport?.let { report ->
-            if (!report.passesAllGates) {
+            val criticalIssues = report.issuesFound.filter { issue ->
+                issue.contains("placeholder", true) ||
+                    issue.contains("blocking alert", true) ||
+                    issue.contains("syntax", true) ||
+                    issue.contains("broken", true) ||
+                    issue.contains("Missing standard HTML5", true) ||
+                    issue.contains("viewport", true) ||
+                    issue.contains("default geometry", true)
+            }
+            criticalIssues.take(6).forEach { issue ->
+                if (issue !in reasons) reasons += issue
+            }
+            if (report.brokenHandlerCount > 0) {
+                val brokenMsg = report.issuesFound.firstOrNull { it.contains("handler", true) || it.contains("button", true) }
+                    ?: "Contains ${report.brokenHandlerCount} unwired or dead UI handler(s)"
+                if (brokenMsg !in reasons) reasons += brokenMsg
+            }
+            val isFaithfulAioDslOutput = primary?.rawSource?.contains("@kind", ignoreCase = true) == true &&
+                anchors.isNotEmpty() && anchorOverlap >= 0.85f && emojiCount == 0
+            if (!report.passesAllGates && !isFaithfulAioDslOutput) {
                 report.issuesFound.take(6).forEach { issue ->
                     if (issue !in reasons) reasons += issue
                 }

@@ -40,7 +40,7 @@ class Step3PlanModeAndMemoryTest {
     }
 
     @Test
-    fun `explicit plan mode prompt activates read-only plan mode`() {
+    fun `explicit plan mode flag stays frozen and uses autonomous direct execution`() {
         val prompt = PromptInjectionBuilder.buildCodingPrompt(
             model = geminiHelium,
             identityName = "AIO",
@@ -48,7 +48,8 @@ class Step3PlanModeAndMemoryTest {
             planModeEnabled = true,
             preferSingleRunnableOutput = false
         )
-        assertTrue("Explicit plan mode must activate read-only phase", prompt.contains("PLAN MODE (EXPLICITLY REQUESTED"))
+        assertFalse("Frozen plan mode must not activate blocking read-only plan gate", prompt.contains("PLAN MODE (EXPLICITLY REQUESTED"))
+        assertTrue("Prompt should encourage autonomous AUTO-TODOS execution", prompt.contains("AUTO-TODOS"))
     }
 
     @Test

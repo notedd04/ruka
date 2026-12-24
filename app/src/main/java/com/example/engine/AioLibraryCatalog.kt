@@ -131,13 +131,13 @@ object AioLibraryCatalog {
         ),
         AioExternalLib(
             id = "muse-motion",
-            displayName = "Muse Motion 2 Stage",
+            displayName = "Muse Motion 3.0 (Living Ink)",
             category = "vector_motion",
-            urls = emptyList(),
+            urls = listOf("https://aio.ark.local/vendor/muse-motion.global.js"),
             isModule = false,
-            globalHint = "window.aio.motionStage",
-            usageHint = "Declarative JSON scene layers, spline ribbon strokes, eases, and interactive canvas motion stage (built-in offline `aio.motionStage`).",
-            aliases = setOf("musemotion", "motion-stage")
+            globalHint = "window.Muse",
+            usageHint = "Zero-dependency living-ink vector & 3D-solid motion engine (offline `window.Muse` or ESM `'muse-motion'`): shapes, SVG path, text (lowercase/slant/stretch/tall), 3D solids (torus/knot/sphere/ribbon/wave/vase with cel/wire/dots + turn/spin3d/depth), cross-scene id morphing + seamless loop, keys + along/orient + exit, brushes (solid/ink/sketch/dots), fills (flat/halftone/hatch/cross/scribble/echo), misprint, fx (boil/squish/bend/wave/twist/glitch/explode/spin/trim/pulse), transitions, touch ('push'|'pinch'|'swirl'), direct, seedBlock, defineSeed, seedOptions, loadImage + warpGL, validate, compile, drawCanvas, toSVG, createPlayer (seek/svg/record).",
+            aliases = setOf("musemotion", "muse-motion-3", "motion-stage", "living-ink")
         )
     )
 

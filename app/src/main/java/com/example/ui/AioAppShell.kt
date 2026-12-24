@@ -389,6 +389,7 @@ fun AioAppShell(
 
     val planModeEnabled by chatViewModel.planModeEnabled.collectAsStateWithLifecycle()
     val pendingPlanProposal by chatViewModel.pendingPlanProposal.collectAsStateWithLifecycle()
+    val autoTodos by chatViewModel.autoTodos.collectAsStateWithLifecycle()
     val firstProjectStoragePromptVisible by chatViewModel.firstProjectStoragePromptVisible.collectAsStateWithLifecycle()
     val restoredComposerDraft by chatViewModel.restoredComposerDraft.collectAsStateWithLifecycle()
     val activeStepExecution by chatViewModel.activeStepExecution.collectAsStateWithLifecycle()
@@ -823,6 +824,7 @@ fun AioAppShell(
                                     )
                                 },
                                 planModeEnabled = planModeEnabled,
+                                autoTodos = autoTodos,
                                 onTogglePlanMode = { chatViewModel.togglePlanMode() },
                                 pendingPlanProposal = pendingPlanProposal,
                                 onRevisePlan = { feedback ->

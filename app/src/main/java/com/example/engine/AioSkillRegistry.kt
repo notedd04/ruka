@@ -93,18 +93,18 @@ object AioSkillRegistry {
         ),
         AioDomainSkill(
             id = "motion_director",
-            title = "Motion Graphics, Showreel & Timeline Director",
+            title = "Muse Motion 3.0 Director & Kinetic Sequence",
             category = ArtifactCategory.ANIMATION_MOTION,
             keywords = Regex(
-                """\b(?:motion\s*graphics?|showreel|reel|launch\s*video|product\s*video|title\s*sequence|intro\s*animation|kinetic\s*type|kinetic\s*typography|roast\s*battle|roller\s*coaster|style\s*shift|storyboard|cutscene|trailer|promo\s*video|timeline\s*animation|choreograph(?:y|ed)?|transition(?:s)?|lyric\s*video)\b""",
+                """\b(?:muse(?:\s*motion)?|living\s*ink|motion\s*graphics?|showreel|reel|launch\s*video|product\s*video|title\s*sequence|intro\s*animation|kinetic\s*type|kinetic\s*typography|roast\s*battle|roller\s*coaster|style\s*shift|storyboard|cutscene|trailer|promo\s*video|timeline\s*animation|choreograph(?:y|ed)?|transition(?:s)?|lyric\s*video)\b""",
                 RegexOption.IGNORE_CASE
             ),
             instructions = """
-                - Build a true **multi-beat directed sequence** using `aio.timeline([{at, dur, ease, onStart, onUpdate}], {loop, onDone})` with explicit Play/Pause/Scrub/Restart controls, beat counter, and aspect toggle (`16:9` / `9:16`).
-                - Plan 4–6 distinct visual beats (Hook 0–2s → Escalation → Signature Morph/Style Shift → Peak Climax → Clean End Card/CTA) using bold kinetic typography, masked reveals, parallax layers, camera whip-pans/zooms, and rhythm-matched cuts.
-                - Use intentional palette shifts per beat (e.g., daylight editorial → ink blueprint → crisp pixel → high-contrast climax) with zero muddy neon gradients or static text fades.
-                - Sync procedural WebAudio hits (`aio.sfx.fx`) to every beat transition and camera impact, and honor `prefers-reduced-motion` cleanly.
-                - Keep frame 1 visually arresting with immediate motion and crisp safe-area HUD padding (`env(safe-area-inset-top/bottom)`).
+                - Use **Muse Motion 3.0** (`window.Muse` or ESM `import ... from 'muse-motion'`, pre-bundled offline) for vector motion, living-ink lettering, morphs, torn-paper transitions, and tactile cel/wireframe 3D solids — OR `aio.timeline` + Canvas2D/SVG when a custom renderer fits better.
+                - Start from the user's brief (never copy `riot`/`posters` demos): craft a custom `{ size, seed, seamless: true, scenes }` document (or `Muse.direct(words, { seed })` tweaked via `Muse.seedBlock` / `Muse.defineSeed`) with subject-authentic colours, custom SVG `path` (`d` strings) or shapes (`super`, `sigil`, `spike`, `flower`, `blob`, `eye`, `spiral`), and `text` (`lowercase: true` or display caps with `stretch`/`tall`/`slant`).
+                - One clear idea per piece: pair ONE deliberate brush (`solid|ink|sketch|dots`) + ONE fill (`halftone|hatch|cross|scribble|echo|flat`) + ONE main movement (`boil`, `squish`, `bend`, `wave`, `twist`, `pulse`, `glitch`), optionally accented by `misprint` inks or 3D depth (`solid` + `style: 'cel'|'wire'|'dots'`, `turn`, `spin3d`, `depth`).
+                - Choreograph beginning, middle, and end: match layer `id`s across scenes so forms morph organically (`seamless: true`), animate via `keys: [{ at, x, y, scale, rotate, opacity, color, ease }]`, `along` SVG travel paths (+ `orient: true`), `enter` (`draw|slam|burst`) & `exit` (`fade|shrink|drop|undraw`), and tactile scene cuts (`flood|tear|slices|shutter|diagonal|blinds|checker`).
+                - Validate before playback (`const errs = Muse.validate(doc)`) and mount `Muse.createPlayer(stageEl, doc, { touch: 'push'|'pinch'|'swirl' })` with crisp mobile Play/Pause, scene-jump/scrub bar, and SVG snapshot (`player.svg()`) / WebAudio hits (`aio.sfx.fx`).
             """.trimIndent()
         ),
         AioDomainSkill(
@@ -173,18 +173,17 @@ object AioSkillRegistry {
         ),
         AioDomainSkill(
             id = "vector_motion_and_rigs",
-            title = "Vector Animation, SVG Morphing, Rigs & Curated Libs",
+            title = "Vector Animation, Muse Motion 3, SVG Morphing & Rigs",
             category = ArtifactCategory.ANIMATION_MOTION,
             keywords = Regex(
-                """\b(?:vector\s*anim(?:ation)?|svg\s*(?:morph|anim(?:ation)?|draw|logo)|morph(?:ing)?|path\s*morph|gsap|morphsvg|drawsvg|splittext|anime\.?js|flubber|rive|lottie|dotlottie|rough\.?js|paper\.?js|two\.?js|pixi\.?js|vector\s*rig|bone\s*rig|ik\s*rig|stroke\s*reveal|bezier|spring\s*physics)\b""",
+                """\b(?:vector\s*anim(?:ation)?|svg\s*(?:morph|anim(?:ation)?|draw|logo)|morph(?:ing)?|path\s*morph|gsap|morphsvg|drawsvg|splittext|anime\.?js|flubber|rive|lottie|dotlottie|rough\.?js|paper\.?js|two\.?js|pixi\.?js|vector\s*rig|bone\s*rig|ik\s*rig|stroke\s*reveal|bezier|spring\s*physics|muse\s*vector)\b""",
                 RegexOption.IGNORE_CASE
             ),
             instructions = """
-                - Use AIO's **100% offline `aio.vector`** engine first: `drawPath(el, ms, opts)` stroke draw-on, `morph(fromD, toD)` / `animateMorph` for arbitrary SVG path interpolation, `spring({stiffness, damping})` damped physics, and `rig(joints)` with parent-child bone transforms and `sway()` secondary motion.
-                - When online power adds major craft (and target is not `poki`), optionally declare verified `@lib` packages: `gsap` (3.13 + free `MorphSVGPlugin`, `DrawSVGPlugin`, `SplitText`, `ScrollTrigger`), `anime` (v4), `flubber` (0.4), `rive`, `dotlottie`, `rough`, `paper`, `two`, or `pixi` (v8). Always guard CDN calls with graceful offline fallback!
-                - Pair crisp `viewBox` SVG geometry or DPR-scaled Canvas2D with `aio.timeline` beat choreography, Play/Pause/Scrub/Speed/Loop controls, and clean SVG/PNG snapshot export (`AIO.files.save`).
-                - Never substitute static PNGs or boxy placeholders for expressive curves, easing overshoot, squash-and-stretch, or follow-through.
-                - Honor `prefers-reduced-motion` cleanly and maintain crisp contrast across both light paper and dark studio canvases.
+                - Prefer **Muse Motion 3.0** (`window.Muse` or `'muse-motion'`, 100% offline) for multi-scene living-ink vector motion, SVG `path` morphing across matching `id`s, halftone/hatch/cross/echo fills, `ink`/`sketch` strokes, `along` path travel, `solids` (`torus`, `knot`, `sphere`, `ribbon`, `wave`, `vase`), `touch` jelly physics (`push|pinch|swirl`), `validate(doc)`, and crisp `toSVG(frame)` / `player.svg()` export.
+                - For custom DOM SVG rigs or game character joints, pair with AIO's built-in `aio.vector` (`drawPath`, `morph`, `animateMorph`, `spring`, `rig` with `sway`) or Canvas2D + `aio.timeline`.
+                - When online power adds major craft (and target is not `poki`), optionally declare `@lib` (`gsap`, `anime`, `flubber`, `rough`, `paper`, `two`, `pixi`) with clean offline fallback.
+                - Expose simple, tactile playback controls (Play/Pause, timeline scrubber, SVG export via `AIO.files.save` or download) with safe-area padding and `prefers-reduced-motion` respect.
             """.trimIndent()
         ),
         AioDomainSkill(
@@ -328,11 +327,11 @@ object AioSkillRegistry {
                 lines += "- Craft & Controls: Crisp editorial surface, `tabular-nums` live telemetry, >=48px targets, `aio.confirm` before cleanup."
             }
             isVector || isMotion -> {
-                lines += "- Hook: Frame 1 moves immediately with bold typography/vector silhouette."
-                lines += "- Vector & Libs: Prefer offline `aio.vector` (drawPath, morph, spring, rig) + optional `@lib gsap,flubber,rough,paper,two,rive,dotlottie,pixi`."
-                lines += "- Choreography: 4–6 distinct beats via `aio.timeline`, deliberate palette shifts, sound-synced `aio.sfx.fx`, Play/Pause/Scrub/Restart."
-                lines += "- Motion Craft: anticipate, overshoot and settle (`aio.vector.spring` or eased keys, no linear moves), offset secondary parts, one focal action per beat."
-                lines += "- Export: Declare `@aspect 16:9` (or `9:16` if vertical/reel) and `@fps 60`."
+                lines += "- Single File: Output ONE complete ```html or ```aio artifact directly — NO project folder, NO `dusk_scaffold`, NO Plan Mode pause."
+                lines += "- Muse Motion 3.0 (`window.Muse` or ESM `'muse-motion'`, pre-bundled offline): author original scenes for the brief (`path` SVG contours, `shapes`, `text` w/ `lowercase`/slant/stretch, or 3D `solid` w/ `cel|wire|dots` + `turn`/`spin3d`/`depth`, or `Muse.direct` + `seedBlock` tweaks)."
+                lines += "- DOM/SVG Rigs & Morphs: pair with `aio.vector` (`drawPath`, `morph`, `animateMorph`, `spring`, `rig`) or `aio.motion` (`gsap` / `anime`) when custom SVG morphing or skeletal rigs fit better."
+                lines += "- Discipline: one ink/brush style (`solid|ink|sketch|dots`), one fill (`flat|halftone|hatch|cross|scribble|echo`), one cohesive motion language (`fx`, `keys`, `along` + `orient`, `exit`, and matching `id` morphs across scenes)."
+                lines += "- Polish & Player: always validate (`Muse.validate(doc)`), mount `Muse.createPlayer(el, doc, { touch: 'push'|'pinch'|'swirl' })`, expose clean Play/Pause/Scrub/SVG export, and sync optional `aio.sfx.fx` hits."
             }
             else -> {
                 lines += "- Hook: Animated live stage behind a crisp `Tap to Start` button with unmistakable first-10s objective."

@@ -47,10 +47,19 @@ object LegacyHtmlNormalizer {
 
     private const val THREE_MODULE_VENDOR_URL = "https://aio.ark.local/vendor/three/three.module.min.js"
     private const val THREE_ADDONS_VENDOR_URL = "https://aio.ark.local/vendor/three/jsm/"
+    private const val MUSE_MOTION_VENDOR_URL = "https://aio.ark.local/vendor/muse-motion.global.js"
+    private const val MUSE_MOTION_MODULE_VENDOR_URL = "https://aio.ark.local/vendor/muse-motion.js"
 
     private val GENERIC_TITLES = setOf("aio creation", "interactive app", "untitled", "typescript app")
+    private val MUSE_USAGE_REGEX = Regex(
+        """\b(?:window\.)?Muse\s*\.\s*(?:createPlayer|compile|validate|drawCanvas|toSVG|direct|seedBlock|fromBlock|defineSeed|seedOptions|shapes|solids|shadeSolid|project|modifiers|brushes|fills|transitions|parsePath|textContours|supported|morph|pair|POINTS|warpGL|riot|posters|swatches|deform|imageSource|loadImage|keyframes|route|KEYED|ease|clamp|lerp|mix|hash|noise|length|resample|bounds|TAU)\b|muse-motion(?:\.global)?\.js""",
+        RegexOption.IGNORE_CASE
+    )
     private val BARE_THREE_IMPORT_REGEX = Regex(
-        """(?:import|export)\s*(?:[\w*{}\s,]+\s+from\s+)?['"]three(?:/addons/[^'"]*)?['"]|import\s*\(\s*['"]three(?:/addons/[^'"]*)?['"]\s*\)"""
+        """(?:import|export)\s*(?:[\w*{}\s,]+\bfrom\s*)?['"]three(?:/addons/[^'"]*)?['"]|import\s*\(\s*['"]three(?:/addons/[^'"]*)?['"]\s*\)"""
+    )
+    private val BARE_MUSE_IMPORT_REGEX = Regex(
+        """(?:import|export)\s*(?:[\w*{}\s,]+\bfrom\s*)?['"]muse-motion(?:/(?:engine|react))?['"]|import\s*\(\s*['"]muse-motion(?:/(?:engine|react))?['"]\s*\)"""
     )
     private val SCRIPT_BLOCK_REGEX = Regex(
         """<script(\b[^>]*)>([\s\S]*?)</script>""",
@@ -336,7 +345,8 @@ object LegacyHtmlNormalizer {
     }
 
     private fun detectAndInjectThreeImportMap(html: String): String {
-        var needsImportMap = false
+        var needsThreeImportMap = false
+        var needsMuseImportMap = false
         val rewritten = SCRIPT_BLOCK_REGEX.replace(html) { m ->
             val attrs = m.groupValues[1]
             val body = m.groupValues[2]
@@ -351,8 +361,10 @@ object LegacyHtmlNormalizer {
                 cleanBody = CodeSyntaxAuditor.transpileTypeScriptToJs(cleanBody)
             }
             val hasBareThree = BARE_THREE_IMPORT_REGEX.containsMatchIn(cleanBody)
-            if (hasBareThree) {
-                needsImportMap = true
+            val hasBareMuse = BARE_MUSE_IMPORT_REGEX.containsMatchIn(cleanBody)
+            if (hasBareThree) needsThreeImportMap = true
+            if (hasBareMuse) needsMuseImportMap = true
+            if (hasBareThree || hasBareMuse) {
                 val newAttrs = if (attrs.contains("type=", ignoreCase = true)) {
                     attrs
                 } else {
@@ -363,17 +375,45 @@ object LegacyHtmlNormalizer {
                 "<script$attrs>$cleanBody</script>"
             }
         }
-        if (!needsImportMap) {
-            return rewritten
+        val needsMuseGlobal = MUSE_USAGE_REGEX.containsMatchIn(rewritten) &&
+            !rewritten.contains("muse-motion.global.js", ignoreCase = true)
+        val withMuse = if (needsMuseGlobal) {
+            val museTag = """<script src="$MUSE_MOTION_VENDOR_URL"></script>"""
+            when {
+                rewritten.contains("</head>", ignoreCase = true) ->
+                    rewritten.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "$museTag\n</head>")
+                rewritten.contains("<body", ignoreCase = true) ->
+                    rewritten.replaceFirst(Regex("<body\\b", RegexOption.IGNORE_CASE), "$museTag\n<body")
+                else -> "$museTag\n$rewritten"
+            }
+        } else {
+            rewritten
         }
+        if (!needsThreeImportMap && !needsMuseImportMap) {
+            return withMuse
+        }
+        return injectVendorImportMapTag(withMuse, includeThree = needsThreeImportMap, includeMuse = needsMuseImportMap)
+    }
+
+    private fun injectVendorImportMapTag(
+        rewritten: String,
+        includeThree: Boolean,
+        includeMuse: Boolean
+    ): String {
         val importMapRegex = Regex("""(<script\b[^>]*type\s*=\s*["']importmap["'][^>]*>)([\s\S]*?)(</script>)""", RegexOption.IGNORE_CASE)
         val existingMap = importMapRegex.find(rewritten)
         if (existingMap != null) {
             val merged = runCatching {
                 val root = org.json.JSONObject(existingMap.groupValues[2].trim().ifBlank { "{}" })
                 val imports = root.optJSONObject("imports") ?: org.json.JSONObject().also { root.put("imports", it) }
-                if (!imports.has("three")) imports.put("three", THREE_MODULE_VENDOR_URL)
-                if (!imports.has("three/addons/")) imports.put("three/addons/", THREE_ADDONS_VENDOR_URL)
+                if (includeThree) {
+                    if (!imports.has("three")) imports.put("three", THREE_MODULE_VENDOR_URL)
+                    if (!imports.has("three/addons/")) imports.put("three/addons/", THREE_ADDONS_VENDOR_URL)
+                }
+                if (includeMuse) {
+                    if (!imports.has("muse-motion")) imports.put("muse-motion", MUSE_MOTION_MODULE_VENDOR_URL)
+                    if (!imports.has("muse-motion/engine")) imports.put("muse-motion/engine", MUSE_MOTION_MODULE_VENDOR_URL)
+                }
                 existingMap.groupValues[1] + root.toString().replace("\\/", "/") + existingMap.groupValues[3]
             }.getOrNull()
             if (merged != null) {
@@ -381,7 +421,17 @@ object LegacyHtmlNormalizer {
             }
             return rewritten
         }
-        val importMapTag = """<script type="importmap">{"imports":{"three":"$THREE_MODULE_VENDOR_URL","three/addons/":"$THREE_ADDONS_VENDOR_URL"}}</script>"""
+        val entries = buildList {
+            if (includeThree) {
+                add(""""three":"$THREE_MODULE_VENDOR_URL"""")
+                add(""""three/addons/":"$THREE_ADDONS_VENDOR_URL"""")
+            }
+            if (includeMuse) {
+                add(""""muse-motion":"$MUSE_MOTION_MODULE_VENDOR_URL"""")
+                add(""""muse-motion/engine":"$MUSE_MOTION_MODULE_VENDOR_URL"""")
+            }
+        }
+        val importMapTag = """<script type="importmap">{"imports":{${entries.joinToString(",")}}}</script>"""
         return when {
             rewritten.contains("</head>", ignoreCase = true) ->
                 replaceFirstLiteral(rewritten, Regex("</head>", RegexOption.IGNORE_CASE)) { "$importMapTag</head>" }

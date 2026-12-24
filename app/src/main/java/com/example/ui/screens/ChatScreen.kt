@@ -469,6 +469,7 @@ fun ChatScreen(
     messageAttachments: Map<String, List<ChatAttachmentEntity>> = emptyMap(),
     onProceedPlan: () -> Unit = {},
     planModeEnabled: Boolean = false,
+    autoTodos: List<com.example.engine.AutoTodoItem> = emptyList(),
     onTogglePlanMode: () -> Unit = {},
     pendingPlanProposal: PlanProposalUi? = null,
     onRevisePlan: (feedback: String) -> Unit = {},
@@ -1478,7 +1479,7 @@ fun ChatScreen(
                                                             }
                                                         },
                                                         modifier = Modifier
-                                                            .size(28.dp)
+                                                            .size(48.dp)
                                                             .testTag("chat_pasted_chip_copy_btn")
                                                     ) {
                                                         Icon(
@@ -1619,13 +1620,15 @@ fun ChatScreen(
                                         isStreaming = false,
                                         messageKey = msg.id,
                                         elapsedSeconds = turnElapsedSec,
-                                        onOpenSummarySheet = {
-                                            summarySheetConfig = SummarySheetConfig(
-                                                isStreaming = false,
-                                                reasoningTrace = msg.reasoningTrace,
-                                                content = msg.content
-                                            )
-                                        }
+                                        onOpenTimelineSheet = if (agentEvents.isNotEmpty() || roadmapState != null) {
+                                            {
+                                                summarySheetConfig = SummarySheetConfig(
+                                                    isStreaming = false,
+                                                    reasoningTrace = msg.reasoningTrace,
+                                                    content = msg.content
+                                                )
+                                            }
+                                        } else null
                                     )
                                 }
 
@@ -1849,51 +1852,19 @@ fun ChatScreen(
                                     streamingContent = streamingContent,
                                     isStreaming = true,
                                     activeToolStatus = activeToolStatus,
+                                    autoTodos = autoTodos,
                                     messageKey = "active_stream_${messages.size}",
                                     waitingModelLabel = waitingLabel,
-                                    focusingStepHint = roadmapState?.takeIf { it.planPoints.isNotEmpty() }?.focusingOnStep,
-                                    onOpenSummarySheet = {
-                                        summarySheetConfig = SummarySheetConfig(
-                                            isStreaming = true,
-                                            reasoningTrace = streamingReasoning,
-                                            content = streamingContent
-                                        )
-                                    }
-                                )
-
-                                val activeStep = activeStepExecution
-                                if (activeStep != null) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("active_step_sequencer_badge")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.primary)
-                                            )
-                                            Text(
-                                                text = "Step ${activeStep.stepIndex}/${activeStep.totalSteps} · ${activeStep.pointId} · ${activeStep.title}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
+                                    onOpenTimelineSheet = if (agentEvents.isNotEmpty() || roadmapState != null) {
+                                        {
+                                            summarySheetConfig = SummarySheetConfig(
+                                                isStreaming = true,
+                                                reasoningTrace = streamingReasoning,
+                                                content = streamingContent
                                             )
                                         }
-                                    }
-                                }
+                                    } else null
+                                )
 
                                 val isImageGenTool = remember(activeToolStatus) {
                                     val lower = activeToolStatus.orEmpty().lowercase()
@@ -1901,6 +1872,7 @@ fun ChatScreen(
                                         lower.contains("generate_image") ||
                                             lower.contains("create_image") ||
                                             lower.contains("image_generation") ||
+                                            lower.contains("creating artwork") ||
                                             lower.startsWith("running generate_image") ||
                                             lower.startsWith("auto-running generate_image")
                                         )
@@ -1925,9 +1897,8 @@ fun ChatScreen(
                                         streamingReasoning.contains("offload_codespace", ignoreCase = true) ||
                                         streamingContent.contains("<tool_call", ignoreCase = true)
                                 }
-                                val showUnifiedDraftCard = roadmapState != null || isImageGenTool ||
-                                    (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank())
-                                if (isImageGenTool && roadmapState == null) {
+                                val showUnifiedDraftCard = isImageGenTool
+                                if (isImageGenTool) {
                                     DotMatrixDraftCard(
                                         progressPercent = 54,
                                         draftTitle = "Creating Artwork",
@@ -1936,40 +1907,6 @@ fun ChatScreen(
                                         lifecycleHint = ThumbnailLifecycleState.PROVISIONAL,
                                         syncCursor = syncCursor
                                     )
-                                } else if (roadmapState != null) {
-                                    DotMatrixDraftCard(
-                                        progressPercent = roadmapState.progressPercent,
-                                        draftTitle = roadmapState.focusingOnStep,
-                                        kindLabel = roadmapState.phase.label.uppercase(),
-                                        roadmapState = roadmapState,
-                                        syncCursor = syncCursor,
-                                        onProceedPlan = onProceedPlan,
-                                        onRetryBlockedPoint = onRetryBlockedPoint,
-                                        onSkipBlockedPoint = onSkipBlockedPoint,
-                                        onEditPlanPoint = onEditPlanPoint,
-                                        onRevertPlanChange = onRevertPlanChange,
-                                        onAskAboutBlockedPoint = { blockedPt ->
-                                            onSendMessage("Help resolve blocked step ${blockedPt.id} (${blockedPt.title}): ${blockedPt.reason}")
-                                        }
-                                    )
-                                } else if (earlyIntendedCategory != null && !hasStreamingCreationFence && !isOffloadOrToolStreaming && streamingReasoning.isNotBlank()) {
-                                    val stagedSnapshot = remember(streamingReasoning, streamingContent, earlyIntendedCategory, latestPromptForDraft) {
-                                        AioStagedCreationEngine.assessLiveProgress(
-                                            reasoningTrace = streamingReasoning,
-                                            streamingContent = streamingContent,
-                                            category = earlyIntendedCategory,
-                                            promptHint = latestPromptForDraft
-                                        )
-                                    }
-                                    if (stagedSnapshot.hasActiveDrafting) {
-                                        DotMatrixDraftCard(
-                                            progressPercent = stagedSnapshot.progressPercent,
-                                            draftTitle = "",
-                                            kindLabel = earlyIntendedCategory.badge,
-                                            categoryHint = earlyIntendedCategory,
-                                            syncCursor = syncCursor
-                                        )
-                                    }
                                 }
 
                                 val liveConfirmations = remember(activeConfirmationMessageId, toolConfirmations) {
@@ -2031,19 +1968,7 @@ fun ChatScreen(
                         }
                     }
 
-                    val inlineProposal = pendingPlanProposal?.takeIf {
-                        activeConversationId == null || it.conversationId == activeConversationId
-                    }
-                    if (!isGenerating && inlineProposal != null) {
-                        item(key = "inline_plan_proposal_${inlineProposal.projectId}_${inlineProposal.title}") {
-                            InlinePlanProposalCard(
-                                proposal = inlineProposal,
-                                onDismiss = onDismissPlanProposal,
-                                onRevisePlan = onRevisePlan,
-                                onProceedPlan = onProceedPlan
-                            )
-                        }
-                    }
+                    // Blocking Plan Mode approval cards are frozen in favor of direct execution & auto-todos.
 
                     if (offloadTasks.isNotEmpty()) {
                         items(offloadTasks, key = { "offload_${it.taskId}" }) { task ->
@@ -2376,13 +2301,7 @@ fun ChatScreen(
                             },
                             testTag = "chat_enhance_prompt_btn"
                         )
-                        ComposerToolTile(
-                            icon = Icons.Outlined.Assignment,
-                            label = if (planModeEnabled) "Plan (ON)" else stringResource(R.string.composer_toggle_plan),
-                            active = planModeEnabled,
-                            onClick = onTogglePlanMode,
-                            testTag = "chat_plan_mode_toggle"
-                        )
+                        // Plan Mode toggle frozen — AIO now tracks steps automatically via compact auto-todos.
                         ComposerToolTile(
                             icon = Icons.Outlined.Terminal,
                             label = stringResource(R.string.composer_open_dusk),
@@ -2408,8 +2327,8 @@ fun ChatScreen(
                 }
             }
 
-            // One slim row of active mode chips above the input, always visible independently of inline plan cards
-            if (planModeEnabled || highThinkingEnabled || searchGroundingEnabled) {
+            // One slim row of active mode chips above the input (Plan Mode chip frozen)
+            if (highThinkingEnabled || searchGroundingEnabled) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2419,42 +2338,6 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (planModeEnabled) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clickable { onTogglePlanMode() }
-                                .testTag("chat_mode_chip_plan")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                )
-                                Text(
-                                    text = "Plan",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Turn off plan mode",
-                                    modifier = Modifier.size(14.dp),
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
-                    }
                     if (highThinkingEnabled) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -2801,7 +2684,6 @@ fun ChatScreen(
                             ) {
                                 if (composerInput.isEmpty()) {
                                     val hint = when {
-                                        planModeEnabled -> "Describe what you want to plan…"
                                         searchGroundingEnabled -> "Search the web and ask…"
                                         else -> "Message AIO…"
                                     }
