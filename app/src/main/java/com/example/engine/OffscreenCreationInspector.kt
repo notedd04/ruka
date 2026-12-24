@@ -275,7 +275,7 @@ object OffscreenCreationInspector {
                                     val mime = ProjectWebViewLoader.mimeTypeForPath(bundledPath)
                                     val stream = runCatching { context.applicationContext.assets.open(bundledPath) }.getOrNull()
                                     if (stream != null) {
-                                        val cors = ProjectWebViewLoader.corsHeadersForSlug(preflight?.manifest?.slug)
+                                        val cors = ProjectWebViewLoader.corsHeadersForVendorAsset()
                                         return WebResourceResponse(mime, "UTF-8", 200, "OK", cors, stream)
                                     }
                                 }

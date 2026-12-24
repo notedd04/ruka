@@ -58,8 +58,23 @@ object LegacyHtmlNormalizer {
     private val BARE_THREE_IMPORT_REGEX = Regex(
         """(?:import|export)\s*(?:[\w*{}\s,]+\bfrom\s*)?['"]three(?:/addons/[^'"]*)?['"]|import\s*\(\s*['"]three(?:/addons/[^'"]*)?['"]\s*\)"""
     )
+    private val MUSE_SPECIFIER_PATTERN =
+        """(?:https?://(?:cdn\.jsdelivr\.net|unpkg\.com|esm\.sh|cdn\.skypack\.dev)/[^'"]*muse-motion[^'"]*|\.{0,2}/(?:[^'"\s]*/)?(?:muse-motion(?:\.global)?(?:\.min)?\.m?js|muse(?:-motion)?/(?:src/)?engine\.m?js)|muse-motion(?:/(?:engine|react|global|dist/[^'"]*|src/[^'"]*))?)"""
     private val BARE_MUSE_IMPORT_REGEX = Regex(
-        """(?:import|export)\s*(?:[\w*{}\s,]+\bfrom\s*)?['"]muse-motion(?:/(?:engine|react))?['"]|import\s*\(\s*['"]muse-motion(?:/(?:engine|react))?['"]\s*\)"""
+        """(?:import|export)\s*(?:[\w*{}\s,]+\bfrom\s*)?['"]$MUSE_SPECIFIER_PATTERN['"]|import\s*\(\s*['"]$MUSE_SPECIFIER_PATTERN['"]\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MUSE_FROM_SPECIFIER_REGEX = Regex(
+        """(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)(['"])$MUSE_SPECIFIER_PATTERN(['"])""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MUSE_REQUIRE_REGEX = Regex(
+        """\brequire\s*\(\s*['"]$MUSE_SPECIFIER_PATTERN['"]\s*\)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val MUSE_SCRIPT_SRC_TAG_REGEX = Regex(
+        """(<script\b[^>]*\bsrc\s*=\s*)(['"])[^'"]*muse-motion[^'"]*\2([^>]*>)""",
+        RegexOption.IGNORE_CASE
     )
     private val SCRIPT_BLOCK_REGEX = Regex(
         """<script(\b[^>]*)>([\s\S]*?)</script>""",
@@ -126,6 +141,19 @@ object LegacyHtmlNormalizer {
         val upgraded = detectAndInjectThreeImportMap(baseDoc)
         val cat = inferCategory("", "", upgraded)
         return instrumentHtml(upgraded, cat)
+    }
+
+    /** Returns true when HTML represents a Muse Motion / vector / canvas animation stage rather than an app or website. */
+    fun isMotionStageHtml(html: String, category: CreationCategory? = null): Boolean {
+        if (category == CreationCategory.MOTION_GRAPHIC) return true
+        val lower = html.lowercase()
+        return lower.contains("muse-motion") ||
+            lower.contains("window.muse") ||
+            lower.contains("muse.createplayer") ||
+            lower.contains("muse.direct") ||
+            lower.contains("muse.drawcanvas") ||
+            lower.contains("aio.motionstage") ||
+            lower.contains("aio.vector.createmotion")
     }
 
     fun buildLegacyBundle(
@@ -201,6 +229,7 @@ object LegacyHtmlNormalizer {
                     <title>$safeTitle</title>
                     </head>
                     <body>
+                    <div id="stage" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;"></div>
                     <canvas id="app" style="width:100vw;height:100vh;display:block;"></canvas>
                     <script>
                     ${js.replace(Regex("</script", RegexOption.IGNORE_CASE), "<\\/script")}$sdkComment
@@ -222,6 +251,7 @@ object LegacyHtmlNormalizer {
                     <title>$safeTitle</title>
                     </head>
                     <body>
+                    <div id="stage" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;"></div>
                     <canvas id="app" style="width:100vw;height:100vh;display:block;"></canvas>
                     <script>
                     ${js.replace(Regex("</script", RegexOption.IGNORE_CASE), "<\\/script")}
@@ -347,7 +377,18 @@ object LegacyHtmlNormalizer {
     private fun detectAndInjectThreeImportMap(html: String): String {
         var needsThreeImportMap = false
         var needsMuseImportMap = false
-        val rewritten = SCRIPT_BLOCK_REGEX.replace(html) { m ->
+        var needsMuseGlobalFromRequire = false
+        // Rewrite any external/relative <script src="...muse-motion..."> directly to the offline bundled asset.
+        val normalizedSrcHtml = MUSE_SCRIPT_SRC_TAG_REGEX.replace(html) { m ->
+            val prefix = m.groupValues[1]
+            val quote = m.groupValues[2]
+            val rest = m.groupValues[3]
+            val isModule = prefix.contains("type=", ignoreCase = true) && prefix.contains("module", ignoreCase = true) ||
+                rest.contains("type=", ignoreCase = true) && rest.contains("module", ignoreCase = true)
+            val targetUrl = if (isModule) MUSE_MOTION_MODULE_VENDOR_URL else MUSE_MOTION_VENDOR_URL
+            "$prefix$quote$targetUrl$quote$rest"
+        }
+        val rewritten = SCRIPT_BLOCK_REGEX.replace(normalizedSrcHtml) { m ->
             val attrs = m.groupValues[1]
             val body = m.groupValues[2]
             if (attrs.contains("importmap", ignoreCase = true) ||
@@ -360,8 +401,18 @@ object LegacyHtmlNormalizer {
             if (CodeSyntaxAuditor.looksLikeTypeScript(cleanBody)) {
                 cleanBody = CodeSyntaxAuditor.transpileTypeScriptToJs(cleanBody)
             }
+            if (MUSE_REQUIRE_REGEX.containsMatchIn(cleanBody)) {
+                cleanBody = MUSE_REQUIRE_REGEX.replace(cleanBody, "(window.Muse)")
+                needsMuseGlobalFromRequire = true
+            }
             val hasBareThree = BARE_THREE_IMPORT_REGEX.containsMatchIn(cleanBody)
             val hasBareMuse = BARE_MUSE_IMPORT_REGEX.containsMatchIn(cleanBody)
+            if (hasBareMuse) {
+                // Canonicalize relative/CDN/subpath Muse imports to bare 'muse-motion' resolved by our importmap.
+                cleanBody = MUSE_FROM_SPECIFIER_REGEX.replace(cleanBody) { sm ->
+                    "${sm.groupValues[1]}${sm.groupValues[2]}muse-motion${sm.groupValues[3]}"
+                }
+            }
             if (hasBareThree) needsThreeImportMap = true
             if (hasBareMuse) needsMuseImportMap = true
             if (hasBareThree || hasBareMuse) {
@@ -375,16 +426,28 @@ object LegacyHtmlNormalizer {
                 "<script$attrs>$cleanBody</script>"
             }
         }
-        val needsMuseGlobal = MUSE_USAGE_REGEX.containsMatchIn(rewritten) &&
+        val needsMuseGlobal = (needsMuseGlobalFromRequire || MUSE_USAGE_REGEX.containsMatchIn(rewritten)) &&
             !rewritten.contains("muse-motion.global.js", ignoreCase = true)
+        val musePlayerHook = """<script data-aio-shim="muse-hook">(function(){function wrap(){if(window.Muse&&typeof window.Muse.createPlayer==='function'&&!window.Muse.__aioWrapped){var orig=window.Muse.createPlayer;window.__aioMusePlayers=window.__aioMusePlayers||[];window.Muse.createPlayer=function(){var p=orig.apply(this,arguments);if(p){window.__aioMusePlayers.push(p);window.__aioMusePlayer=p;try{window.dispatchEvent(new CustomEvent('aio:muse-ready'));}catch(_){}}return p;};window.Muse.__aioWrapped=true;}}wrap();document.addEventListener('DOMContentLoaded',wrap);})();</script>"""
         val withMuse = if (needsMuseGlobal) {
-            val museTag = """<script src="$MUSE_MOTION_VENDOR_URL"></script>"""
+            val museTag = """<script src="$MUSE_MOTION_VENDOR_URL"></script>$musePlayerHook"""
             when {
+                rewritten.contains("<head", ignoreCase = true) ->
+                    replaceFirstLiteral(rewritten, Regex("<head[^>]*>", RegexOption.IGNORE_CASE)) { "${it.value}\n$museTag" }
                 rewritten.contains("</head>", ignoreCase = true) ->
-                    rewritten.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "$museTag\n</head>")
+                    replaceFirstLiteral(rewritten, Regex("</head>", RegexOption.IGNORE_CASE)) { "$museTag\n</head>" }
                 rewritten.contains("<body", ignoreCase = true) ->
-                    rewritten.replaceFirst(Regex("<body\\b", RegexOption.IGNORE_CASE), "$museTag\n<body")
+                    replaceFirstLiteral(rewritten, Regex("<body\\b", RegexOption.IGNORE_CASE)) { "$museTag\n${it.value}" }
                 else -> "$museTag\n$rewritten"
+            }
+        } else if (rewritten.contains("muse-motion.global.js", ignoreCase = true) && !rewritten.contains("data-aio-shim=\"muse-hook\"")) {
+            when {
+                rewritten.contains("<script", ignoreCase = true) && rewritten.contains("muse-motion.global.js", ignoreCase = true) ->
+                    replaceFirstLiteral(
+                        rewritten,
+                        Regex("""<script\b[^>]*muse-motion\.global\.js[^>]*>\s*</script>""", RegexOption.IGNORE_CASE)
+                    ) { "${it.value}$musePlayerHook" }
+                else -> rewritten
             }
         } else {
             rewritten
@@ -413,6 +476,8 @@ object LegacyHtmlNormalizer {
                 if (includeMuse) {
                     if (!imports.has("muse-motion")) imports.put("muse-motion", MUSE_MOTION_MODULE_VENDOR_URL)
                     if (!imports.has("muse-motion/engine")) imports.put("muse-motion/engine", MUSE_MOTION_MODULE_VENDOR_URL)
+                    if (!imports.has("muse-motion/global")) imports.put("muse-motion/global", MUSE_MOTION_MODULE_VENDOR_URL)
+                    if (!imports.has("muse-motion/dist/muse-motion.js")) imports.put("muse-motion/dist/muse-motion.js", MUSE_MOTION_MODULE_VENDOR_URL)
                 }
                 existingMap.groupValues[1] + root.toString().replace("\\/", "/") + existingMap.groupValues[3]
             }.getOrNull()
@@ -429,15 +494,18 @@ object LegacyHtmlNormalizer {
             if (includeMuse) {
                 add(""""muse-motion":"$MUSE_MOTION_MODULE_VENDOR_URL"""")
                 add(""""muse-motion/engine":"$MUSE_MOTION_MODULE_VENDOR_URL"""")
+                add(""""muse-motion/global":"$MUSE_MOTION_MODULE_VENDOR_URL"""")
+                add(""""muse-motion/dist/muse-motion.js":"$MUSE_MOTION_MODULE_VENDOR_URL"""")
             }
         }
+        // HTML spec requires <script type="importmap"> to appear BEFORE any <script type="module">!
         val importMapTag = """<script type="importmap">{"imports":{${entries.joinToString(",")}}}</script>"""
         return when {
-            rewritten.contains("</head>", ignoreCase = true) ->
-                replaceFirstLiteral(rewritten, Regex("</head>", RegexOption.IGNORE_CASE)) { "$importMapTag</head>" }
             rewritten.contains("<head", ignoreCase = true) ->
-                replaceFirstLiteral(rewritten, Regex("<head[^>]*>", RegexOption.IGNORE_CASE)) { "${it.value}$importMapTag" }
-            else -> "$importMapTag$rewritten"
+                replaceFirstLiteral(rewritten, Regex("<head[^>]*>", RegexOption.IGNORE_CASE)) { "${it.value}\n$importMapTag" }
+            rewritten.contains("</head>", ignoreCase = true) ->
+                replaceFirstLiteral(rewritten, Regex("</head>", RegexOption.IGNORE_CASE)) { "$importMapTag\n</head>" }
+            else -> "$importMapTag\n$rewritten"
         }
     }
 
@@ -480,6 +548,14 @@ object LegacyHtmlNormalizer {
 
         val lower = out.lowercase()
         val hasCanvas = lower.contains("<canvas")
+        val hasMuseMotion = lower.contains("muse-motion") ||
+            lower.contains("window.muse") ||
+            lower.contains("muse.createplayer") ||
+            lower.contains("muse.direct") ||
+            lower.contains("muse.drawcanvas") ||
+            lower.contains("aio.motionstage")
+        val hasAnimatedSvg = lower.contains("<svg") &&
+            (lower.contains("<animate") || lower.contains("@keyframes") || lower.contains("requestanimationframe"))
         val sectionCount = Regex("""<section\b|<article\b|<main\b""", RegexOption.IGNORE_CASE).findAll(out).count()
         val hasScrollableStructure = sectionCount >= 2 || lower.contains("<article") || lower.contains("<form") ||
             category in setOf(
@@ -492,9 +568,18 @@ object LegacyHtmlNormalizer {
                 CreationCategory.QUIZ_FORM,
                 CreationCategory.PRESENTATION
             )
-        val isStageRuntime = hasCanvas &&
+        // Muse Motion creates <canvas> dynamically at runtime inside <div id="stage">, so treat it as stage even without a static <canvas> tag.
+        val isStageRuntime = (hasCanvas || hasMuseMotion || hasAnimatedSvg) &&
             !hasScrollableStructure &&
-            category in setOf(CreationCategory.GAME, CreationCategory.OPEN_WORLD, CreationCategory.SIMULATION, CreationCategory.MOTION_GRAPHIC)
+            (hasMuseMotion || category in setOf(CreationCategory.GAME, CreationCategory.OPEN_WORLD, CreationCategory.SIMULATION, CreationCategory.MOTION_GRAPHIC))
+
+        if (hasMuseMotion && !out.contains("id=\"stage\"", ignoreCase = true) && !out.contains("id='stage'", ignoreCase = true) && !out.contains("id=stage", ignoreCase = true)) {
+            if (out.contains("<body", ignoreCase = true)) {
+                out = replaceFirstLiteral(out, Regex("<body[^>]*>", RegexOption.IGNORE_CASE)) {
+                    "${it.value}\n<div id=\"stage\" style=\"width:100%;height:100%;display:flex;align-items:center;justify-content:center;\"></div>"
+                }
+            }
+        }
 
         val runtimeMode = if (isStageRuntime) "stage" else "responsive"
         if (!out.contains("data-aio-runtime=", ignoreCase = true)) {
@@ -504,7 +589,11 @@ object LegacyHtmlNormalizer {
         }
 
         val runtimeCss = if (isStageRuntime) {
-            """<style data-aio-shim="layout">html, body { touch-action: none; margin: 0; padding: 0; width: 100%; height: var(--aio-vh, 100dvh) !important; overflow: hidden; }</style>"""
+            if (hasMuseMotion) {
+                """<style data-aio-shim="layout">html, body { margin: 0; padding: 0; width: 100%; height: var(--aio-vh, 100dvh) !important; overflow: hidden; background: #05070E; } body { display: flex; flex-direction: column; align-items: center; justify-content: center; }</style>"""
+            } else {
+                """<style data-aio-shim="layout">html, body { touch-action: none; margin: 0; padding: 0; width: 100%; height: var(--aio-vh, 100dvh) !important; overflow: hidden; }</style>"""
+            }
         } else {
             """<style data-aio-shim="layout">html, body { margin: 0; padding: 0; max-width: 100vw; overflow-x: hidden; overflow-y: auto; }</style>"""
         }

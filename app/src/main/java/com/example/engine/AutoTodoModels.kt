@@ -178,8 +178,9 @@ object AutoTodoParser {
     }
 
     fun stripTraceMarker(trace: String): String {
-        if (!trace.contains("[[AUTO_TODOS_JSON:", ignoreCase = false)) return trace
-        return TRACE_TODO_MARKER_REGEX.replace(trace, "")
+        var out = TurnTimelineCodec.stripTraceMarker(trace)
+        if (!out.contains("[[AUTO_TODOS_JSON:", ignoreCase = false)) return out
+        return TRACE_TODO_MARKER_REGEX.replace(out, "")
             .replace(Regex("""\n{3,}"""), "\n\n")
             .trim()
     }

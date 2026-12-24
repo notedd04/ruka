@@ -198,6 +198,8 @@ const transitions={
  tear:(p,w,h,seed)=>{const x=lerp(-90,w+90,ease.snap(p)),edge=Array.from({length:41},(_,i)=>[x+(hash(i,seed)-.5)*110,h*i/40]);return[[[-20,0],...edge,[-20,h],[-20,0]]]},
  slices:(p,w,h,seed)=>Array.from({length:9},(_,i)=>{const q=ease.snap(Math.min(1,Math.max(0,p*1.6-hash(i,seed)*.6))),from=i%2?w:0;return rect(i%2?from-w*q:0,h*i/9,w*q,h/9+1)}),
  shutter:(p,w,h)=>Array.from({length:7},(_,i)=>rect(w*i/7,0,(w/7+1)*ease.inOut(p),h))};
+transitions.flow=transitions.flood;transitions.fade=transitions.cut;transitions.slide=transitions.diagonal;transitions.wipe=transitions.shutter;
+fills.solid=fills.flat;brushes.line=brushes.solid;brushes.pen=brushes.ink;
 
 
 /** Load a picture into an asset: {width,height,data,source}. Use it with createPlayer(el, doc, {assets:{photo}}). */
@@ -393,6 +395,8 @@ function warpGL(x,image,grid){
 
 /** Plays a document inside `el`. Throws on a bad document before touching the page. */
 function createPlayer(el,doc,{autoplay=true,loop=true,onScene,onEnd,onError,assets,touch=false}={}){
+ if(typeof el==='string'&&typeof document!=='undefined')el=document.querySelector(el)||document.getElementById(el);
+ if(!el?.append&&typeof document!=='undefined')el=document.getElementById('stage')||document.getElementById('app')||document.body;
  if(!el?.append)throw Error('createPlayer needs an element');
  let movie=compile(doc,{assets}),t=0,laps=0,raf=0,last=0,scene=-1,playing=false,seen=true,dead=false,recording=null;
  const cv=document.createElement('canvas'),x=cv.getContext('2d');el.append(cv);
@@ -433,7 +437,7 @@ function createPlayer(el,doc,{autoplay=true,loop=true,onScene,onEnd,onError,asse
   destroy(){if(dead)return;if(recording?.state==='recording')recording.stop();dead=true;halt();ro?.disconnect();io?.disconnect();cv.remove()}};
  const ro=globalThis.ResizeObserver&&new ResizeObserver(size);ro?.observe(el);
  const io=globalThis.IntersectionObserver&&new IntersectionObserver(([e])=>{seen=e.isIntersecting;seen?run():halt()});io?.observe(cv);
- size();if(autoplay&&!still)api.play();else api.seek(Math.min(1.5,movie.duration/2));return api}
+ size();if(autoplay&&!still)api.play();else api.seek(Math.min(1.5,movie.duration/2));if(typeof window!=='undefined'){window.__aioMusePlayers=window.__aioMusePlayers||[];window.__aioMusePlayers.push(api);window.__aioMusePlayer=api;try{window.dispatchEvent(new CustomEvent('aio:muse-ready',{detail:api}))}catch(_){}}return api}
 
 const INK='#0a0a0a',PAPER='#e9e4d6',RED='#ff3b2f',BLUE='#2a2df5';
 const boil=['boil',{amp:4}];

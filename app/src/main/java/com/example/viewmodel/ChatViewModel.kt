@@ -207,6 +207,10 @@ class ChatViewModel(
     private val _streamingReasoning = MutableStateFlow("")
     val streamingReasoning: StateFlow<String> = _streamingReasoning.asStateFlow()
 
+    private val turnTimelineBuilder = com.example.engine.TurnTimelineBuilder()
+    private val _streamingSegments = MutableStateFlow<List<com.example.engine.TurnSegment>>(emptyList())
+    val streamingSegments: StateFlow<List<com.example.engine.TurnSegment>> = _streamingSegments.asStateFlow()
+
     private val _isGenerating = MutableStateFlow(false)
     val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
 
@@ -899,6 +903,8 @@ class ChatViewModel(
         _compactionNotice.value = null
         _streamingContent.value = ""
         _streamingReasoning.value = ""
+        turnTimelineBuilder.reset()
+        _streamingSegments.value = emptyList()
     }
 
     fun selectModel(model: CatalogModel) {
@@ -3975,6 +3981,8 @@ class ChatViewModel(
 
             val contentAcc = StringBuilder()
             val reasoningAcc = StringBuilder()
+            turnTimelineBuilder.reset()
+            _streamingSegments.value = emptyList()
             val effectiveHighThinking = _highThinkingEnabled.value || isPlanRun ||
                 (isCreationRequest && detectedCategory != null && detectedCategory != com.example.ui.components.ArtifactCategory.ANIMATION_MOTION)
             if (!routingNote.isNullOrBlank()) {
@@ -4459,6 +4467,8 @@ class ChatViewModel(
                     _streamingContent.value = ""
                     reasoningAcc.clear()
                     _streamingReasoning.value = ""
+                    turnTimelineBuilder.reset()
+                    _streamingSegments.value = emptyList()
 
                     val recCompacted = ConversationContextCompactor.compactForRequest(
                         messages = rawHistory,
@@ -4650,6 +4660,8 @@ class ChatViewModel(
                 _isGenerating.value = false
                 _streamingContent.value = ""
                 _streamingReasoning.value = ""
+                turnTimelineBuilder.reset()
+                _streamingSegments.value = emptyList()
             }
             pendingToolGateWaiters.keys.toList().forEach { key ->
                 pendingToolGateWaiters.remove(key)?.complete(false to "Cancelled")
@@ -4951,6 +4963,9 @@ class ChatViewModel(
                                             val rawSoFar = passContent.toString()
                                             val sanitized = com.example.engine.AioToolRegistry.StreamSanitizer.sanitizeForDisplay(rawSoFar)
                                             _streamingContent.value = sanitized
+                                            if (sanitized.isNotBlank() && !sanitized.trimStart().startsWith("<tool_call")) {
+                                                _streamingSegments.value = turnTimelineBuilder.updateStreamingProse(sanitized)
+                                            }
                                             val hint = com.example.engine.AioToolRegistry.StreamSanitizer.detectStreamingActivityHint(rawSoFar)
                                             if (hint != null) _activeToolStatus.value = hint
                                             if (isCreationRequest && isExplicitPlanMode) {
@@ -5023,6 +5038,7 @@ class ChatViewModel(
                                         if (streamToUi) {
                                             reasoningAcc.append(event.reasoningDelta)
                                             _streamingReasoning.value = reasoningAcc.toString()
+                                            _streamingSegments.value = turnTimelineBuilder.recordThinking(passReason.toString())
                                             if (isCreationRequest && isExplicitPlanMode) {
                                                 val curRm = _roadmapState.value
                                                 if (curRm != null && curRm.phase == com.example.ai.AgenticPhase.PLAN && curRm.progressPercent < 20) {
@@ -5515,6 +5531,7 @@ class ChatViewModel(
                         duskFileMarkers.isEmpty()
                     appendTimelineStep(reasoningAcc, "Delivering creation now")
                     _activeToolStatus.value = "Delivering creation now"
+                    _streamingSegments.value = turnTimelineBuilder.recordPivot("Delivering creation now")
                     loopTurns += ChatTurn("assistant", strippedNow.take(1_200))
                     val nudge = if (singleShotRecovery) {
                         "Stop narrating next steps and deliver the complete, runnable artifact right now as ONE self-contained ```html or ```aio block (using window.Muse if it is motion/animation). No project folder, no plan block, no placeholders."
@@ -5658,6 +5675,11 @@ class ChatViewModel(
                 if (res.audioPaths.isNotEmpty()) generatedAudioPaths.addAll(res.audioPaths)
                 duskFileMarkerRegex.findAll(res.outputForModel).forEach { duskFileMarkers += it.value }
                 if (res.outputForModel.isNotBlank()) toolOutputs += res.outputForModel
+                _streamingSegments.value = turnTimelineBuilder.finishToolActivity(
+                    label = stepTitle,
+                    summary = res.summary,
+                    success = res.success && res.syntaxOk
+                )
                 recordRoundWirePair(
                     call = call,
                     outputText = res.outputForModel.ifBlank { res.summary },
@@ -5745,6 +5767,7 @@ class ChatViewModel(
                 val stepTitle = com.example.engine.ToolActivityFormatter.labelForTool(call.toolName).active
                 appendTimelineStep(reasoningAcc, stepTitle)
                 _activeToolStatus.value = stepTitle
+                _streamingSegments.value = turnTimelineBuilder.startToolActivity(call.toolName, stepTitle, targetPathArg)
                 if (isPlanRun || isApprovedPlanRun) {
                     container.planRoadmapManager.getCachedState(projectId)?.let { curPlan ->
                         if (curPlan.points.isNotEmpty()) {
@@ -5868,6 +5891,7 @@ class ChatViewModel(
                 if (!isOsGated && (currentAutoApproveActions || isSandboxAutonomous)) {
                     appendTimelineStep(reasoningAcc, writeStepTitle)
                     _activeToolStatus.value = writeStepTitle
+                    _streamingSegments.value = turnTimelineBuilder.startToolActivity(normCallName, writeStepTitle, targetPathArg)
                     if (isPlanRun || isApprovedPlanRun) {
                         container.planRoadmapManager.getCachedState(projectId)?.let { curPlan ->
                             if (curPlan.points.isNotEmpty()) {
@@ -6031,6 +6055,7 @@ class ChatViewModel(
                     duskFileMarkers.isEmpty()
                 appendTimelineStep(reasoningAcc, "Delivering creation now")
                 _activeToolStatus.value = "Delivering creation now"
+                _streamingSegments.value = turnTimelineBuilder.recordPivot("Delivering creation now")
                 loopTurns += ChatTurn("assistant", strippedDraftCheck.ifBlank { "Updated checklist." }.take(1_200))
                 val nudge = if (singleShotRecovery) {
                     "Checklist updated. Now deliver the complete, runnable artifact right away as ONE self-contained ```html or ```aio block (using window.Muse if it is motion/animation). No project folder or further checklists."
@@ -7216,6 +7241,16 @@ class ChatViewModel(
                 persistedTodoMarker
             } else {
                 "$cleanedReasoning\n$persistedTodoMarker"
+            }
+        }
+        val finalTurnSegments = turnTimelineBuilder.markAllDone()
+        val persistedSegmentsMarker = com.example.engine.TurnTimelineCodec.encodeTraceMarker(finalTurnSegments)
+        if (persistedSegmentsMarker.isNotBlank()) {
+            val cleanedForSegments = com.example.engine.TurnTimelineCodec.stripTraceMarker(finalReasoning)
+            finalReasoning = if (cleanedForSegments.isBlank()) {
+                persistedSegmentsMarker
+            } else {
+                "$cleanedForSegments\n$persistedSegmentsMarker"
             }
         }
 

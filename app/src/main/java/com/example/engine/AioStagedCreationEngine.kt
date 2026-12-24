@@ -235,10 +235,10 @@ object AioStagedCreationEngine {
                 ArtifactCategory.DOCUMENT
             Regex("\\b(?:diagram|flowchart|mind\\s*map|org\\s*chart|architecture diagram|topology|er diagram|sequence diagram|timeline)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.DIAGRAM
+            Regex("\\b(?:animat(?:e|ed|ion|ions)|motion\\s*(?:graphic|graphics|design|piece|loop)|muse(?:\\s*motion)?|living\\s*ink|kinetic\\s*(?:type|typography|poster|title|reel)|showreel|title\\s*sequence|logo\\s*(?:reveal|anim(?:ation)?)|svg\\s*(?:morph|anim(?:ation)?)|vector\\s*(?:motion|anim(?:ation)?)|lottie|tween|keyframe|animated\\s*loop|animated\\s*poster|looping\\s*poster|opener|bumper)\\b").containsMatchIn(lower) ->
+                ArtifactCategory.ANIMATION_MOTION
             Regex("\\b(?:video|trailer|commercial|teaser|reel|cutscene|cinema|film)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.VIDEO
-            Regex("\\b(?:animation|motion graphic|kinetic typography|lottie|tween|keyframe|animated loop)\\b").containsMatchIn(lower) ->
-                ArtifactCategory.ANIMATION_MOTION
             Regex("\\b(?:artwork|painting|easel|illustration|poster|portrait|camera|polaroid|snapshot|svg art)\\b").containsMatchIn(lower) ->
                 ArtifactCategory.ART_IMAGE
             Regex("\\b(?:website|landing page|portfolio|web page|homepage|storefront|menu page|invitation)\\b").containsMatchIn(lower) ->
@@ -258,11 +258,12 @@ object AioStagedCreationEngine {
         val cat = category ?: return ""
         return when (cat) {
             ArtifactCategory.ANIMATION_MOTION -> buildString {
-                append("\n\nCREATIVE DIRECTION (MOTION / ANIMATION):\n")
-                append("- Build ONE self-contained runnable ```aio or ```html file (no project folders, no scaffold).\n")
-                append("- Animate smoothly on first frame using `window.Muse` (bundled offline), Canvas 2D, SVG, or CSS/Web Animations.\n")
-                append("- Commit to a cohesive mood and palette, responsive mobile viewport (`100dvh`), and subtle direct touch/pointer interaction when natural.\n")
-                append("- Reply with one concise sentence introducing the piece, ONE complete runnable ```aio (or ```html) fence, and no workflow boilerplate.")
+                append("\n\nCREATIVE DIRECTION (MUSE MOTION 3.0 — ANIMATION):\n")
+                append("- Build ONE self-contained runnable ```html or ```aio file (no project folders, no scaffold, no plan pause).\n")
+                append("- Use zero-import `window.Muse` directly in a plain `<script>` tag (NO `import`, NO `require`, NO `<script src>` / CDN URLs — pre-bundled offline).\n")
+                append("- Validate with `Muse.validate(doc)` and mount `Muse.createPlayer(document.getElementById('stage'), doc, { touch: 'push' })` on a clean cinema-dark `#stage` (one brush, one fill, one main movement, matching `id` morphs across scenes, subject-authentic palette).\n")
+                append("- Skip fake app headers/nav bars — AIO's native Motion Stage viewer provides Play/Pause/Restart/Next Scene/Export SVG.\n")
+                append("- Reply with one concise sentence introducing the piece, ONE complete runnable ```html (or ```aio) fence, and no workflow boilerplate.")
             }
             ArtifactCategory.GAME, ArtifactCategory.THREE_D_MODEL -> buildString {
                 append("\n\nCREATIVE DIRECTION (${cat.label.uppercase()}):\n")
@@ -673,9 +674,9 @@ object AioStagedCreationEngine {
             }
             ArtifactCategory.ANIMATION_MOTION -> {
                 append("\nHARD MOTION REQUIREMENTS:\n")
-                append("1. Animation auto-plays on first frame (requestAnimationFrame or CSS/Web Animations).\n")
-                append("2. Touch/drag or pointer interaction changes the motion in a visible way.\n")
-                append("3. Pause/resume control; optional palette/randomize.\n")
+                append("1. Uses zero-import `window.Muse` (`Muse.validate(doc)` + `Muse.createPlayer(stage, doc, { touch: 'push' })`) auto-playing cleanly on frame 1 (no broken imports or CDN tags).\n")
+                append("2. Authentic palette + custom SVG `path`/shapes/3D solids + cohesive motion (matching `id` morphs, `keys`, `fx`, transitions) — never copy demo presets.\n")
+                append("3. Clean cinema `#stage` with zero fake app headers/nav chrome (AIO's native Motion Stage viewer owns Play/Pause/Restart/Next Scene/Export SVG).\n")
                 append("4. Never ship a static image labeled as animation.\n")
             }
             else -> Unit

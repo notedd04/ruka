@@ -358,6 +358,7 @@ fun AioAppShell(
     val highThinking by chatViewModel.highThinkingEnabled.collectAsStateWithLifecycle()
     val streamingContent by chatViewModel.streamingContent.collectAsStateWithLifecycle()
     val streamingReasoning by chatViewModel.streamingReasoning.collectAsStateWithLifecycle()
+    val streamingSegments by chatViewModel.streamingSegments.collectAsStateWithLifecycle()
     val isGenerating by chatViewModel.isGenerating.collectAsStateWithLifecycle()
     val chatError by chatViewModel.chatError.collectAsStateWithLifecycle()
     val highDemandPause by chatViewModel.highDemandPause.collectAsStateWithLifecycle()
@@ -639,6 +640,7 @@ fun AioAppShell(
                                 highThinkingEnabled = highThinking,
                                 streamingContent = streamingContent,
                                 streamingReasoning = streamingReasoning,
+                                streamingSegments = streamingSegments,
                                 isGenerating = isGenerating,
                                 chatError = chatError,
                                 compactionNotice = compactionNotice,

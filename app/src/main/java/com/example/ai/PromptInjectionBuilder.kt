@@ -193,7 +193,7 @@ object PromptInjectionBuilder {
 
         val patchConstraintLine = when {
             effectiveSingleOutput ->
-                "- CRAFT OVER CHECKLIST: Match the user's requested mood and medium. Prefer distinctive type, cohesive colour, and one signature detail (motion, texture, or layout) over feature bloat. Mobile-safe (`viewport-fit=cover`, safe-area). For motion/kinetic pieces, prefer `window.Muse` (Muse Motion 3.0) when it elevates craft."
+                "- CRAFT OVER CHECKLIST: Match the user's requested mood and medium. Prefer distinctive type, cohesive colour, and one signature detail (motion, texture, or layout) over feature bloat. Mobile-safe (`viewport-fit=cover`, safe-area). For animations/motion/posters/kinetic pieces, use `window.Muse` (Muse Motion 3.0) in a plain `<script>` tag with ZERO imports and NO `<script src>` / CDN URLs — it is pre-bundled offline."
             hasCachedActiveTarget ->
                 "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `list_files` / `grep_project` / `read_file`, patch via `apply_patch` / `patch_symbol`, and verify with `dusk_check` or `preview_verify`."
             else ->

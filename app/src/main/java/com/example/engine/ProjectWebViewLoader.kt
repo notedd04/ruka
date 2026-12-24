@@ -74,6 +74,18 @@ class ProjectWebViewLoader(
             return corsHeadersForOrigin(origin)
         }
 
+        /**
+         * Public, credential-free bundled static vendor JS assets (e.g. `muse-motion.js`, `three.module.min.js`)
+         * must expose `Access-Control-Allow-Origin: *` so Chromium allows ES module imports across
+         * `https://aio.ark.local/`, `https://p-<slug>.aio.local/`, and `loadDataWithBaseURL` origins.
+         */
+        fun corsHeadersForVendorAsset(): Map<String, String> = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Access-Control-Allow-Methods" to "GET, OPTIONS",
+            "Access-Control-Allow-Headers" to "*",
+            "Cache-Control" to "public, max-age=3600"
+        )
+
         fun mimeTypeForPath(path: String): String {
             val clean = path.substringBefore('?').substringBefore('#').lowercase(Locale.US)
             return when {
@@ -299,13 +311,13 @@ class ProjectWebViewLoader(
             return WebResourceResponse("text/plain", "UTF-8", 204, "No Content", corsHeaders, ByteArrayInputStream(ByteArray(0)))
         }
 
-        // Handle bundled vendor libraries (e.g. Three.js offline assets)
+        // Handle bundled vendor libraries (e.g. Three.js & Muse Motion offline assets)
         val bundledPath = com.example.GameWindowActivity.resolveBundledVendorAssetPath(reqUri)
         if (bundledPath != null) {
             val mime = mimeTypeForPath(bundledPath)
             val stream = runCatching { context.applicationContext.assets.open(bundledPath) }.getOrNull()
             if (stream != null) {
-                return WebResourceResponse(mime, "UTF-8", 200, "OK", corsHeaders, stream)
+                return WebResourceResponse(mime, "UTF-8", 200, "OK", corsHeadersForVendorAsset(), stream)
             }
         }
 

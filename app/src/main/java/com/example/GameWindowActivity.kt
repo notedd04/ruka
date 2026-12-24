@@ -117,8 +117,13 @@ import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.InstallMobile
+import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1640,8 +1645,16 @@ class GameWindowActivity : ComponentActivity() {
                         partialSource = rawHtml
                     ).category
                 }
-                val isContextualBarMedium = artifactCategory == ArtifactCategory.WEBSITE ||
-                    artifactCategory == ArtifactCategory.DOCUMENT
+                val isMotionStage = remember(loadKey, artifactCategory, rawHtml, isRemoteUrl) {
+                    !isRemoteUrl && (
+                        artifactCategory == ArtifactCategory.ANIMATION_MOTION ||
+                            LegacyHtmlNormalizer.isMotionStageHtml(rawHtml)
+                        )
+                }
+                val isContextualBarMedium = !isMotionStage && (
+                    artifactCategory == ArtifactCategory.WEBSITE ||
+                        artifactCategory == ArtifactCategory.DOCUMENT
+                    )
 
                 LaunchedEffect(loadKey, preparedHtml, thumbPath, resolvedScope, activePreflight) {
                     currentTitle = gameTitle
@@ -1664,6 +1677,27 @@ class GameWindowActivity : ComponentActivity() {
                 var canGoBackState by remember(loadKey) { mutableStateOf(false) }
                 var canGoForwardState by remember(loadKey) { mutableStateOf(false) }
                 var isImmersive by remember(loadKey) { mutableStateOf(!isContextualBarMedium) }
+                var motionPlaying by remember(loadKey) { mutableStateOf(true) }
+                var motionHasMusePlayer by remember(loadKey) { mutableStateOf(false) }
+                var motionControlsVisible by remember(loadKey) { mutableStateOf(true) }
+                LaunchedEffect(loadKey, isMotionStage) {
+                    if (!isMotionStage) return@LaunchedEffect
+                    while (true) {
+                        delay(700L)
+                        activeWebView?.evaluateJavascript(
+                            "(function(){try{var p=window.__aioMusePlayer;if(!p)return '0|0';return '1|'+(p.playing?'1':'0');}catch(e){return '0|0';}})()"
+                        ) { raw ->
+                            val clean = raw?.trim('"').orEmpty()
+                            val parts = clean.split('|')
+                            if (parts.size == 2) {
+                                motionHasMusePlayer = parts[0] == "1"
+                                if (parts[0] == "1") {
+                                    motionPlaying = parts[1] == "1"
+                                }
+                            }
+                        }
+                    }
+                }
                 LaunchedEffect(isContextualBarMedium, showContextualBar) {
                     val hideBars = !isContextualBarMedium || !showContextualBar
                     isImmersive = hideBars
@@ -2421,6 +2455,17 @@ class GameWindowActivity : ComponentActivity() {
                                             }
                                             val bundledPath = reqUri?.let(::resolveBundledVendorAssetPath)
                                             if (bundledPath != null) {
+                                                val vendorCors = ProjectWebViewLoader.corsHeadersForVendorAsset()
+                                                if (request.method.equals("OPTIONS", ignoreCase = true)) {
+                                                    return WebResourceResponse(
+                                                        "text/plain",
+                                                        "UTF-8",
+                                                        204,
+                                                        "No Content",
+                                                        vendorCors,
+                                                        ByteArrayInputStream(ByteArray(0))
+                                                    )
+                                                }
                                                 val mime = ProjectWebViewLoader.mimeTypeForPath(bundledPath)
                                                 val stream = runCatching { assets.open(bundledPath) }.getOrNull()
                                                 if (stream != null) {
@@ -2429,7 +2474,7 @@ class GameWindowActivity : ComponentActivity() {
                                                         "UTF-8",
                                                         200,
                                                         "OK",
-                                                        scopedCorsHeaders,
+                                                        vendorCors,
                                                         stream
                                                     )
                                                 }
@@ -2807,8 +2852,323 @@ class GameWindowActivity : ComponentActivity() {
                         )
                     }
 
-                    // Slim edge-docked grab handle flush against the right edge at CenterEnd —
-                    // never overlaps top-right Pause, Settings, or title headers in games/apps.
+                    // Dedicated Motion / Animation Stage Viewer chrome (clean cinema player, zero app/game clutter)
+                    if (isMotionStage && (loadError == null || bypassStaticGate)) {
+                        // Subtle top floating bar (Close + Title + MOTION chip + Console/Toggle)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = motionControlsVisible,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(160)),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xCC0B0F1A),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                    modifier = Modifier.weight(1f, fill = false)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(end = 12.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = { finish() },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("motion_stage_close_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Close animation",
+                                                tint = Color.White.copy(alpha = 0.92f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = gameTitle,
+                                            fontFamily = SpaceGroteskFamily,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color.White.copy(alpha = 0.94f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color.White.copy(alpha = 0.12f)
+                                        ) {
+                                            Text(
+                                                text = "MOTION",
+                                                fontFamily = JetBrainsMonoFamily,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color.White.copy(alpha = 0.78f),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (runtimeErrors.isNotEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0xCC2A0D12),
+                                            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f))
+                                        ) {
+                                            IconButton(
+                                                onClick = { showConsoleDialog = true },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("motion_stage_console_btn")
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.BugReport,
+                                                    contentDescription = "Inspect animation errors",
+                                                    tint = Color(0xFFFCA5A5),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0xCC0B0F1A),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                                    ) {
+                                        IconButton(
+                                            onClick = { motionControlsVisible = false },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("motion_stage_hide_ui_btn")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Fullscreen,
+                                                contentDescription = "Hide player controls",
+                                                tint = Color.White.copy(alpha = 0.88f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact reveal chip when controls are hidden
+                        if (!motionControlsVisible) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0x990B0F1A),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .navigationBarsPadding()
+                                    .padding(14.dp)
+                                    .testTag("motion_stage_show_ui_btn")
+                            ) {
+                                IconButton(
+                                    onClick = { motionControlsVisible = true },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.FullscreenExit,
+                                        contentDescription = "Show player controls",
+                                        tint = Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Floating transport pill at bottom center
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = motionControlsVisible,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(160)),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = if (runtimeErrors.isNotEmpty() || splashStallWarning != null) 58.dp else 16.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xD90B0F1A),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                                shadowElevation = 10.dp,
+                                modifier = Modifier.testTag("motion_stage_transport_bar")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            val targetPlay = !motionPlaying
+                                            motionPlaying = targetPlay
+                                            val js = if (targetPlay) {
+                                                "(function(){try{var p=window.__aioMusePlayer;if(p){p.play();return;}var a=document.getAnimations?document.getAnimations():[];a.forEach(function(x){try{x.play();}catch(_){}});window.dispatchEvent(new CustomEvent('aio:motion-play'));}catch(e){}})();"
+                                            } else {
+                                                "(function(){try{var p=window.__aioMusePlayer;if(p){p.pause();return;}var a=document.getAnimations?document.getAnimations():[];a.forEach(function(x){try{x.pause();}catch(_){}});window.dispatchEvent(new CustomEvent('aio:motion-pause'));}catch(e){}})();"
+                                            }
+                                            activeWebView?.evaluateJavascript(js, null)
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("motion_stage_play_pause_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (motionPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                            contentDescription = if (motionPlaying) "Pause animation" else "Play animation",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            motionPlaying = true
+                                            activeWebView?.evaluateJavascript(
+                                                "(function(){try{var p=window.__aioMusePlayer;if(p){p.seek(0);p.play();return;}var a=document.getAnimations?document.getAnimations():[];a.forEach(function(x){try{x.currentTime=0;x.play();}catch(_){}});window.dispatchEvent(new CustomEvent('aio:motion-restart'));}catch(e){}})();",
+                                                null
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("motion_stage_restart_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Replay,
+                                            contentDescription = "Restart animation",
+                                            tint = Color.White.copy(alpha = 0.9f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                    if (motionHasMusePlayer) {
+                                        IconButton(
+                                            onClick = {
+                                                activeWebView?.evaluateJavascript(
+                                                    "(function(){try{var p=window.__aioMusePlayer;if(p&&p.next)p.next();}catch(e){}})();",
+                                                    null
+                                                )
+                                            },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("motion_stage_next_scene_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.SkipNext,
+                                                contentDescription = "Next scene",
+                                                tint = Color.White.copy(alpha = 0.9f),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                activeWebView?.evaluateJavascript(
+                                                    "(function(){try{var p=window.__aioMusePlayer;return p&&p.svg?p.svg():'';}catch(e){return '';}})()"
+                                                ) { rawJsonStr ->
+                                                    val svgText = runCatching {
+                                                        org.json.JSONTokener(rawJsonStr ?: "\"\"").nextValue()?.toString().orEmpty()
+                                                    }.getOrDefault("")
+                                                    if (svgText.contains("<svg", ignoreCase = true)) {
+                                                        val safeName = gameTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "motion_frame" }
+                                                        val exportDir = File(cacheDir, "exports").apply { mkdirs() }
+                                                        val outFile = File(exportDir, "$safeName.svg")
+                                                        runCatching {
+                                                            outFile.writeText(svgText, Charsets.UTF_8)
+                                                            val uri = androidx.core.content.FileProvider.getUriForFile(
+                                                                this@GameWindowActivity,
+                                                                "${packageName}.fileprovider",
+                                                                outFile
+                                                            )
+                                                            val share = Intent(Intent.ACTION_SEND).apply {
+                                                                type = "image/svg+xml"
+                                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            }
+                                                            startActivity(Intent.createChooser(share, "Export SVG frame"))
+                                                        }.onFailure {
+                                                            snapshotToast = "Unable to export SVG"
+                                                        }
+                                                    } else {
+                                                        snapshotToast = "SVG frame unavailable"
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("motion_stage_export_svg_btn")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Download,
+                                                contentDescription = "Export current SVG frame",
+                                                tint = Color.White.copy(alpha = 0.9f),
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val nextLandscape = !isLandscapeLocked
+                                            isLandscapeLocked = nextLandscape
+                                            applyRequestedOrientation(if (nextLandscape) "landscape" else "portrait")
+                                            snapshotToast = if (nextLandscape) "Landscape" else "Portrait"
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("motion_stage_rotate_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ScreenRotation,
+                                            contentDescription = "Rotate stage",
+                                            tint = Color.White.copy(alpha = 0.9f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            runtimeErrors.clear()
+                                            loadError = null
+                                            isLoading = true
+                                            motionPlaying = true
+                                            reloadCounter++
+                                            activeWebView?.loadDataWithBaseURL(
+                                                LegacyHtmlNormalizer.LEGACY_ORIGIN_BASE_URL,
+                                                preparedHtml,
+                                                "text/html",
+                                                "utf-8",
+                                                null
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("motion_stage_reload_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "Reload animation",
+                                            tint = Color.White.copy(alpha = 0.9f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Slim edge-docked grab handle flush against the right edge at CenterEnd (hidden on Motion Stage)
+                    if (!isMotionStage) {
                     val handleAlpha by animateFloatAsState(
                         targetValue = when {
                             isExpandedControl -> 1f
@@ -3095,6 +3455,7 @@ class GameWindowActivity : ComponentActivity() {
                                     .height(48.dp)
                             ) {}
                         }
+                    }
                     }
 
                     // Native fullscreen host for HTML5 <video> custom view

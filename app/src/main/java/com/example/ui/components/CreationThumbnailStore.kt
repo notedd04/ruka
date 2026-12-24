@@ -38,6 +38,7 @@ import com.example.GameWindowActivity
 import com.example.engine.CreationCategory
 import com.example.engine.CreationLibraryHelper
 import com.example.engine.CreationProject
+import com.example.engine.LegacyHtmlNormalizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -138,6 +139,14 @@ fun LegacyCreationCard(
 ) {
     val context = LocalContext.current
     val hash = CreationThumbnailStore.contentHash(project.htmlContent)
+    val isMotion = project.category == CreationCategory.MOTION_GRAPHIC ||
+        LegacyHtmlNormalizer.isMotionStageHtml(project.htmlContent, project.category)
+    val actionLabel = if (isMotion) "Watch" else "Open"
+    val subtitleText = when {
+        isMotion -> "Animation · Motion Stage"
+        project.category == CreationCategory.GAME || project.category == CreationCategory.OPEN_WORLD -> "${project.category.label} · Interactive"
+        else -> "${project.category.label} · Preview"
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -159,6 +168,10 @@ fun LegacyCreationCard(
                             data = Uri.parse("aio://app/$hash")
                             putExtra("EXTRA_GAME_PATH", htmlFile.absolutePath)
                             putExtra("EXTRA_GAME_TITLE", project.title)
+                            putExtra(
+                                "EXTRA_ARTIFACT_CATEGORY",
+                                if (isMotion) ArtifactCategory.ANIMATION_MOTION.name else project.category.name
+                            )
                         }
                         context.startActivity(intent)
                     }
@@ -167,26 +180,45 @@ fun LegacyCreationCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = Icons.Outlined.PlayArrow,
-                contentDescription = "Open ${project.title}",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp)
-            )
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.size(36.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = "$actionLabel ${project.title}",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = project.title.ifBlank { project.category.label },
+                    text = project.title.ifBlank { if (isMotion) "Animation" else project.category.label },
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${project.category.label} · Legacy viewer (read-only)",
+                    text = subtitleText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(999.dp)
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
             if (onToggleStar != null) {

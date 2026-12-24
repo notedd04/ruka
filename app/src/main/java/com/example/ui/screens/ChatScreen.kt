@@ -194,6 +194,8 @@ import com.example.engine.CrashRecoveryCoordinator
 import com.example.engine.DeviceActionHelper
 import com.example.engine.OffloadedTaskState
 import com.example.engine.ToolConfirmationStatus
+import com.example.engine.TurnSegment
+import com.example.engine.TurnTimelineCodec
 import com.example.data.local.AioTier
 import com.example.ui.components.AioOrbitalEmblem
 import com.example.ui.components.AioStudioIcon
@@ -203,6 +205,7 @@ import com.example.ui.components.CitationsChipRow
 import com.example.ui.components.DotMatrixDraftCard
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.GitHubReleaseCelebrationDialog
+import com.example.ui.components.InterleavedTurnContent
 import com.example.ui.components.LocalExtendedVisuals
 import com.example.ui.components.MarkdownMessageContent
 import com.example.ui.components.ModelPickerBottomSheet
@@ -388,6 +391,7 @@ fun ChatScreen(
     highThinkingEnabled: Boolean,
     streamingContent: String,
     streamingReasoning: String,
+    streamingSegments: List<TurnSegment> = emptyList(),
     isGenerating: Boolean,
     chatError: String?,
     compactionNotice: String? = null,
@@ -1614,24 +1618,14 @@ fun ChatScreen(
                                     } else null
                                 }
 
-                                if (msg.reasoningTrace.isNotBlank()) {
-                                    ReasoningStatusHeader(
-                                        reasoningTrace = msg.reasoningTrace,
-                                        isStreaming = false,
-                                        messageKey = msg.id,
-                                        elapsedSeconds = turnElapsedSec,
-                                        onOpenTimelineSheet = if (agentEvents.isNotEmpty() || roadmapState != null) {
-                                            {
-                                                summarySheetConfig = SummarySheetConfig(
-                                                    isStreaming = false,
-                                                    reasoningTrace = msg.reasoningTrace,
-                                                    content = msg.content
-                                                )
-                                            }
-                                        } else null
-                                    )
+                                val savedSegments = remember(msg.reasoningTrace) {
+                                    TurnTimelineCodec.extractFromTrace(msg.reasoningTrace)
                                 }
-
+                                val useInterleavedSaved = remember(savedSegments) {
+                                    savedSegments.any { it is TurnSegment.Activity } &&
+                                        savedSegments.any { it is TurnSegment.Prose } &&
+                                        savedSegments.size >= 2
+                                }
                                 val messageTools = toolConfirmations[msg.id].orEmpty()
                                 val isPlanMessage = remember(msg.content) {
                                     msg.content.contains("<aio_plan", ignoreCase = true)
@@ -1641,20 +1635,54 @@ fun ChatScreen(
                                         com.example.ai.PromptInjectionBuilder.stripPlanBlocks(msg.content)
                                     )
                                 }
-                                MarkdownMessageContent(
-                                    markdown = displayContent,
-                                    isStreaming = false,
-                                    foldLongReplies = !isPlanMessage,
-                                    starredCreationIds = starredCreationIds,
-                                    onToggleStarCreation = onToggleStarCreation,
-                                    onOpenArkInStudio = onOpenArkInStudio,
-                                    onOpenDuskFile = onOpenDuskFile,
-                                    onSendFollowUp = onSendMessage,
-                                    hideInlineDeviceActionCards = messageTools.isNotEmpty(),
-                                    audioPlaybackState = audioPlaybackState,
-                                    onTogglePlayAudio = onTogglePlayAudio,
-                                    onSeekAudio = onSeekAudio
-                                )
+                                if (useInterleavedSaved) {
+                                    InterleavedTurnContent(
+                                        segments = savedSegments,
+                                        isStreaming = false,
+                                        foldLongReplies = !isPlanMessage,
+                                        starredCreationIds = starredCreationIds,
+                                        onToggleStarCreation = onToggleStarCreation,
+                                        onOpenArkInStudio = onOpenArkInStudio,
+                                        onOpenDuskFile = onOpenDuskFile,
+                                        onSendFollowUp = onSendMessage,
+                                        hideInlineDeviceActionCards = messageTools.isNotEmpty(),
+                                        audioPlaybackState = audioPlaybackState,
+                                        onTogglePlayAudio = onTogglePlayAudio,
+                                        onSeekAudio = onSeekAudio
+                                    )
+                                } else {
+                                    if (msg.reasoningTrace.isNotBlank()) {
+                                        ReasoningStatusHeader(
+                                            reasoningTrace = msg.reasoningTrace,
+                                            isStreaming = false,
+                                            messageKey = msg.id,
+                                            elapsedSeconds = turnElapsedSec,
+                                            onOpenTimelineSheet = if (agentEvents.isNotEmpty() || roadmapState != null) {
+                                                {
+                                                    summarySheetConfig = SummarySheetConfig(
+                                                        isStreaming = false,
+                                                        reasoningTrace = msg.reasoningTrace,
+                                                        content = msg.content
+                                                    )
+                                                }
+                                            } else null
+                                        )
+                                    }
+                                    MarkdownMessageContent(
+                                        markdown = displayContent,
+                                        isStreaming = false,
+                                        foldLongReplies = !isPlanMessage,
+                                        starredCreationIds = starredCreationIds,
+                                        onToggleStarCreation = onToggleStarCreation,
+                                        onOpenArkInStudio = onOpenArkInStudio,
+                                        onOpenDuskFile = onOpenDuskFile,
+                                        onSendFollowUp = onSendMessage,
+                                        hideInlineDeviceActionCards = messageTools.isNotEmpty(),
+                                        audioPlaybackState = audioPlaybackState,
+                                        onTogglePlayAudio = onTogglePlayAudio,
+                                        onSeekAudio = onSeekAudio
+                                    )
+                                }
                                 val mediaItems = remember(msg.citationsJson) {
                                     com.example.ui.components.parseMediaItemsJson(msg.citationsJson)
                                 }
@@ -1847,25 +1875,7 @@ fun ChatScreen(
                                     aioTier.label
                                 }
 
-                                ReasoningStatusHeader(
-                                    reasoningTrace = streamingReasoning,
-                                    streamingContent = streamingContent,
-                                    isStreaming = true,
-                                    activeToolStatus = activeToolStatus,
-                                    autoTodos = autoTodos,
-                                    messageKey = "active_stream_${messages.size}",
-                                    waitingModelLabel = waitingLabel,
-                                    onOpenTimelineSheet = if (agentEvents.isNotEmpty() || roadmapState != null) {
-                                        {
-                                            summarySheetConfig = SummarySheetConfig(
-                                                isStreaming = true,
-                                                reasoningTrace = streamingReasoning,
-                                                content = streamingContent
-                                            )
-                                        }
-                                    } else null
-                                )
-
+                                val useInterleavedStreaming = streamingSegments.isNotEmpty()
                                 val isImageGenTool = remember(activeToolStatus) {
                                     val lower = activeToolStatus.orEmpty().lowercase()
                                     lower.isNotBlank() && (
@@ -1877,77 +1887,113 @@ fun ChatScreen(
                                             lower.startsWith("auto-running generate_image")
                                         )
                                 }
-
-                                val latestPromptForDraft = remember(messages) {
-                                    messages.lastOrNull { it.role == "user" }?.content.orEmpty()
-                                }
-                                val earlyIntendedCategory = remember(latestPromptForDraft) {
-                                    AioStagedCreationEngine.detectIntendedCategory(latestPromptForDraft)
-                                }
-                                val hasStreamingCreationFence = remember(streamingContent) {
-                                    streamingContent.contains("```aio", ignoreCase = true) ||
-                                        streamingContent.contains("```html", ignoreCase = true) ||
-                                        streamingContent.contains("<!doctype", ignoreCase = true) ||
-                                        streamingContent.contains("@kind ", ignoreCase = true) ||
-                                        streamingContent.contains("<ui>", ignoreCase = true)
-                                }
-                                val isOffloadOrToolStreaming = remember(streamingContent, streamingReasoning, activeToolStatus) {
-                                    !activeToolStatus.isNullOrBlank() ||
-                                        streamingContent.contains("offload_codespace", ignoreCase = true) ||
-                                        streamingReasoning.contains("offload_codespace", ignoreCase = true) ||
-                                        streamingContent.contains("<tool_call", ignoreCase = true)
-                                }
                                 val showUnifiedDraftCard = isImageGenTool
-                                if (isImageGenTool) {
-                                    DotMatrixDraftCard(
-                                        progressPercent = 54,
-                                        draftTitle = "Creating Artwork",
-                                        kindLabel = "IMAGE",
-                                        categoryHint = ArtifactCategory.ART_IMAGE,
-                                        lifecycleHint = ThumbnailLifecycleState.PROVISIONAL,
-                                        syncCursor = syncCursor
-                                    )
-                                }
-
                                 val liveConfirmations = remember(activeConfirmationMessageId, toolConfirmations) {
                                     activeConfirmationMessageId?.let { toolConfirmations[it].orEmpty() }.orEmpty()
                                 }
-                                liveConfirmations.forEach { invocation ->
-                                    AioToolConfirmationCard(
-                                        invocation = invocation,
-                                        isOnline = isOnline,
-                                        onApprove = { activeConfirmationMessageId?.let { onApproveTool(it, invocation.id) } },
-                                        onSkip = { activeConfirmationMessageId?.let { onSkipTool(it, invocation.id) } }
-                                    )
-                                }
 
-                                if (streamingContent.isNotBlank()) {
-                                    val isAutoVerifying = remember(streamingReasoning) {
-                                        streamingReasoning.contains("Auto-fixing code issues", ignoreCase = true) &&
-                                            !streamingReasoning.contains("Verified creation ready", ignoreCase = true)
-                                    }
-                                    val displayStreaming = remember(streamingContent) {
-                                        com.example.gemini.protocol.GeminiTextSanitizer.sanitizeStreamingText(
-                                            com.example.ai.PromptInjectionBuilder.stripPlanBlocks(streamingContent)
+                                if (useInterleavedStreaming) {
+                                    InterleavedTurnContent(
+                                        segments = streamingSegments,
+                                        isStreaming = true,
+                                        foldLongReplies = false,
+                                        suppressStreamingDraftCard = showUnifiedDraftCard,
+                                        starredCreationIds = starredCreationIds,
+                                        onToggleStarCreation = onToggleStarCreation,
+                                        onOpenArkInStudio = onOpenArkInStudio,
+                                        onOpenDuskFile = onOpenDuskFile,
+                                        onSendFollowUp = onSendMessage,
+                                        hideInlineDeviceActionCards = liveConfirmations.isNotEmpty(),
+                                        audioPlaybackState = audioPlaybackState,
+                                        onTogglePlayAudio = onTogglePlayAudio,
+                                        onSeekAudio = onSeekAudio
+                                    )
+                                    if (isImageGenTool) {
+                                        DotMatrixDraftCard(
+                                            progressPercent = 54,
+                                            draftTitle = "Creating Artwork",
+                                            kindLabel = "IMAGE",
+                                            categoryHint = ArtifactCategory.ART_IMAGE,
+                                            lifecycleHint = ThumbnailLifecycleState.PROVISIONAL,
+                                            syncCursor = syncCursor
                                         )
                                     }
-                                    if (displayStreaming.isNotBlank()) {
-                                        MarkdownMessageContent(
-                                            markdown = displayStreaming,
-                                            isStreaming = true,
-                                            isVerifying = isAutoVerifying,
-                                            foldLongReplies = false,
-                                            suppressStreamingDraftCard = showUnifiedDraftCard,
-                                            starredCreationIds = starredCreationIds,
-                                            onToggleStarCreation = onToggleStarCreation,
-                                            onOpenArkInStudio = onOpenArkInStudio,
-                                            onOpenDuskFile = onOpenDuskFile,
-                                            onSendFollowUp = onSendMessage,
-                                            hideInlineDeviceActionCards = liveConfirmations.isNotEmpty(),
-                                            audioPlaybackState = audioPlaybackState,
-                                            onTogglePlayAudio = onTogglePlayAudio,
-                                            onSeekAudio = onSeekAudio
+                                    liveConfirmations.forEach { invocation ->
+                                        AioToolConfirmationCard(
+                                            invocation = invocation,
+                                            isOnline = isOnline,
+                                            onApprove = { activeConfirmationMessageId?.let { onApproveTool(it, invocation.id) } },
+                                            onSkip = { activeConfirmationMessageId?.let { onSkipTool(it, invocation.id) } }
                                         )
+                                    }
+                                } else {
+                                    ReasoningStatusHeader(
+                                        reasoningTrace = streamingReasoning,
+                                        streamingContent = streamingContent,
+                                        isStreaming = true,
+                                        activeToolStatus = activeToolStatus,
+                                        autoTodos = autoTodos,
+                                        messageKey = "active_stream_${messages.size}",
+                                        waitingModelLabel = waitingLabel,
+                                        onOpenTimelineSheet = if (agentEvents.isNotEmpty() || roadmapState != null) {
+                                            {
+                                                summarySheetConfig = SummarySheetConfig(
+                                                    isStreaming = true,
+                                                    reasoningTrace = streamingReasoning,
+                                                    content = streamingContent
+                                                )
+                                            }
+                                        } else null
+                                    )
+
+                                    if (isImageGenTool) {
+                                        DotMatrixDraftCard(
+                                            progressPercent = 54,
+                                            draftTitle = "Creating Artwork",
+                                            kindLabel = "IMAGE",
+                                            categoryHint = ArtifactCategory.ART_IMAGE,
+                                            lifecycleHint = ThumbnailLifecycleState.PROVISIONAL,
+                                            syncCursor = syncCursor
+                                        )
+                                    }
+
+                                    liveConfirmations.forEach { invocation ->
+                                        AioToolConfirmationCard(
+                                            invocation = invocation,
+                                            isOnline = isOnline,
+                                            onApprove = { activeConfirmationMessageId?.let { onApproveTool(it, invocation.id) } },
+                                            onSkip = { activeConfirmationMessageId?.let { onSkipTool(it, invocation.id) } }
+                                        )
+                                    }
+
+                                    if (streamingContent.isNotBlank()) {
+                                        val isAutoVerifying = remember(streamingReasoning) {
+                                            streamingReasoning.contains("Auto-fixing code issues", ignoreCase = true) &&
+                                                !streamingReasoning.contains("Verified creation ready", ignoreCase = true)
+                                        }
+                                        val displayStreaming = remember(streamingContent) {
+                                            com.example.gemini.protocol.GeminiTextSanitizer.sanitizeStreamingText(
+                                                com.example.ai.PromptInjectionBuilder.stripPlanBlocks(streamingContent)
+                                            )
+                                        }
+                                        if (displayStreaming.isNotBlank()) {
+                                            MarkdownMessageContent(
+                                                markdown = displayStreaming,
+                                                isStreaming = true,
+                                                isVerifying = isAutoVerifying,
+                                                foldLongReplies = false,
+                                                suppressStreamingDraftCard = showUnifiedDraftCard,
+                                                starredCreationIds = starredCreationIds,
+                                                onToggleStarCreation = onToggleStarCreation,
+                                                onOpenArkInStudio = onOpenArkInStudio,
+                                                onOpenDuskFile = onOpenDuskFile,
+                                                onSendFollowUp = onSendMessage,
+                                                hideInlineDeviceActionCards = liveConfirmations.isNotEmpty(),
+                                                audioPlaybackState = audioPlaybackState,
+                                                onTogglePlayAudio = onTogglePlayAudio,
+                                                onSeekAudio = onSeekAudio
+                                            )
+                                        }
                                     }
                                 }
                             }
