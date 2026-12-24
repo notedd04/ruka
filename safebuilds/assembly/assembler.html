@@ -172,17 +172,17 @@
 </head>
 <body>
     <div class="container">
-        <h1>AIO Mobile v7.0 Offline APK Assembler</h1>
-        <div class="meta-pill">Signed Release · v0.3.0 (code 13) · 7,197,206 bytes (6.86 MB) · SHA-256 verified</div>
+        <h1>AIO Mobile v0.3.0 (v7.0) Offline APK Assembler</h1>
+        <div class="meta-pill">Signed Release · v0.3.0 (code 13) · 7,230,654 bytes (6.89 MB) · SHA-256 verified</div>
         <p>
             To keep every repository file compact and under upload limits without storing duplicate APK copies,
-            the signed release APK is stored once as 3 verified <code>.apk.part.txt</code> chunks (~2.4 MB each).
-            Reassemble them offline with zero internet dependencies into <code>aio_v7.0.apk</code>.
+            the signed release APK is stored as 3 verified <code>.apk.part.txt</code> chunks (~2.4 MB each).
+            Reassemble them offline with zero internet dependencies into <code>aio_v0.3.0.apk</code>.
         </p>
 
         <div class="section">
             <h3>Option A: Auto-Fetch (When served via HTTP / GitHub Pages)</h3>
-            <p>Fetches <code>aio_V7.0.part1.apk.part.txt</code> through <code>part3</code> from this directory.</p>
+            <p>Fetches <code>aio_v0.3.0.part1..3.apk.part.txt</code> (or <code>aio_V7.0.part1..3</code>) from this directory.</p>
             <button id="autoAssembleBtn" onclick="autoAssemble()">Fetch &amp; Assemble Signed APK</button>
         </div>
 
@@ -194,37 +194,42 @@
             <input type="file" id="multiPartPicker" multiple accept=".txt" onchange="handleMultiFiles(this.files)">
 
             <div class="dropzone" id="dropzone">
-                Drag &amp; drop <code>aio_V7.0.part1..3.apk.part.txt</code> here
+                Drag &amp; drop <code>aio_v0.3.0.part1..3.apk.part.txt</code> (or <code>aio_V7.0.part1..3</code>) here
             </div>
 
-            <label class="file-label" id="part1Label" for="part1File">Part 1: aio_V7.0.part1.apk.part.txt</label>
+            <label class="file-label" id="part1Label" for="part1File">Part 1: aio_v0.3.0.part1.apk.part.txt</label>
             <input type="file" id="part1File" accept=".txt" onchange="setPartFile(0, this.files[0])">
 
-            <label class="file-label" id="part2Label" for="part2File">Part 2: aio_V7.0.part2.apk.part.txt</label>
+            <label class="file-label" id="part2Label" for="part2File">Part 2: aio_v0.3.0.part2.apk.part.txt</label>
             <input type="file" id="part2File" accept=".txt" onchange="setPartFile(1, this.files[0])">
 
-            <label class="file-label" id="part3Label" for="part3File">Part 3: aio_V7.0.part3.apk.part.txt</label>
+            <label class="file-label" id="part3Label" for="part3File">Part 3: aio_v0.3.0.part3.apk.part.txt</label>
             <input type="file" id="part3File" accept=".txt" onchange="setPartFile(2, this.files[0])">
 
-            <button id="manualAssembleBtn" onclick="manualAssemble()" disabled>Verify &amp; Assemble aio_v7.0.apk</button>
+            <button id="manualAssembleBtn" onclick="manualAssemble()" disabled>Verify &amp; Assemble aio_v0.3.0.apk</button>
         </div>
 
         <div class="progress-bar" id="progressBar">
             <div class="progress-fill" id="progressFill"></div>
         </div>
-        <div class="status" id="statusText">Ready — select or fetch all 3 parts to build aio_v7.0.apk</div>
+        <div class="status" id="statusText">Ready — select or fetch all 3 parts to build aio_v0.3.0.apk</div>
     </div>
 
     <script>
         const V7_CONFIG = {
             parts: [
+                "aio_v0.3.0.part1.apk.part.txt",
+                "aio_v0.3.0.part2.apk.part.txt",
+                "aio_v0.3.0.part3.apk.part.txt"
+            ],
+            fallbackParts: [
                 "aio_V7.0.part1.apk.part.txt",
                 "aio_V7.0.part2.apk.part.txt",
                 "aio_V7.0.part3.apk.part.txt"
             ],
-            filename: "aio_v7.0.apk",
-            bytes: 7197206,
-            sha256: "67fa7bd44305fca1b5378000f8f16f8e1a2cdeef081504281fbf0f40a3e2aaac"
+            filename: "aio_v0.3.0.apk",
+            bytes: 7230654,
+            sha256: "fc12ba5d689ce594b435d618ba4c2b5e62330f168ac312c6a2b0a63149c6e2ae"
         };
         const activeConfig = V7_CONFIG;
         const selectedParts = [null, null, null];
@@ -356,10 +361,14 @@
             setProgress(5);
             try {
                 const partNames = activeConfig.parts;
+                const fallbackNames = activeConfig.fallbackParts || [];
                 const buffers = [];
                 for (let i = 0; i < partNames.length; i++) {
                     setStatus(`Fetching part ${i + 1}/3 (${partNames[i]})...`);
-                    const resp = await fetch(partNames[i]);
+                    let resp = await fetch(partNames[i]);
+                    if (!resp.ok && fallbackNames[i]) {
+                        resp = await fetch(fallbackNames[i]);
+                    }
                     if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${partNames[i]}`);
                     buffers.push(await resp.arrayBuffer());
                     setProgress(25 + (i + 1) * 20);

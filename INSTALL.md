@@ -1,10 +1,11 @@
 # AIO Mobile v7 (`0.3.0`) — Build & Install Guide (`INSTALL.md`)
 
 ## Installing the Compact Signed Release APK
-1. Locate or assemble the signed release APK (**v0.3.0 / versionCode 13, 6.86 MB / 7,197,206 bytes, V2 signed**, SHA-256 `67fa7bd44305fca1b5378000f8f16f8e1a2cdeef081504281fbf0f40a3e2aaac`):
+1. Locate or assemble the signed release APK (**v0.3.0 / versionCode 13, 6.89 MB / 7,230,654 bytes, V2 signed**, SHA-256 `fc12ba5d689ce594b435d618ba4c2b5e62330f168ac312c6a2b0a63149c6e2ae`):
+   - Direct safe-build file: `safebuilds/aiov0.3.apk.txt` (rename extension from `.txt` to `.apk` to install directly)
    - Direct build output: `app/build/outputs/apk/release/app-release.apk`
-   - Compact safe-build assembly (stored once — zero duplicate `.apk.txt` copies): open `safebuilds/assembly/assembler.html` offline in any browser and select/drop `safebuilds/assembly/aio_V7.0.part{1,2,3}.apk.part.txt` (~2.4 MB each) to verify SHA-256 and download `aio_v7.0.apk`.
-2. Transfer `aio_v7.0.apk` to your Android phone (Android 8.1+ / API 27+).
+   - Compact safe-build assembly: open `safebuilds/assembly/assembler.html` offline in any browser and select/drop `safebuilds/assembly/aio_v0.3.0.part{1,2,3}.apk.part.txt` (or `aio_V7.0.part{1,2,3}`) (~2.4 MB each) to verify SHA-256 and download `aio_v0.3.0.apk`.
+2. Transfer `aio_v0.3.0.apk` to your Android phone (Android 8.1+ / API 27+).
 3. Allow installation from your file manager when prompted, then install.
 
 ## First-Time Gemini Web Session Setup
