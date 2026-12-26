@@ -158,7 +158,8 @@ object PromptInjectionBuilder {
         preferSingleRunnableOutput: Boolean = false,
         compactForWebSession: Boolean = false,
         userMemoryBlock: String = "",
-        isApprovedPlanRun: Boolean = false
+        isApprovedPlanRun: Boolean = false,
+        executionProfile: ModelExecutionProfile = ModelExecutionProfile.resolve(model)
     ): String {
         val autoApproveStatus = if (autoApproveEnabled) "ENABLED" else "DISABLED"
         val autoApproveRule = if (autoApproveEnabled) {
@@ -184,20 +185,20 @@ object PromptInjectionBuilder {
 
         val architectureRuleLine = when {
             effectiveSingleOutput ->
-                "- COMPLETE SELF-CONTAINED BUILD: Output ONE complete runnable ```html or ```aio file. Animations, motion graphics, vector art, games, and web visuals are NOT app projects — do NOT create folders, call `dusk_scaffold`, or emit plans."
+                "- COMPLETE SELF-CONTAINED BUILD: Output ONE complete runnable ```html or ```aio file. Quick single-shot animations, motion graphics, vector art, and standalone web games do NOT need project folders or `dusk_scaffold`."
             hasCachedActiveTarget ->
-                "- TARGETED EDITING: Work cleanly within the existing project structure. Only add new modules when genuinely needed."
+                "- ACTIVE PROJECT CONTINUITY: Work cleanly inside the existing project structure in `/projects/<slug>/` without discarding existing systems, IDs, or lore. Call `save_memory` whenever key game rules, schemas, or architecture decisions change."
             else ->
-                "- BUILD CLEANLY: Keep animations, games, and visual toys as ONE runnable ```html or ```aio fence. Only split into multi-file folders inside `/projects/<slug>/` when the user explicitly asks for a multi-file Android/Kotlin/backend app."
+                "- MODULAR OR SINGLE-SHOT: Use `/projects/<slug>/` (`write_files_batch` / `write_file`) for multi-file games, codebases, Android/Kotlin, or backend apps; use one ```aio/html fence for quick single-file demos."
         }
 
         val patchConstraintLine = when {
             effectiveSingleOutput ->
                 "- CRAFT OVER CHECKLIST: Match the user's requested mood and medium. Prefer distinctive type, cohesive colour, and one signature detail (motion, texture, or layout) over feature bloat. Mobile-safe (`viewport-fit=cover`, safe-area). For animations/motion/posters/kinetic pieces, use `window.Muse` (Muse Motion 3.0) in a plain `<script>` tag with ZERO imports and NO `<script src>` / CDN URLs — it is pre-bundled offline."
             hasCachedActiveTarget ->
-                "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Start with `list_files` / `grep_project` / `read_file`, patch via `apply_patch` / `patch_symbol`, and verify with `dusk_check` or `preview_verify`."
+                "- TARGETED PATCHING: Never rewrite whole files for a focused edit. Consult `<repo_map>`, `<memory_index>`, and `<active_files>` first, inspect with `read_file`/`grep_project`/`read_memory`, patch via `apply_patch`/`patch_symbol`, and verify with `dusk_check` or `preview_verify`."
             else ->
-                "- WORKSPACE TARGET: Multi-file project target is **$defaultStorageBackendLabel** inside `/projects/<slug>/`. Keep `run.main` accurate, and verify with `preview_verify` / `dusk_check`."
+                "- WORKSPACE TARGET: Multi-file project target is **$defaultStorageBackendLabel** inside `/projects/<slug>/`. Keep `run.main` accurate, record durable architecture specs via `save_memory`, and verify with `preview_verify` / `dusk_check`."
         }
 
         val modeSpecificInstructions = when {
@@ -208,17 +209,22 @@ object PromptInjectionBuilder {
                 append("4. Visual direction is the product. First frame finished; subject-authentic palette; one unforgettable motion or craft detail. Zero grey-box slop or generic template chrome.")
             }
             else -> buildString {
-                append("1. DIRECT EXECUTION: Execute right away — do NOT pause in Plan Mode, do NOT emit `<aio_plan>` approval blocks, and do NOT force project folders for animations, games, or single-file visuals.\n")
+                append("1. DIRECT EXECUTION: Execute right away — do NOT pause in Plan Mode or emit blocking `<aio_plan>` approval gates.\n")
                 append("2. AUTO-TODOS: For multi-step tasks, call `todo_write` to maintain a concise live checklist (max one `in_progress` item) and update items as you complete them without waiting for approval.\n")
                 if (hasCachedActiveTarget) {
-                    append("3. PATCH & VERIFY: Inspect affected code (`grep_project` / `read_file`), apply targeted patches (`apply_patch` / `write_file`), and verify (`dusk_check` + `preview_verify`).")
+                    append("3. INSPECT, PATCH & REMEMBER: Check `<repo_map>`/`<memory_index>` (`read_memory`/`search_memory`/`read_file`), apply targeted edits (`apply_patch`/`apply_patch_hunks`/`write_file`), save new invariants with `save_memory`, and verify (`dusk_check` / `preview_verify`).")
                 } else {
-                    append("3. BUILD & VERIFY: Single playable web/game/motion pieces use one ```aio/html fence. Real multi-file Android/Kotlin/backend apps use `/projects/<slug>/` (`write_files_batch` / `write_file`), then `dusk_check`.")
+                    append("3. BUILD & VERIFY: Quick standalone visuals/games use one ```aio/html fence. Multi-file games and Android/Kotlin/backend projects use `/projects/<slug>/` (`write_files_batch` / `write_file`) + `save_memory`, then `dusk_check` / `preview_verify`.")
                 }
             }
         }
 
         val effectiveToolManifest = if (compactForWebSession && effectiveSingleOutput) "" else toolManifest
+        val craftContract = executionProfile.buildCraftContract(
+            preferSingleRunnableOutput = effectiveSingleOutput,
+            hasCachedActiveTarget = hasCachedActiveTarget,
+            isBrowserGameOrMotion = true
+        )
 
         return if (isAnthropicModel(model)) {
             buildString {
@@ -269,6 +275,7 @@ object PromptInjectionBuilder {
                     append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
                     append("- AUTONOMOUS READ RULE: Read and workspace inspection tools execute silently without asking the user.\n")
                 }
+                append(craftContract).append("\n")
                 append("</constraints>\n\n")
 
                 if (domainSkillsBlock.isNotBlank() && !effectivePlanMode) {
@@ -304,6 +311,7 @@ object PromptInjectionBuilder {
                     append("- Auto-Approve Status: ").append(autoApproveStatus).append(". ").append(autoApproveRule).append("\n")
                     append("- AUTONOMOUS READ RULE: `list_files`, `grep_project`, `preview_verify`, `get_index_overview`, `search_index`, `read_symbol`, `read_region`, `read_for_task`, `read_file`, `read_local_source`, `read_memory`, and `get_repo_map` run silently with zero confirmation.\n")
                 }
+                append(craftContract).append("\n")
                 append("</constraints>\n\n")
 
                 if (domainSkillsBlock.isNotBlank() && !effectivePlanMode) {

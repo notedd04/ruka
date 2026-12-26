@@ -298,16 +298,21 @@ object DuskProjectCompiler {
                     )
                 }
             }
-            // Relative ES module import verification for JS/MJS
-            if (lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs")) {
+            // Relative ES module import verification (static + dynamic) & WebGL/Three.js checks
+            if (lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") || lowerPath.endsWith(".ts")) {
                 checkRelativeEsImports(path, content, codeFiles.keys).forEach { findings.add(it) }
+                checkWebGlAndThreeJsHealth(path, content, codeFiles, htmlEntry?.value).forEach { findings.add(it) }
             }
-            // HTML structural check + inline <script type="module"> relative import check
+            if (lowerPath.endsWith(".glsl") || lowerPath.endsWith(".vert") || lowerPath.endsWith(".frag")) {
+                checkGlslShaderSource(path, 1, content, isFrag = lowerPath.endsWith(".frag")).forEach { findings.add(it) }
+            }
+            // HTML structural check + inline <script type="module"> relative import & shader check
             if (lowerPath.endsWith(".html") || lowerPath.endsWith(".htm")) {
                 if (!content.contains("<body", ignoreCase = true)) {
                     findings.add(DuskCheckFinding(path, 1, "Missing <body> tag.", FindingSeverity.WARNING))
                 }
                 checkInlineModuleImports(path, content, codeFiles.keys).forEach { findings.add(it) }
+                checkHtmlWebGlAndShaderScripts(path, content).forEach { findings.add(it) }
             }
             // Full XML well-formedness check for AndroidManifest / resource XML (XXE-safe)
             if (lowerPath.endsWith(".xml")) {
@@ -803,6 +808,10 @@ object DuskProjectCompiler {
         }
     }
 
+    private val ES_DYNAMIC_RELATIVE_IMPORT_REGEX = Regex(
+        """\bimport\s*\(\s*["'](\.{1,2}/[^"']+)["']\s*\)"""
+    )
+
     private fun checkRelativeEsImports(
         filePath: String,
         source: String,
@@ -810,17 +819,132 @@ object DuskProjectCompiler {
     ): List<DuskCheckFinding> {
         val findings = mutableListOf<DuskCheckFinding>()
         source.lines().forEachIndexed { idx, line ->
-            val match = ES_RELATIVE_IMPORT_LINE_REGEX.find(line) ?: return@forEachIndexed
-            val ref = match.groupValues[1].trim()
-            if (resolveRelativeModuleKey(filePath, ref, allKeys) == null) {
+            val match = ES_RELATIVE_IMPORT_LINE_REGEX.find(line)
+            if (match != null) {
+                val ref = match.groupValues[1].trim()
+                if (resolveRelativeModuleKey(filePath, ref, allKeys) == null) {
+                    findings.add(
+                        DuskCheckFinding(
+                            file = filePath,
+                            line = idx + 1,
+                            message = "Unresolved relative ES import \"$ref\".",
+                            severity = FindingSeverity.ERROR
+                        )
+                    )
+                }
+            }
+            ES_DYNAMIC_RELATIVE_IMPORT_REGEX.findAll(line).forEach { dyn ->
+                val ref = dyn.groupValues[1].trim()
+                if (resolveRelativeModuleKey(filePath, ref, allKeys) == null) {
+                    findings.add(
+                        DuskCheckFinding(
+                            file = filePath,
+                            line = idx + 1,
+                            message = "Unresolved dynamic ES import(\"$ref\").",
+                            severity = FindingSeverity.ERROR
+                        )
+                    )
+                }
+            }
+        }
+        return findings
+    }
+
+    private fun checkWebGlAndThreeJsHealth(
+        filePath: String,
+        source: String,
+        allFiles: Map<String, String>,
+        htmlEntryText: String?
+    ): List<DuskCheckFinding> {
+        val findings = mutableListOf<DuskCheckFinding>()
+        val hasBareThreeImport = Regex("""^\s*import\s+[^;]*\s+from\s+["'](three(?:/[^"']+)?)["']""", RegexOption.MULTILINE)
+            .find(source)
+        if (hasBareThreeImport != null) {
+            val combinedHtml = htmlEntryText ?: allFiles.entries
+                .firstOrNull { it.key.endsWith(".html", true) || it.key.endsWith(".htm", true) }
+                ?.value
+                .orEmpty()
+            val hasImportMap = combinedHtml.contains("\"importmap\"", ignoreCase = true) ||
+                combinedHtml.contains("'importmap'", ignoreCase = true)
+            val hasPackageJson = allFiles.keys.any { it.endsWith("package.json", true) }
+            if (!hasImportMap && !hasPackageJson) {
+                val lineNum = source.substring(0, hasBareThreeImport.range.first).count { it == '\n' } + 1
                 findings.add(
                     DuskCheckFinding(
                         file = filePath,
-                        line = idx + 1,
-                        message = "Unresolved relative ES import \"$ref\".",
+                        line = lineNum,
+                        message = "Bare specifier '${hasBareThreeImport.groupValues[1]}' has no <script type=\"importmap\"> in HTML entry — runtime module loading will fail in WebView.",
                         severity = FindingSeverity.ERROR
                     )
                 )
+            }
+        }
+        // Validate inline vertex/fragment GLSL template blocks inside JS/TS
+        val shaderPropRegex = Regex("""(vertexShader|fragmentShader)\s*:\s*`([\s\S]*?)`""")
+        shaderPropRegex.findAll(source).forEach { m ->
+            val kind = m.groupValues[1]
+            val body = m.groupValues[2]
+            val startLine = source.substring(0, m.range.first).count { it == '\n' } + 1
+            // Skip template strings with JS interpolations that build shaders dynamically at runtime
+            if (!body.contains("\${")) {
+                findings.addAll(checkGlslShaderSource(filePath, startLine, body, isFrag = kind.equals("fragmentShader", true)))
+            }
+        }
+        return findings
+    }
+
+    private fun checkHtmlWebGlAndShaderScripts(filePath: String, html: String): List<DuskCheckFinding> {
+        val findings = mutableListOf<DuskCheckFinding>()
+        val shaderScriptRegex = Regex(
+            """<script\b[^>]*type\s*=\s*["'](?:x-shader/(x-vertex|x-fragment)|glsl)["'][^>]*>([\s\S]*?)</script>""",
+            RegexOption.IGNORE_CASE
+        )
+        shaderScriptRegex.findAll(html).forEach { m ->
+            val startLine = html.substring(0, m.range.first).count { it == '\n' } + 1
+            val isFrag = m.groupValues[1].equals("x-fragment", true)
+            findings.addAll(checkGlslShaderSource(filePath, startLine, m.groupValues[2], isFrag = isFrag))
+        }
+        if (html.contains("<canvas", ignoreCase = true) &&
+            !html.contains("var(--aio-vh", ignoreCase = true) &&
+            !html.contains("100vh", ignoreCase = true) &&
+            !html.contains("100dvh", ignoreCase = true) &&
+            !html.contains("100%", ignoreCase = true)
+        ) {
+            findings.add(
+                DuskCheckFinding(
+                    file = filePath,
+                    line = 1,
+                    message = "Canvas entry lacks responsive full-viewport CSS sizing (100% / 100vh / var(--aio-vh, 100vh)).",
+                    severity = FindingSeverity.WARNING
+                )
+            )
+        }
+        return findings
+    }
+
+    private fun checkGlslShaderSource(
+        filePath: String,
+        baseLine: Int,
+        glsl: String,
+        isFrag: Boolean
+    ): List<DuskCheckFinding> {
+        val trimmed = glsl.trim()
+        if (trimmed.isEmpty()) {
+            return listOf(DuskCheckFinding(filePath, baseLine, "Empty GLSL shader block.", FindingSeverity.ERROR))
+        }
+        val findings = mutableListOf<DuskCheckFinding>()
+        findings.addAll(checkCodeDelimiters(filePath, trimmed, isCss = false, isKotlin = false))
+        if (!Regex("""\bvoid\s+main\s*\(""").containsMatchIn(trimmed)) {
+            findings.add(DuskCheckFinding(filePath, baseLine, "GLSL shader is missing `void main()` entry point.", FindingSeverity.ERROR))
+        }
+        if (isFrag) {
+            val hasOutput = trimmed.contains("gl_FragColor") || Regex("""\bout\s+vec4\b""").containsMatchIn(trimmed)
+            if (!hasOutput) {
+                findings.add(DuskCheckFinding(filePath, baseLine, "Fragment shader does not write `gl_FragColor` or `out vec4`.", FindingSeverity.WARNING))
+            }
+        } else {
+            if (!trimmed.contains("gl_Position")) {
+                findings.add(DuskCheckFinding(filePath, baseLine, "Vertex shader does not assign `gl_Position`.", FindingSeverity.WARNING))
             }
         }
         return findings

@@ -3,35 +3,35 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // =============================================================================
-// 0. Canonical Warm Stone Neutral + Deep Slate-Indigo Tokens (AIO v6 Default)
+// 0. Canonical Tactical Obsidian + Tungsten Stone Tokens (AIO Default)
 // =============================================================================
-val StoneLightCanvas = Color(0xFFFAF9F5)
+val StoneLightCanvas = Color(0xFFF4F6F9)
 val StoneLightSurface = Color(0xFFFFFFFF)
-val StoneLightSurfaceLow = Color(0xFFF3F1EB)
-val StoneLightSurfaceHigh = Color(0xFFECEAE2)
-val StoneLightHairline = Color(0xFFE8E6DC)
-val StoneLightOutline = Color(0xFFD6D3C8)
-val StoneLightInk = Color(0xFF141413)
-val StoneLightMuted = Color(0xFF66635B)
-val StoneLightAccent = Color(0xFF37426B)
-val StoneLightAccentSoft = Color(0xFFECEFF6)
-val StoneLightDanger = Color(0xFFB43B3B)
-val StoneLightSuccess = Color(0xFF2F6F4E)
-val StoneLightWarning = Color(0xFF9A6316)
+val StoneLightSurfaceLow = Color(0xFFEBF0F5)
+val StoneLightSurfaceHigh = Color(0xFFE2E7EE)
+val StoneLightHairline = Color(0xFFD5DCE6)
+val StoneLightOutline = Color(0xFFBAC4D4)
+val StoneLightInk = Color(0xFF0F172A)
+val StoneLightMuted = Color(0xFF475569)
+val StoneLightAccent = Color(0xFF0284C7)
+val StoneLightAccentSoft = Color(0xFFE0F2FE)
+val StoneLightDanger = Color(0xFFDC2626)
+val StoneLightSuccess = Color(0xFF059669)
+val StoneLightWarning = Color(0xFFD97706)
 
-val StoneDarkCanvas = Color(0xFF141413)
-val StoneDarkSurface = Color(0xFF1C1C1A)
-val StoneDarkSurfaceLow = Color(0xFF181816)
-val StoneDarkSurfaceHigh = Color(0xFF282825)
-val StoneDarkHairline = Color(0xFF2F2F2B)
-val StoneDarkOutline = Color(0xFF45443F)
-val StoneDarkInk = Color(0xFFF6F5F0)
-val StoneDarkMuted = Color(0xFFA8A59C)
-val StoneDarkAccent = Color(0xFF8FA2D6)
-val StoneDarkAccentSoft = Color(0xFF242B3D)
-val StoneDarkDanger = Color(0xFFE07A7A)
-val StoneDarkSuccess = Color(0xFF66B58B)
-val StoneDarkWarning = Color(0xFFE2B46A)
+val StoneDarkCanvas = Color(0xFF0B0D10)
+val StoneDarkSurface = Color(0xFF161B22)
+val StoneDarkSurfaceLow = Color(0xFF12161C)
+val StoneDarkSurfaceHigh = Color(0xFF1D242E)
+val StoneDarkHairline = Color(0xFF262F3D)
+val StoneDarkOutline = Color(0xFF384457)
+val StoneDarkInk = Color(0xFFF1F5F9)
+val StoneDarkMuted = Color(0xFF94A3B8)
+val StoneDarkAccent = Color(0xFF38BDF8)
+val StoneDarkAccentSoft = Color(0xFF0F293A)
+val StoneDarkDanger = Color(0xFFF85149)
+val StoneDarkSuccess = Color(0xFF34D399)
+val StoneDarkWarning = Color(0xFFFBBF24)
 
 val EditorialGreenLight = StoneLightSuccess
 val EditorialGreenDark = StoneDarkSuccess
@@ -39,12 +39,14 @@ val EditorialAmberLight = StoneLightWarning
 val EditorialAmberDark = StoneDarkWarning
 
 // =============================================================================
-// Canonical Flat Slate / Charcoal Surface Tokens (Legacy Theme Profiles)
+// Canonical Flat Obsidian / Charcoal Surface Tokens (Legacy Theme Profiles)
 // =============================================================================
 val SlateDarkCanvas = StoneDarkCanvas
 val SlateDarkSurface = StoneDarkSurface
+val SlateDarkSurfaceLow = StoneDarkSurfaceLow
 val SlateDarkSurfaceElevated = StoneDarkSurfaceHigh
 val SlateDarkDivider = StoneDarkHairline
+val SlateDarkOutline = StoneDarkOutline
 val SlateDarkOnSurface = StoneDarkInk
 val SlateDarkOnSurfaceVariant = StoneDarkMuted
 
@@ -58,7 +60,7 @@ val SlateLightOnSurface = StoneLightInk
 val SlateLightOnSurfaceVariant = StoneLightMuted
 
 // =============================================================================
-// 1. Cobalt Obsidian — Electric Cobalt over Flat Slate/Charcoal
+// 1. Cobalt Obsidian — Electric Cobalt over Obsidian Surfaces
 // =============================================================================
 val CobaltLightBackground = SlateLightCanvas
 val CobaltLightSurface = SlateLightSurface
@@ -66,7 +68,7 @@ val CobaltLightSurfaceLow = SlateLightSurfaceLow
 val CobaltLightSurfaceHigh = SlateLightSurfaceElevated
 val CobaltLightOnSurface = SlateLightOnSurface
 val CobaltLightOnSurfaceVariant = SlateLightOnSurfaceVariant
-val CobaltLightPrimary = Color(0xFF2563EB)
+val CobaltLightPrimary = Color(0xFF0284C7)
 val CobaltLightOnPrimary = Color(0xFFFFFFFF)
 val CobaltLightPrimaryContainer = SlateLightSurfaceElevated
 val CobaltLightOnPrimaryContainer = SlateLightOnSurface
@@ -74,31 +76,31 @@ val CobaltLightSecondary = Color(0xFF334155)
 val CobaltLightOnSecondary = Color(0xFFFFFFFF)
 val CobaltLightSecondaryContainer = SlateLightSurfaceLow
 val CobaltLightOnSecondaryContainer = SlateLightOnSurface
-val CobaltLightTertiary = Color(0xFF0284C7)
+val CobaltLightTertiary = Color(0xFF2563EB)
 val CobaltLightTertiaryContainer = SlateLightSurfaceLow
 val CobaltLightOnTertiaryContainer = SlateLightOnSurface
 val CobaltLightOutline = SlateLightOutline
 val CobaltLightOutlineVariant = SlateLightDivider
-val CobaltLightError = Color(0xFFD9383A)
+val CobaltLightError = Color(0xFFDC2626)
 
 val CobaltDarkBackground = SlateDarkCanvas
 val CobaltDarkSurface = SlateDarkSurface
-val CobaltDarkSurfaceLow = SlateDarkSurface
+val CobaltDarkSurfaceLow = SlateDarkSurfaceLow
 val CobaltDarkSurfaceHigh = SlateDarkSurfaceElevated
 val CobaltDarkOnSurface = SlateDarkOnSurface
 val CobaltDarkOnSurfaceVariant = SlateDarkOnSurfaceVariant
-val CobaltDarkPrimary = Color(0xFF58A6FF)
-val CobaltDarkOnPrimary = Color(0xFF0D1117)
+val CobaltDarkPrimary = Color(0xFF38BDF8)
+val CobaltDarkOnPrimary = Color(0xFF080A0D)
 val CobaltDarkPrimaryContainer = SlateDarkSurfaceElevated
 val CobaltDarkOnPrimaryContainer = SlateDarkOnSurface
-val CobaltDarkSecondary = Color(0xFFC9D1D9)
+val CobaltDarkSecondary = Color(0xFFCBD5E1)
 val CobaltDarkOnSecondary = SlateDarkCanvas
 val CobaltDarkSecondaryContainer = SlateDarkSurfaceElevated
 val CobaltDarkOnSecondaryContainer = SlateDarkOnSurface
-val CobaltDarkTertiary = Color(0xFF79C0FF)
+val CobaltDarkTertiary = Color(0xFF60A5FA)
 val CobaltDarkTertiaryContainer = SlateDarkSurfaceElevated
 val CobaltDarkOnTertiaryContainer = SlateDarkOnSurface
-val CobaltDarkOutline = SlateDarkDivider
+val CobaltDarkOutline = SlateDarkOutline
 val CobaltDarkOutlineVariant = SlateDarkDivider
 val CobaltDarkError = Color(0xFFF85149)
 

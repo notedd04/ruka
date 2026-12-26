@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -158,10 +160,10 @@ fun SlimBuildProgressStrip(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(4.dp))
             .clickable(onClick = onOpenSummary)
             .testTag("slim_build_progress_strip")
     ) {
@@ -260,11 +262,11 @@ fun CollapsedWorkCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(4.dp))
             .clickable(onClick = onOpenSummary)
             .testTag("collapsed_work_card")
     ) {
@@ -321,7 +323,7 @@ fun PreviewArtifactCard(
             1.dp,
             if (isUnfinished) MaterialTheme.colorScheme.error.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
         ),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("preview_artifact_card")
@@ -588,7 +590,7 @@ fun NextStepChipsRow(
                 onClick = { onSelectChip(chip) },
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("next_step_chip_$idx")
@@ -620,7 +622,7 @@ fun FailureActionCard(
     Surface(
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("failure_action_card")
@@ -690,7 +692,7 @@ fun SingleApprovalCard(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("single_approval_card")
@@ -742,36 +744,37 @@ fun PinnedPlanCard(
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
-        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("pinned_plan_card")
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.size(34.dp)
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(2.dp),
+                    modifier = Modifier.size(32.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (isBuildStarted) Icons.Outlined.CheckCircle else Icons.Outlined.Description,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(18.dp)
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -822,7 +825,7 @@ fun PinnedPlanCard(
                             label = { Text("What should change in this plan?") },
                             modifier = Modifier.fillMaxWidth(),
                             maxLines = 3,
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(4.dp)
                         )
                     }
                     Row(
@@ -888,7 +891,7 @@ fun EmptyReplyCard(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("empty_reply_card")
@@ -1033,4 +1036,145 @@ fun RateLimitAskDialog(
             }
         }
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TurnCheckpointActionBar(
+    checkpoint: com.example.engine.TurnCheckpointSummary,
+    onRollbackTurn: () -> Unit,
+    onPolish: () -> Unit,
+    onRebuildClean: () -> Unit,
+    modifier: Modifier = Modifier,
+    canUndo: Boolean = checkpoint.canRollback,
+    showPolish: Boolean = true,
+    showRebuild: Boolean = true
+) {
+    val statusTone = when (checkpoint.verifyStatus) {
+        com.example.engine.CheckpointVerifyStatus.PASSED -> AioBadgeTone.POSITIVE
+        com.example.engine.CheckpointVerifyStatus.FAILED -> AioBadgeTone.DANGER
+        com.example.engine.CheckpointVerifyStatus.ROLLED_BACK -> AioBadgeTone.NEUTRAL
+        com.example.engine.CheckpointVerifyStatus.PENDING -> AioBadgeTone.INFO
+    }
+    val statusLabel = when (checkpoint.verifyStatus) {
+        com.example.engine.CheckpointVerifyStatus.PASSED -> "VERIFIED"
+        com.example.engine.CheckpointVerifyStatus.FAILED -> "CHECK FAILED"
+        com.example.engine.CheckpointVerifyStatus.ROLLED_BACK -> "RESTORED"
+        com.example.engine.CheckpointVerifyStatus.PENDING -> "CHECKPOINT"
+    }
+    val borderColor = if (checkpoint.verifyStatus == com.example.engine.CheckpointVerifyStatus.FAILED) {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(4.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("turn_checkpoint_action_bar")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AioStatusBadge(text = statusLabel, tone = statusTone)
+                val filesCount = checkpoint.modifiedFiles.size
+                val meta = buildString {
+                    if (filesCount > 0) {
+                        append("$filesCount ${if (filesCount == 1) "file" else "files"}")
+                    }
+                    if (checkpoint.verifySummary.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(checkpoint.verifySummary.take(64))
+                    }
+                }.ifBlank { "Auto-checkpoint captured" }
+                Text(
+                    text = meta,
+                    fontFamily = JetBrainsMonoFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (canUndo) {
+                    OutlinedButton(
+                        onClick = onRollbackTurn,
+                        shape = RoundedCornerShape(4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("turn_checkpoint_undo_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Undo,
+                            contentDescription = "Undo Turn",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Undo Turn", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (showPolish) {
+                    OutlinedButton(
+                        onClick = onPolish,
+                        shape = RoundedCornerShape(4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("turn_checkpoint_polish_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoFixHigh,
+                            contentDescription = "Polish Mode",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Polish", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (showRebuild) {
+                    Button(
+                        onClick = onRebuildClean,
+                        shape = RoundedCornerShape(4.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (checkpoint.verifyStatus == com.example.engine.CheckpointVerifyStatus.FAILED) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("turn_checkpoint_rebuild_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = "Rebuild Clean",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Rebuild Clean", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+    }
 }

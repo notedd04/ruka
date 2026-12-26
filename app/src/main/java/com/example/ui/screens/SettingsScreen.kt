@@ -500,10 +500,10 @@ fun SettingsScreen(
                                 width = 1.dp,
                                 color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                             ),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(4.dp))
                                 .clickable { onSelectWorkspace(ws.id) }
                         ) {
                             Row(

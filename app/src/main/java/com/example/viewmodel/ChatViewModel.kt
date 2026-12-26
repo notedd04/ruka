@@ -122,6 +122,19 @@ class ChatViewModel(
         container.database.conversationDao().observeAll()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _pendingBoundProjectId = MutableStateFlow<String?>(null)
+    val activeBoundProjectId: StateFlow<String?> = kotlinx.coroutines.flow.combine(
+        _activeConversationId,
+        conversations,
+        _pendingBoundProjectId
+    ) { convId, convList, pending ->
+        if (convId != null) {
+            convList.firstOrNull { it.id == convId }?.boundProjectId?.takeIf { it.isNotBlank() }
+        } else {
+            pending?.takeIf { it.isNotBlank() }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     val activeMessages: StateFlow<List<MessageEntity>> = _activeConversationId
         .flatMapLatest { id ->
             if (id == null) flowOf(emptyList())
@@ -249,6 +262,104 @@ class ChatViewModel(
 
     private val _recoverableJournal = MutableStateFlow<com.example.gemini.android.RequestJournalEntry?>(null)
     val recoverableJournal: StateFlow<com.example.gemini.android.RequestJournalEntry?> = _recoverableJournal.asStateFlow()
+
+    val turnCheckpointsByProject: StateFlow<Map<String, com.example.engine.TurnCheckpointSummary>> =
+        container.jamCheckpointCoordinator.latestByProject
+
+    private val _activeSteeringMode = MutableStateFlow(com.example.engine.TurnSteeringMode.AUTO)
+    val activeSteeringMode: StateFlow<com.example.engine.TurnSteeringMode> = _activeSteeringMode.asStateFlow()
+
+    @Volatile
+    private var pendingRebuildFailureSummary: String = ""
+
+    private fun resolveProjectIdForConversation(convId: String?): String {
+        val cid = convId?.takeIf { it.isNotBlank() } ?: _activeConversationId.value.orEmpty()
+        if (cid.isBlank()) return ""
+        val conv = conversations.value.firstOrNull { it.id == cid }
+        return conv?.boundProjectId?.takeIf { it.isNotBlank() }
+            ?: _pendingBoundProjectId.value?.takeIf { it.isNotBlank() }
+            ?: "proj_${cid.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}"
+    }
+
+    fun setSteeringMode(mode: com.example.engine.TurnSteeringMode) {
+        _activeSteeringMode.value = mode
+    }
+
+    fun rollbackLatestTurnCheckpoint(projectId: String? = null) {
+        val convId = _activeConversationId.value.orEmpty()
+        val candidateProj = when {
+            !projectId.isNullOrBlank() && container.jamCheckpointCoordinator.latestSummaryFor(projectId) != null -> projectId
+            !projectId.isNullOrBlank() && projectId.startsWith("proj_") -> projectId
+            else -> resolveProjectIdForConversation(projectId ?: convId)
+        }
+        if (candidateProj.isBlank()) return
+        val summary = container.jamCheckpointCoordinator.latestSummaryFor(candidateProj) ?: return
+        viewModelScope.launch {
+            _compactionNotice.value = "Rolling back last edit…"
+            val outcome = container.jamCheckpointCoordinator.rollbackTurnCheckpoint(
+                projectId = candidateProj,
+                checkpointId = summary.checkpointId
+            )
+            _chatError.value = null
+            _compactionNotice.value = outcome.message
+        }
+    }
+
+    fun polishWithPrompt(
+        tweakPrompt: String,
+        catalog: List<CatalogModel> = latestCatalogSnapshot
+    ) {
+        val clean = tweakPrompt.trim()
+        if (clean.isEmpty()) return
+        _activeSteeringMode.value = com.example.engine.TurnSteeringMode.SURGICAL_POLISH
+        sendMessage(
+            userText = clean,
+            workspaceId = lastWorkspaceId,
+            workspaceSystemPrompt = lastWorkspaceSystemPrompt,
+            knowledgeContextSummary = lastKnowledgeContextSummary,
+            catalog = catalog
+        )
+    }
+
+    fun rebuildCleanFromSpec(
+        projectId: String? = null,
+        failureReason: String = "",
+        catalog: List<CatalogModel> = latestCatalogSnapshot
+    ) {
+        val convId = _activeConversationId.value.orEmpty()
+        val targetProj = when {
+            !projectId.isNullOrBlank() && container.jamCheckpointCoordinator.latestSummaryFor(projectId) != null -> projectId
+            !projectId.isNullOrBlank() && projectId.startsWith("proj_") -> projectId
+            else -> resolveProjectIdForConversation(projectId ?: convId)
+        }
+        if (convId.isBlank() && targetProj.isBlank()) return
+        viewModelScope.launch {
+            val cp = container.jamCheckpointCoordinator.latestSummaryFor(targetProj)
+            val targetPrompt = cp?.promptSummary?.takeIf { it.isNotBlank() }
+                ?: if (convId.isNotBlank()) {
+                    runCatching {
+                        container.database.messageDao().listByConversation(convId)
+                            .lastOrNull { it.role == "user" }?.content
+                    }.getOrNull().orEmpty().trim()
+                } else ""
+            if (cp != null && cp.canRollback) {
+                container.jamCheckpointCoordinator.rollbackTurnCheckpoint(targetProj, cp.checkpointId)
+            }
+            if (targetPrompt.isBlank()) {
+                _compactionNotice.value = "Restored pre-turn checkpoint."
+                return@launch
+            }
+            pendingRebuildFailureSummary = failureReason.ifBlank { cp?.verifySummary.orEmpty() }
+            _activeSteeringMode.value = com.example.engine.TurnSteeringMode.FOCUSED_REBUILD
+            sendMessage(
+                userText = targetPrompt,
+                workspaceId = lastWorkspaceId,
+                workspaceSystemPrompt = lastWorkspaceSystemPrompt,
+                knowledgeContextSummary = lastKnowledgeContextSummary,
+                catalog = catalog
+            )
+        }
+    }
 
     fun dismissRateLimitAsk() {
         _rateLimitAskPrompt.value = null
@@ -862,6 +973,7 @@ class ChatViewModel(
 
     fun selectConversation(conversation: ConversationEntity) {
         _activeConversationId.value = conversation.id
+        _pendingBoundProjectId.value = null
         if (_pendingPlanProposal.value?.conversationId != conversation.id) {
             _pendingPlanProposal.value = null
         }
@@ -877,6 +989,7 @@ class ChatViewModel(
     fun openConversationById(id: String) {
         if (id.isBlank()) return
         _activeConversationId.value = id
+        _pendingBoundProjectId.value = null
         if (_pendingPlanProposal.value?.conversationId != id) {
             _pendingPlanProposal.value = null
         }
@@ -891,6 +1004,7 @@ class ChatViewModel(
 
     fun startNewConversation(workspaceId: String) {
         _activeConversationId.value = null
+        _pendingBoundProjectId.value = null
         _recoverableJournal.value = null
         _pendingPlanProposal.value = null
         _roadmapState.value = null
@@ -905,6 +1019,46 @@ class ChatViewModel(
         _streamingReasoning.value = ""
         turnTimelineBuilder.reset()
         _streamingSegments.value = emptyList()
+    }
+
+    fun bindConversationToProject(projectId: String, projectTitle: String = "") {
+        val cleanPid = projectId.trim()
+        if (cleanPid.isBlank()) return
+        val convId = _activeConversationId.value
+        if (convId == null) {
+            _pendingBoundProjectId.value = cleanPid
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                val conv = container.database.conversationDao().getById(convId)
+                if (conv != null && conv.boundProjectId != cleanPid) {
+                    container.database.conversationDao().upsert(conv.copy(boundProjectId = cleanPid))
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val vfsFiles = runCatching { container.aioSandboxVfs.readTextFilesForCompile(cleanPid) }.getOrDefault(emptyMap())
+            val manifest = runCatching { container.aioSandboxVfs.readManifest(cleanPid) }.getOrNull()
+            container.projectMemoryBank.ensureConstitution(cleanPid)
+            container.projectFileCacheRepository.syncProjectSources(
+                projectId = cleanPid,
+                activeCreation = null,
+                savedDevFiles = emptyList(),
+                pastedArtifacts = emptyList(),
+                vfsFiles = vfsFiles,
+                preferredEntryPath = manifest?.entryPath
+            )
+        }
+        val label = projectTitle.trim().ifBlank { cleanPid }
+        _compactionNotice.value = "Linked chat to project: $label"
+    }
+
+    fun startBoundProjectChat(
+        projectId: String,
+        projectTitle: String = "",
+        workspaceId: String = "ws_aio_dev"
+    ) {
+        startNewConversation(workspaceId)
+        bindConversationToProject(projectId, projectTitle)
     }
 
     fun selectModel(model: CatalogModel) {
@@ -3645,6 +3799,8 @@ class ChatViewModel(
         if (existing != null) return existing
         val newId = "conv_${UUID.randomUUID().toString().take(10)}"
         val pendingFallback = _pendingNewConvAutoFallback.value
+        val pendingProject = _pendingBoundProjectId.value.orEmpty()
+        _pendingBoundProjectId.value = null
         _activeConversationId.value = newId
         container.database.conversationDao().upsert(
             ConversationEntity(
@@ -3654,6 +3810,7 @@ class ChatViewModel(
                 pinned = false,
                 providerId = model.providerId.id,
                 modelId = model.id,
+                boundProjectId = pendingProject,
                 autoFallbackEnabled = pendingFallback,
                 createdAtMillis = nowMillis,
                 updatedAtMillis = nowMillis
@@ -3733,11 +3890,31 @@ class ChatViewModel(
             _planModeEnabled.value = false
             planApprovedForNextRun = false
 
+            val activeConvEntity = conversations.value.firstOrNull { it.id == convId }
+            val projectId = activeConvEntity?.boundProjectId?.takeIf { it.isNotBlank() }
+                ?: _pendingBoundProjectId.value?.takeIf { it.isNotBlank() }
+                ?: run {
+                    val generatedId = "proj_${convId.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}"
+                    if (activeConvEntity != null) {
+                        runCatching {
+                            container.database.conversationDao().upsert(activeConvEntity.copy(boundProjectId = generatedId))
+                        }
+                    }
+                    generatedId
+                }
+
+            val vfsManifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
+            val vfsFiles = runCatching { container.aioSandboxVfs.readTextFilesForCompile(projectId) }.getOrDefault(emptyMap())
+            val existingCachedFiles = runCatching { container.projectFileCacheRepository.listProjectFiles(projectId) }.getOrDefault(emptyList())
+            val hasVfsProjectFiles = vfsFiles.keys.any { !it.startsWith("docs/") && it != "project.aio" } ||
+                existingCachedFiles.any { !it.path.startsWith("docs/") && !it.path.startsWith("artifacts/") } ||
+                (vfsManifest != null && vfsManifest.patchCount > 0)
+
             val hasAttachedSource = attachments.any { (it.textSnippet?.length ?: 0) >= 120 } || resolvedPastedArtifacts.isNotEmpty()
             val hasInThreadCreation = CreationSourceTracker.findLatestInHistory(rawHistory) != null
             val rawPromptIntent = CreationSourceTracker.classifyPromptIntent(
                 prompt = latestUserMsg,
-                hasInThreadCreation = hasInThreadCreation,
+                hasInThreadCreation = hasInThreadCreation || hasVfsProjectFiles,
                 hasExplicitSourceAttachment = hasAttachedSource
             )
             val isDeviceActionTurn = com.example.voice.DeviceIntentRouter.classifyUtterance(
@@ -3748,7 +3925,7 @@ class ChatViewModel(
                 prompt = latestUserMsg,
                 planModeEnabled = isPlanRun,
                 webSearchEnabled = _searchGroundingEnabled.value,
-                hasActiveProjectTarget = hasInThreadCreation || isApprovedPlanRun,
+                hasActiveProjectTarget = hasInThreadCreation || isApprovedPlanRun || hasVfsProjectFiles,
                 hasAttachments = attachments.isNotEmpty() || resolvedPastedArtifacts.isNotEmpty(),
                 isDeviceActionMatch = isDeviceActionTurn
             )
@@ -3769,12 +3946,14 @@ class ChatViewModel(
             val prefersSingleShotNew = prefersSingleShotPrompt &&
                 !hasAttachedSource &&
                 rawPromptIntent == PromptIntent.CREATE_NEW &&
-                !hasInThreadCreation
+                !hasInThreadCreation &&
+                !hasVfsProjectFiles
 
             // 1. Recover FULL source ONLY on genuine iterative creation edits (never isolate single-shot new prompts into unrelated saved projects)
             val savedDevFiles = if (!prefersSingleShotNew &&
                 (promptIntent == PromptIntent.EDIT_CREATION ||
                     (promptIntent == PromptIntent.CREATE_NEW && !prefersSingleShotPrompt) ||
+                    hasVfsProjectFiles ||
                     (!hasInThreadCreation && promptIntent != PromptIntent.CASUAL_CHAT))
             ) {
                 runCatching { container.database.devFileDao().listAll() }.getOrElse { emptyList() }
@@ -3783,6 +3962,7 @@ class ChatViewModel(
             }
             val activeCreation: ActiveCreationSource? = if (!hasAttachedSource &&
                 !prefersSingleShotNew &&
+                !hasVfsProjectFiles &&
                 promptIntent != PromptIntent.CASUAL_CHAT &&
                 promptIntent != PromptIntent.STOP
             ) {
@@ -3795,19 +3975,8 @@ class ChatViewModel(
                 null
             }
 
-            val activeConvEntity = conversations.value.firstOrNull { it.id == convId }
-            val projectId = activeConvEntity?.boundProjectId?.takeIf { it.isNotBlank() }
-                ?: run {
-                    val generatedId = "proj_${convId.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}"
-                    if (activeConvEntity != null) {
-                        runCatching {
-                            container.database.conversationDao().upsert(activeConvEntity.copy(boundProjectId = generatedId))
-                        }
-                    }
-                    generatedId
-                }
-
             val localArtifactsForConv = if (hasAttachedSource || hasInThreadCreation ||
+                hasVfsProjectFiles ||
                 promptIntent == PromptIntent.EDIT_CREATION ||
                 savedDevFiles.isNotEmpty()
             ) {
@@ -3819,28 +3988,37 @@ class ChatViewModel(
             val isCreationRequest = isApprovedPlanRun ||
                 hasAttachedSource ||
                 activeCreation != null ||
+                (hasVfsProjectFiles && promptIntent != PromptIntent.CASUAL_CHAT && promptIntent != PromptIntent.STOP) ||
                 (turnIntent == com.example.engine.TurnIntent.PROJECT_BUILD &&
                     (promptIntent == PromptIntent.CREATE_NEW || promptIntent == PromptIntent.EDIT_CREATION))
 
             val shouldBindMultiFileWorkspace = !prefersSingleShotPrompt &&
-                (isApprovedPlanRun || hasAttachedSource || (isCreationRequest &&
-                    com.example.engine.WorkModeResolver.shouldUseDuskScaffold(latestUserMsg, projectIsEmpty = savedDevFiles.isEmpty())))
+                (isApprovedPlanRun || hasAttachedSource || hasVfsProjectFiles || (isCreationRequest &&
+                    com.example.engine.WorkModeResolver.shouldUseDuskScaffold(
+                        latestUserMsg,
+                        projectIsEmpty = savedDevFiles.isEmpty() && !hasVfsProjectFiles
+                    )))
 
             val cachedActivePath = if (!prefersSingleShotNew &&
-                (shouldBindMultiFileWorkspace || (savedDevFiles.isNotEmpty() && !prefersSingleShotPrompt) || localArtifactsForConv.isNotEmpty())
+                (shouldBindMultiFileWorkspace || hasVfsProjectFiles || (savedDevFiles.isNotEmpty() && !prefersSingleShotPrompt) || localArtifactsForConv.isNotEmpty())
             ) {
                 runCatching {
                     val activePath = container.projectFileCacheRepository.syncProjectSources(
                         projectId = projectId,
                         activeCreation = activeCreation,
                         savedDevFiles = savedDevFiles,
-                        pastedArtifacts = localArtifactsForConv
+                        pastedArtifacts = localArtifactsForConv,
+                        vfsFiles = vfsFiles,
+                        preferredEntryPath = vfsManifest?.entryPath
                     )
                     if (shouldBindMultiFileWorkspace) {
                         container.aioSandboxVfs.ensureProjectWorkspace(
                             projectId = projectId,
-                            title = activeCreation?.title ?: activeConvEntity?.title?.takeIf { it.isNotBlank() } ?: "AIO Project",
-                            entryPath = container.aioSandboxVfs.normalizeToVfsRelativePath(activePath ?: "src/index.html"),
+                            title = activeCreation?.title
+                                ?: vfsManifest?.title?.takeIf { it.isNotBlank() }
+                                ?: activeConvEntity?.title?.takeIf { it.isNotBlank() }
+                                ?: "AIO Project",
+                            entryPath = container.aioSandboxVfs.normalizeToVfsRelativePath(activePath ?: vfsManifest?.entryPath ?: "src/index.html"),
                             specSummary = latestUserMsg.take(600)
                         )
                         if (activeCreation != null) {
@@ -3858,19 +4036,32 @@ class ChatViewModel(
                 null
             }
 
-            val activeMemorySlice = if (shouldBindMultiFileWorkspace || cachedActivePath != null) {
+            val executionProfile = com.example.ai.ModelExecutionProfile.resolve(activeModel)
+            val turnSteeringForRun = _activeSteeringMode.value
+            val turnRebuildFailureSummary = pendingRebuildFailureSummary
+            if (turnSteeringForRun != com.example.engine.TurnSteeringMode.AUTO) {
+                _activeSteeringMode.value = com.example.engine.TurnSteeringMode.AUTO
+                pendingRebuildFailureSummary = ""
+            }
+
+            val activeMemorySlice = if (shouldBindMultiFileWorkspace || hasVfsProjectFiles || cachedActivePath != null) {
                 runCatching {
                     container.activeMemorySliceBuilder.buildSlice(
                         projectId = projectId,
                         userPrompt = latestUserMsg,
-                        focusFilePath = cachedActivePath
+                        focusFilePath = cachedActivePath,
+                        profile = executionProfile
                     )
                 }.getOrNull()
             } else {
                 null
             }
-            val activeMemorySliceXml = if (prefersSingleShotPrompt && !isApprovedPlanRun && cachedActivePath == null) "" else activeMemorySlice?.toXmlBlock().orEmpty()
-            val hasCachedActiveTarget = cachedActivePath != null && activeMemorySliceXml.isNotBlank()
+            val activeMemorySliceXml = if (prefersSingleShotPrompt && !isApprovedPlanRun && cachedActivePath == null && !hasVfsProjectFiles) {
+                ""
+            } else {
+                activeMemorySlice?.toXmlBlock().orEmpty()
+            }
+            val hasCachedActiveTarget = (cachedActivePath != null || hasVfsProjectFiles) && activeMemorySliceXml.isNotBlank()
 
             // Never run heavy creation stage-drafting prompts or post-stream code enforcement on a Plan turn or non-build turn
             val detectedCategory = if (isCreationRequest && !isPlanRun && !isApprovedPlanRun) {
@@ -3892,6 +4083,15 @@ class ChatViewModel(
                 runCatching { container.planRoadmapManager.loadOrRehydrate(projectId) }.getOrNull()
             } else null
             val buildJobId = "job_${UUID.randomUUID().toString().take(10)}"
+            val turnCheckpoint = if (!isPlanRun && (isCreationRequest || hasCachedActiveTarget || activeCreation != null)) {
+                runCatching {
+                    container.jamCheckpointCoordinator.beginTurnCheckpoint(
+                        projectId = projectId,
+                        turnId = buildJobId,
+                        promptSummary = latestUserMsg
+                    )
+                }.getOrNull()
+            } else null
             if (isApprovedPlanRun && existingPlanState != null && existingPlanState.points.isNotEmpty()) {
                 syncRoadmapUiFromPlanState(existingPlanState)
             } else {
@@ -3926,7 +4126,7 @@ class ChatViewModel(
                 compactForWebSession = isWebGeminiTurn,
                 directorBrief = directorBrief
             )
-            // Phase C: one routing policy for single-shot vs multi-file (games/motion default SINGLE_SHOT).
+            // Phase C: one routing policy for single-shot vs multi-file (active/bound projects edit incrementally).
             val workMode = com.example.engine.WorkModeResolver.resolve(
                 prompt = latestUserMsg,
                 planModeEnabled = isPlanRun,
@@ -3946,9 +4146,9 @@ class ChatViewModel(
                         prefersSingleShotPrompt
                     )
             val toolProfile = when {
-                preferSingleRunnableOutput || (isCreationRequest && prefersSingleShotPrompt && !isApprovedPlanRun) ->
+                preferSingleRunnableOutput ->
                     com.example.engine.AioToolProfile.SINGLE_SHOT
-                isCreationRequest || isApprovedPlanRun ->
+                isCreationRequest || isApprovedPlanRun || hasCachedActiveTarget ->
                     com.example.engine.AioToolProfile.WORKSPACE
                 else ->
                     com.example.engine.AioToolProfile.RESEARCH_AND_MEDIA
@@ -3976,7 +4176,11 @@ class ChatViewModel(
                 preferSingleRunnableOutput = preferSingleRunnableOutput,
                 compactForWebSession = isWebGeminiTurn,
                 userMemoryBlock = userMemoryBlock,
-                toolProfile = toolProfile
+                toolProfile = toolProfile,
+                steeringDirective = turnSteeringForRun.buildDirectiveBlock(
+                    priorFailureSummary = turnRebuildFailureSummary,
+                    pinnedSpecsSummary = activeMemorySlice?.constitution.orEmpty()
+                )
             )
 
             val contentAcc = StringBuilder()
@@ -4539,6 +4743,7 @@ class ChatViewModel(
                     allowAutoFallback = allowAutoFallback,
                     catalog = catalog.ifEmpty { latestCatalogSnapshot },
                     triedModelKeys = triedModelKeys,
+                    turnCheckpointId = turnCheckpoint?.checkpointId.orEmpty(),
                     rebuildSystemPrompt = { newModel ->
                         val newIsWebGemini = newModel.providerId == ProviderId.GEMINI &&
                             currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
@@ -4596,7 +4801,13 @@ class ChatViewModel(
                     allowAutoFallback = allowAutoFallback,
                     invokedPlanCreateTool = loopOutcome.invokedPlanCreateTool,
                     mediaItems = collectedMediaItems.distinctBy { it.id + ":" + it.url },
-                    preferSingleRunnableOutput = preferSingleRunnableOutput
+                    preferSingleRunnableOutput = preferSingleRunnableOutput,
+                    turnCheckpointId = turnCheckpoint?.checkpointId.orEmpty(),
+                    executionProfile = com.example.ai.ModelExecutionProfile.resolve(postLoopModel),
+                    steeringDirective = turnSteeringForRun.buildDirectiveBlock(
+                        priorFailureSummary = turnRebuildFailureSummary,
+                        pinnedSpecsSummary = activeMemorySlice?.constitution.orEmpty()
+                    )
                 )
                 return StepTurnOutcome(
                     finalContent = finalContent,
@@ -4705,7 +4916,8 @@ class ChatViewModel(
         val preferSingleRunnableOutput: Boolean = false,
         val compactForWebSession: Boolean = false,
         val userMemoryBlock: String = "",
-        val toolProfile: com.example.engine.AioToolProfile = com.example.engine.AioToolProfile.WORKSPACE
+        val toolProfile: com.example.engine.AioToolProfile = com.example.engine.AioToolProfile.WORKSPACE,
+        val steeringDirective: String = ""
     )
 
     private data class StreamPassResult(
@@ -4764,6 +4976,7 @@ class ChatViewModel(
                 if (hasImageReference || ctx.activeCreation != null) {
                     append("\nDESIGN & VISUAL REFERENCE LOCK: If the user supplied a reference screenshot/image or aesthetic specification earlier in this conversation (or you are updating `active_creation_source`), strictly preserve its color palette, surface hierarchy (light/dark), accent color, layout rhythm, typography, and real functional behavior across turns unless explicitly asked to change them. NEVER turn a dark/light editorial reference into generic cyan neon slop or a fake toy UI.")
                 }
+                if (ctx.steeringDirective.isNotBlank()) append("\n\n").append(ctx.steeringDirective)
                 if (ctx.workspaceSystemPrompt.isNotBlank()) append("\n\nWorkspace Context:\n${ctx.workspaceSystemPrompt}")
                 if (_customInstructions.value.isNotBlank()) append("\n\nUser Instructions:\n${_customInstructions.value}")
                 if (_includeWorkspaceKnowledge.value && ctx.knowledgeContextSummary.isNotBlank()) {
@@ -4798,7 +5011,8 @@ class ChatViewModel(
                 preferSingleRunnableOutput = ctx.preferSingleRunnableOutput,
                 compactForWebSession = ctx.compactForWebSession,
                 userMemoryBlock = ctx.userMemoryBlock,
-                isApprovedPlanRun = ctx.isApprovedPlanRun
+                isApprovedPlanRun = ctx.isApprovedPlanRun,
+                executionProfile = com.example.ai.ModelExecutionProfile.resolve(targetModel)
             )
         }
 
@@ -5332,6 +5546,7 @@ class ChatViewModel(
         allowAutoFallback: Boolean = true,
         catalog: List<CatalogModel> = emptyList(),
         triedModelKeys: MutableSet<String> = mutableSetOf("${activeModel.providerId.id}:${activeModel.id}"),
+        turnCheckpointId: String = "",
         rebuildSystemPrompt: ((CatalogModel) -> String)? = null
     ): AgenticLoopOutcome {
         var finalContent = initialContent
@@ -5628,6 +5843,11 @@ class ChatViewModel(
                 if (resPaths.isNotEmpty()) {
                     for (path in resPaths) {
                         if (path !in patchedFilePaths) patchedFilePaths += path
+                        if (turnCheckpointId.isNotBlank()) {
+                            runCatching {
+                                container.jamCheckpointCoordinator.recordModifiedFile(projectId, turnCheckpointId, path)
+                            }
+                        }
                         val patchedLower = path.lowercase()
                         readLocalSourceSignatures.removeAll { it.startsWith("read_file:$patchedLower:") }
                         emitAgentEventSafe(
@@ -6415,7 +6635,10 @@ class ChatViewModel(
         allowAutoFallback: Boolean = false,
         invokedPlanCreateTool: Boolean = false,
         mediaItems: List<com.example.gemini.protocol.GeminiMediaItem> = emptyList(),
-        preferSingleRunnableOutput: Boolean = false
+        preferSingleRunnableOutput: Boolean = false,
+        turnCheckpointId: String = "",
+        executionProfile: com.example.ai.ModelExecutionProfile = com.example.ai.ModelExecutionProfile.resolve(activeModel),
+        steeringDirective: String = ""
     ) {
         var finalContent = initialFinalContent
         var finalReasoning = initialFinalReasoning
@@ -6812,20 +7035,34 @@ class ChatViewModel(
             )
         }
         if (buildJobId.isNotBlank() && (isCreationRequest || primaryVerified != null)) {
+                runCatching {
+                    container.cloudRuntimeSyncRepository.recordBuildProgress(
+                        projectId = projectId,
+                        jobId = buildJobId,
+                        status = if (gateFailed) "VERIFY_FAILED" else "COMPLETED",
+                        currentPhase = "CHECK",
+                        focusingOn = if (gateFailed) {
+                            "Verify Failed — $issueCountForGate ${if (issueCountForGate == 1) "issue" else "issues"}"
+                        } else {
+                            "Verified & ready"
+                        },
+                        progressPercent = if (gateFailed) 95 else 100,
+                        issueCount = issueCountForGate,
+                        activeVersionHash = primaryVerified?.contentHash.orEmpty()
+                    )
+                }
+            }
+        if (turnCheckpointId.isNotBlank() && primaryVerified != null) {
             runCatching {
-                container.cloudRuntimeSyncRepository.recordBuildProgress(
+                container.jamCheckpointCoordinator.markVerificationOutcome(
                     projectId = projectId,
-                    jobId = buildJobId,
-                    status = if (gateFailed) "VERIFY_FAILED" else "COMPLETED",
-                    currentPhase = "CHECK",
-                    focusingOn = if (gateFailed) {
-                        "Verify Failed — $issueCountForGate ${if (issueCountForGate == 1) "issue" else "issues"}"
+                    checkpointId = turnCheckpointId,
+                    passed = !gateFailed,
+                    summary = if (gateFailed) {
+                        "Verify failed ($issueCountForGate issue(s))"
                     } else {
-                        "Verified & ready"
-                    },
-                    progressPercent = if (gateFailed) 95 else 100,
-                    issueCount = issueCountForGate,
-                    activeVersionHash = primaryVerified?.contentHash.orEmpty()
+                        "Verified (${primaryVerified.storageFileName})"
+                    }
                 )
             }
         }
@@ -7055,175 +7292,38 @@ class ChatViewModel(
                         )
                     )
                 }
+                if (turnCheckpointId.isNotBlank()) {
+                    runCatching {
+                        container.jamCheckpointCoordinator.recordModifiedFile(projectId, turnCheckpointId, canonicalPath)
+                    }
+                }
             }
 
-            // Multi-file Dusk workspace sync when agent wrote/scaffolded modular files without a fenced HTML block
+            // Multi-file Dusk workspace sync + bounded Diagnostic Critic Loop
             if (extractedCreationsToSave.isEmpty() &&
                 projectId.isNotBlank() &&
                 (patchedFilePaths.isNotEmpty() || duskFileMarkers.isNotEmpty())
             ) {
-                val compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
-                if (compileFiles.isNotEmpty()) {
-                    val vfsManifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
-                    val duskCompileReport = withContext(Dispatchers.Default) {
-                        com.example.engine.DuskProjectCompiler.compileAndCheck(projectId, compileFiles)
-                    }
-                    val duskErrorCount = duskCompileReport.findings.count { it.severity == com.example.engine.FindingSeverity.ERROR }
-                    val duskFailed = !duskCompileReport.passed
-                    val entryPath = vfsManifest?.entryPath?.takeIf { it.isNotBlank() && compileFiles.containsKey(it) }
-                        ?: compileFiles.keys.firstOrNull { p ->
-                            p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".aio", true)
-                        }
-                        ?: compileFiles.keys.firstOrNull().orEmpty()
-                    val entryText = compileFiles[entryPath].orEmpty()
-                    val projectTitle = vfsManifest?.title?.takeIf { it.isNotBlank() }
-                        ?: conv?.title?.takeIf { it.isNotBlank() && it != "New Chat" }
-                        ?: entryPath.substringAfterLast('/').ifBlank { projectId }
-                    val targetId = allExistingDev.firstOrNull { it.projectId == projectId }?.id
-                        ?: "creation_${com.example.engine.CreationLibraryHelper.sha256Short(projectId)}"
-                    val sourceHash = com.example.engine.CreationLibraryHelper.sha256Short(
-                        compileFiles.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}:${it.value}" }
-                    )
-
-                    val isWebBundle = compileFiles.keys.any { p ->
-                        p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".ts", true) || p.endsWith(".js", true)
-                    }
-                    val bundleResult = if (isWebBundle) {
-                        runCatching {
-                            val specs = compileFiles.entries.map { (p, txt) ->
-                                com.example.engine.ProjectFileSpec(
-                                    path = p,
-                                    language = com.example.engine.RepoMapBuilder.inferLanguage(p, txt),
-                                    content = txt
-                                )
-                            }
-                            com.example.engine.ProjectAssetPackager.bundleSpecs(
-                                specs = specs,
-                                projectTitle = projectTitle,
-                                preferredEntryPath = entryPath
-                            )
-                        }.getOrNull()
-                    } else null
-
-                    val inspectReport = bundleResult?.project?.htmlContent?.takeIf { it.length >= 120 }?.let { compiledHtml ->
-                        runCatching {
-                            OffscreenCreationInspector.inspectAndCapture(
-                                context = container.appContext,
-                                compiledHtml = compiledHtml,
-                                contentHash = sourceHash,
-                                projectIdOrSlug = projectId
-                            )
-                        }.getOrNull()
-                    }
-                    val thumbFile = inspectReport?.thumbFile
-
-                    val fileTreeArr = JSONArray().apply {
-                        compileFiles.entries.sortedBy { it.key }.forEach { (p, txt) ->
-                            put(
-                                JSONObject().apply {
-                                    put("path", p)
-                                    put("lang", com.example.engine.RepoMapBuilder.inferLanguage(p, txt))
-                                    put("lines", txt.lines().size)
-                                    put("hash", com.example.engine.CreationLibraryHelper.sha256Short(txt))
-                                }
-                            )
-                        }
-                    }
-
-                    val existingDuskDev = allExistingDev.firstOrNull { it.projectId == projectId }
-                    val effectiveSourceForDev = bundleResult?.project?.htmlContent?.takeIf { it.isNotBlank() } ?: entryText
-                    val effectiveLang = com.example.engine.RepoMapBuilder.inferLanguage(entryPath, effectiveSourceForDev)
-                    val nextVer = (cpDao.latestVersion(targetId) + 1).coerceAtLeast(existingDuskDev?.versionNumber ?: 1)
-
-                    devDao.upsert(
-                        com.example.data.local.DevFileEntity(
-                            id = targetId,
-                            workspaceId = existingDuskDev?.workspaceId ?: targetWorkspaceId,
-                            path = entryPath.ifBlank { "$projectTitle.aio" },
-                            language = effectiveLang,
-                            content = effectiveSourceForDev,
-                            updatedAtMillis = savedNow,
-                            isStarred = existingDuskDev?.isStarred ?: false,
-                            isPinned = existingDuskDev?.isPinned ?: false,
-                            approvalState = if (duskFailed && existingDuskDev?.isStarred != true) "VERIFY_FAILED" else (existingDuskDev?.approvalState ?: "APPROVED"),
-                            thumbnailPath = thumbFile?.absolutePath ?: existingDuskDev?.thumbnailPath.orEmpty(),
-                            identityHash = sourceHash,
-                            projectId = projectId,
-                            versionNumber = nextVer,
-                            fileTreeJson = fileTreeArr.toString()
-                        )
-                    )
-
-                    container.aioSandboxVfs.writeDocFile(
-                        projectId,
-                        "WALKTHROUGH.md",
-                        buildString {
-                            append("# Verification Walkthrough — ").append(projectTitle).append("\n\n")
-                            append("## Build Verification Status: ").append(if (duskFailed) "FAILED" else "PASSED").append("\n\n")
-                            append("- Project Kind: ").append(duskCompileReport.projectKind).append("\n")
-                            append("- Modular Files: ").append(compileFiles.size).append("\n")
-                            append("- Entry Point: `").append(entryPath).append("`\n")
-                            append("- Compiler Summary: ").append(duskCompileReport.toCompactSummary()).append("\n")
-                            if (inspectReport != null) {
-                                val diag = inspectReport.diagnosticSummary()
-                                if (diag.isNotBlank()) {
-                                    append("\n## Runtime WebView Check\n").append(diag).append("\n")
-                                } else {
-                                    append("\n## Runtime WebView Check\nClean — zero JS errors, non-blank frame, responsive layout.\n")
-                                }
-                            }
-                        }
-                    )
-
-                    container.database.draftBuildDao().upsert(
-                        com.example.data.local.DraftBuildEntity(
-                            id = "draft_$targetId",
-                            workspaceId = targetWorkspaceId,
-                            projectId = projectId,
-                            title = projectTitle,
-                            creationType = duskCompileReport.projectKind,
-                            status = if (duskFailed) "VERIFY_FAILED" else "READY_UNAPPROVED",
-                            entryPath = entryPath,
-                            rawSource = effectiveSourceForDev,
-                            versionHash = sourceHash,
-                            issueCount = duskErrorCount,
-                            linkedCreationId = targetId
-                        )
-                    )
-                    container.database.creationRegistryDao().upsert(
-                        com.example.data.local.CreationRegistryEntity(
-                            creationId = targetId,
-                            projectId = projectId,
-                            title = projectTitle,
-                            relativeFilePath = entryPath,
-                            entryPath = entryPath,
-                            sourceHash = sourceHash,
-                            updatedAtMillis = savedNow
-                        )
-                    )
-                    container.database.chatTaskRecordDao().upsert(
-                        com.example.data.local.ChatTaskRecordEntity(
-                            conversationId = convId,
-                            currentRequest = projectTitle,
-                            lastGoodSnapshotHash = sourceHash,
-                            status = if (duskFailed) "BLOCKED" else "COMPLETED",
-                            activeCreationId = targetId,
-                            updatedAtMillis = savedNow
-                        )
-                    )
-                    if (buildJobId.isNotBlank()) {
-                        container.cloudRuntimeSyncRepository.recordBuildProgress(
-                            projectId = projectId,
-                            jobId = buildJobId,
-                            status = if (duskFailed) "VERIFY_FAILED" else "COMPLETED",
-                            currentPhase = "CHECK",
-                            focusingOn = if (duskFailed) "Verify Failed — $duskErrorCount issue(s)" else "Verified (${compileFiles.size} files)",
-                            progressPercent = if (duskFailed) 95 else 100,
-                            issueCount = duskErrorCount,
-                            activeVersionHash = sourceHash
-                        )
-                    }
-                }
+                verifyAndPersistDuskProject(
+                    convId = convId,
+                    projectId = projectId,
+                    buildJobId = buildJobId,
+                    preparedAssistantMsgId = preparedAssistantMsgId,
+                    citations = citations,
+                    activeModel = activeModel,
+                    activeAdapter = activeAdapter,
+                    systemPrompt = systemPrompt,
+                    toolsSchemaString = toolsSchemaString,
+                    isPlanRun = isPlanRun,
+                    reasoningAcc = reasoningAcc,
+                    accumulatedToolConfirmations = accumulatedToolConfirmations,
+                    turnCheckpointId = turnCheckpointId,
+                    executionProfile = executionProfile,
+                    convTitle = conv?.title,
+                    allExistingDev = allExistingDev,
+                    targetWorkspaceId = targetWorkspaceId,
+                    savedNow = savedNow
+                )
             }
         }
 
@@ -7329,8 +7429,11 @@ class ChatViewModel(
             )
         }
 
-        // Enqueue Ticket M5 Dreaming Consolidation after creation or incremental patch turns
-        if (savedCreationsForTrace.isNotEmpty() || patchedFilePaths.isNotEmpty() || isCreationRequest) {
+        // Enqueue Ticket M5 Dreaming Consolidation after creation, patch, or bound project turns
+        val hasCachedProject = runCatching {
+            container.database.fileCacheDao().listByProject(projectId).isNotEmpty()
+        }.getOrDefault(false)
+        if (hasCachedProject || savedCreationsForTrace.isNotEmpty() || patchedFilePaths.isNotEmpty() || isCreationRequest) {
             runCatching {
                 com.example.engine.DreamingConsolidationWorker.enqueue(
                     context = container.appContext,
@@ -7338,6 +7441,294 @@ class ChatViewModel(
                     conversationId = convId
                 )
             }
+        }
+    }
+
+    private suspend fun verifyAndPersistDuskProject(
+        convId: String,
+        projectId: String,
+        buildJobId: String,
+        preparedAssistantMsgId: String,
+        citations: List<GroundingCitation>,
+        activeModel: CatalogModel,
+        activeAdapter: com.example.ai.ProviderAdapter,
+        systemPrompt: String,
+        toolsSchemaString: String?,
+        isPlanRun: Boolean,
+        reasoningAcc: StringBuilder,
+        accumulatedToolConfirmations: MutableList<com.example.engine.AioToolInvocation>,
+        turnCheckpointId: String,
+        executionProfile: com.example.ai.ModelExecutionProfile,
+        convTitle: String?,
+        allExistingDev: List<com.example.data.local.DevFileEntity>,
+        targetWorkspaceId: String,
+        savedNow: Long
+    ) {
+        val devDao = container.database.devFileDao()
+        val cpDao = container.database.creationCheckpointDao()
+        var compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
+        if (compileFiles.isEmpty()) return
+
+        val vfsManifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
+        var duskCompileReport = withContext(Dispatchers.Default) {
+            com.example.engine.DuskProjectCompiler.compileAndCheck(projectId, compileFiles)
+        }
+        var entryPath = vfsManifest?.entryPath?.takeIf { it.isNotBlank() && compileFiles.containsKey(it) }
+            ?: compileFiles.keys.firstOrNull { p ->
+                p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".aio", true)
+            }
+            ?: compileFiles.keys.firstOrNull().orEmpty()
+        var entryText = compileFiles[entryPath].orEmpty()
+        val projectTitle = vfsManifest?.title?.takeIf { it.isNotBlank() }
+            ?: convTitle?.takeIf { it.isNotBlank() && it != "New Chat" }
+            ?: entryPath.substringAfterLast('/').ifBlank { projectId }
+        val targetId = allExistingDev.firstOrNull { it.projectId == projectId }?.id
+            ?: "creation_${com.example.engine.CreationLibraryHelper.sha256Short(projectId)}"
+        var sourceHash = com.example.engine.CreationLibraryHelper.sha256Short(
+            compileFiles.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}:${it.value}" }
+        )
+
+        val isWebBundle = compileFiles.keys.any { p ->
+            p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".ts", true) || p.endsWith(".js", true)
+        }
+        var bundleResult = if (isWebBundle) {
+            runCatching {
+                val specs = compileFiles.entries.map { (p, txt) ->
+                    com.example.engine.ProjectFileSpec(
+                        path = p,
+                        language = com.example.engine.RepoMapBuilder.inferLanguage(p, txt),
+                        content = txt
+                    )
+                }
+                com.example.engine.ProjectAssetPackager.bundleSpecs(
+                    specs = specs,
+                    projectTitle = projectTitle,
+                    preferredEntryPath = entryPath
+                )
+            }.getOrNull()
+        } else null
+
+        var inspectReport = bundleResult?.project?.htmlContent?.takeIf { it.length >= 120 }?.let { compiledHtml ->
+            runCatching {
+                OffscreenCreationInspector.inspectAndCapture(
+                    context = container.appContext,
+                    compiledHtml = compiledHtml,
+                    contentHash = sourceHash,
+                    projectIdOrSlug = projectId
+                )
+            }.getOrNull()
+        }
+
+        // Bounded Diagnostic Critic Auto-Repair for multi-file Dusk WebGL / Canvas builds
+        val isWebGeminiMulti = activeModel.providerId == ProviderId.GEMINI &&
+            currentGeminiConnectionMode == com.example.data.local.GeminiConnectionMode.WEB_SESSION
+        if (!isPlanRun && !isWebGeminiMulti) {
+            var criticPass = 0
+            var criticVerdict = com.example.engine.TurnQualityGateCoordinator.evaluateMultiFileDuskProject(
+                projectId = projectId,
+                files = compileFiles,
+                duskReport = duskCompileReport,
+                inspectReport = inspectReport
+            )
+            while (!criticVerdict.passed && criticPass < executionProfile.maxCriticRepairPasses) {
+                criticPass++
+                _compactionNotice.value = "Fixing ${criticVerdict.blockingIssueCount} build/runtime issue(s) (pass $criticPass)…"
+                appendTimelineStep(reasoningAcc, "Auto-repair pass $criticPass: ${criticVerdict.blockingReasons.firstOrNull().orEmpty().take(90)}")
+                val repairMsg = com.example.engine.TurnQualityGateCoordinator.buildMultiFileRepairPrompt(
+                    projectId = projectId,
+                    verdict = criticVerdict,
+                    profile = executionProfile
+                )
+                val criticOutcome = runAgenticToolLoop(
+                    convId = convId,
+                    projectId = projectId,
+                    preparedAssistantMsgId = preparedAssistantMsgId,
+                    initialContent = "",
+                    initialReasoning = "",
+                    initialCitations = citations,
+                    initialToolCalls = emptyList(),
+                    requestTurns = listOf(ChatTurn("user", repairMsg)),
+                    activeModel = activeModel,
+                    activeAdapter = activeAdapter,
+                    systemPrompt = systemPrompt,
+                    effectiveHighThinking = false,
+                    toolsSchemaString = toolsSchemaString,
+                    isCreationRequest = true,
+                    isPlanRun = false,
+                    isApprovedPlanRun = false,
+                    reasoningAcc = reasoningAcc,
+                    accumulatedToolConfirmations = accumulatedToolConfirmations,
+                    allowAutoFallback = false,
+                    turnCheckpointId = turnCheckpointId
+                )
+                if (criticOutcome.patchedFilePaths.isEmpty()) break
+                compileFiles = container.aioSandboxVfs.readTextFilesForCompile(projectId)
+                duskCompileReport = withContext(Dispatchers.Default) {
+                    com.example.engine.DuskProjectCompiler.compileAndCheck(projectId, compileFiles, isExplicitUserRetry = true)
+                }
+                entryPath = vfsManifest?.entryPath?.takeIf { it.isNotBlank() && compileFiles.containsKey(it) }
+                    ?: compileFiles.keys.firstOrNull { p ->
+                        p.endsWith(".html", true) || p.endsWith(".htm", true) || p.endsWith(".aio", true)
+                    }
+                    ?: entryPath
+                entryText = compileFiles[entryPath].orEmpty()
+                sourceHash = com.example.engine.CreationLibraryHelper.sha256Short(
+                    compileFiles.entries.sortedBy { it.key }.joinToString("\n") { "${it.key}:${it.value}" }
+                )
+                bundleResult = if (isWebBundle) {
+                    runCatching {
+                        val specs = compileFiles.entries.map { (p, txt) ->
+                            com.example.engine.ProjectFileSpec(
+                                path = p,
+                                language = com.example.engine.RepoMapBuilder.inferLanguage(p, txt),
+                                content = txt
+                            )
+                        }
+                        com.example.engine.ProjectAssetPackager.bundleSpecs(specs, projectTitle, preferredEntryPath = entryPath)
+                    }.getOrNull()
+                } else null
+                inspectReport = bundleResult?.project?.htmlContent?.takeIf { it.length >= 120 }?.let { compiledHtml ->
+                    runCatching {
+                        OffscreenCreationInspector.inspectAndCapture(
+                            context = container.appContext,
+                            compiledHtml = compiledHtml,
+                            contentHash = sourceHash,
+                            projectIdOrSlug = projectId
+                        )
+                    }.getOrNull()
+                }
+                criticVerdict = com.example.engine.TurnQualityGateCoordinator.evaluateMultiFileDuskProject(
+                    projectId = projectId,
+                    files = compileFiles,
+                    duskReport = duskCompileReport,
+                    inspectReport = inspectReport
+                )
+            }
+        }
+
+        val finalMultiVerdict = com.example.engine.TurnQualityGateCoordinator.evaluateMultiFileDuskProject(
+            projectId = projectId,
+            files = compileFiles,
+            duskReport = duskCompileReport,
+            inspectReport = inspectReport
+        )
+        if (turnCheckpointId.isNotBlank()) {
+            container.jamCheckpointCoordinator.markVerificationOutcome(
+                projectId = projectId,
+                checkpointId = turnCheckpointId,
+                passed = finalMultiVerdict.passed,
+                summary = finalMultiVerdict.summaryLine
+            )
+        }
+        val duskErrorCount = duskCompileReport.findings.count { it.severity == com.example.engine.FindingSeverity.ERROR }
+        val duskFailed = !finalMultiVerdict.passed
+        val thumbFile = inspectReport?.thumbFile
+
+        val fileTreeArr = JSONArray().apply {
+            compileFiles.entries.sortedBy { it.key }.forEach { (p, txt) ->
+                put(
+                    JSONObject().apply {
+                        put("path", p)
+                        put("lang", com.example.engine.RepoMapBuilder.inferLanguage(p, txt))
+                        put("lines", txt.lines().size)
+                        put("hash", com.example.engine.CreationLibraryHelper.sha256Short(txt))
+                    }
+                )
+            }
+        }
+
+        val existingDuskDev = allExistingDev.firstOrNull { it.projectId == projectId }
+        val effectiveSourceForDev = bundleResult?.project?.htmlContent?.takeIf { it.isNotBlank() } ?: entryText
+        val effectiveLang = com.example.engine.RepoMapBuilder.inferLanguage(entryPath, effectiveSourceForDev)
+        val nextVer = (cpDao.latestVersion(targetId) + 1).coerceAtLeast(existingDuskDev?.versionNumber ?: 1)
+
+        devDao.upsert(
+            com.example.data.local.DevFileEntity(
+                id = targetId,
+                workspaceId = existingDuskDev?.workspaceId ?: targetWorkspaceId,
+                path = entryPath.ifBlank { "$projectTitle.aio" },
+                language = effectiveLang,
+                content = effectiveSourceForDev,
+                updatedAtMillis = savedNow,
+                isStarred = existingDuskDev?.isStarred ?: false,
+                isPinned = existingDuskDev?.isPinned ?: false,
+                approvalState = if (duskFailed && existingDuskDev?.isStarred != true) "VERIFY_FAILED" else (existingDuskDev?.approvalState ?: "APPROVED"),
+                thumbnailPath = thumbFile?.absolutePath ?: existingDuskDev?.thumbnailPath.orEmpty(),
+                identityHash = sourceHash,
+                projectId = projectId,
+                versionNumber = nextVer,
+                fileTreeJson = fileTreeArr.toString()
+            )
+        )
+
+        container.aioSandboxVfs.writeDocFile(
+            projectId,
+            "WALKTHROUGH.md",
+            buildString {
+                append("# Verification Walkthrough — ").append(projectTitle).append("\n\n")
+                append("## Build Verification Status: ").append(if (duskFailed) "FAILED" else "PASSED").append("\n\n")
+                append("- Project Kind: ").append(duskCompileReport.projectKind).append("\n")
+                append("- Modular Files: ").append(compileFiles.size).append("\n")
+                append("- Entry Point: `").append(entryPath).append("`\n")
+                append("- Compiler Summary: ").append(duskCompileReport.toCompactSummary()).append("\n")
+                if (inspectReport != null) {
+                    val diag = inspectReport.diagnosticSummary()
+                    if (diag.isNotBlank()) {
+                        append("\n## Runtime WebView Check\n").append(diag).append("\n")
+                    } else {
+                        append("\n## Runtime WebView Check\nClean — zero JS errors, non-blank frame, responsive layout.\n")
+                    }
+                }
+            }
+        )
+
+        container.database.draftBuildDao().upsert(
+            com.example.data.local.DraftBuildEntity(
+                id = "draft_$targetId",
+                workspaceId = targetWorkspaceId,
+                projectId = projectId,
+                title = projectTitle,
+                creationType = duskCompileReport.projectKind,
+                status = if (duskFailed) "VERIFY_FAILED" else "READY_UNAPPROVED",
+                entryPath = entryPath,
+                rawSource = effectiveSourceForDev,
+                versionHash = sourceHash,
+                issueCount = duskErrorCount,
+                linkedCreationId = targetId
+            )
+        )
+        container.database.creationRegistryDao().upsert(
+            com.example.data.local.CreationRegistryEntity(
+                creationId = targetId,
+                projectId = projectId,
+                title = projectTitle,
+                relativeFilePath = entryPath,
+                entryPath = entryPath,
+                sourceHash = sourceHash,
+                updatedAtMillis = savedNow
+            )
+        )
+        container.database.chatTaskRecordDao().upsert(
+            com.example.data.local.ChatTaskRecordEntity(
+                conversationId = convId,
+                currentRequest = projectTitle,
+                lastGoodSnapshotHash = sourceHash,
+                status = if (duskFailed) "BLOCKED" else "COMPLETED",
+                activeCreationId = targetId,
+                updatedAtMillis = savedNow
+            )
+        )
+        if (buildJobId.isNotBlank()) {
+            container.cloudRuntimeSyncRepository.recordBuildProgress(
+                projectId = projectId,
+                jobId = buildJobId,
+                status = if (duskFailed) "VERIFY_FAILED" else "COMPLETED",
+                currentPhase = "CHECK",
+                focusingOn = if (duskFailed) "Verify Failed — $duskErrorCount issue(s)" else "Verified (${compileFiles.size} files)",
+                progressPercent = if (duskFailed) 95 else 100,
+                issueCount = duskErrorCount,
+                activeVersionHash = sourceHash
+            )
         }
     }
 

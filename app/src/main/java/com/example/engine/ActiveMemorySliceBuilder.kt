@@ -57,9 +57,14 @@ class ActiveMemorySliceBuilder(
         userPrompt: String,
         focusFilePath: String?,
         lastVerbatimError: String = "",
-        repoMapTokenBudget: Int = 1024
+        repoMapTokenBudget: Int = 1280,
+        profile: com.example.ai.ModelExecutionProfile? = null
     ): ActiveMemorySlice = withContext(Dispatchers.IO) {
-        val constitution = memoryBank.loadConstitutionExcerpt(projectId, maxChars = 2_000)
+        val effectiveBudget = profile?.repoMapTokenBudget ?: repoMapTokenBudget
+        val effectiveConstChars = profile?.constitutionMaxChars ?: 2_000
+        val effectiveMaxSecondary = profile?.maxSecondaryModules ?: 2
+
+        val constitution = memoryBank.loadConstitutionExcerpt(projectId, maxChars = effectiveConstChars)
         val memoryIndex = memoryBank.loadMemoryIndexBounded(projectId)
         val projectFiles = fileCache.listProjectFiles(projectId)
 
@@ -75,10 +80,28 @@ class ActiveMemorySliceBuilder(
                 ?: fileCache.getCached(projectId, focusFilePath)
         } else null
 
-        val openPaths = setOfNotNull(focusEntity?.path)
+        val secondaryMatchedFiles = projectFiles
+            .filter { cand ->
+                cand.path != focusEntity?.path &&
+                    !cand.path.startsWith("docs/") &&
+                    !cand.path.startsWith("artifacts/")
+            }
+            .mapNotNull { cand ->
+                val lowerPath = cand.path.lowercase()
+                val summaryLower = cand.structureSummary.lowercase()
+                val pathScore = focusKeywords.count { kw -> lowerPath.contains(kw) } * 12
+                val symScore = focusKeywords.count { kw -> summaryLower.contains(kw) } * 4
+                val score = pathScore + symScore
+                if (score > 0) cand to score else null
+            }
+            .sortedWith(compareByDescending<Pair<FileCacheEntity, Int>> { it.second }.thenByDescending { it.first.lastModifiedAt })
+            .take(effectiveMaxSecondary)
+            .map { it.first }
+
+        val openPaths = (listOfNotNull(focusEntity?.path) + secondaryMatchedFiles.map { it.path }).toSet()
         val repoMap = RepoMapBuilder.renderRepoMap(
             files = projectFiles,
-            tokenBudget = repoMapTokenBudget,
+            tokenBudget = effectiveBudget,
             focusPath = focusEntity?.path,
             focusKeywords = focusKeywords,
             openFilePaths = openPaths
@@ -86,9 +109,15 @@ class ActiveMemorySliceBuilder(
 
         val recentPatches = db.patchJournalDao().listRecentForProject(projectId, limit = 10)
 
-        val activeFilesXml = if (focusEntity != null) {
-            renderActiveFileXml(focusEntity, focusKeywords, recentPatches)
-        } else ""
+        val renderedActiveFiles = buildList {
+            if (focusEntity != null) {
+                add(renderActiveFileXml(focusEntity, focusKeywords, recentPatches, compactSecondary = false, profile = profile))
+            }
+            secondaryMatchedFiles.forEach { extra ->
+                add(renderActiveFileXml(extra, focusKeywords, recentPatches, compactSecondary = true, profile = profile))
+            }
+        }
+        val activeFilesXml = renderedActiveFiles.joinToString("\n\n")
 
         val recentActions = if (recentPatches.isEmpty()) {
             ""
@@ -144,15 +173,28 @@ class ActiveMemorySliceBuilder(
     private fun renderActiveFileXml(
         file: FileCacheEntity,
         focusKeywords: Set<String>,
-        recentPatches: List<PatchRecordEntity>
+        recentPatches: List<PatchRecordEntity>,
+        compactSecondary: Boolean = false,
+        profile: com.example.ai.ModelExecutionProfile? = null
     ): String {
         val lines = file.content.lines()
-        val isSmall = lines.size <= 120 && file.content.length <= 5_200
+        val smallLinesLimit = if (compactSecondary) {
+            profile?.secondaryFileSmallLineThreshold ?: 45
+        } else {
+            profile?.focusFileSmallLineThreshold ?: 120
+        }
+        val smallCharLimit = if (compactSecondary) {
+            smallLinesLimit * 42
+        } else {
+            smallLinesLimit * 45
+        }
+        val isSmall = lines.size <= smallLinesLimit && file.content.length <= smallCharLimit
+        val roleAttr = if (compactSecondary) " role=\"matched_module\"" else ""
         return buildString {
             append("<file path=\"").append(file.path)
                 .append("\" hash=\"").append(file.contentHash)
                 .append("\" lines=\"").append(file.lineCount)
-                .append("\" last_modified=\"").append(file.lastModifiedAt).append("\">\n")
+                .append("\" last_modified=\"").append(file.lastModifiedAt).append("\"").append(roleAttr).append(">\n")
             if (isSmall) {
                 lines.forEachIndexed { idx, line ->
                     append(idx + 1).append(" | ").append(line).append('\n')
@@ -171,25 +213,33 @@ class ActiveMemorySliceBuilder(
                         focusKeywords.count { kw -> hay.contains(kw) } * 10 + sym.referenceCount
                     }
 
+                val maxSliceSpan = if (compactSecondary) {
+                    profile?.secondarySliceMaxLines ?: 38
+                } else {
+                    profile?.focusSliceMaxLines ?: 75
+                }
+                val minSliceSpan = if (compactSecondary) 20 else 35
                 if (matchedSymbol != null) {
                     val s = (matchedSymbol.startLine - 3).coerceIn(1, lines.size)
-                    val e = maxOf(matchedSymbol.endLine + 3, s + 35).coerceIn(s, minOf(lines.size, s + 75))
+                    val e = maxOf(matchedSymbol.endLine + 3, s + minSliceSpan).coerceIn(s, minOf(lines.size, s + maxSliceSpan))
                     append("[Relevant slice for '${matchedSymbol.name}' (L$s–$e of ${lines.size}); call read_file(path=\"${file.path}\", start_line=..., end_line=...) or symbol=... for other sections]:\n")
                     for (ln in s..e) {
                         append(ln).append(" | ").append(lines[ln - 1]).append('\n')
                     }
                 } else {
-                    val headEnd = minOf(lines.size, 30)
+                    val headEnd = minOf(lines.size, if (compactSecondary) 22 else 30)
                     append("[Opening lines 1–$headEnd of ${lines.size}; use repo_map above + read_file(path=\"${file.path}\", start_line=..., end_line=...) before patching]:\n")
                     for (ln in 1..headEnd) {
                         append(ln).append(" | ").append(lines[ln - 1]).append('\n')
                     }
                 }
 
-                val latestPatch = recentPatches.firstOrNull { it.filePath == file.path }
-                if (latestPatch != null && latestPatch.unifiedDiff.isNotBlank()) {
-                    append("\n[Latest applied diff (${latestPatch.oldHash.take(8)}->${latestPatch.newHash.take(8)})]:\n")
-                    append(latestPatch.unifiedDiff.take(1_200)).append('\n')
+                if (!compactSecondary) {
+                    val latestPatch = recentPatches.firstOrNull { it.filePath == file.path }
+                    if (latestPatch != null && latestPatch.unifiedDiff.isNotBlank()) {
+                        append("\n[Latest applied diff (${latestPatch.oldHash.take(8)}->${latestPatch.newHash.take(8)})]:\n")
+                        append(latestPatch.unifiedDiff.take(1_200)).append('\n')
+                    }
                 }
             }
             append("</file>")

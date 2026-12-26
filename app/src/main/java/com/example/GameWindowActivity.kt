@@ -1996,7 +1996,7 @@ class GameWindowActivity : ComponentActivity() {
                                             onClick = { applyDesktopUserAgent(!isDesktopUserAgent) },
                                             color = if (isDesktopUserAgent) barInkColor.copy(alpha = 0.10f) else Color.Transparent,
                                             border = BorderStroke(0.9.dp, barBorderColor),
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier.testTag("website_width_toggle_btn")
                                         ) {
                                             Text(
@@ -2678,7 +2678,7 @@ class GameWindowActivity : ComponentActivity() {
                             Surface(
                                 color = Color(0xFF0E1422),
                                 border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f)),
-                                shape = RoundedCornerShape(20.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier
                                     .padding(24.dp)
                                     .fillMaxWidth()
@@ -2780,12 +2780,12 @@ class GameWindowActivity : ComponentActivity() {
                         Surface(
                             color = Color(0xD91A0D12),
                             border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.50f)),
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
                                 .padding(bottom = 12.dp)
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(4.dp))
                                 .clickable { showConsoleDialog = true }
                                 .testTag("app_runtime_error_pill")
                         ) {
@@ -2828,7 +2828,7 @@ class GameWindowActivity : ComponentActivity() {
                         Surface(
                             color = Color(0xD90B1220),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
-                            shape = RoundedCornerShape(999.dp)
+                            shape = RoundedCornerShape(4.dp)
                         ) {
                             Text(
                                 text = snapshotToast.orEmpty(),
@@ -2871,7 +2871,7 @@ class GameWindowActivity : ComponentActivity() {
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Surface(
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     color = Color(0xCC0B0F1A),
                                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
                                     modifier = Modifier.weight(1f, fill = false)
@@ -2905,7 +2905,7 @@ class GameWindowActivity : ComponentActivity() {
                                         )
                                         Spacer(Modifier.width(8.dp))
                                         Surface(
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(2.dp),
                                             color = Color.White.copy(alpha = 0.12f)
                                         ) {
                                             Text(
@@ -2923,7 +2923,7 @@ class GameWindowActivity : ComponentActivity() {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (runtimeErrors.isNotEmpty()) {
                                         Surface(
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             color = Color(0xCC2A0D12),
                                             border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f))
                                         ) {
@@ -2943,7 +2943,7 @@ class GameWindowActivity : ComponentActivity() {
                                         }
                                     }
                                     Surface(
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         color = Color(0xCC0B0F1A),
                                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
                                     ) {
@@ -2968,7 +2968,7 @@ class GameWindowActivity : ComponentActivity() {
                         // Compact reveal chip when controls are hidden
                         if (!motionControlsVisible) {
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 color = Color(0x990B0F1A),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                                 modifier = Modifier
@@ -3002,7 +3002,7 @@ class GameWindowActivity : ComponentActivity() {
                                 .padding(bottom = if (runtimeErrors.isNotEmpty() || splashStallWarning != null) 58.dp else 16.dp)
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 color = Color(0xD90B0F1A),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                                 shadowElevation = 10.dp,
@@ -3197,7 +3197,7 @@ class GameWindowActivity : ComponentActivity() {
                             exit = fadeOut(tween(140)) + slideOutHorizontally(tween(160)) { it / 2 }
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(22.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 color = Color(0xE6090D18),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                                 shadowElevation = 10.dp,
@@ -3442,7 +3442,7 @@ class GameWindowActivity : ComponentActivity() {
                                 .testTag("app_window_aio_pill")
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp),
+                                shape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp),
                                 color = when {
                                     isExpandedControl -> Color(0xFF38BDF8)
                                     runtimeErrors.isNotEmpty() -> Color(0xFFEF4444)
@@ -3561,7 +3561,7 @@ class GameWindowActivity : ComponentActivity() {
                                                 radius = 3
                                             )
                                             Surface(
-                                                shape = RoundedCornerShape(12.dp),
+                                                shape = RoundedCornerShape(4.dp),
                                                 color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
                                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                                                 modifier = Modifier.fillMaxWidth()

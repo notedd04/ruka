@@ -638,7 +638,7 @@ fun ReasoningStatusHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(4.dp))
                 .then(
                     if (canOpenSummary) {
                         Modifier.clickable {
@@ -764,7 +764,7 @@ fun ReasoningStatusHeader(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(4.dp),
                 shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -988,7 +988,7 @@ fun SummaryTimelineSheet(
         sheetState = sheetState,
         containerColor = sheetBg,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
     ) {
         Column(
             modifier = Modifier
@@ -1114,7 +1114,7 @@ fun SummaryTimelineSheet(
             // Segmented tab bar with 48dp minimum touch targets
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(4.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1131,11 +1131,11 @@ fun SummaryTimelineSheet(
                         Surface(
                             color = if (active) MaterialTheme.colorScheme.surface else Color.Transparent,
                             border = if (active) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(4.dp))
                                 .clickable { selectedTab = idx }
                                 .testTag("summary_tab_$idx")
                         ) {
@@ -1180,7 +1180,7 @@ fun SummaryTimelineSheet(
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -1215,7 +1215,7 @@ fun SummaryTimelineSheet(
                                         Surface(
                                             color = if (blockedPt != null) MaterialTheme.colorScheme.errorContainer
                                             else MaterialTheme.colorScheme.primaryContainer,
-                                            shape = RoundedCornerShape(8.dp)
+                                            shape = RoundedCornerShape(2.dp)
                                         ) {
                                             Text(
                                                 text = phaseBadge,
@@ -1232,8 +1232,8 @@ fun SummaryTimelineSheet(
                                         trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(6.dp)
-                                            .clip(RoundedCornerShape(3.dp))
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(2.dp))
                                     )
                                     if (blockedPt != null && blockedPt.reason.isNotBlank()) {
                                         Text(
@@ -1263,7 +1263,7 @@ fun SummaryTimelineSheet(
                                     Surface(
                                         color = MaterialTheme.colorScheme.surface,
                                         border = BorderStroke(1.dp, borderColor),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Column(
@@ -1500,7 +1500,7 @@ fun SummaryTimelineSheet(
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -1555,7 +1555,7 @@ fun SummaryTimelineSheet(
                                     Surface(
                                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -1598,7 +1598,7 @@ fun SummaryTimelineSheet(
                                     Surface(
                                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -1643,7 +1643,7 @@ fun SummaryTimelineSheet(
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -1695,9 +1695,9 @@ fun SummaryTimelineSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Surface(
-                                color = if (tokens.isDark) Color(0xFF0E121B) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("reasoning_trace_panel")
@@ -1726,7 +1726,7 @@ fun SummaryTimelineSheet(
                 ) {
                     androidx.compose.material3.OutlinedButton(
                         onClick = onStop,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("summary_stop_btn")
@@ -1754,7 +1754,8 @@ private fun SummaryEmptyState(
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = CircleShape,
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.size(48.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -1897,7 +1898,7 @@ private fun TimelineNodeRow(
                 if (styleBadge != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(999.dp)
+                        shape = RoundedCornerShape(2.dp)
                     ) {
                         Text(
                             text = styleBadge,

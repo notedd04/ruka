@@ -103,6 +103,7 @@ fun ProjectMemorySheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
         modifier = Modifier.testTag("project_memory_sheet")
     ) {
         SyncSheetSystemBars(isDark = isDark)
@@ -306,7 +307,7 @@ fun ProjectMemorySheet(
                                         ) {
                                             Surface(
                                                 color = MaterialTheme.colorScheme.secondaryContainer,
-                                                shape = RoundedCornerShape(6.dp)
+                                                shape = RoundedCornerShape(2.dp)
                                             ) {
                                                 Text(
                                                     text = entry.type.uppercase(),
@@ -407,7 +408,7 @@ fun ProjectMemorySheet(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(4.dp))
                                         .clickable {
                                             expandedPatchIds = if (isExpanded) expandedPatchIds - patch.id else expandedPatchIds + patch.id
                                         }
@@ -462,7 +463,7 @@ fun ProjectMemorySheet(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clip(RoundedCornerShape(4.dp))
                                                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                                                     .horizontalScroll(rememberScrollState())
                                                     .padding(10.dp)

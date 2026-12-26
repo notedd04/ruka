@@ -153,7 +153,6 @@ import com.example.ui.screens.UniversalVoiceCallOverlay
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
-import com.example.ui.theme.aioGlow
 import com.example.viewmodel.ChatViewModel
 import com.example.viewmodel.CreativeViewModel
 import com.example.viewmodel.MainWorkspaceViewModel
@@ -195,6 +194,7 @@ fun AioAppShell(
     var dismissedOverlayPrompt by rememberSaveable { mutableStateOf(false) }
 
     val preferences by mainViewModel.preferences.collectAsStateWithLifecycle()
+    val activeBoundProjectId by chatViewModel.activeBoundProjectId.collectAsStateWithLifecycle()
     val launchScope = rememberCoroutineScope()
     val launchCredentialManager = remember(context) {
         runCatching { CredentialManager.create(context) }.getOrNull()
@@ -394,6 +394,14 @@ fun AioAppShell(
     val firstProjectStoragePromptVisible by chatViewModel.firstProjectStoragePromptVisible.collectAsStateWithLifecycle()
     val restoredComposerDraft by chatViewModel.restoredComposerDraft.collectAsStateWithLifecycle()
     val activeStepExecution by chatViewModel.activeStepExecution.collectAsStateWithLifecycle()
+    val turnCheckpointsByProject by chatViewModel.turnCheckpointsByProject.collectAsStateWithLifecycle()
+    val activeSteeringMode by chatViewModel.activeSteeringMode.collectAsStateWithLifecycle()
+    val activeProjectIdForChat = remember(conversations, activeConvId) {
+        val conv = conversations.firstOrNull { it.id == activeConvId }
+        conv?.boundProjectId?.takeIf { it.isNotBlank() }
+            ?: activeConvId?.let { cid -> "proj_${cid.takeLast(10).replace(Regex("[^A-Za-z0-9_-]"), "_")}" }
+    }
+    val activeTurnCheckpoint = activeProjectIdForChat?.let { turnCheckpointsByProject[it] }
 
     var showDuskSheet by rememberSaveable { mutableStateOf(false) }
     var duskInitialProjectId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -950,7 +958,12 @@ fun AioAppShell(
                                 onDismissInterruptedRun = { runId -> chatViewModel.dismissInterruptedRun(runId) },
                                 onDeleteConversationWithRemote = { convId, alsoDeleteRemote ->
                                     chatViewModel.deleteConversationWithRemote(convId, alsoDeleteRemote)
-                                }
+                                },
+                                turnCheckpoint = activeTurnCheckpoint,
+                                activeSteeringMode = activeSteeringMode,
+                                onSetSteeringMode = { chatViewModel.setSteeringMode(it) },
+                                onRollbackTurn = { chatViewModel.rollbackLatestTurnCheckpoint(activeProjectIdForChat) },
+                                onRebuildClean = { chatViewModel.rebuildCleanFromSpec(activeProjectIdForChat) }
                             )
                         }
 
@@ -1409,10 +1422,10 @@ fun AioAppShell(
                     dismissedOverlayPrompt = true
                     chatViewModel.setVoiceCallMinimized(true)
                 },
-                title = { Text("Keep Orb Visible Outside AIO?") },
+                title = { Text("Keep Live Voice Control Active?") },
                 text = {
                     Text(
-                        "Allow 'Display over other apps' so the floating voice orb stays interactive on your phone's home screen and over other apps while you talk."
+                        "Allow 'Display over other apps' to keep floating voice controls accessible over other apps during active sessions."
                     )
                 },
                 confirmButton = {
@@ -1571,6 +1584,12 @@ fun AioAppShell(
                 onRunProjectCheck = { pid -> mainViewModel.runDuskProjectCheck(pid) },
                 buildStatus = duskBuildStatus,
                 planState = activeDuskPlanState,
+                boundProjectId = activeBoundProjectId,
+                onUseProjectInChat = { pid, title ->
+                    chatViewModel.bindConversationToProject(pid, title)
+                    showDuskSheet = false
+                    navigateTo("chat")
+                },
                 onChangeProjectStorage = { pid, backend ->
                     mainViewModel.setProjectAndDefaultStorageBackend(pid, backend)
                 },
@@ -1699,7 +1718,7 @@ private fun FloatingVoiceCallOrb(
             Surface(
                 color = darkGlassPill,
                 border = BorderStroke(1.dp, darkGlassBorder),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(4.dp),
                 shadowElevation = 2.dp,
                 modifier = Modifier
                     .heightIn(min = 52.dp)
@@ -1836,7 +1855,7 @@ private fun FloatingVoiceCallOrb(
                 Surface(
                     color = darkGlassPill,
                     border = BorderStroke(1.dp, darkGlassBorder),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     shadowElevation = 2.dp,
                     modifier = Modifier
                         .widthIn(min = 200.dp, max = 280.dp)
@@ -1923,13 +1942,7 @@ private fun FloatingVoiceCallOrb(
                 border = BorderStroke(1.3.dp, if (showQuickMenu) tokens.highlightRim else ringColor.copy(alpha = 0.85f)),
                 modifier = Modifier
                     .size(68.dp)
-                    .aioGlow(
-                        enabled = extendedVisuals && !state.isMuted,
-                        cornerRadius = 34.dp,
-                        glowSpread = 12.dp,
-                        intensity = 0.34f
-                    )
-                    .shadow(if (extendedVisuals) 12.dp else 4.dp, CircleShape)
+                    .shadow(if (extendedVisuals) 8.dp else 4.dp, CircleShape)
                     .clip(CircleShape)
                     .combinedClickable(
                         onClick = {
@@ -1975,8 +1988,8 @@ private fun FloatingVoiceCallOrb(
 
                         val stroke = Stroke(
                             width = 2.6.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
+                            cap = StrokeCap.Square,
+                            join = StrokeJoin.Miter
                         )
                         val iconTint = when {
                             state.phase == VoiceCallPhase.ERROR -> Color(0xFFF87171)

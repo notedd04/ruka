@@ -941,11 +941,13 @@ object AioToolRegistry {
             )
             addTool(
                 "github_read_file",
-                "Read a file from a connected GitHub repository.",
+                "Read a file from a connected GitHub repository with optional line range pagination (up to 250 lines per call).",
                 JSONObject()
                     .put("repo", strProp("owner/repo"))
                     .put("path", strProp("Repository relative path"))
-                    .put("ref", strProp("Branch or SHA (default main)")),
+                    .put("ref", strProp("Branch or SHA (default main)"))
+                    .put("start_line", JSONObject().put("type", "integer").put("description", "Optional 1-based starting line number"))
+                    .put("end_line", JSONObject().put("type", "integer").put("description", "Optional 1-based ending line number (max 250 lines ahead)")),
                 listOf("path")
             )
             addTool(

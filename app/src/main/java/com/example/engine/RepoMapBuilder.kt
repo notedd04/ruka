@@ -40,6 +40,12 @@ object RepoMapBuilder {
     private val JS_STATE_REGEX = Regex("""^\s*(?:export\s+)?(?:const|let|var)\s+([A-Z_][A-Z0-9_]{2,}|state|config|settings|store|game|world|player|scene|camera|renderer)\b\s*=""")
     private val WINDOW_EXPORT_REGEX = Regex("""^\s*window\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=""")
     private val KT_OR_PY_REGEX = Regex("""^\s*(?:(?:public|private|internal|suspend|override|open|data|sealed)\s+)*(fun|class|interface|object|def)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val TS_TYPE_OR_IFACE_REGEX = Regex("""^\s*(?:export\s+)?(interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)""")
+    private val CS_OR_CPP_TYPE_REGEX = Regex("""^\s*(?:(?:public|private|protected|internal|sealed|abstract|partial|static|template\s*<[^>]*>)\s+)*(class|struct|interface|enum|namespace)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val GD_REGEX = Regex("""^\s*(?:static\s+)?(func|class_name|class|signal|enum)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val LUA_FN_REGEX = Regex("""^\s*(?:local\s+)?function\s+([A-Za-z_][A-Za-z0-9_.:]*)""")
+    private val RUST_ITEM_REGEX = Regex("""^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(fn|struct|enum|trait|impl|mod)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val SHADER_FN_REGEX = Regex("""^\s*(?:void|float|vec[234]|mat[234]|int|bool|fn)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(""")
     private val MD_HEADING_REGEX = Regex("""^\s*(#{1,3})\s+(.+)$""")
 
     fun inferLanguage(path: String, content: String): String {
@@ -48,9 +54,17 @@ object RepoMapBuilder {
             ext == "aio" || AioFormat.isAioSource(content) -> "aio"
             ext in setOf("html", "htm") -> "html"
             ext == "js" || ext == "mjs" -> "js"
+            ext == "ts" || ext == "tsx" || ext == "mts" -> "ts"
+            ext == "jsx" -> "jsx"
             ext == "css" -> "css"
             ext == "kt" || ext == "kts" -> "kt"
             ext == "py" -> "py"
+            ext == "cs" -> "cs"
+            ext == "gd" -> "gd"
+            ext == "lua" -> "lua"
+            ext in setOf("cpp", "cc", "cxx", "hpp", "hh", "h", "c") -> "cpp"
+            ext == "rs" -> "rs"
+            ext in setOf("glsl", "vert", "frag", "wgsl", "hlsl") -> "shader"
             ext == "md" -> "md"
             ext == "json" -> "json"
             content.contains("<!doctype html", true) || content.contains("<html", true) -> "html"
@@ -65,7 +79,7 @@ object RepoMapBuilder {
         val rawSymbols = mutableListOf<RepoSymbol>()
 
         var inStyle = lang == "css"
-        var inScript = lang == "js"
+        var inScript = lang in setOf("js", "ts", "jsx")
 
         for (idx in lines.indices) {
             val lineNum = idx + 1
@@ -109,7 +123,7 @@ object RepoMapBuilder {
 
             if (trimmed.contains("</style>", ignoreCase = true)) inStyle = lang == "css"
             if (trimmed.contains("</script>", ignoreCase = true) || trimmed.contains("</logic>", ignoreCase = true)) {
-                inScript = lang == "js"
+                inScript = lang in setOf("js", "ts", "jsx")
             }
 
             // Capture key DOM IDs inside HTML / <ui>
@@ -140,8 +154,16 @@ object RepoMapBuilder {
                 }
             }
 
-            // Capture JS functions / classes / state inside <script>, <logic>, or .js
+            // Capture JS/TS functions, types, classes & state inside <script>, <logic>, .js, .ts, .jsx
             if (inScript || lang == "aio" || lang == "html") {
+                if (lang == "ts" || lang == "jsx") {
+                    TS_TYPE_OR_IFACE_REGEX.find(line)?.let { m ->
+                        val kw = m.groupValues[1]
+                        val name = m.groupValues[2]
+                        val end = if (trimmed.contains("{")) findBraceBlockEndLine(lines, idx) else lineNum
+                        rawSymbols += RepoSymbol(name, "class", "$kw $name", lineNum, end, 1)
+                    }
+                }
                 JS_FUNCTION_REGEX.find(line)?.let { m ->
                     val name = m.groupValues[1]
                     val params = m.groupValues[2].trim().take(28)
@@ -173,6 +195,55 @@ object RepoMapBuilder {
                     val end = if (lang == "kt") findBraceBlockEndLine(lines, idx) else (lineNum + 15).coerceAtMost(lines.size)
                     val kind = if (kw == "class" || kw == "interface" || kw == "object") "class" else "function"
                     rawSymbols += RepoSymbol(name, kind, "$kw $name", lineNum, end, 1)
+                }
+            }
+
+            if (lang == "cs" || lang == "cpp") {
+                CS_OR_CPP_TYPE_REGEX.find(line)?.let { m ->
+                    val kw = m.groupValues[1]
+                    val name = m.groupValues[2]
+                    val end = findBraceBlockEndLine(lines, idx)
+                    rawSymbols += RepoSymbol(name, "class", "$kw $name", lineNum, end, 1)
+                }
+            }
+
+            if (lang == "gd") {
+                GD_REGEX.find(line)?.let { m ->
+                    val kw = m.groupValues[1]
+                    val name = m.groupValues[2]
+                    val kind = when (kw) {
+                        "func" -> "function"
+                        "signal" -> "handler"
+                        else -> "class"
+                    }
+                    val end = if (kw == "func") (lineNum + 20).coerceAtMost(lines.size) else lineNum
+                    rawSymbols += RepoSymbol(name, kind, "$kw $name", lineNum, end, 1)
+                }
+            }
+
+            if (lang == "lua") {
+                LUA_FN_REGEX.find(line)?.let { m ->
+                    val name = m.groupValues[1]
+                    val end = (lineNum + 20).coerceAtMost(lines.size)
+                    rawSymbols += RepoSymbol(name, "function", "function $name()", lineNum, end, 1)
+                }
+            }
+
+            if (lang == "rs") {
+                RUST_ITEM_REGEX.find(line)?.let { m ->
+                    val kw = m.groupValues[1]
+                    val name = m.groupValues[2]
+                    val kind = if (kw == "fn") "function" else "class"
+                    val end = findBraceBlockEndLine(lines, idx)
+                    rawSymbols += RepoSymbol(name, kind, "$kw $name", lineNum, end, 1)
+                }
+            }
+
+            if (lang == "shader") {
+                SHADER_FN_REGEX.find(line)?.let { m ->
+                    val name = m.groupValues[1]
+                    val end = findBraceBlockEndLine(lines, idx)
+                    rawSymbols += RepoSymbol(name, "function", "$name()", lineNum, end, 1)
                 }
             }
         }

@@ -244,7 +244,7 @@ fun AppInstallWizardDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(4.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             tonalElevation = 0.dp,
@@ -464,12 +464,12 @@ fun AppInstallWizardDialog(
                                 AioIconShape.entries.forEach { shape ->
                                     val selected = design.shape == shape
                                     Surface(
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
                                         border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
-                                            .clip(RoundedCornerShape(999.dp))
+                                            .clip(RoundedCornerShape(4.dp))
                                             .clickable { design = design.copy(shape = shape) }
                                     ) {
                                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
@@ -497,7 +497,7 @@ fun AppInstallWizardDialog(
                                     AioIconSymbol.entries.forEach { sym ->
                                         val selected = design.symbol == sym
                                         Surface(
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                                             border = BorderStroke(
                                                 1.dp,
@@ -505,7 +505,7 @@ fun AppInstallWizardDialog(
                                             ),
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
-                                                .clip(RoundedCornerShape(999.dp))
+                                                .clip(RoundedCornerShape(4.dp))
                                                 .clickable { design = design.copy(symbol = sym) }
                                         ) {
                                             Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -551,7 +551,7 @@ fun AppInstallWizardDialog(
 
                             // Native Capabilities Badge List
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -601,7 +601,7 @@ fun AppInstallWizardDialog(
                                 }
                                 buildError != null -> {
                                     Surface(
-                                        shape = RoundedCornerShape(16.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
@@ -625,7 +625,7 @@ fun AppInstallWizardDialog(
                                     val apk = verifiedApk
                                     if (apk != null) {
                                     Surface(
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                                         modifier = Modifier.fillMaxWidth()
@@ -782,7 +782,7 @@ private fun InstallOptionCard(
     onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(4.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
@@ -790,7 +790,7 @@ private fun InstallOptionCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(4.dp))
             .clickable(onClick = onClick)
             .testTag(tag)
     ) {
@@ -819,7 +819,7 @@ private fun InstallOptionCard(
                         modifier = Modifier.weight(1f)
                     )
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
+                        shape = RoundedCornerShape(2.dp),
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Text(

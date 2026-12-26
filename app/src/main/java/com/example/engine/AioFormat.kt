@@ -53,11 +53,15 @@ data class AioCompiled(
 object AioFormat {
 
     private const val DIRECTIVE_NAMES = "kind|title|subtitle|base|use|lib|theme|palette|font|orientation|multiplayer|target|aspect|fps|export"
-    private val START = Regex("(?:^|\\n)[ \\t]*@(?:$DIRECTIVE_NAMES)\\b", RegexOption.IGNORE_CASE)
-    private val EARLY_DIRECTIVE = Regex("@(?:$DIRECTIVE_NAMES)\\b", RegexOption.IGNORE_CASE)
+    private val START = Regex("(?:^|\\n)[ \\t]*@(?:$DIRECTIVE_NAMES)(?![A-Za-z0-9_-])", RegexOption.IGNORE_CASE)
+    private val EARLY_DIRECTIVE = Regex("@(?:$DIRECTIVE_NAMES)(?![A-Za-z0-9_-])", RegexOption.IGNORE_CASE)
     private val INLINE_KIND_WITH_TAGS = Regex("@kind[ \\t]+[^\\n@<>]+(?=.*<(?:ui|style|logic|data|native)\\b)", RegexOption.IGNORE_CASE)
-    private val DIRECTIVE_TOKEN = Regex("@($DIRECTIVE_NAMES)\\b[ \\t]*", RegexOption.IGNORE_CASE)
+    private val DIRECTIVE_TOKEN = Regex("@($DIRECTIVE_NAMES)(?![A-Za-z0-9_-])[ \\t]*", RegexOption.IGNORE_CASE)
     private val OPEN = Regex("<(ui|style|logic|data|native)\\b([^>]*)>", RegexOption.IGNORE_CASE)
+    private val AIO_ONLY_OPEN = Regex("<(?:ui|logic|native)\\b|<data\\s+name\\s*=", RegexOption.IGNORE_CASE)
+    private val HTML_COMMENT = Regex("<!--[\\s\\S]*?-->")
+    private val SCRIPT_OR_STYLE_BLOCK = Regex("<(script|style)\\b[^>]*>[\\s\\S]*?</\\1>", RegexOption.IGNORE_CASE)
+    private val FULL_HTML_DOC = Regex("^\\s*<!doctype\\s+html\\b|<(?:html|head|body)\\b", RegexOption.IGNORE_CASE)
     private val ATTR = Regex("""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
     private val IDENT = Regex("[A-Za-z_][A-Za-z0-9_]*")
 
@@ -73,11 +77,20 @@ object AioFormat {
 
     fun isAioSource(text: String): Boolean {
         val t = text.trimStart()
-        if (START.containsMatchIn(t)) return true
-        val head = t.take(1000)
-        if (EARLY_DIRECTIVE.containsMatchIn(head) && OPEN.containsMatchIn(t)) return true
+        // Strip HTML comments before directive matching so full HTML5 docs with
+        // `<!-- @kind motion -->` + `<style>` are never miscompiled (which strips <body>/<canvas>/<script>).
+        val withoutComments = HTML_COMMENT.replace(t, "")
+        val markupOnly = SCRIPT_OR_STYLE_BLOCK.replace(withoutComments, "")
+        val hasAioOnlyTag = AIO_ONLY_OPEN.containsMatchIn(markupOnly)
+        val isHtmlDoc = FULL_HTML_DOC.containsMatchIn(markupOnly)
+        if (isHtmlDoc && !hasAioOnlyTag) return false
+
+        if (START.containsMatchIn(withoutComments)) return true
+        val head = withoutComments.take(1000)
+        if (EARLY_DIRECTIVE.containsMatchIn(head) && (hasAioOnlyTag || OPEN.containsMatchIn(withoutComments))) return true
         if (INLINE_KIND_WITH_TAGS.containsMatchIn(head)) return true
-        return t.startsWith("<ui", ignoreCase = true) && t.contains("</ui>", ignoreCase = true)
+        return withoutComments.trimStart().startsWith("<ui", ignoreCase = true) &&
+            withoutComments.contains("</ui>", ignoreCase = true)
     }
 
     fun compile(source: String): AioCompiled {

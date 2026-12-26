@@ -17,8 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -148,7 +148,7 @@ fun LegacyCreationCard(
         else -> "${project.category.label} · Preview"
     }
     Surface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(4.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
@@ -182,7 +182,7 @@ fun LegacyCreationCard(
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier.size(36.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -212,7 +212,7 @@ fun LegacyCreationCard(
             }
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                shape = RoundedCornerShape(999.dp)
+                shape = RoundedCornerShape(2.dp)
             ) {
                 Text(
                     text = actionLabel,
@@ -229,7 +229,7 @@ fun LegacyCreationCard(
                         .testTag("legacy_creation_star_$hash")
                 ) {
                     Icon(
-                        imageVector = if (isStarred) Icons.Rounded.Star else Icons.Outlined.StarBorder,
+                        imageVector = if (isStarred) Icons.Outlined.Star else Icons.Outlined.StarBorder,
                         contentDescription = if (isStarred) "Unstar creation" else "Star creation",
                         tint = if (isStarred) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)

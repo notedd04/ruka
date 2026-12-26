@@ -105,7 +105,7 @@ fun GitHubReleaseCelebrationDialog(
             val tertiaryColor = MaterialTheme.colorScheme.tertiary
             val onPrimary = MaterialTheme.colorScheme.onPrimary
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(4.dp),
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 0.dp,
                 border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.35f)),
@@ -155,11 +155,11 @@ fun GitHubReleaseCelebrationDialog(
                         Box(
                             modifier = Modifier
                                 .size((74f * haloScale).dp)
-                                .clip(CircleShape)
+                                .clip(RoundedCornerShape(4.dp))
                                 .background(
                                     Brush.radialGradient(
                                         listOf(
-                                            Color(0xFF10B981).copy(alpha = 0.36f),
+                                            Color(0xFF10B981).copy(alpha = 0.28f),
                                             primaryColor.copy(alpha = 0.04f)
                                         )
                                     )
@@ -167,7 +167,7 @@ fun GitHubReleaseCelebrationDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Surface(
-                                shape = CircleShape,
+                                shape = RoundedCornerShape(4.dp),
                                 color = Color(0xFF10B981),
                                 modifier = Modifier.size(52.dp)
                             ) {
@@ -188,8 +188,8 @@ fun GitHubReleaseCelebrationDialog(
                                         color = onPrimary,
                                         style = Stroke(
                                             width = 3.4.dp.toPx(),
-                                            cap = StrokeCap.Round,
-                                            join = StrokeJoin.Round
+                                            cap = StrokeCap.Square,
+                                            join = StrokeJoin.Miter
                                         )
                                     )
                                 }
@@ -216,7 +216,7 @@ fun GitHubReleaseCelebrationDialog(
 
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -235,7 +235,7 @@ fun GitHubReleaseCelebrationDialog(
                     ) {
                         OutlinedButton(
                             onClick = onDismiss,
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -246,7 +246,7 @@ fun GitHubReleaseCelebrationDialog(
                         if (hasUrl) {
                             Button(
                                 onClick = { onOpenUrl(url) },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)

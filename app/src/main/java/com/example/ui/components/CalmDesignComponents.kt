@@ -3,7 +3,6 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -16,44 +15,39 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * Shared calm design-system primitives (AIO v6 Section 10.1):
- * - Grouped rows over a warm stone neutral canvas (no cards inside cards)
- * - 56 dp minimum touch rows, hairline dividers
- * - Non-wrapping status badges where color carries one meaning only
- * - Quiet muted-red destructive rows positioned last
- * - Clean empty and error states (heading + 1 sentence + 1 action)
+ * Legacy-compatible aliases delegating directly to canonical DesignSystem primitives
+ * (eliminating duplicated layout/card/badge logic across settings sub-screens).
  */
 enum class CalmBadgeTone {
     NEUTRAL,
     ACCENT,
     SUCCESS,
     WARNING,
-    ERROR
+    ERROR;
+
+    fun toAioTone(): AioBadgeTone = when (this) {
+        NEUTRAL -> AioBadgeTone.NEUTRAL
+        ACCENT -> AioBadgeTone.ACCENT
+        SUCCESS -> AioBadgeTone.POSITIVE
+        WARNING -> AioBadgeTone.WARNING
+        ERROR -> AioBadgeTone.DANGER
+    }
 }
 
 @Composable
@@ -77,30 +71,16 @@ fun CalmSettingsGroup(
     header: String? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        if (!header.isNullOrBlank()) {
-            CalmSectionLabel(text = header)
-        }
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(content = content)
-        }
-    }
+    AioSettingsGroup(
+        title = header,
+        modifier = modifier.padding(horizontal = 16.dp),
+        content = content
+    )
 }
 
 @Composable
 fun CalmRowDivider(modifier: Modifier = Modifier) {
-    HorizontalDivider(
-        modifier = modifier.padding(horizontal = 16.dp),
-        thickness = 1.dp,
-        color = MaterialTheme.colorScheme.outlineVariant
-    )
+    AioGroupDivider()
 }
 
 @Composable
@@ -119,6 +99,22 @@ fun CalmSettingsRow(
     testTag: String? = null,
     onClick: (() -> Unit)? = null
 ) {
+    if (trailing == null && enabled) {
+        AioSettingsRow(
+            title = title,
+            subtitle = subtitle,
+            value = value,
+            badgeText = badgeText,
+            badgeTone = badgeTone.toAioTone(),
+            icon = icon,
+            destructive = destructive,
+            showChevron = showChevron,
+            testTag = testTag,
+            onClick = onClick
+        )
+        return
+    }
+
     val contentAlpha = if (enabled) 1f else 0.5f
     val titleColor = if (destructive) {
         MaterialTheme.colorScheme.error.copy(alpha = contentAlpha)
@@ -130,17 +126,14 @@ fun CalmSettingsRow(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha)
     }
-    val rowModifier = modifier
-        .fillMaxWidth()
-        .defaultMinSize(minHeight = 56.dp)
-        .let { if (testTag != null) it.testTag(testTag) else it }
-        .let {
-            if (onClick != null && enabled) it.clickable(onClick = onClick) else it
-        }
-        .padding(horizontal = 16.dp, vertical = 12.dp)
 
     Row(
-        modifier = rowModifier,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
+            .let { if (testTag != null) it.testTag(testTag) else it }
+            .let { if (onClick != null && enabled) it.clickable(onClick = onClick) else it }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
@@ -148,9 +141,9 @@ fun CalmSettingsRow(
                 imageVector = icon,
                 contentDescription = null,
                 tint = iconColor,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
         }
         Column(
             modifier = Modifier.weight(1f),
@@ -158,7 +151,7 @@ fun CalmSettingsRow(
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                 color = titleColor,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -187,7 +180,7 @@ fun CalmSettingsRow(
         }
         if (!badgeText.isNullOrBlank()) {
             Spacer(Modifier.width(10.dp))
-            CalmStatusBadge(text = badgeText, tone = badgeTone)
+            AioStatusBadge(text = badgeText, tone = badgeTone.toAioTone())
         }
         if (trailing != null) {
             Spacer(Modifier.width(8.dp))
@@ -196,10 +189,10 @@ fun CalmSettingsRow(
         if (showChevron) {
             Spacer(Modifier.width(6.dp))
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }
@@ -214,9 +207,8 @@ fun CalmDangerRow(
     testTag: String? = null,
     onClick: () -> Unit
 ) {
-    CalmSettingsRow(
+    AioSettingsRow(
         title = title,
-        modifier = modifier,
         icon = icon,
         subtitle = subtitle,
         destructive = true,
@@ -226,55 +218,13 @@ fun CalmDangerRow(
     )
 }
 
-/**
- * Compact status pill that NEVER breaks a word across lines (Spec v2 Section 10.1 rule 3).
- */
 @Composable
 fun CalmStatusBadge(
     text: String,
     tone: CalmBadgeTone = CalmBadgeTone.NEUTRAL,
     modifier: Modifier = Modifier
 ) {
-    val bgColor: Color
-    val fgColor: Color
-    when (tone) {
-        CalmBadgeTone.NEUTRAL -> {
-            bgColor = MaterialTheme.colorScheme.surfaceVariant
-            fgColor = MaterialTheme.colorScheme.onSurfaceVariant
-        }
-        CalmBadgeTone.ACCENT -> {
-            bgColor = MaterialTheme.colorScheme.primaryContainer
-            fgColor = MaterialTheme.colorScheme.onPrimaryContainer
-        }
-        CalmBadgeTone.SUCCESS -> {
-            bgColor = MaterialTheme.colorScheme.primaryContainer
-            fgColor = MaterialTheme.colorScheme.primary
-        }
-        CalmBadgeTone.WARNING -> {
-            bgColor = MaterialTheme.colorScheme.surfaceContainerHigh
-            fgColor = MaterialTheme.colorScheme.onSurface
-        }
-        CalmBadgeTone.ERROR -> {
-            bgColor = MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
-            fgColor = MaterialTheme.colorScheme.error
-        }
-    }
-    Surface(
-        modifier = modifier.semantics { contentDescription = text },
-        shape = RoundedCornerShape(4.dp),
-        border = BorderStroke(0.75.dp, fgColor.copy(alpha = 0.28f)),
-        color = bgColor
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-            color = fgColor,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-        )
-    }
+    AioStatusBadge(text = text, tone = tone.toAioTone(), modifier = modifier)
 }
 
 @Composable
@@ -287,50 +237,14 @@ fun CalmEmptyState(
     onAction: (() -> Unit)? = null,
     actionTestTag: String? = null
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 28.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(32.dp)
-                )
-            }
-            Text(
-                text = heading,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            if (!actionLabel.isNullOrBlank() && onAction != null) {
-                Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = onAction,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .let { if (actionTestTag != null) it.testTag(actionTestTag) else it }
-                ) {
-                    Text(actionLabel)
-                }
-            }
-        }
-    }
+    AioEmptyState(
+        icon = icon ?: Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+        heading = heading,
+        sentence = body,
+        actionLabel = actionLabel,
+        onAction = onAction,
+        modifier = if (actionTestTag != null) modifier.testTag(actionTestTag) else modifier
+    )
 }
 
 @Composable
@@ -350,7 +264,7 @@ fun CalmErrorCard(
         modifier = modifier
             .fillMaxWidth()
             .let { if (testTag != null) it.testTag(testTag) else it },
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(4.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -373,21 +287,9 @@ fun CalmErrorCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
-                    onClick = onPrimaryAction,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                ) {
-                    Text(primaryActionLabel, maxLines = 1, softWrap = false)
-                }
+                AioPrimaryButton(text = primaryActionLabel, onClick = onPrimaryAction)
                 if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
-                    OutlinedButton(
-                        onClick = onSecondaryAction,
-                        shape = RoundedCornerShape(6.dp),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text(secondaryActionLabel, maxLines = 1, softWrap = false)
-                    }
+                    AioSecondaryButton(text = secondaryActionLabel, onClick = onSecondaryAction)
                 }
                 if (!tertiaryActionLabel.isNullOrBlank() && onTertiaryAction != null) {
                     TextButton(
@@ -412,41 +314,13 @@ fun CalmConfirmationDialog(
     destructive: Boolean = false,
     dismissLabel: String = "Cancel"
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-            )
-        },
-        text = {
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onConfirm,
-                colors = if (destructive) {
-                    ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                } else {
-                    ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary)
-                },
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text(confirmLabel)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text(dismissLabel)
-            }
-        }
+    AioConfirmDialog(
+        title = title,
+        message = body,
+        confirmLabel = confirmLabel,
+        dismissLabel = dismissLabel,
+        destructive = destructive,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss
     )
 }

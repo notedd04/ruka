@@ -87,7 +87,7 @@ fun JumpingDotsIndicator(
                 Box(
                     modifier = Modifier
                         .size(dotSize)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(1.5.dp))
                         .background(color.copy(alpha = 0.72f))
                 )
             }
@@ -128,7 +128,7 @@ fun JumpingDotsIndicator(
                         scaleY = scale
                         this.alpha = alpha
                     }
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(1.5.dp))
                     .background(color)
             )
         }
@@ -182,7 +182,7 @@ fun InlineActivitySegmentRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(4.dp))
                 .clickable(enabled = hasExpandableDetails) {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     expanded = !expanded
@@ -239,7 +239,7 @@ fun InlineActivitySegmentRow(
             }
             if (!segment.isActive && segment.verb.name != "THINKING" && !labelText.equals(segment.verb.past, ignoreCase = true) && !labelText.equals(segment.verb.active, ignoreCase = true)) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(2.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     Text(
@@ -260,7 +260,7 @@ fun InlineActivitySegmentRow(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 10.dp, bottom = 6.dp)

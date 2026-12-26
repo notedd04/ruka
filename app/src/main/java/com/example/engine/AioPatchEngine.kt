@@ -141,7 +141,63 @@ class AioPatchEngine(
 
         val content = current.content
         val matchPositions = findAllOccurrences(content, normOld)
-        if (matchPositions.isEmpty()) {
+        var usedWhitespaceFallback = false
+        val updatedContent = if (matchPositions.isNotEmpty()) {
+            if (matchPositions.size > 1 && !replaceAll) {
+                val lineNums = matchPositions.map { pos ->
+                    content.substring(0, pos).count { it == '\n' } + 1
+                }
+                return@withContext PatchOutcome(
+                    success = false,
+                    status = "error",
+                    errorCode = "ambiguous",
+                    filePath = current.path,
+                    newHash = current.contentHash,
+                    message = "ambiguous: old_string matched ${matchPositions.size} locations (lines ${lineNums.joinToString(", ")}). Include more surrounding context lines to make old_string unique, or pass replace_all=true."
+                )
+            }
+            if (replaceAll) {
+                content.replace(normOld, normNew)
+            } else {
+                val idx = matchPositions.first()
+                buildString(content.length + normNew.length) {
+                    append(content, 0, idx)
+                    append(normNew)
+                    append(content, idx + normOld.length, content.length)
+                }
+            }
+        } else if (!replaceAll) {
+            val wsMatches = findWhitespaceTolerantLineMatches(content, normOld)
+            when {
+                wsMatches.isEmpty() -> {
+                    val hint = findBestLineHint(content, normOld)
+                    return@withContext PatchOutcome(
+                        success = false,
+                        status = "error",
+                        errorCode = "not_found",
+                        filePath = current.path,
+                        newHash = current.contentHash,
+                        message = "not_found: exact old_string did not match in \"${current.path}\".$hint Request read_file with a bounded line range and retry."
+                    )
+                }
+                wsMatches.size > 1 -> {
+                    val lineNums = wsMatches.map { it.first + 1 }
+                    return@withContext PatchOutcome(
+                        success = false,
+                        status = "error",
+                        errorCode = "ambiguous",
+                        filePath = current.path,
+                        newHash = current.contentHash,
+                        message = "ambiguous: whitespace-normalized old_string matched ${wsMatches.size} locations (lines ${lineNums.joinToString(", ")}). Include more surrounding context lines."
+                    )
+                }
+                else -> {
+                    usedWhitespaceFallback = true
+                    val (startLineIdx, endLineExclusive) = wsMatches.first()
+                    replaceLineSpanPreservingNewlines(content, startLineIdx, endLineExclusive, normNew)
+                }
+            }
+        } else {
             val hint = findBestLineHint(content, normOld)
             return@withContext PatchOutcome(
                 success = false,
@@ -151,30 +207,6 @@ class AioPatchEngine(
                 newHash = current.contentHash,
                 message = "not_found: exact old_string did not match in \"${current.path}\".$hint Request read_file with a bounded line range and retry."
             )
-        }
-        if (matchPositions.size > 1 && !replaceAll) {
-            val lineNums = matchPositions.map { pos ->
-                content.substring(0, pos).count { it == '\n' } + 1
-            }
-            return@withContext PatchOutcome(
-                success = false,
-                status = "error",
-                errorCode = "ambiguous",
-                filePath = current.path,
-                newHash = current.contentHash,
-                message = "ambiguous: old_string matched ${matchPositions.size} locations (lines ${lineNums.joinToString(", ")}). Include more surrounding context lines to make old_string unique, or pass replace_all=true."
-            )
-        }
-
-        val updatedContent = if (replaceAll) {
-            content.replace(normOld, normNew)
-        } else {
-            val idx = matchPositions.first()
-            buildString(content.length + normNew.length) {
-                append(content, 0, idx)
-                append(normNew)
-                append(content, idx + normOld.length, content.length)
-            }
         }
 
         // Deduplicate equivalent / no-op edits
@@ -224,7 +256,11 @@ class AioPatchEngine(
             newHash = newHash,
             oldSnippet = normOld,
             newSnippet = normNew,
-            reason = reason
+            reason = if (usedWhitespaceFallback && !reason.isNullOrBlank()) {
+                "$reason [indent-normalized]"
+            } else {
+                reason ?: if (usedWhitespaceFallback) "apply_patch [indent-normalized]" else null
+            }
         )
     }
 
@@ -354,31 +390,47 @@ class AioPatchEngine(
             normNew
         } else {
             val hits = findAllOccurrences(regionSlice, normOld)
-            if (hits.isEmpty()) {
-                return@withContext PatchOutcome(
-                    success = false,
-                    status = "error",
-                    errorCode = "not_found",
-                    filePath = current.path,
-                    newHash = current.contentHash,
-                    message = "not_found: old_string did not match inside region L$s-L$e of ${current.path}."
-                )
-            }
-            if (hits.size > 1) {
-                return@withContext PatchOutcome(
-                    success = false,
-                    status = "error",
-                    errorCode = "ambiguous",
-                    filePath = current.path,
-                    newHash = current.contentHash,
-                    message = "ambiguous: old_string matched ${hits.size} locations inside region L$s-L$e."
-                )
-            }
-            val idx = hits.first()
-            buildString {
-                append(regionSlice, 0, idx)
-                append(normNew)
-                append(regionSlice, idx + normOld.length, regionSlice.length)
+            if (hits.isNotEmpty()) {
+                if (hits.size > 1) {
+                    return@withContext PatchOutcome(
+                        success = false,
+                        status = "error",
+                        errorCode = "ambiguous",
+                        filePath = current.path,
+                        newHash = current.contentHash,
+                        message = "ambiguous: old_string matched ${hits.size} locations inside region L$s-L$e."
+                    )
+                }
+                val idx = hits.first()
+                buildString {
+                    append(regionSlice, 0, idx)
+                    append(normNew)
+                    append(regionSlice, idx + normOld.length, regionSlice.length)
+                }
+            } else {
+                val wsHits = findWhitespaceTolerantLineMatches(regionSlice, normOld)
+                if (wsHits.isEmpty()) {
+                    return@withContext PatchOutcome(
+                        success = false,
+                        status = "error",
+                        errorCode = "not_found",
+                        filePath = current.path,
+                        newHash = current.contentHash,
+                        message = "not_found: old_string did not match inside region L$s-L$e of ${current.path}."
+                    )
+                }
+                if (wsHits.size > 1) {
+                    return@withContext PatchOutcome(
+                        success = false,
+                        status = "error",
+                        errorCode = "ambiguous",
+                        filePath = current.path,
+                        newHash = current.contentHash,
+                        message = "ambiguous: whitespace-normalized old_string matched ${wsHits.size} locations inside region L$s-L$e."
+                    )
+                }
+                val (wsStart, wsEnd) = wsHits.first()
+                replaceLineSpanPreservingNewlines(regionSlice, wsStart, wsEnd, normNew)
             }
         }
 
@@ -499,6 +551,15 @@ class AioPatchEngine(
             if (hits.isEmpty() && hunk.oldLines.isNotEmpty() && (hunk.contextBefore.isNotEmpty() || hunk.contextAfter.isNotEmpty())) {
                 // Retry matching oldLines directly if context drifted slightly, provided oldLines is unique
                 hits = findLineSublistMatches(lines, hunk.oldLines)
+                matchedStartOffset = 0
+            }
+            if (hits.isEmpty()) {
+                // Unique trimmed-line fallback when weaker models drift indentation or trailing spaces
+                hits = findLineSublistMatchesTrimmed(lines, pattern)
+                matchedStartOffset = hunk.contextBefore.size
+            }
+            if (hits.isEmpty() && hunk.oldLines.isNotEmpty() && (hunk.contextBefore.isNotEmpty() || hunk.contextAfter.isNotEmpty())) {
+                hits = findLineSublistMatchesTrimmed(lines, hunk.oldLines)
                 matchedStartOffset = 0
             }
 
@@ -1214,6 +1275,73 @@ class AioPatchEngine(
             if (ok) matches += i
         }
         return matches
+    }
+
+    private fun findLineSublistMatchesTrimmed(lines: List<String>, pattern: List<String>): List<Int> {
+        if (pattern.isEmpty() || pattern.size > lines.size) return emptyList()
+        val normPattern = pattern.map { it.trim() }
+        // Reject trivial all-blank patterns from matching arbitrarily
+        if (normPattern.all { it.isEmpty() }) return emptyList()
+        val matches = mutableListOf<Int>()
+        for (i in 0..(lines.size - normPattern.size)) {
+            var ok = true
+            for (j in normPattern.indices) {
+                if (lines[i + j].trim() != normPattern[j]) {
+                    ok = false
+                    break
+                }
+            }
+            if (ok) matches += i
+        }
+        return matches
+    }
+
+    /**
+     * Whitespace- and indentation-tolerant unique span finder for [needle] inside [content].
+     * Returns 0-based inclusive-start / exclusive-end line indices.
+     */
+    private fun findWhitespaceTolerantLineMatches(content: String, needle: String): List<Pair<Int, Int>> {
+        val needleRawLines = needle.lines().let { raw ->
+            val firstNonBlank = raw.indexOfFirst { it.isNotBlank() }
+            val lastNonBlank = raw.indexOfLast { it.isNotBlank() }
+            if (firstNonBlank < 0 || lastNonBlank < firstNonBlank) emptyList()
+            else raw.subList(firstNonBlank, lastNonBlank + 1)
+        }
+        if (needleRawLines.isEmpty()) return emptyList()
+        val normNeedle = needleRawLines.map { it.trim().replace(Regex("\\s+"), " ") }
+        // Require at least some non-trivial token content (>= 6 non-whitespace chars) to avoid accidental hits
+        if (normNeedle.sumOf { it.length } < 6) return emptyList()
+
+        val docLines = content.lines()
+        if (normNeedle.size > docLines.size) return emptyList()
+        val matches = mutableListOf<Pair<Int, Int>>()
+        for (start in 0..(docLines.size - normNeedle.size)) {
+            var ok = true
+            for (offset in normNeedle.indices) {
+                val docNorm = docLines[start + offset].trim().replace(Regex("\\s+"), " ")
+                if (docNorm != normNeedle[offset]) {
+                    ok = false
+                    break
+                }
+            }
+            if (ok) matches += start to (start + normNeedle.size)
+        }
+        return matches
+    }
+
+    private fun replaceLineSpanPreservingNewlines(
+        content: String,
+        startLineIdx: Int,
+        endLineExclusive: Int,
+        replacement: String
+    ): String {
+        val lines = content.lines().toMutableList()
+        val repLines = replacement.lines()
+        val updated = ArrayList<String>(lines.size - (endLineExclusive - startLineIdx) + repLines.size)
+        for (i in 0 until startLineIdx) updated.add(lines[i])
+        updated.addAll(repLines)
+        for (i in endLineExclusive until lines.size) updated.add(lines[i])
+        return updated.joinToString("\n")
     }
 
     private fun findBestLineHint(content: String, needle: String): String {

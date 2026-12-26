@@ -238,10 +238,14 @@ object CreationLibraryHelper {
             j++
         }
         val rawBody = sb.toString().trim()
+        val isFullHtmlDoc = rawBody.contains("<!doctype html", ignoreCase = true) ||
+            (rawBody.contains("<html", ignoreCase = true) && rawBody.contains("</html>", ignoreCase = true))
         val isAio = AioFormat.isAioSource(rawBody) ||
-            rawBody.contains("@kind", ignoreCase = true) ||
-            rawBody.contains("<ui>", ignoreCase = true) ||
-            rawBody.contains("<logic>", ignoreCase = true)
+            (!isFullHtmlDoc && (
+                rawBody.contains("@kind", ignoreCase = true) ||
+                    rawBody.contains("<ui>", ignoreCase = true) ||
+                    rawBody.contains("<logic>", ignoreCase = true)
+                ))
         return UnfencedSpan(
             startLine = startIdx,
             endLineInclusive = end,

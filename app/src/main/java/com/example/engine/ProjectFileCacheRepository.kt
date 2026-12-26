@@ -230,13 +230,15 @@ class ProjectFileCacheRepository(
         projectId: String,
         activeCreation: ActiveCreationSource?,
         savedDevFiles: List<DevFileEntity>,
-        pastedArtifacts: List<LocalSourceArtifactEntity>
+        pastedArtifacts: List<LocalSourceArtifactEntity>,
+        vfsFiles: Map<String, String> = emptyMap(),
+        preferredEntryPath: String? = null
     ): String? = withContext(Dispatchers.IO) {
         var activePath: String? = null
-        // Sync saved dev files belonging to workspace or recently updated (bounded to avoid bloat)
+        // Sync saved dev files belonging to this project/workspace or recently updated (bounded to avoid bloat)
         savedDevFiles
-            .filter { it.workspaceId == projectId || it.path.startsWith("creations/") }
-            .take(12)
+            .filter { it.projectId == projectId || it.workspaceId == projectId || it.path.startsWith("creations/") }
+            .take(16)
             .forEach { dev ->
                 val normalizedDev = normalizeNewlines(dev.content)
                 val devHash = sha256Hex(normalizedDev)
@@ -245,6 +247,34 @@ class ProjectFileCacheRepository(
                     cacheFile(projectId, dev.path, normalizedDev, nowMillis = dev.updatedAtMillis)
                 }
             }
+
+        // Sync VFS source files on disk (ignoring boilerplate/bookkeeping folders)
+        var firstVfsSourcePath: String? = null
+        val filteredVfsEntries = vfsFiles.entries
+            .filter { (rel, content) ->
+                val cleanRel = rel.replace('\\', '/').trimStart('/')
+                cleanRel.isNotBlank() &&
+                    content.isNotBlank() &&
+                    !cleanRel.startsWith(".history/") &&
+                    !cleanRel.startsWith(".aio/") &&
+                    !cleanRel.startsWith("logs/") &&
+                    !cleanRel.startsWith("dist/") &&
+                    cleanRel != "project.aio"
+            }
+            .sortedBy { it.key }
+            .take(40)
+        filteredVfsEntries.forEach { (rel, rawContent) ->
+            val cleanRel = rel.replace('\\', '/').trimStart('/')
+            val normalizedVfs = normalizeNewlines(rawContent)
+            val vfsHash = sha256Hex(normalizedVfs)
+            val existing = db.fileCacheDao().getByProjectAndPath(projectId, cleanRel)
+            if (existing == null || existing.contentHash != vfsHash) {
+                cacheFile(projectId, cleanRel, normalizedVfs)
+            }
+            if (firstVfsSourcePath == null && !cleanRel.startsWith("docs/")) {
+                firstVfsSourcePath = cleanRel
+            }
+        }
 
         val seenArtifactHashes = linkedMapOf<String, String>()
         val existingArtifactsByHash = db.fileCacheDao().listByProject(projectId)
@@ -293,6 +323,21 @@ class ProjectFileCacheRepository(
             activePath = targetPath
         } else if (latestArtifactPath != null) {
             activePath = latestArtifactPath
+        } else {
+            val cleanPreferred = preferredEntryPath?.replace('\\', '/')?.trimStart('/')?.takeIf { it.isNotBlank() }
+            val cachedList = db.fileCacheDao().listByProject(projectId)
+            activePath = cleanPreferred?.takeIf { pref -> cachedList.any { it.path.equals(pref, ignoreCase = true) } }
+                ?: cachedList.firstOrNull {
+                    val l = it.path.lowercase()
+                    !l.startsWith("docs/") && (
+                        l.endsWith("index.html") || l.endsWith("main.ts") || l.endsWith("main.js") ||
+                            l.endsWith("main.kt") || l.endsWith("app.tsx") || l.endsWith("app.aio") ||
+                            l.endsWith("project.godot")
+                        )
+                }?.path
+                ?: firstVfsSourcePath
+                ?: cachedList.firstOrNull { !it.path.startsWith("docs/") }?.path
+                ?: cachedList.firstOrNull()?.path
         }
         activePath
     }

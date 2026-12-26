@@ -235,16 +235,16 @@ class StudiosViewModel(
         }.getOrNull()
     }
 
-    fun importProjectAiopBytes(bytes: ByteArray) {
+    fun importProjectAiopBytes(bytes: ByteArray, titleHint: String = "Imported Project") {
         viewModelScope.launch(Dispatchers.IO) {
-            val res = container.aioSandboxVfs.importProjectAiop(bytes)
+            val res = container.aioSandboxVfs.importProjectZip(bytes, titleHint = titleHint)
             if (res.isSuccess) {
                 val m = res.getOrThrow()
                 _duskProjectManifests.value = container.aioSandboxVfs.listAllProjectManifests()
                     .associateBy { it.projectId }
                 _lastCleanupNotice.value = "Imported \"${m.title}\" into /projects/${m.slug}/"
             } else {
-                _lastCleanupNotice.value = "Import failed: ${res.exceptionOrNull()?.message ?: "invalid .aiop"}"
+                _lastCleanupNotice.value = "Import failed: ${res.exceptionOrNull()?.message ?: "invalid archive"}"
             }
         }
     }

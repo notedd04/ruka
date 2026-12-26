@@ -81,24 +81,10 @@ fun GoogleSignInWelcomeScreen(
         }
     }
 
-    val backdropBrush = remember(tokens.isDark, MaterialTheme.colorScheme.background, tokens.glowPrimary) {
-        if (tokens.isDark) {
-            Brush.verticalGradient(
-                listOf(
-                    Color(0xFF0B0D12),
-                    Color(0xFF0E1118),
-                    Color(0xFF0B0D12)
-                )
-            )
-        } else {
-            Brush.verticalGradient(
-                listOf(
-                    Color(0xFFFAFAFC),
-                    Color(0xFFF3F5F9),
-                    Color(0xFFFAFAFC)
-                )
-            )
-        }
+    val bgColor = MaterialTheme.colorScheme.background
+    val surfaceLow = MaterialTheme.colorScheme.surfaceContainerLow
+    val backdropBrush = remember(tokens.isDark, bgColor, surfaceLow) {
+        Brush.verticalGradient(listOf(bgColor, surfaceLow, bgColor))
     }
 
     Surface(
@@ -151,14 +137,13 @@ fun GoogleSignInWelcomeScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Surface(
-                        shape = CircleShape,
-                        color = if (tokens.isDark) Color(0xFF141923) else Color(0xFFFFFFFF),
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (tokens.isDark) Color.White.copy(alpha = 0.10f)
-                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            color = MaterialTheme.colorScheme.outlineVariant
                         ),
-                        shadowElevation = if (tokens.isDark) 0.dp else 4.dp,
+                        shadowElevation = 0.dp,
                         modifier = Modifier.size(84.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -202,7 +187,7 @@ fun GoogleSignInWelcomeScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -217,7 +202,7 @@ fun GoogleSignInWelcomeScreen(
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(
@@ -258,7 +243,7 @@ fun GoogleSignInWelcomeScreen(
                             )
                         },
                         enabled = !isSigningIn && isOnline,
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(4.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (tokens.isDark) Color(0xFFF3F4F6) else Color(0xFF111827),
                             contentColor = if (tokens.isDark) Color(0xFF0B0D12) else Color(0xFFFFFFFF)
@@ -296,7 +281,7 @@ fun GoogleSignInWelcomeScreen(
                     TextButton(
                         onClick = onContinueLocal,
                         enabled = !isSigningIn,
-                        shape = RoundedCornerShape(6.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)

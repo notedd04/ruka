@@ -143,6 +143,8 @@ fun DuskWorkspaceSheet(
     onRunProjectCheck: ((String) -> Unit)? = null,
     buildStatus: DuskBackgroundBuildStatus? = null,
     planState: PlanState? = null,
+    boundProjectId: String? = null,
+    onUseProjectInChat: ((projectId: String, title: String) -> Unit)? = null,
     onChangeProjectStorage: ((projectId: String, backend: ProjectStorageBackend) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
@@ -211,6 +213,7 @@ fun DuskWorkspaceSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
         modifier = Modifier
             .windowInsetsPadding(WindowInsets.statusBars)
             .testTag("dusk_workspace_sheet")
@@ -238,7 +241,7 @@ fun DuskWorkspaceSheet(
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier.size(36.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -268,7 +271,7 @@ fun DuskWorkspaceSheet(
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.testTag("dusk_sheet_close_btn")
+                    modifier = Modifier.size(48.dp).testTag("dusk_sheet_close_btn")
                 ) {
                     Icon(Icons.Outlined.Close, contentDescription = "Close Dusk Workspace")
                 }
@@ -428,7 +431,7 @@ fun DuskWorkspaceSheet(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -459,6 +462,27 @@ fun DuskWorkspaceSheet(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (onUseProjectInChat != null) {
+                                    val isBoundToChat = boundProjectId == selectedProjectId
+                                    FilterChip(
+                                        selected = isBoundToChat,
+                                        onClick = {
+                                            if (!isBoundToChat) {
+                                                onUseProjectInChat(selectedProjectId, selectedManifest.title)
+                                            }
+                                        },
+                                        label = {
+                                            Text(
+                                                text = if (isBoundToChat) "Linked to Chat" else "Use in Chat",
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("dusk_use_in_chat_btn")
                                     )
                                 }
                                 if (workflowRuns.isNotEmpty()) {
@@ -552,7 +576,7 @@ fun DuskWorkspaceSheet(
                         if (hasErrors) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
                         else MaterialTheme.colorScheme.outlineVariant
                     ),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.fillMaxWidth().testTag("dusk_build_status_strip")
                 ) {
                     Column(
@@ -619,7 +643,7 @@ fun DuskWorkspaceSheet(
                                         },
                                         enabled = canOpen,
                                         color = MaterialTheme.colorScheme.surface,
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         border = BorderStroke(
                                             1.dp,
                                             if (finding.severity == FindingSeverity.ERROR)
@@ -658,7 +682,7 @@ fun DuskWorkspaceSheet(
                     color = if (blockedPt != null) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
                     else MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.fillMaxWidth().testTag("dusk_plan_summary_strip")
                 ) {
                     Column(
@@ -833,7 +857,7 @@ fun DuskWorkspaceSheet(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -898,7 +922,7 @@ fun DuskWorkspaceSheet(
                     if (activeFiles.isEmpty()) {
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -946,10 +970,10 @@ fun DuskWorkspaceSheet(
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(4.dp))
                                         .clickable { openedFilePath = entry.relativePath }
                                         .testTag("dusk_file_row_${entry.relativePath}")
                                 ) {
@@ -1059,7 +1083,7 @@ fun DuskWorkspaceSheet(
                         Surface(
                             onClick = { onExecuteCommand(cmd, selectedProjectId) },
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(4.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.minimumInteractiveComponentSize()
                         ) {
@@ -1078,7 +1102,7 @@ fun DuskWorkspaceSheet(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -1137,7 +1161,7 @@ fun DuskWorkspaceSheet(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)

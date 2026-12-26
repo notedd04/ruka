@@ -35,6 +35,14 @@ object WorkModeResolver {
         RegexOption.IGNORE_CASE
     )
 
+    private val LONG_TERM_OR_MODULAR_RE = Regex(
+        """\b(?:modular|long[- ]?term|codebase|repo(?:sitory)?|github|codespace|workspace|""" +
+            """typescript|vite|godot|gdscript|unity|unreal|c#|csharp|rust|c\+\+|""" +
+            """existing\s+project|dusk\s+project|game\s+engine\s+architecture|ecs\b|""" +
+            """(?:inventory|quest|dialogue|combat|save)\s+system)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val SINGLE_SHOT_ARTIFACT_RE = Regex(
         """\b(?:game|arcade|platformer|shooter|racer|runner|puzzle\s*game|flappy|snake|tetris|pong|""" +
             """3d|three\.?js|webgl|shader|visualizer|open\s*world|solar\s*system|galaxy|universe|cosmos|""" +
@@ -67,16 +75,15 @@ object WorkModeResolver {
 
     /**
      * True when the prompt is a playable / visual artifact that should ship as one runnable unit
-     * unless the user explicitly asked for multi-file native/backend work.
+     * unless the user asked for multi-file, modular, or long-term project architecture.
      */
     fun prefersSingleShotCreation(prompt: String): Boolean {
         val t = prompt.trim()
         if (t.isBlank()) return false
-        if (MULTI_FILE_RE.containsMatchIn(t) && !EXPLICIT_SINGLE_FILE_RE.containsMatchIn(t)) {
-            // "android game" / "kotlin" → not single-shot HTML
-            if (Regex("""\b(?:android|kotlin|gradle|compose)\b""", RegexOption.IGNORE_CASE).containsMatchIn(t)) {
-                return false
-            }
+        if ((MULTI_FILE_RE.containsMatchIn(t) || LONG_TERM_OR_MODULAR_RE.containsMatchIn(t)) &&
+            !EXPLICIT_SINGLE_FILE_RE.containsMatchIn(t)
+        ) {
+            return false
         }
         if (EXPLICIT_SINGLE_FILE_RE.containsMatchIn(t)) return true
         if (ARTISTIC_DIRECTION_RE.containsMatchIn(t)) return true
@@ -92,10 +99,11 @@ object WorkModeResolver {
             cat == ArtifactCategory.WEBSITE
     }
 
-    /** Scaffold Clean Architecture only for empty multi-file native/backend projects. */
+    /** Scaffold Clean Architecture / modular folders for empty multi-file or long-term projects. */
     fun shouldUseDuskScaffold(prompt: String, projectIsEmpty: Boolean): Boolean {
         if (!projectIsEmpty) return false
-        return MULTI_FILE_RE.containsMatchIn(prompt)
+        if (EXPLICIT_SINGLE_FILE_RE.containsMatchIn(prompt)) return false
+        return MULTI_FILE_RE.containsMatchIn(prompt) || LONG_TERM_OR_MODULAR_RE.containsMatchIn(prompt)
     }
 
     /** Preferred verify tool for this turn. */
@@ -103,8 +111,8 @@ object WorkModeResolver {
         if (isWebArtifact || prefersSingleShotCreation(prompt)) "preview_verify" else "dusk_check"
 
     /**
-     * Canonical mode for the turn. Plan Mode is frozen so requests execute directly
-     * using lightweight auto-todos instead of blocking approval cards or workspace folders.
+     * Canonical mode for the turn. Active/bound projects always resolve to TARGETED_EDIT
+     * unless the user explicitly asks for a standalone single-file artifact.
      */
     fun resolve(
         prompt: String,
@@ -117,11 +125,13 @@ object WorkModeResolver {
         if (isDeviceAction) return WorkMode.DEVICE
         if (isCasual && !hasActiveProjectTarget) return WorkMode.CHAT
 
-        // Animations, motion pieces, games, visuals, and single-file creations ALWAYS ship
-        // directly as a single runnable artifact — never a project folder or blocking plan.
+        if (hasActiveProjectTarget && !EXPLICIT_SINGLE_FILE_RE.containsMatchIn(prompt)) {
+            return WorkMode.TARGETED_EDIT
+        }
+
         if (prefersSingleShotCreation(prompt)) return WorkMode.SINGLE_SHOT
 
-        if (hasActiveProjectTarget || MULTI_FILE_RE.containsMatchIn(prompt)) {
+        if (MULTI_FILE_RE.containsMatchIn(prompt) || LONG_TERM_OR_MODULAR_RE.containsMatchIn(prompt)) {
             return WorkMode.TARGETED_EDIT
         }
 

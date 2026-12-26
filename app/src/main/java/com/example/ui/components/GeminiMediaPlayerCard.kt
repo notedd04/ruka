@@ -19,12 +19,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BrokenImage
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.outlined.BrokenImage
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,7 +89,7 @@ fun GeminiMediaPlayerCard(
             modifier = modifier
                 .fillMaxWidth()
                 .testTag("gemini_media_image_card"),
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(4.dp),
             color = MaterialTheme.colorScheme.surface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
@@ -131,7 +131,7 @@ fun GeminiMediaPlayerCard(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
-                                Icons.Rounded.BrokenImage,
+                                Icons.Outlined.BrokenImage,
                                 contentDescription = "Image fetch failed",
                                 tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(28.dp)
@@ -145,11 +145,12 @@ fun GeminiMediaPlayerCard(
                             Spacer(Modifier.height(4.dp))
                             TextButton(
                                 onClick = { retryNonce++ },
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("gemini_media_image_retry_btn")
                             ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Retry")
                             }
@@ -189,11 +190,12 @@ fun GeminiMediaPlayerCard(
                                 }
                             }
                         },
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("gemini_media_image_save_btn")
                     ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(savedLabel ?: if (isSaving) "Saving…" else "Save")
                     }
@@ -303,7 +305,7 @@ fun GeminiMediaPlayerCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("gemini_media_audio_card"),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(4.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, if (audioFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -317,7 +319,7 @@ fun GeminiMediaPlayerCard(
             Box(
                 modifier = Modifier
                     .size(52.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(4.dp))
                     .background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center
             ) {
@@ -330,7 +332,7 @@ fun GeminiMediaPlayerCard(
                     )
                 } else {
                     Icon(
-                        Icons.Rounded.MusicNote,
+                        Icons.Outlined.MusicNote,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(24.dp)
@@ -378,7 +380,7 @@ fun GeminiMediaPlayerCard(
                 },
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(4.dp))
                     .background(if (audioFailed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer)
                     .testTag("gemini_media_audio_play_retry_btn")
             ) {
@@ -387,9 +389,9 @@ fun GeminiMediaPlayerCard(
                 } else {
                     Icon(
                         when {
-                            audioFailed -> Icons.Rounded.Refresh
-                            isPlaying -> Icons.Rounded.Pause
-                            else -> Icons.Rounded.PlayArrow
+                            audioFailed -> Icons.Outlined.Refresh
+                            isPlaying -> Icons.Outlined.Pause
+                            else -> Icons.Outlined.PlayArrow
                         },
                         contentDescription = when {
                             audioFailed -> "Retry audio"
@@ -424,7 +426,7 @@ fun GeminiMediaPlayerCard(
                     .testTag("gemini_media_audio_save_btn")
             ) {
                 Icon(
-                    Icons.Rounded.Download,
+                    Icons.Outlined.Download,
                     contentDescription = "Save audio",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )

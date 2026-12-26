@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -104,7 +105,7 @@ fun ProviderSetupSheet(
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
     ) {
         SyncSheetSystemBars(isDark = tokens.isDark)
         Column(
@@ -128,7 +129,7 @@ fun ProviderSetupSheet(
                 ) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier.size(42.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -154,7 +155,7 @@ fun ProviderSetupSheet(
                         )
                     }
                 }
-                IconButton(onClick = onDismiss) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "Close setup",
@@ -225,8 +226,10 @@ fun ProviderSetupSheet(
                                     ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                                     runCatching { context.startActivity(intent) }
                                 },
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("provider_gemini_get_free_key_btn")
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("provider_gemini_get_free_key_btn")
                             ) {
                                 Text("Get Free AI Studio Key")
                             }
@@ -256,8 +259,10 @@ fun ProviderSetupSheet(
                                     )
                                 },
                                 enabled = !isSigningIn,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("provider_google_signin_btn")
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("provider_google_signin_btn")
                             ) {
                                 if (isSigningIn) {
                                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -319,7 +324,7 @@ fun ProviderSetupSheet(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         contentColor = MaterialTheme.colorScheme.onSurface,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -364,14 +369,14 @@ fun ProviderSetupSheet(
                         singleLine = true,
                         visualTransformation = if (revealKey) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
-                            IconButton(onClick = { revealKey = !revealKey }) {
+                            IconButton(onClick = { revealKey = !revealKey }, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     imageVector = if (revealKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                     contentDescription = "Toggle key visibility"
                                 )
                             }
                         },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("provider_setup_key_input")
@@ -386,8 +391,10 @@ fun ProviderSetupSheet(
                                 }
                             },
                             enabled = inputKey.isNotBlank(),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .testTag("provider_setup_save_btn")
                         ) {
                             Text("Save Key")
@@ -395,7 +402,10 @@ fun ProviderSetupSheet(
                         if (keyStatus?.isConfigured == true) {
                             OutlinedButton(
                                 onClick = { onClearApiKey(secretKey) },
-                                modifier = Modifier.testTag("provider_setup_clear_btn")
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("provider_setup_clear_btn")
                             ) {
                                 Text("Clear")
                             }
@@ -408,12 +418,18 @@ fun ProviderSetupSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                TextButton(onClick = onRefreshCatalog) {
+                TextButton(
+                    onClick = onRefreshCatalog,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Icon(Icons.Outlined.Refresh, null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.size(4.dp))
                     Text("Refresh Models")
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Done")
                 }
             }

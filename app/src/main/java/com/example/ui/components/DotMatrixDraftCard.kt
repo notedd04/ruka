@@ -283,7 +283,7 @@ fun DotMatrixDraftCard(
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(4.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 0.dp,
         modifier = modifier
@@ -323,7 +323,7 @@ fun DotMatrixDraftCard(
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHigh
                     },
-                    shape = RoundedCornerShape(999.dp)
+                    shape = RoundedCornerShape(2.dp)
                 ) {
                     Text(
                         text = stageStatusTag,
@@ -401,7 +401,7 @@ fun DotMatrixDraftCard(
                 progress = { barFraction },
                 color = if (verifyFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                strokeCap = StrokeCap.Round,
+                strokeCap = StrokeCap.Square,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp)
@@ -458,7 +458,7 @@ fun DotMatrixDraftCard(
             if (!changeNotice.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.fillMaxWidth().testTag("roadmap_plan_changed_banner")
                 ) {
                     Row(
@@ -557,15 +557,15 @@ fun DotMatrixDraftCard(
                                     )
                                     stepActive -> Box(
                                         modifier = Modifier
-                                            .size(7.dp)
+                                            .size(6.dp)
                                             .alpha(pulseAlpha)
-                                            .clip(CircleShape)
+                                            .clip(RoundedCornerShape(1.5.dp))
                                             .background(MaterialTheme.colorScheme.primary)
                                     )
                                     else -> Box(
                                         modifier = Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
+                                            .size(5.dp)
+                                            .clip(RoundedCornerShape(1.dp))
                                             .background(MaterialTheme.colorScheme.outlineVariant)
                                     )
                                 }
@@ -588,7 +588,7 @@ fun DotMatrixDraftCard(
                                 if (isVerifyingPoint) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.primaryContainer,
-                                        shape = RoundedCornerShape(999.dp)
+                                        shape = RoundedCornerShape(2.dp)
                                     ) {
                                         Text(
                                             text = "Verifying",
@@ -616,7 +616,7 @@ fun DotMatrixDraftCard(
                             if (isBlockedPoint && backingPoint != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.32f),
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.fillMaxWidth().padding(start = 18.dp).testTag("point_blocked_card_${backingPoint.id}")
                                 ) {
                                     Column(
@@ -707,7 +707,7 @@ fun DotMatrixDraftCard(
                     Spacer(Modifier.width(10.dp))
                     Button(
                         onClick = onProceedPlan,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("roadmap_proceed_btn")
@@ -748,15 +748,15 @@ private fun StageStepPill(
             )
             isCurrent -> Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .alpha(pulseAlpha)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(1.5.dp))
                     .background(MaterialTheme.colorScheme.primary)
             )
             else -> Box(
                 modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
+                    .size(5.dp)
+                    .clip(RoundedCornerShape(1.dp))
                     .background(MaterialTheme.colorScheme.outlineVariant)
             )
         }

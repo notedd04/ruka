@@ -56,16 +56,15 @@ enum class StudioIconKind {
 }
 
 /**
- * Tactile Neumorphic Glassmorphic Icon Badge:
- * Wraps any studio icon, provider emblem, or monogram inside a sculpted 3D glass cushion
- * featuring directional bevel lighting, dual-stop inner refraction, top-left specular arc,
- * and theme-reactive outer glow aligned with the active [IconCostume] and [ThemeProfile].
+ * Tactical Obsidian Icon Housing:
+ * Crisp 4dp obsidian bezel with 1dp hairline border and optional active accent ring,
+ * zero fuzzy shadow blobs or glass refraction gloss.
  */
 @Composable
 fun NeumorphicGlassIconBadge(
     modifier: Modifier = Modifier,
     size: Dp = 44.dp,
-    cornerRadius: Dp = 8.dp,
+    cornerRadius: Dp = 4.dp,
     highlighted: Boolean = false,
     costume: IconCostume = LocalIconCostume.current,
     studioIconKind: StudioIconKind? = null,
@@ -75,199 +74,55 @@ fun NeumorphicGlassIconBadge(
     customContent: (@Composable () -> Unit)? = null
 ) {
     val tokens = LocalAioVisualTokens.current
-    val extended = LocalExtendedVisuals.current
     val primary = MaterialTheme.colorScheme.primary
     val onPrimary = MaterialTheme.colorScheme.onPrimary
     val onSurface = MaterialTheme.colorScheme.onSurface
+    val surfaceLow = MaterialTheme.colorScheme.surfaceContainerLow
+    val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
+    val borderColor = when {
+        highlighted -> primary
+        costume == IconCostume.GLOWING_PRISM -> primary.copy(alpha = 0.65f)
+        costume == IconCostume.LIQUID_CHROME -> MaterialTheme.colorScheme.outline
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val fillColor = when {
+        highlighted && costume != IconCostume.STEALTH_MATTE -> primary
+        highlighted -> surfaceHigh
+        costume == IconCostume.STEALTH_MATTE -> MaterialTheme.colorScheme.background
+        else -> surfaceLow
+    }
 
     val glyphTint = when {
         highlighted && costume != IconCostume.STEALTH_MATTE -> onPrimary
-        costume == IconCostume.LIQUID_CHROME -> lerp(onSurface, tokens.highlightRim, 0.25f)
+        costume == IconCostume.LIQUID_CHROME -> lerp(onSurface, tokens.highlightRim, 0.2f)
         else -> onSurface
     }
     val glyphAccent = when {
-        highlighted -> Color.White
-        costume == IconCostume.GLOWING_PRISM -> tokens.glowSecondary
+        highlighted && costume != IconCostume.STEALTH_MATTE -> onPrimary
+        highlighted -> primary
         else -> tokens.highlightRim
     }
 
-    val shape = RoundedCornerShape(cornerRadius)
-    val shadowElev = when {
-        !extended -> 0.dp
-        costume == IconCostume.STEALTH_MATTE -> 0.dp
-        highlighted -> 4.dp
-        else -> 2.dp
-    }
+    val shape = RoundedCornerShape(cornerRadius.coerceAtMost(4.dp))
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size)
-            .drawBehind {
-                if (extended && (highlighted || costume == IconCostume.GLOWING_PRISM)) {
-                    val spread = 5.dp.toPx()
-                    val rPx = cornerRadius.toPx() + spread * 0.4f
-                    drawRoundRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                tokens.glowPrimary.copy(alpha = if (highlighted) 0.36f else 0.22f),
-                                Color.Transparent
-                            ),
-                            center = Offset(this.size.width * 0.5f, this.size.height * 0.5f),
-                            radius = (this.size.maxDimension * 0.85f).coerceAtLeast(1f)
-                        ),
-                        topLeft = Offset(-spread, -spread),
-                        size = Size(this.size.width + spread * 2f, this.size.height + spread * 2f),
-                        cornerRadius = CornerRadius(rPx, rPx)
-                    )
-                }
-            }
-            .shadow(
-                elevation = shadowElev,
-                shape = shape,
-                ambientColor = if (highlighted || costume == IconCostume.GLOWING_PRISM) tokens.glowPrimary else tokens.neuShadowDark,
-                spotColor = if (highlighted || costume == IconCostume.GLOWING_PRISM) tokens.glowPrimary else tokens.neuShadowDark
-            )
             .clip(shape)
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cr = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
-            val strokePx = 1.15.dp.toPx()
-
-            // 1. Base sculpted body fill by Costume
-            val bodyBrush = when {
-                highlighted -> Brush.linearGradient(
-                    colors = listOf(
-                        lerp(primary, Color.White, 0.22f),
-                        primary,
-                        lerp(tokens.glowSecondary, Color.Black, 0.18f)
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(this.size.width, this.size.height)
+            .background(fillColor, shape)
+            .drawBehind {
+                val cr = CornerRadius(
+                    cornerRadius.coerceAtMost(4.dp).toPx(),
+                    cornerRadius.coerceAtMost(4.dp).toPx()
                 )
-                costume == IconCostume.GLOWING_PRISM -> Brush.linearGradient(
-                    colors = listOf(
-                        tokens.glowPrimary.copy(alpha = 0.28f),
-                        tokens.glassSurfaceElevated,
-                        tokens.glowSecondary.copy(alpha = 0.22f)
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(this.size.width, this.size.height)
-                )
-                costume == IconCostume.LIQUID_CHROME -> Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = if (tokens.isDark) 0.22f else 0.92f),
-                        tokens.glassSurfaceElevated,
-                        Color(0xFF0F172A).copy(alpha = if (tokens.isDark) 0.65f else 0.14f)
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(this.size.width, this.size.height)
-                )
-                costume == IconCostume.STEALTH_MATTE -> Brush.linearGradient(
-                    colors = listOf(
-                        tokens.glassSurfaceElevated,
-                        tokens.backdropTop
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(this.size.width, this.size.height)
-                )
-                else -> Brush.linearGradient(
-                    colors = listOf(
-                        lerp(tokens.glassSurfaceElevated, Color.White, if (tokens.isDark) 0.08f else 0.25f),
-                        tokens.glassSurface,
-                        lerp(tokens.glassSurface, Color.Black, if (tokens.isDark) 0.24f else 0.04f)
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(this.size.width, this.size.height)
-                )
-            }
-            drawRoundRect(brush = bodyBrush, cornerRadius = cr)
-
-            // 2. Subtle inner radial glow bloom for glass/prism costumes
-            if (extended && (costume == IconCostume.NEUMORPHIC_GLASS || costume == IconCostume.GLOWING_PRISM || highlighted)) {
                 drawRoundRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            (if (highlighted) Color.White else tokens.glowPrimary).copy(
-                                alpha = when {
-                                    highlighted -> 0.24f
-                                    costume == IconCostume.GLOWING_PRISM -> 0.26f
-                                    else -> 0.14f
-                                }
-                            ),
-                            Color.Transparent
-                        ),
-                        center = Offset(this.size.width * 0.28f, this.size.height * 0.24f),
-                        radius = this.size.maxDimension * 0.85f
-                    ),
-                    cornerRadius = cr
+                    color = borderColor,
+                    cornerRadius = cr,
+                    style = Stroke(width = if (highlighted) 1.5.dp.toPx() else 1.dp.toPx())
                 )
             }
-
-            // 3. Upper-left glass refraction sheen slice
-            if (extended && costume != IconCostume.STEALTH_MATTE) {
-                val w = this.size.width
-                val h = this.size.height
-                val sheenPath = Path().apply {
-                    moveTo(0f, h * 0.56f)
-                    quadraticTo(
-                        w * 0.34f,
-                        h * 0.16f,
-                        w * 0.92f,
-                        0f
-                    )
-                    lineTo(0f, 0f)
-                    close()
-                }
-                drawPath(
-                    path = sheenPath,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = if (costume == IconCostume.LIQUID_CHROME) 0.22f else 0.14f),
-                            Color.Transparent
-                        )
-                    )
-                )
-            }
-
-            // 4. Sculpted bevel rim (top-left bright specular -> bottom-right shadow edge)
-            val rimBrush = Brush.linearGradient(
-                colors = when {
-                    highlighted -> listOf(
-                        Color.White.copy(alpha = 0.78f),
-                        tokens.highlightRim.copy(alpha = 0.85f),
-                        primary.copy(alpha = 0.65f)
-                    )
-                    costume == IconCostume.GLOWING_PRISM -> listOf(
-                        tokens.highlightRim.copy(alpha = 0.82f),
-                        tokens.glowPrimary.copy(alpha = 0.45f),
-                        tokens.glowSecondary.copy(alpha = 0.55f)
-                    )
-                    costume == IconCostume.LIQUID_CHROME -> listOf(
-                        Color.White.copy(alpha = 0.72f),
-                        tokens.highlightRim.copy(alpha = 0.35f),
-                        tokens.neuShadowDark
-                    )
-                    costume == IconCostume.STEALTH_MATTE -> listOf(
-                        tokens.glassBorderTop.copy(alpha = 0.35f),
-                        tokens.neuShadowDark.copy(alpha = 0.65f)
-                    )
-                    else -> listOf(
-                        tokens.neuHighlightLight,
-                        tokens.glassBorderTop.copy(alpha = 0.32f),
-                        tokens.neuShadowDark.copy(alpha = 0.55f)
-                    )
-                },
-                start = Offset.Zero,
-                end = Offset(this.size.width, this.size.height)
-            )
-            drawRoundRect(
-                brush = rimBrush,
-                cornerRadius = cr,
-                style = Stroke(width = if (highlighted) 1.4.dp.toPx() else 1.dp.toPx())
-            )
-        }
-
+    ) {
         when {
             customContent != null -> customContent()
             isMonogram -> AioPrismMonogram(
@@ -464,7 +319,7 @@ private fun DrawScope.drawStudioGlyph(
                 start = Offset(cx + r * 0.55f, cy + r * 0.55f),
                 end = Offset(w * 0.87f, h * 0.87f),
                 strokeWidth = strokeW * 1.2f,
-                cap = StrokeCap.Round
+                cap = StrokeCap.Square
             )
         }
 
@@ -505,10 +360,10 @@ private fun DrawScope.drawStudioGlyph(
             val n1 = Offset(cx, h * 0.19f)
             val n2 = Offset(w * 0.21f, h * 0.74f)
             val n3 = Offset(w * 0.79f, h * 0.74f)
-            drawLine(primaryBrush, n1, n2, strokeWidth = thinW, cap = StrokeCap.Round)
-            drawLine(primaryBrush, n2, n3, strokeWidth = thinW, cap = StrokeCap.Round)
-            drawLine(primaryBrush, n3, n1, strokeWidth = thinW, cap = StrokeCap.Round)
-            drawLine(accentBrush, Offset(cx, cy + d * 0.04f), n1, strokeWidth = thinW, cap = StrokeCap.Round)
+            drawLine(primaryBrush, n1, n2, strokeWidth = thinW, cap = StrokeCap.Square)
+            drawLine(primaryBrush, n2, n3, strokeWidth = thinW, cap = StrokeCap.Square)
+            drawLine(primaryBrush, n3, n1, strokeWidth = thinW, cap = StrokeCap.Square)
+            drawLine(accentBrush, Offset(cx, cy + d * 0.04f), n1, strokeWidth = thinW, cap = StrokeCap.Square)
             drawCircle(accentBrush, radius = d * 0.10f, center = n1)
             drawCircle(primaryBrush, radius = d * 0.09f, center = n2)
             drawCircle(primaryBrush, radius = d * 0.09f, center = n3)
@@ -566,7 +421,7 @@ private fun DrawScope.drawStudioGlyph(
             }
             drawPath(folder, color = primaryFlat.copy(alpha = 0.15f))
             drawPath(folder, brush = primaryBrush, style = stroke)
-            drawLine(accentBrush, Offset(w * 0.28f, h * 0.56f), Offset(w * 0.72f, h * 0.56f), strokeWidth = strokeW * 0.9f, cap = StrokeCap.Round)
+            drawLine(accentBrush, Offset(w * 0.28f, h * 0.56f), Offset(w * 0.72f, h * 0.56f), strokeWidth = strokeW * 0.9f, cap = StrokeCap.Square)
         }
 
         StudioIconKind.EXTENSIONS -> {
@@ -588,7 +443,7 @@ private fun DrawScope.drawStudioGlyph(
                     start = Offset(cx + cos(a) * d * 0.22f, cy + sin(a) * d * 0.22f),
                     end = Offset(cx + cos(a) * d * 0.37f, cy + sin(a) * d * 0.37f),
                     strokeWidth = strokeW,
-                    cap = StrokeCap.Round
+                    cap = StrokeCap.Square
                 )
             }
         }
@@ -603,7 +458,7 @@ private fun DrawScope.drawStudioGlyph(
                     start = Offset(w * xs[i], cy - half),
                     end = Offset(w * xs[i], cy + half),
                     strokeWidth = strokeW,
-                    cap = StrokeCap.Round
+                    cap = StrokeCap.Square
                 )
             }
         }
@@ -634,7 +489,7 @@ private fun DrawScope.drawStudioGlyph(
             drawPath(shield, color = accentFlat.copy(alpha = 0.14f))
             drawPath(shield, brush = primaryBrush, style = stroke)
             drawCircle(accentBrush, radius = d * 0.09f, center = Offset(cx, h * 0.45f), style = thinStroke)
-            drawLine(accentBrush, Offset(cx, h * 0.54f), Offset(cx, h * 0.68f), strokeWidth = thinW, cap = StrokeCap.Round)
+            drawLine(accentBrush, Offset(cx, h * 0.54f), Offset(cx, h * 0.68f), strokeWidth = thinW, cap = StrokeCap.Square)
         }
 
         StudioIconKind.AUDITION_SPEAKER -> {
@@ -704,7 +559,7 @@ private fun DrawScope.drawStudioGlyph(
             }
             drawPath(leftAngle, brush = primaryBrush, style = stroke)
             drawPath(rightAngle, brush = primaryBrush, style = stroke)
-            drawLine(accentBrush, Offset(w * 0.56f, h * 0.22f), Offset(w * 0.44f, h * 0.78f), strokeWidth = strokeW, cap = StrokeCap.Round)
+            drawLine(accentBrush, Offset(w * 0.56f, h * 0.22f), Offset(w * 0.44f, h * 0.78f), strokeWidth = strokeW, cap = StrokeCap.Square)
         }
     }
 }
@@ -846,9 +701,9 @@ private fun DrawScope.drawProviderGlyph(
         }
 
         "anthropic" in normalized || "claude" in normalized -> {
-            drawLine(primaryBrush, Offset(cx, h * 0.18f), Offset(w * 0.22f, h * 0.82f), strokeWidth = strokeW, cap = StrokeCap.Round)
-            drawLine(primaryBrush, Offset(cx, h * 0.18f), Offset(w * 0.78f, h * 0.82f), strokeWidth = strokeW, cap = StrokeCap.Round)
-            drawLine(accentBrush, Offset(w * 0.33f, h * 0.60f), Offset(w * 0.67f, h * 0.60f), strokeWidth = strokeW, cap = StrokeCap.Round)
+            drawLine(primaryBrush, Offset(cx, h * 0.18f), Offset(w * 0.22f, h * 0.82f), strokeWidth = strokeW, cap = StrokeCap.Square)
+            drawLine(primaryBrush, Offset(cx, h * 0.18f), Offset(w * 0.78f, h * 0.82f), strokeWidth = strokeW, cap = StrokeCap.Square)
+            drawLine(accentBrush, Offset(w * 0.33f, h * 0.60f), Offset(w * 0.67f, h * 0.60f), strokeWidth = strokeW, cap = StrokeCap.Square)
         }
 
         "openai" in normalized -> {
@@ -882,8 +737,8 @@ private fun DrawScope.drawProviderGlyph(
         }
 
         "xai" in normalized || "grok" in normalized -> {
-            drawLine(primaryBrush, Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.78f), strokeWidth = strokeW, cap = StrokeCap.Round)
-            drawLine(accentBrush, Offset(w * 0.78f, h * 0.22f), Offset(w * 0.22f, h * 0.78f), strokeWidth = strokeW, cap = StrokeCap.Round)
+            drawLine(primaryBrush, Offset(w * 0.22f, h * 0.22f), Offset(w * 0.78f, h * 0.78f), strokeWidth = strokeW, cap = StrokeCap.Square)
+            drawLine(accentBrush, Offset(w * 0.78f, h * 0.22f), Offset(w * 0.22f, h * 0.78f), strokeWidth = strokeW, cap = StrokeCap.Square)
             drawCircle(accentBrush, radius = d * 0.39f, center = Offset(cx, cy), style = stroke)
         }
 
@@ -918,7 +773,7 @@ private fun DrawScope.drawProviderGlyph(
                 size = Size(w * 0.64f, h * 0.44f),
                 style = stroke
             )
-            drawLine(primaryBrush, Offset(w * 0.24f, h * 0.68f), Offset(w * 0.78f, h * 0.68f), strokeWidth = strokeW, cap = StrokeCap.Round)
+            drawLine(primaryBrush, Offset(w * 0.24f, h * 0.68f), Offset(w * 0.78f, h * 0.68f), strokeWidth = strokeW, cap = StrokeCap.Square)
             drawCircle(accentBrush, radius = d * 0.08f, center = Offset(cx, h * 0.50f))
         }
 

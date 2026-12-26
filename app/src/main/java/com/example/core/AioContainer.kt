@@ -221,6 +221,12 @@ class AioContainer(context: Context) {
         projectFileCacheRepository,
         projectMemoryBank
     )
+    val jamCheckpointCoordinator = com.example.engine.JamCheckpointCoordinator(
+        db = database,
+        fileCache = projectFileCacheRepository,
+        vfs = aioSandboxVfs,
+        memoryBank = projectMemoryBank
+    )
     val duskDependencyFetcher = com.example.engine.DuskDependencyFetcher(appContext, httpClient)
     val duskBackgroundBuildManager = com.example.engine.DuskBackgroundBuildManager(
         appContext,

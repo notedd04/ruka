@@ -1411,11 +1411,36 @@ class AioToolExecutor(
                 val repo = args.optString("repo").trim().ifBlank { defaultRepo }
                 val path = args.optString("path").trim()
                 val ref = args.optString("ref", "main").trim().ifBlank { "main" }
+                val reqStart = args.optInt("start_line", 0)
+                val reqEnd = args.optInt("end_line", 0)
                 if (repo.isBlank() || path.isBlank()) {
                     ToolExecResult(false, "Repo or path missing", "[GITHUB_READ_FILE ERROR]: Missing repo/path.")
                 } else {
                     container.codespaceWorkspaceManager.readRepoFile(repo, path, ref).fold(
-                        onSuccess = { body -> ToolExecResult(true, "Read $path", "[GITHUB_READ_FILE $repo:$path]:\n${body.take(4_500)}") },
+                        onSuccess = { rawBody ->
+                            val normalized = rawBody.replace("\r\n", "\n")
+                            val lines = normalized.lines()
+                            val totalLines = lines.size.coerceAtLeast(1)
+                            val outputText = if (reqStart > 0 || reqEnd > 0 || normalized.length > 6_000) {
+                                val s = (if (reqStart > 0) reqStart else 1).coerceIn(1, totalLines)
+                                val defaultEnd = s + 249
+                                val e = (if (reqEnd > 0) reqEnd else defaultEnd).coerceIn(s, minOf(totalLines, s + 249))
+                                buildString {
+                                    for (ln in s..e) {
+                                        append(ln).append(" | ").append(lines[ln - 1]).append('\n')
+                                    }
+                                    if (e < totalLines) {
+                                        append("[More lines: L").append(e + 1).append('-').append(totalLines)
+                                            .append(" — call github_read_file with start_line=").append(e + 1).append(']')
+                                    } else {
+                                        append("[EOF at line ").append(totalLines).append(']')
+                                    }
+                                }.take(6_500)
+                            } else {
+                                normalized
+                            }
+                            ToolExecResult(true, "Read $path ($totalLines lines)", "[GITHUB_READ_FILE $repo:$path ($totalLines lines)]:\n$outputText")
+                        },
                         onFailure = { err -> ToolExecResult(false, err.localizedMessage ?: "GitHub read error", "[GITHUB_READ_FILE ERROR]: ${err.localizedMessage}") }
                     )
                 }

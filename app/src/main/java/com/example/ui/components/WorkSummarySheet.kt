@@ -14,11 +14,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.InsertDriveFile
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,10 +43,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.engine.AgentEvent
+import com.example.engine.CheckpointVerifyStatus
+import com.example.engine.TurnCheckpointSummary
 
 /**
- * Gemini-unified 4-tab Work Summary bottom sheet:
- * Steps | Files | Checks | Thinking.
+ * 4-tab Work Summary bottom sheet: Steps | Files | Checks | Thinking,
+ * plus active Turn Checkpoint actions (Undo Turn / Polish / Rebuild Clean).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,7 +56,11 @@ fun WorkSummarySheet(
     events: List<AgentEvent>,
     thinkingTrace: String,
     onDismiss: () -> Unit,
-    planPoints: List<com.example.engine.PlanPoint> = emptyList()
+    planPoints: List<com.example.engine.PlanPoint> = emptyList(),
+    turnCheckpoint: TurnCheckpointSummary? = null,
+    onRollbackTurn: (() -> Unit)? = null,
+    onSwitchToPolish: (() -> Unit)? = null,
+    onRebuildClean: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -71,6 +80,7 @@ fun WorkSummarySheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         modifier = Modifier.testTag("work_summary_sheet")
     ) {
@@ -85,6 +95,27 @@ fun WorkSummarySheet(
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface
             )
+            if (turnCheckpoint != null) {
+                Spacer(Modifier.height(10.dp))
+                TurnCheckpointActionBar(
+                    checkpoint = turnCheckpoint,
+                    onRollbackTurn = {
+                        onDismiss()
+                        onRollbackTurn?.invoke()
+                    },
+                    onPolish = {
+                        onDismiss()
+                        onSwitchToPolish?.invoke()
+                    },
+                    onRebuildClean = {
+                        onDismiss()
+                        onRebuildClean?.invoke()
+                    },
+                    showRebuild = onRebuildClean != null,
+                    showPolish = onSwitchToPolish != null,
+                    canUndo = onRollbackTurn != null && turnCheckpoint.canRollback
+                )
+            }
             Spacer(Modifier.height(10.dp))
             PrimaryTabRow(selectedTabIndex = selectedTab) {
                 tabs.forEachIndexed { idx, label ->
@@ -143,8 +174,8 @@ fun WorkSummarySheet(
                             items(files) { file ->
                                 Surface(
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                 ) {
                                     Row(
@@ -153,7 +184,7 @@ fun WorkSummarySheet(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Icon(
-                                            Icons.Rounded.InsertDriveFile,
+                                            Icons.Outlined.Description,
                                             contentDescription = "Changed file",
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(20.dp)
@@ -194,8 +225,8 @@ fun WorkSummarySheet(
                         item {
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
                                 Row(
@@ -203,7 +234,7 @@ fun WorkSummarySheet(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Icon(
-                                        Icons.Rounded.Psychology,
+                                        Icons.Outlined.Psychology,
                                         contentDescription = "Reasoning trace",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp)
@@ -233,9 +264,9 @@ private fun SummaryRowCard(
     val isDone = status.equals("COMPLETED", true) || status.equals("OK", true)
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = if (isFailed) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(4.dp),
+        color = if (isFailed) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+        else MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             1.dp,
             if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
@@ -248,9 +279,9 @@ private fun SummaryRowCard(
         ) {
             Icon(
                 imageVector = when {
-                    isFailed -> Icons.Rounded.ErrorOutline
-                    isDone -> Icons.Rounded.CheckCircle
-                    else -> Icons.Rounded.Schedule
+                    isFailed -> Icons.Outlined.ErrorOutline
+                    isDone -> Icons.Outlined.CheckCircle
+                    else -> Icons.Outlined.Schedule
                 },
                 contentDescription = status,
                 tint = when {

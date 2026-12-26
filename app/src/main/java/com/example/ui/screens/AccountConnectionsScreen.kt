@@ -26,15 +26,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -197,7 +197,7 @@ fun AccountConnectionsScreen(
                     else -> MaterialTheme.colorScheme.outline
                 }
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(4.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
@@ -275,7 +275,7 @@ fun AccountConnectionsScreen(
             // 2. Gemini Session Health & Live Usage Meters Card
             item(key = "gemini_session_health") {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(4.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth().testTag("profile_gemini_health_card")
@@ -365,13 +365,13 @@ fun AccountConnectionsScreen(
                                             )
                                         )
                                     },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .defaultMinSize(minHeight = 48.dp)
                                         .testTag("profile_reconnect_gemini_btn")
                                 ) {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = "Reconnect",
@@ -405,7 +405,7 @@ fun AccountConnectionsScreen(
                                             }
                                         }
                                     },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .defaultMinSize(minHeight = 48.dp)
@@ -424,7 +424,7 @@ fun AccountConnectionsScreen(
                         } else {
                             AioPrimaryButton(
                                 text = "Connect Gemini account",
-                                icon = Icons.Rounded.Add,
+                                icon = Icons.Outlined.Add,
                                 onClick = {
                                     reauthLauncher.launch(
                                         GeminiWebSignInActivity.createIntent(context, null, "Account 1")
@@ -540,7 +540,7 @@ fun AccountConnectionsScreen(
                                 },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Add account")
                             }
@@ -653,7 +653,7 @@ fun AccountConnectionsScreen(
                         AioSettingsRow(
                             title = "Disconnect ${activeWebAcct.label}",
                             subtitle = "Wipes encrypted cookies only; local chats remain",
-                            icon = Icons.Rounded.DeleteOutline,
+                            icon = Icons.Outlined.DeleteOutline,
                             destructive = true,
                             showChevron = false,
                             testTag = "profile_disconnect_gemini_row",

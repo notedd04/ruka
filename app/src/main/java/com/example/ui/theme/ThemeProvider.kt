@@ -34,23 +34,24 @@ import com.example.ui.components.LocalExtendedVisuals
 
 /**
  * Canonical color scheme registry for AIO Mobile's named theme profiles:
- * - "Cobalt Obsidian"
- * - "Neon Cyberpunk"
- * - "Sunset Luxe"
- * - "Matrix Amber"
- * - "Arctic Aurora"
+ * - "Tactical Obsidian" (default)
+ * - "Cobalt Ops"
+ * - "Signal Magenta"
+ * - "Amber Graphite"
+ * - "Phosphor Carbon"
+ * - "Glacier Slate"
  */
 object AioThemeColorSchemes {
     fun darkSchemeFor(profile: ThemeProfile): ColorScheme = resolveColorScheme(profile, isDark = true)
     fun lightSchemeFor(profile: ThemeProfile): ColorScheme = resolveColorScheme(profile, isDark = false)
 
     fun byName(name: String): ThemeProfile = when (name.trim().lowercase()) {
-        "stone indigo", "stone_indigo" -> ThemeProfile.STONE_INDIGO
-        "cobalt obsidian", "cobalt_obsidian" -> ThemeProfile.COBALT_OBSIDIAN
-        "neon cyberpunk", "cyberpunk neon", "cyberpunk_neon" -> ThemeProfile.CYBERPUNK_NEON
-        "sunset luxe", "sunset_luxe" -> ThemeProfile.SUNSET_LUXE
-        "matrix amber", "matrix_amber" -> ThemeProfile.MATRIX_AMBER
-        "arctic aurora", "arctic_aurora" -> ThemeProfile.ARCTIC_AURORA
+        "stone indigo", "stone_indigo", "tactical obsidian", "tactical_obsidian" -> ThemeProfile.STONE_INDIGO
+        "cobalt obsidian", "cobalt_obsidian", "cobalt ops", "cobalt_ops" -> ThemeProfile.COBALT_OBSIDIAN
+        "neon cyberpunk", "cyberpunk neon", "cyberpunk_neon", "signal magenta", "signal_magenta" -> ThemeProfile.CYBERPUNK_NEON
+        "sunset luxe", "sunset_luxe", "amber graphite", "amber_graphite" -> ThemeProfile.SUNSET_LUXE
+        "matrix amber", "matrix_amber", "phosphor carbon", "phosphor_carbon" -> ThemeProfile.MATRIX_AMBER
+        "arctic aurora", "arctic_aurora", "glacier slate", "glacier_slate" -> ThemeProfile.ARCTIC_AURORA
         else -> ThemeProfile.STONE_INDIGO
     }
 }
@@ -227,18 +228,18 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private val AioSharpShapes = Shapes(
-    extraSmall = RoundedCornerShape(4.dp),
-    small = RoundedCornerShape(6.dp),
-    medium = RoundedCornerShape(8.dp),
-    large = RoundedCornerShape(10.dp),
-    extraLarge = RoundedCornerShape(12.dp)
+    extraSmall = RoundedCornerShape(2.dp),
+    small = RoundedCornerShape(4.dp),
+    medium = RoundedCornerShape(4.dp),
+    large = RoundedCornerShape(4.dp),
+    extraLarge = RoundedCornerShape(4.dp)
 )
 
 @Composable
 private fun animateThemeColor(target: Color, label: String): Color {
     val color by animateColorAsState(
         targetValue = target,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
         label = label
     )
     return color

@@ -151,6 +151,108 @@ class AioCreationCatalogTest {
     }
 
     @Test
+    fun fullHtmlMotionDocWithKindCommentIsNotStrippedByAioCompiler() {
+        val lanternHtml = """
+            <!DOCTYPE html>
+            <!-- @kind motion -->
+            <html lang="en">
+            <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+            <meta name="aio-kind" content="motion" />
+            <title>Lantern Tide</title>
+            <style>
+              html, body { width: 100%; height: 100%; margin: 0; background: #101830; overflow: hidden; }
+              @font-face { font-family: "Test"; src: local("sans-serif"); }
+              canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+            </style>
+            </head>
+            <body>
+            <canvas id="stage" aria-label="Lantern Tide animation"></canvas>
+            <div class="caption">Lantern Tide</div>
+            <script>
+            (() => {
+              const canvas = document.getElementById('stage');
+              const ctx = canvas.getContext('2d');
+              if (!ctx) return;
+              window.addEventListener('aio:motion-play', () => {});
+              function drawLantern() { ctx.fillRect(0, 0, 10, 10); }
+              drawLantern();
+            })();
+            </script>
+            </body>
+            </html>
+        """.trimIndent()
+
+        assertTrue(!com.example.engine.AioFormat.isAioSource(lanternHtml))
+
+        val project = LegacyHtmlNormalizer.buildLegacyBundle(
+            kindRaw = "auto",
+            title = "AIO Creation",
+            subtitle = "",
+            rawCode = lanternHtml,
+            langHint = "aio"
+        )
+        assertEquals(CreationCategory.MOTION_GRAPHIC, project.category)
+        assertEquals("Lantern Tide", project.title)
+        assertTrue(LegacyHtmlNormalizer.isMotionStageHtml(project.htmlContent, project.category))
+        assertTrue(project.htmlContent.contains("<canvas id=\"stage\""))
+        assertTrue(project.htmlContent.contains("<div class=\"caption\">Lantern Tide</div>"))
+        assertTrue(project.htmlContent.contains("function drawLantern()"))
+        assertTrue(!project.htmlContent.contains("<canvas id=\"gameCanvas\">"))
+
+        val extracted = com.example.engine.CreationLibraryHelper.extractCreationsFromMarkdown("```aio\n$lanternHtml\n```")
+        assertEquals(1, extracted.size)
+        assertTrue(!extracted.first().isAioScript)
+        assertTrue(extracted.first().project.htmlContent.contains("function drawLantern()"))
+        assertEquals(0, com.example.engine.CreationLibraryHelper.errorCount(extracted.first()))
+
+        val report = com.example.engine.AioStaticValidator.validate(lanternHtml, "lantern.html")
+        assertTrue("Expected HTML motion doc to pass static validation, got: ${report.issues}", report.passed)
+
+        val fragmentWithComment = """
+            <!-- @kind motion -->
+            <style>canvas { width: 100%; height: 100%; }</style>
+            <canvas id="stage"></canvas>
+            <script>const c = document.getElementById('stage');</script>
+        """.trimIndent()
+        assertTrue(!com.example.engine.AioFormat.isAioSource(fragmentWithComment))
+
+        val museLanternHtml = """
+            <!DOCTYPE html>
+            <!-- @kind motion -->
+            <html lang="en">
+            <head>
+            <meta charset="UTF-8" />
+            <meta name="aio-kind" content="motion" />
+            <title>Lantern Tide — Muse Motion</title>
+            <style>
+              html, body { width: 100%; height: 100%; overflow: hidden; background: #101830; }
+              #stage { width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; }
+            </style>
+            </head>
+            <body>
+            <div id="stage"><canvas id="fallback-canvas"></canvas></div>
+            <script>
+            const Muse = window.Muse;
+            const doc = { size: [720, 1280], scenes: [{ duration: 4.5, bg: '#101830', layers: [{ id: 'moon', solid: 'sphere', turn: 0.2, spin3d: 0.25 }, { id: 't', text: 'LANTERN', tall: true, misprint: 2, fill: 'halftone', keys: [{ at: 0, x: 100, ease: 'easeInOut' }] }] }] };
+            const player = Muse.createPlayer(document.getElementById('stage'), doc, { autoplay: true });
+            </script>
+            </body>
+            </html>
+        """.trimIndent()
+        assertTrue(!com.example.engine.AioFormat.isAioSource(museLanternHtml))
+        val museProject = LegacyHtmlNormalizer.buildLegacyBundle("auto", "AIO Creation", "", museLanternHtml, langHint = "aio")
+        assertEquals(CreationCategory.MOTION_GRAPHIC, museProject.category)
+        assertTrue(LegacyHtmlNormalizer.isMotionStageHtml(museProject.htmlContent, museProject.category))
+        assertTrue(museProject.htmlContent.contains("muse-motion.global.js"))
+        assertTrue(museProject.htmlContent.contains("data-aio-shim=\"muse-hook\""))
+        assertTrue(museProject.htmlContent.contains("function normDoc(doc)"))
+        assertTrue(museProject.htmlContent.contains("<div id=\"stage\">"))
+        assertTrue(museProject.htmlContent.contains("Muse.createPlayer"))
+    }
+
+    @Test
     fun paletteGeneratesAccessibleTokens() {
         val css = com.example.engine.AioPalette.fromSpec("#FF5A36 #FFC857 dark warm")
         assertNotNull(css)

@@ -283,7 +283,7 @@ fun GoogleWorkspaceHubCard(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -340,7 +340,7 @@ fun GoogleWorkspaceHubCard(
                     }
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(4.dp),
                         border = BorderStroke(
                             1.dp,
                             if (resource.apiBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
@@ -390,7 +390,7 @@ fun GoogleWorkspaceHubCard(
                                         resource.connected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                                         else -> MaterialTheme.colorScheme.surfaceContainerHigh
                                     },
-                                    shape = RoundedCornerShape(999.dp)
+                                    shape = RoundedCornerShape(2.dp)
                                 ) {
                                     Text(
                                         text = badgeText,
@@ -419,7 +419,7 @@ fun GoogleWorkspaceHubCard(
                                         OutlinedButton(
                                             onClick = { onRequestWorkspaceConsent(resource.serviceKey) },
                                             enabled = isOnline,
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("connect_service_${resource.serviceKey}_btn")
@@ -432,7 +432,7 @@ fun GoogleWorkspaceHubCard(
                                     if (resource.apiBlocked && resource.helpUrl.isNotBlank()) {
                                         OutlinedButton(
                                             onClick = { openExternalUrl(context, resource.helpUrl) },
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("enable_api_${resource.iconResName}_btn")
@@ -463,7 +463,7 @@ fun GoogleWorkspaceHubCard(
                 // Google OAuth 403 / Verification Troubleshooter Card
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(4.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -503,7 +503,7 @@ fun GoogleWorkspaceHubCard(
                             if (sha1Fingerprint.isNotBlank()) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -533,7 +533,7 @@ fun GoogleWorkspaceHubCard(
                                             clipboard.setText(AnnotatedString(sha1Fingerprint))
                                             Toast.makeText(context, "Copied SHA-1 fingerprint", Toast.LENGTH_SHORT).show()
                                         },
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("copy_runtime_sha1_btn")
@@ -547,7 +547,7 @@ fun GoogleWorkspaceHubCard(
                                     onClick = {
                                         openExternalUrl(context, com.example.core.security.GoogleWorkspaceManager.OAUTH_CONSENT_SCREEN_URL)
                                     },
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("open_gcp_consent_screen_btn")
@@ -560,7 +560,7 @@ fun GoogleWorkspaceHubCard(
                                     onClick = {
                                         openExternalUrl(context, com.example.core.security.GoogleWorkspaceManager.GCP_CREDENTIALS_URL)
                                     },
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("open_gcp_credentials_btn")
@@ -579,7 +579,7 @@ fun GoogleWorkspaceHubCard(
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -625,7 +625,7 @@ fun GoogleWorkspaceHubCard(
                         )
                     },
                     enabled = !isSigningIn,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -649,7 +649,7 @@ fun GoogleWorkspaceHubCard(
                         Button(
                             onClick = { onRequestWorkspaceConsent(null) },
                             enabled = isOnline,
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("settings_grant_workspace_btn")
@@ -662,7 +662,7 @@ fun GoogleWorkspaceHubCard(
                     OutlinedButton(
                         onClick = onBackupWorkspacesToDrive,
                         enabled = isOnline,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("settings_drive_backup_btn")
@@ -674,7 +674,7 @@ fun GoogleWorkspaceHubCard(
                     Button(
                         onClick = onTriggerCloudSync,
                         enabled = isOnline && syncStatus !is SyncStatusUi.Syncing,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("settings_sync_now_btn")
@@ -693,7 +693,7 @@ fun GoogleWorkspaceHubCard(
                                 onSignOutClearCache()
                             }
                         },
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("settings_signout_btn")
@@ -716,7 +716,7 @@ fun GoogleWorkspaceHubCard(
                         val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
                         saveLocalBackupLauncher.launch("aio-workspaces-$stamp.json")
                     },
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("settings_local_backup_btn")
@@ -727,7 +727,7 @@ fun GoogleWorkspaceHubCard(
                 }
                 OutlinedButton(
                     onClick = { restoreLocalBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("settings_local_restore_btn")
@@ -744,7 +744,7 @@ fun GoogleWorkspaceHubCard(
                             onError = onWorkspaceActionFeedback
                         )
                     },
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("settings_share_backup_btn")
@@ -765,7 +765,7 @@ fun GoogleWorkspaceHubCard(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("settings_sync_dashboard")
@@ -866,7 +866,7 @@ fun RemoteComputeHubCard(
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -894,7 +894,7 @@ fun RemoteComputeHubCard(
             Surface(
                 color = tokens.glassSurfaceElevated,
                 border = BorderStroke(1.dp, tokens.glassBorderTop),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -914,7 +914,7 @@ fun RemoteComputeHubCard(
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerHigh
                             },
-                            shape = RoundedCornerShape(999.dp)
+                            shape = RoundedCornerShape(2.dp)
                         ) {
                             Text(
                                 text = if (remoteComputeState.githubConnected && remoteComputeState.githubUsername.isNotBlank()) {
@@ -939,7 +939,7 @@ fun RemoteComputeHubCard(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { openExternalUrl(context, RemoteComputeManager.GITHUB_PAT_CREATE_URL) },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("codespaces_get_token_btn")
@@ -950,7 +950,7 @@ fun RemoteComputeHubCard(
                             }
                             OutlinedButton(
                                 onClick = { showDeviceFlowInput = !showDeviceFlowInput },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("codespaces_device_flow_toggle_btn")
@@ -964,7 +964,7 @@ fun RemoteComputeHubCard(
                             if (githubDevicePrompt != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -984,7 +984,7 @@ fun RemoteComputeHubCard(
                                                     clipboard.setText(AnnotatedString(githubDevicePrompt.userCode))
                                                     openExternalUrl(context, githubDevicePrompt.verificationUri)
                                                 },
-                                                shape = RoundedCornerShape(999.dp)
+                                                shape = RoundedCornerShape(4.dp)
                                             ) {
                                                 Text("Copy Code & Open")
                                             }
@@ -998,13 +998,13 @@ fun RemoteComputeHubCard(
                                     onValueChange = { githubClientIdDraft = it },
                                     label = { Text("GitHub OAuth Client ID") },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Button(
                                     onClick = { onStartGithubDeviceFlow(githubClientIdDraft) },
                                     enabled = isOnline && githubClientIdDraft.isNotBlank(),
-                                    shape = RoundedCornerShape(999.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("Start Device Code Login")
@@ -1024,7 +1024,7 @@ fun RemoteComputeHubCard(
                             label = { Text("Paste GitHub Token (repo, workflow, codespace)") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("codespaces_token_input")
@@ -1035,7 +1035,7 @@ fun RemoteComputeHubCard(
                                 githubPatDraft = ""
                             },
                             enabled = githubPatDraft.isNotBlank(),
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -1055,7 +1055,7 @@ fun RemoteComputeHubCard(
                                 if (repoStatus.bootstrapped) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.outlineVariant
                             ),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1084,7 +1084,7 @@ fun RemoteComputeHubCard(
                                     }
                                     Surface(
                                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                        shape = RoundedCornerShape(999.dp)
+                                        shape = RoundedCornerShape(2.dp)
                                     ) {
                                         Text(
                                             text = if (repoStatus.bootstrapped) "PRIVATE · READY" else "PRIVATE",
@@ -1110,7 +1110,7 @@ fun RemoteComputeHubCard(
                                     Button(
                                         onClick = onInitializeWorkspaceRepo,
                                         enabled = isOnline && !remoteComputeState.isBusy,
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("compute_init_workspace_repo_btn")
@@ -1126,7 +1126,7 @@ fun RemoteComputeHubCard(
                                     OutlinedButton(
                                         onClick = onCreateWorkspaceCodespace,
                                         enabled = isOnline && !remoteComputeState.isBusy,
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("compute_create_codespace_btn")
@@ -1138,7 +1138,7 @@ fun RemoteComputeHubCard(
                                     OutlinedButton(
                                         onClick = onSyncSecretsToGithub,
                                         enabled = isOnline && !remoteComputeState.isBusy,
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("compute_sync_secrets_btn")
@@ -1150,7 +1150,7 @@ fun RemoteComputeHubCard(
                                     if (repoStatus.htmlUrl.isNotBlank()) {
                                         OutlinedButton(
                                             onClick = { openExternalUrl(context, repoStatus.htmlUrl) },
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("compute_open_repo_btn")
@@ -1170,7 +1170,7 @@ fun RemoteComputeHubCard(
                                         repoStatus.syncedSecretNames.forEach { secretName ->
                                             Surface(
                                                 color = secretOkColor.copy(alpha = 0.14f),
-                                                shape = RoundedCornerShape(999.dp)
+                                                shape = RoundedCornerShape(2.dp)
                                             ) {
                                                 Text(
                                                     text = secretName,
@@ -1202,7 +1202,7 @@ fun RemoteComputeHubCard(
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1224,7 +1224,7 @@ fun RemoteComputeHubCard(
                                         Spacer(Modifier.width(8.dp))
                                         Surface(
                                             color = badgeColor.copy(alpha = 0.14f),
-                                            shape = RoundedCornerShape(999.dp)
+                                            shape = RoundedCornerShape(2.dp)
                                         ) {
                                             Text(
                                                 text = cs.state,
@@ -1244,7 +1244,7 @@ fun RemoteComputeHubCard(
                                         OutlinedButton(
                                             onClick = { onControlCodespace(cs.name, if (isActive || isBooting) "stop" else "start") },
                                             enabled = isOnline && !remoteComputeState.isBusy,
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
                                             Icon(
@@ -1257,7 +1257,7 @@ fun RemoteComputeHubCard(
                                         }
                                         OutlinedButton(
                                             onClick = { openExternalUrl(context, cs.webUrl) },
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
                                             Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
@@ -1286,10 +1286,10 @@ fun RemoteComputeHubCard(
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(4.dp))
                                         .clickable { openExternalUrl(context, repo.htmlUrl) }
                                 ) {
                                     Row(
@@ -1330,7 +1330,7 @@ fun RemoteComputeHubCard(
                         ) {
                             OutlinedButton(
                                 onClick = { openExternalUrl(context, RemoteComputeManager.GITHUB_CODESPACES_WEB_URL) },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Icon(Icons.Outlined.Code, null, Modifier.size(16.dp))
@@ -1384,7 +1384,7 @@ fun RemoteComputeHubCard(
             Surface(
                 color = tokens.glassSurfaceElevated,
                 border = BorderStroke(1.dp, tokens.glassBorderTop),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1404,7 +1404,7 @@ fun RemoteComputeHubCard(
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerHigh
                             },
-                            shape = RoundedCornerShape(999.dp)
+                            shape = RoundedCornerShape(2.dp)
                         ) {
                             Text(
                                 text = remoteComputeState.bridgeHealth.statusLabel,
@@ -1426,7 +1426,7 @@ fun RemoteComputeHubCard(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { openExternalUrl(context, RemoteComputeManager.GOOGLE_COLAB_NEW_URL) },
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("open_google_colab_btn")
@@ -1444,7 +1444,7 @@ fun RemoteComputeHubCard(
                                     Toast.LENGTH_LONG
                                 ).show()
                             },
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("copy_colab_bridge_btn")
@@ -1455,7 +1455,7 @@ fun RemoteComputeHubCard(
                         }
                         OutlinedButton(
                             onClick = { openExternalUrl(context, RemoteComputeManager.GOOGLE_AI_STUDIO_URL) },
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("open_ai_studio_labs_btn")
@@ -1470,7 +1470,7 @@ fun RemoteComputeHubCard(
                         onValueChange = { bridgeUrlDraft = it },
                         label = { Text("Colab Tunnel or Companion Runner URL") },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("remote_bridge_url_input")
@@ -1478,7 +1478,7 @@ fun RemoteComputeHubCard(
                     Button(
                         onClick = { onPingRemoteBridge(bridgeUrlDraft) },
                         enabled = !remoteComputeState.isBusy,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
@@ -1545,7 +1545,7 @@ fun GoogleAccountEcosystemSheet(
             if (currentUser != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1565,7 +1565,7 @@ fun GoogleAccountEcosystemSheet(
                                     onDismiss()
                                 }
                             },
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.Logout, null, Modifier.size(16.dp))
@@ -1592,7 +1592,7 @@ fun GoogleAccountEcosystemSheet(
                             onAuthError = { authError = it }
                         )
                     },
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -1608,7 +1608,7 @@ fun GoogleAccountEcosystemSheet(
             if (!isOnline) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1627,7 +1627,7 @@ fun GoogleAccountEcosystemSheet(
                     Button(
                         onClick = onRequestWorkspaceConsent,
                         enabled = isOnline,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Grant Drive, Calendar & Gmail")
@@ -1637,7 +1637,7 @@ fun GoogleAccountEcosystemSheet(
                     OutlinedButton(
                         onClick = onBackupWorkspacesToDrive,
                         enabled = isOnline,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         Text("Back up to Drive")
@@ -1648,7 +1648,7 @@ fun GoogleAccountEcosystemSheet(
                         onDismiss()
                         onOpenComputeTab()
                     },
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
                     Text("Open Remote Compute Hub")

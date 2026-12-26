@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">AIO Mobile</string>
     <string name="tagline_intelligence_workstation">Unified AI Workspace &amp; Creation Studio</string>
-    <string name="aio_clarity_notice">AIO brings intelligent conversation, live voice, app building, and media creation together in one calm mobile workspace.</string>
+    <string name="aio_clarity_notice">Unified AI engineering workstation for multi-file WebGL builds, voice control, and autonomous workflows.</string>
     <string name="cd_aio_banner">AIO Mobile orbital emblem</string>
     <string name="cd_open_drawer">Open navigation drawer</string>
     <string name="cd_pick_model">Select AIO intelligence tier</string>
@@ -33,7 +33,7 @@
     <string name="offline_tool_blocked">Reconnect to internet to run this cloud action.</string>
     <string name="remote_compute_title">Cloud Workspace &amp; Codespaces</string>
     <string name="onboarding_signin_headline">Welcome to AIO</string>
-    <string name="onboarding_signin_subtitle">One private workspace to chat, speak, build interactive apps, and create media anywhere.</string>
+    <string name="onboarding_signin_subtitle">Production-grade mobile AI workstation for code, WebGL engines, live voice, and cloud deployment.</string>
     <string name="onboarding_signin_cta">Continue with Google</string>
     <string name="onboarding_signin_local">Continue without signing in</string>
     <string name="chat_signin_pill">Sign in</string>
@@ -61,7 +61,7 @@
     <string name="summary_copy_log">Copy Log</string>
     <string name="summary_copied_toast">Copied trace log</string>
     <string name="revise_pill_label">Revise</string>
-    <string name="welcome_surprise_me">Surprise me</string>
+    <string name="welcome_surprise_me">Reference Build</string>
     <string name="cd_preview_attachment">Preview attachment</string>
     <string name="cd_remove_attachment">Remove attachment</string>
     <string name="composer_toggle_plan">Plan</string>

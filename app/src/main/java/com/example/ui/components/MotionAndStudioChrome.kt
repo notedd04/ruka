@@ -209,7 +209,7 @@ fun VibrantStudioHeroBanner(
 
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(4.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
@@ -225,7 +225,7 @@ fun VibrantStudioHeroBanner(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(containerColor.copy(alpha = 0.88f))
+                        .background(containerColor.copy(alpha = 0.90f))
                 )
             }
             Row(
@@ -238,7 +238,7 @@ fun VibrantStudioHeroBanner(
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(6.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -281,15 +281,15 @@ fun VibrantStudioHeroBanner(
                 } else if (badge.isNotBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = RoundedCornerShape(4.dp)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(2.dp)
                     ) {
                         Text(
                             text = badge,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
@@ -390,9 +390,7 @@ fun KineticIntroOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(listOf(introBg, tokens.backdropBottom))
-                )
+                .background(MaterialTheme.colorScheme.background)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -404,19 +402,9 @@ fun KineticIntroOverlay(
         ) {
             if (extended) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                tokens.glowPrimary.copy(alpha = 0.22f * prismFacetsAlpha.value.coerceAtLeast(0.25f)),
-                                tokens.glowSecondary.copy(alpha = 0.10f),
-                                Color.Transparent
-                            ),
-                            center = center,
-                            radius = size.minDimension * 0.56f
-                        ),
-                        center = center,
-                        radius = size.minDimension * 0.56f
-                    )
+                    val hairline = outlineColorOrFallback(tokens.glassBorderTop).copy(alpha = 0.25f * prismFacetsAlpha.value)
+                    drawLine(hairline, Offset(0f, center.y), Offset(size.width, center.y), strokeWidth = 1.dp.toPx())
+                    drawLine(hairline, Offset(center.x, 0f), Offset(center.x, size.height), strokeWidth = 1.dp.toPx())
                 }
             }
             Column(
@@ -527,61 +515,40 @@ fun AuroraOrbitalHalo(
     isActive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val extended = LocalExtendedVisuals.current
     val tokens = LocalAioVisualTokens.current
     val infinite = rememberInfiniteTransition(label = "halo_orbit")
     val angle by infinite.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isActive) 1600 else 3600, easing = LinearEasing),
+            animation = tween(durationMillis = if (isActive) 1200 else 2800, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "halo_angle"
     )
-    val breathe by infinite.animateFloat(
-        initialValue = if (extended) 0.97f else 0.99f,
-        targetValue = if (extended) 1.03f else 1.01f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "halo_breathe"
-    )
     val primaryColor = MaterialTheme.colorScheme.primary
-    val outlineColor = MaterialTheme.colorScheme.outline
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
 
     Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val c = Offset(this.size.width / 2f, this.size.height / 2f)
-            val orbitR = this.size.minDimension * 0.39f * breathe
-            if (extended) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            tokens.glowPrimary.copy(alpha = if (isActive) 0.34f else 0.20f),
-                            tokens.glowSecondary.copy(alpha = 0.08f),
-                            Color.Transparent
-                        ),
-                        center = c,
-                        radius = this.size.minDimension * 0.50f
-                    ),
-                    center = c,
-                    radius = this.size.minDimension * 0.50f
-                )
-            }
+            val orbitR = this.size.minDimension * 0.42f
             drawCircle(
-                color = if (extended) primaryColor.copy(alpha = 0.52f) else outlineColor.copy(alpha = 0.55f),
+                color = if (isActive) primaryColor.copy(alpha = 0.55f) else outlineColor,
                 radius = orbitR,
                 center = c,
-                style = Stroke(width = 1.25.dp.toPx())
+                style = Stroke(width = 1.dp.toPx())
             )
             val dot = Offset(c.x + cos(angle) * orbitR, c.y + sin(angle) * orbitR)
-            drawCircle(color = tokens.highlightRim, radius = 3.6.dp.toPx(), center = dot)
+            drawRect(
+                color = if (isActive) primaryColor else tokens.highlightRim,
+                topLeft = Offset(dot.x - 2.dp.toPx(), dot.y - 2.dp.toPx()),
+                size = androidx.compose.ui.geometry.Size(4.dp.toPx(), 4.dp.toPx())
+            )
         }
         NeumorphicGlassIconBadge(
             size = size * 0.56f,
-            cornerRadius = size * 0.14f,
+            cornerRadius = 4.dp,
             highlighted = isActive,
             isMonogram = true,
             iconSize = size * 0.29f
@@ -589,11 +556,6 @@ fun AuroraOrbitalHalo(
     }
 }
 
-/**
- * Tier 2/3 — Layered Glass Card Depth:
- * Consumes [LocalAioVisualTokens] so every Theme Profile gives cards frosted surface tint,
- * angled specular rim border, and inner top sheen.
- */
 @Composable
 fun StudioCard(
     modifier: Modifier = Modifier,
@@ -607,7 +569,7 @@ fun StudioCard(
         MaterialTheme.colorScheme.surfaceContainerLow
     }
     val borderColor = if (highlighted) {
-        MaterialTheme.colorScheme.outline
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
@@ -615,7 +577,7 @@ fun StudioCard(
     Surface(
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(4.dp),
         border = BorderStroke(width = 1.dp, color = borderColor),
         tonalElevation = 0.dp,
         modifier = modifier
@@ -623,7 +585,7 @@ fun StudioCard(
             .then(
                 if (onClick != null) {
                     Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .clickable(onClick = onClick)
                 } else {
                     Modifier
@@ -648,7 +610,7 @@ fun SegmentedPillRow(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
@@ -664,12 +626,12 @@ fun SegmentedPillRow(
                 val selected = idx == selectedIndex
                 Surface(
                     color = if (selected) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
-                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)) else null,
-                    shape = RoundedCornerShape(4.dp),
+                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)) else null,
+                    shape = RoundedCornerShape(2.dp),
                     modifier = Modifier
                         .weight(1f)
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(4.dp))
+                        .clip(RoundedCornerShape(2.dp))
                         .clickable { onSelect(idx) }
                         .testTag("${testTagPrefix}_$tagSuffix")
                 ) {
@@ -704,7 +666,7 @@ fun ShimmerWaveLoader(
         initialValue = -0.3f,
         targetValue = 1.3f,
         animationSpec = infiniteRepeatable(
-            animation = tween(860, easing = FastOutSlowInEasing),
+            animation = tween(680, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "shimmer_shift"
@@ -713,8 +675,8 @@ fun ShimmerWaveLoader(
 
     StudioCard(modifier = modifier) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -737,21 +699,20 @@ fun ShimmerWaveLoader(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp))
+                    .height(2.dp)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val x = size.width * shift
                     drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, accent.copy(alpha = 0.65f), accent, Color.Transparent),
-                            startX = x - size.width * 0.35f,
-                            endX = x + size.width * 0.35f
-                        )
+                        color = accent,
+                        topLeft = Offset((x - size.width * 0.2f).coerceIn(0f, size.width), 0f),
+                        size = androidx.compose.ui.geometry.Size(size.width * 0.28f, size.height)
                     )
                 }
             }
         }
     }
 }
+
+private fun outlineColorOrFallback(color: Color): Color = color

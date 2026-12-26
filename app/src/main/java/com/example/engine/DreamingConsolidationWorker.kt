@@ -103,21 +103,61 @@ class DreamingConsolidationWorker(
                 }
             }
 
-            // 2. Extract durable user constraints / decisions only from project/plan sessions with explicit constraint phrasing
+            // 1b. Maintain compact Project Architecture & Modules memory from VFS / file_cache
+            val manifest = runCatching { container.aioSandboxVfs.readManifest(projectId) }.getOrNull()
+            val cachedFiles = db.fileCacheDao().listByProject(projectId)
+                .filter { !it.path.startsWith("artifacts/") }
+            if (cachedFiles.isNotEmpty() || manifest != null) {
+                val archBody = buildString {
+                    if (manifest != null) {
+                        append("Project: ").append(manifest.title)
+                            .append(" (/projects/").append(manifest.slug).append("/)")
+                            .append(" | Entry: ").append(manifest.normalizedMainPath())
+                            .append(" | Rev ").append(manifest.currentRevision).append('\n')
+                    }
+                    cachedFiles.take(18).forEach { f ->
+                        val summary = RepoMapBuilder.fromStructureJson(f.structureSummary)
+                        val topSyms = summary?.symbols
+                            ?.filter { it.kind in setOf("class", "function", "handler", "state") }
+                            ?.take(5)
+                            ?.joinToString(", ") { it.name }
+                            .orEmpty()
+                        append("- ").append(f.path).append(" (").append(f.lineCount).append("L)")
+                        if (topSyms.isNotBlank()) append(": ").append(topSyms)
+                        append('\n')
+                    }
+                }.trim()
+                if (archBody.isNotBlank()) {
+                    memoryBank.saveMemory(
+                        projectId = projectId,
+                        title = "Project Architecture & Modules",
+                        content = archBody,
+                        type = "architecture",
+                        tags = listOf("architecture", "modules")
+                    )
+                }
+            }
+
+            // 2. Extract durable user constraints / architectural & game-system decisions
             if (conversationId.isNotBlank()) {
                 val hasProjectActivity = recentPatches.isNotEmpty() ||
-                    container.aioSandboxVfs.readManifest(projectId) != null ||
+                    cachedFiles.isNotEmpty() ||
+                    manifest != null ||
                     runCatching { container.planRoadmapManager.loadOrRehydrate(projectId).points.isNotEmpty() }.getOrDefault(false)
                 if (hasProjectActivity) {
-                    val msgs = db.messageDao().listByConversation(conversationId).takeLast(12)
+                    val msgs = db.messageDao().listByConversation(conversationId).takeLast(16)
                     val explicitDirectiveRegex = Regex(
                         """^\s*(?:please\s+)?(?:always|never|preserve|prefer|remember that)\b|\b(?:always preserve|never remove|prefer using)\b""",
                         RegexOption.IGNORE_CASE
                     )
+                    val systemDecisionRegex = Regex(
+                        """\b(?:architecture|invariant|save\s*format|save\s*system|inventory|combat|physics|controls?|lore|canon|quest|biome|tick\s*rate|ecs|state\s*machine|schema|must\s+(?:stay|keep|use|support)|decision:|rule:)\b""",
+                        RegexOption.IGNORE_CASE
+                    )
                     val userConstraints = msgs
-                        .filter { it.role == "user" && it.content.length in 16..360 }
+                        .filter { it.role == "user" && it.content.length in 16..400 }
                         .filter { m -> explicitDirectiveRegex.containsMatchIn(m.content) }
-                        .takeLast(3)
+                        .takeLast(4)
 
                     if (userConstraints.isNotEmpty()) {
                         val convTitle = "Session preferences & constraints"
@@ -128,6 +168,28 @@ class DreamingConsolidationWorker(
                             content = body,
                             type = "decision",
                             tags = listOf("preferences", "session")
+                        )
+                    }
+
+                    val designDecisions = msgs
+                        .filter { it.content.length in 24..420 }
+                        .filter { m ->
+                            systemDecisionRegex.containsMatchIn(m.content) &&
+                                !m.content.trimStart().startsWith("<")
+                        }
+                        .takeLast(5)
+
+                    if (designDecisions.isNotEmpty()) {
+                        val body = designDecisions.joinToString("\n") { m ->
+                            val who = if (m.role == "user") "Spec" else "Agreed"
+                            "- [$who] ${m.content.replace('\n', ' ').replace(Regex("\\s+"), " ").trim().take(200)}"
+                        }
+                        memoryBank.saveMemory(
+                            projectId = projectId,
+                            title = "Game & System Decisions",
+                            content = body,
+                            type = "decision",
+                            tags = listOf("design", "systems")
                         )
                     }
                 }

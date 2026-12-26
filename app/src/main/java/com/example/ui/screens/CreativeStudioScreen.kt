@@ -103,7 +103,6 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalAioVisualTokens
 import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.StudioDarkBackground
-import com.example.ui.theme.aioGlow
 import com.example.viewmodel.CreativeImageEngine
 import com.example.viewmodel.CreativeOpState
 import com.example.viewmodel.CreativeVoiceEngine
@@ -274,7 +273,7 @@ fun CreativeStudioScreen(
                                         onValueChange = { imagePrompt = it },
                                         label = { Text("Prompt or edit instructions") },
                                         minLines = 3,
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("creative_image_prompt_input")
@@ -293,7 +292,7 @@ fun CreativeStudioScreen(
                                                     onClick = {
                                                         selectedStylePreset = if (selected) null else label
                                                     },
-                                                    shape = RoundedCornerShape(6.dp),
+                                                    shape = RoundedCornerShape(4.dp),
                                                     label = { Text(label) },
                                                     modifier = Modifier.testTag("creative_style_${label.lowercase().replace(' ', '_')}")
                                                 )
@@ -311,7 +310,7 @@ fun CreativeStudioScreen(
                                                     selected = effectiveEngine == engineOption,
                                                     onClick = { if (!disabledForEdit) selectedImageEngine = engineOption },
                                                     enabled = !disabledForEdit,
-                                                    shape = RoundedCornerShape(6.dp),
+                                                    shape = RoundedCornerShape(4.dp),
                                                     label = { Text(engineOption.label) },
                                                     modifier = Modifier.testTag("creative_engine_${engineOption.name.lowercase()}")
                                                 )
@@ -360,7 +359,7 @@ fun CreativeStudioScreen(
                                             onClick = {
                                                 imagePickerForEdit.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                             },
-                                            shape = RoundedCornerShape(8.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             modifier = Modifier
                                                 .heightIn(min = 48.dp)
                                                 .testTag("creative_pick_edit_photo_btn")
@@ -370,7 +369,7 @@ fun CreativeStudioScreen(
                                         if (sourceImageBitmap != null) {
                                             OutlinedButton(
                                                 onClick = { sourceImageBitmap = null },
-                                                shape = RoundedCornerShape(8.dp),
+                                                shape = RoundedCornerShape(4.dp),
                                                 modifier = Modifier.heightIn(min = 48.dp)
                                             ) { Text("Clear") }
                                         }
@@ -384,7 +383,7 @@ fun CreativeStudioScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(150.dp)
-                                                .clip(RoundedCornerShape(8.dp))
+                                                .clip(RoundedCornerShape(4.dp))
                                         )
                                     }
 
@@ -401,7 +400,7 @@ fun CreativeStudioScreen(
                                             )
                                         },
                                         enabled = imagePrompt.isNotBlank() && opState !is CreativeOpState.Loading && isOnline,
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(48.dp)
@@ -426,13 +425,7 @@ fun CreativeStudioScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (opState is CreativeOpState.ImageReady) {
                                 StudioCard(
-                                    highlighted = true,
-                                    modifier = Modifier.aioGlow(
-                                        enabled = true,
-                                        cornerRadius = 22.dp,
-                                        glowSpread = 22.dp,
-                                        intensity = 0.28f
-                                    )
+                                    highlighted = true
                                 ) {
                                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                         Row(
@@ -462,7 +455,7 @@ fun CreativeStudioScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(280.dp)
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .clip(RoundedCornerShape(4.dp))
                                                 .clickable {
                                                     lightboxFilePath = opState.savedPath
                                                     lightboxTitle = opState.modelId
@@ -474,7 +467,7 @@ fun CreativeStudioScreen(
                                         ) {
                                             OutlinedButton(
                                                 onClick = { remixImageFromPath(opState.savedPath) },
-                                                shape = RoundedCornerShape(8.dp),
+                                                shape = RoundedCornerShape(4.dp),
                                                 modifier = Modifier
                                                     .heightIn(min = 48.dp)
                                                     .testTag("creative_remix_latest_btn")
@@ -485,7 +478,7 @@ fun CreativeStudioScreen(
                                             }
                                             OutlinedButton(
                                                 onClick = { shareAssetFile(context, File(opState.savedPath), "image/png", "Share Generated Image") },
-                                                shape = RoundedCornerShape(8.dp),
+                                                shape = RoundedCornerShape(4.dp),
                                                 modifier = Modifier
                                                     .heightIn(min = 48.dp)
                                                     .testTag("creative_share_latest_btn")
@@ -497,7 +490,7 @@ fun CreativeStudioScreen(
                                             if (onUseImageInChat != null) {
                                                 Button(
                                                     onClick = { onUseImageInChat(imagePrompt.trim(), opState.savedPath) },
-                                                    shape = RoundedCornerShape(8.dp),
+                                                    shape = RoundedCornerShape(4.dp),
                                                     modifier = Modifier
                                                         .height(48.dp)
                                                         .testTag("creative_use_in_chat_btn")
@@ -563,7 +556,7 @@ fun CreativeStudioScreen(
                                         FilterChip(
                                             selected = selectedVoiceEngine == engineOption,
                                             onClick = { selectedVoiceEngine = engineOption },
-                                            shape = RoundedCornerShape(6.dp),
+                                            shape = RoundedCornerShape(4.dp),
                                             label = { Text(engineOption.label) },
                                             modifier = Modifier.testTag("creative_voice_engine_${engineOption.name.lowercase()}")
                                         )
@@ -578,7 +571,7 @@ fun CreativeStudioScreen(
                                             FilterChip(
                                                 selected = ttsStyle == style,
                                                 onClick = { ttsStyle = style },
-                                                shape = RoundedCornerShape(6.dp),
+                                                shape = RoundedCornerShape(4.dp),
                                                 label = { Text(style) },
                                                 modifier = Modifier.testTag("creative_tts_style_${style.lowercase().replace(' ', '_')}")
                                             )
@@ -590,7 +583,7 @@ fun CreativeStudioScreen(
                                     onValueChange = { ttsInput = it },
                                     label = { Text("Narration script") },
                                     minLines = 3,
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("creative_tts_input")
@@ -607,7 +600,7 @@ fun CreativeStudioScreen(
                                     enabled = ttsInput.isNotBlank() &&
                                         opState !is CreativeOpState.Loading &&
                                         (!ttsNeedsNetwork || isOnline),
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
@@ -629,7 +622,7 @@ fun CreativeStudioScreen(
                                     Surface(
                                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
@@ -703,7 +696,7 @@ fun CreativeStudioScreen(
                                             onStartMic()
                                         }
                                     },
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
@@ -716,7 +709,7 @@ fun CreativeStudioScreen(
                                 if (opState is CreativeOpState.TranscriptReady) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
@@ -734,7 +727,7 @@ fun CreativeStudioScreen(
                                                         clipboard.setText(AnnotatedString(opState.text))
                                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     },
-                                                    shape = RoundedCornerShape(8.dp),
+                                                    shape = RoundedCornerShape(4.dp),
                                                     modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
                                                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
@@ -743,7 +736,7 @@ fun CreativeStudioScreen(
                                                 }
                                                 OutlinedButton(
                                                     onClick = { ttsInput = opState.text },
-                                                    shape = RoundedCornerShape(8.dp),
+                                                    shape = RoundedCornerShape(4.dp),
                                                     modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
                                                     Icon(Icons.AutoMirrored.Outlined.VolumeUp, null, Modifier.size(16.dp))
@@ -755,7 +748,7 @@ fun CreativeStudioScreen(
                                                         onSaveTranscript(opState.text)
                                                         transcriptSavedNotice = true
                                                     },
-                                                    shape = RoundedCornerShape(8.dp),
+                                                    shape = RoundedCornerShape(4.dp),
                                                     modifier = Modifier
                                                         .heightIn(min = 48.dp)
                                                         .testTag("creative_save_transcript_btn")
@@ -891,7 +884,7 @@ fun CreativeStudioScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(190.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clip(RoundedCornerShape(4.dp))
                                                     .clickable {
                                                         lightboxFilePath = asset.filePath
                                                         lightboxTitle = asset.title
@@ -900,7 +893,7 @@ fun CreativeStudioScreen(
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(
                                                     onClick = { remixImageFromPath(asset.filePath) },
-                                                    shape = RoundedCornerShape(8.dp),
+                                                    shape = RoundedCornerShape(4.dp),
                                                     modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
                                                     Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(16.dp))
@@ -912,7 +905,7 @@ fun CreativeStudioScreen(
                                                         lightboxFilePath = asset.filePath
                                                         lightboxTitle = asset.title
                                                     },
-                                                    shape = RoundedCornerShape(8.dp),
+                                                    shape = RoundedCornerShape(4.dp),
                                                     modifier = Modifier.heightIn(min = 48.dp)
                                                 ) {
                                                     Icon(Icons.Outlined.ZoomIn, null, Modifier.size(16.dp))
@@ -924,7 +917,7 @@ fun CreativeStudioScreen(
                                         asset.mediaType == "AUDIO" -> {
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                shape = RoundedCornerShape(8.dp),
+                                                shape = RoundedCornerShape(4.dp),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Row(
@@ -934,7 +927,7 @@ fun CreativeStudioScreen(
                                                 ) {
                                                     Button(
                                                         onClick = { onTogglePlayAudio(asset.filePath) },
-                                                        shape = RoundedCornerShape(8.dp),
+                                                        shape = RoundedCornerShape(4.dp),
                                                         modifier = Modifier
                                                             .heightIn(min = 48.dp)
                                                             .testTag("vault_play_audio_${asset.id}")
@@ -967,7 +960,7 @@ fun CreativeStudioScreen(
                                         else -> {
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                shape = RoundedCornerShape(8.dp),
+                                                shape = RoundedCornerShape(4.dp),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
                                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -975,7 +968,7 @@ fun CreativeStudioScreen(
                                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                         OutlinedButton(
                                                             onClick = { clipboard.setText(AnnotatedString(asset.prompt)) },
-                                                            shape = RoundedCornerShape(8.dp),
+                                                            shape = RoundedCornerShape(4.dp),
                                                             modifier = Modifier.heightIn(min = 48.dp)
                                                         ) {
                                                             Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
@@ -987,7 +980,7 @@ fun CreativeStudioScreen(
                                                                 ttsInput = asset.prompt
                                                                 activeTab = 1
                                                             },
-                                                            shape = RoundedCornerShape(8.dp),
+                                                            shape = RoundedCornerShape(4.dp),
                                                             modifier = Modifier.heightIn(min = 48.dp)
                                                         ) {
                                                             Icon(Icons.AutoMirrored.Outlined.VolumeUp, null, Modifier.size(16.dp))
@@ -1020,7 +1013,7 @@ fun CreativeStudioScreen(
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(4.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxSize()
                 ) {
@@ -1059,7 +1052,7 @@ fun CreativeStudioScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(4.dp))
                         )
 
                         Row(
@@ -1071,7 +1064,7 @@ fun CreativeStudioScreen(
                                     lightboxFilePath = null
                                     remixImageFromPath(path)
                                 },
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -1082,7 +1075,7 @@ fun CreativeStudioScreen(
                             }
                             Button(
                                 onClick = { shareAssetFile(context, File(path), "image/png", "Share Image") },
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)

@@ -1855,6 +1855,127 @@ class AioSandboxVfs(
     }
 
     /**
+     * Imports a standard `.zip` archive (such as a game repo or GitHub zipball) into Dusk Virtual OS.
+     * - Delegates to [importProjectAiop] if `project.aio` is present at root.
+     * - Strips a single top-level wrapper directory (e.g. `my-game-main/`) when present.
+     * - Rejects path traversal (`..`), ignores `.git/`, `__MACOSX/`, and `node_modules/`.
+     * - Infers project category and `run.main` entry point and writes a valid `project.aio`.
+     */
+    suspend fun importProjectZip(
+        bytes: ByteArray,
+        titleHint: String = "Imported Project"
+    ): Result<VfsManifest> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawEntries = linkedMapOf<String, ByteArray>()
+            val maxEntries = 3_000
+            val maxTotalBytes = 64L * 1024L * 1024L
+            var totalRead = 0L
+            val buf = ByteArray(8192)
+            ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    if (rawEntries.size >= maxEntries) {
+                        throw IllegalArgumentException("ZIP archive exceeds maximum entry limit ($maxEntries).")
+                    }
+                    val name = entry.name.replace('\\', '/').trimStart('/')
+                    val hasTraversal = name.split('/').any { it == ".." }
+                    val isNoise = name.startsWith("__MACOSX/") ||
+                        name.startsWith(".git/") ||
+                        name.contains("/.git/") ||
+                        name.startsWith("node_modules/") ||
+                        name.contains("/node_modules/")
+                    if (!entry.isDirectory && !hasTraversal && !isNoise && !name.contains('\u0000') && name.isNotBlank()) {
+                        val entryOut = ByteArrayOutputStream()
+                        var n = zis.read(buf)
+                        while (n > 0) {
+                            totalRead += n.toLong()
+                            if (totalRead > maxTotalBytes) {
+                                throw IllegalArgumentException("ZIP archive exceeds maximum uncompressed size (64 MB).")
+                            }
+                            entryOut.write(buf, 0, n)
+                            n = zis.read(buf)
+                        }
+                        rawEntries[name] = entryOut.toByteArray()
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+            if (rawEntries.isEmpty()) {
+                throw IllegalArgumentException("ZIP archive contains no importable project files.")
+            }
+            if (rawEntries.containsKey(MANIFEST_FILENAME)) {
+                return@runCatching importProjectAiop(bytes).getOrThrow()
+            }
+
+            // Strip single common wrapper folder (e.g., repo-main/index.html -> index.html)
+            val topSegments = rawEntries.keys.map { it.substringBefore('/') }.distinct()
+            val singleWrapperPrefix = if (topSegments.size == 1 && rawEntries.keys.all { it.contains('/') }) {
+                topSegments.first() + "/"
+            } else null
+
+            val normalizedEntries = linkedMapOf<String, ByteArray>()
+            rawEntries.forEach { (k, data) ->
+                val stripped = if (singleWrapperPrefix != null) k.removePrefix(singleWrapperPrefix) else k
+                if (stripped.isNotBlank()) normalizedEntries[stripped] = data
+            }
+
+            val pkgName = normalizedEntries["package.json"]?.let { pkgBytes ->
+                runCatching {
+                    JSONObject(pkgBytes.toString(Charsets.UTF_8)).optString("name").trim()
+                }.getOrNull()
+            }?.takeIf { it.isNotBlank() }
+
+            val derivedTitle = titleHint.trim()
+                .removeSuffix(".zip")
+                .removeSuffix(".aiop")
+                .takeIf { it.isNotBlank() && !it.equals("Imported Project", ignoreCase = true) }
+                ?: pkgName
+                ?: singleWrapperPrefix?.trimEnd('/')?.takeIf { it.isNotBlank() }
+                ?: "Imported Project"
+
+            val paths = normalizedEntries.keys.toList()
+            val entryPath = listOf(
+                "index.html", "src/index.html", "public/index.html", "dist/index.html",
+                "project.godot", "src/main.ts", "src/main.js", "main.py", "MainActivity.kt"
+            ).firstOrNull { candidate -> paths.any { it.equals(candidate, ignoreCase = true) } }
+                ?.let { cand -> paths.first { it.equals(cand, ignoreCase = true) } }
+                ?: paths.firstOrNull { p -> p.endsWith(".html", true) || p.endsWith(".aio", true) }
+                ?: paths.firstOrNull { p -> !p.startsWith("docs/") && !p.equals("README.md", true) }
+                ?: paths.first()
+
+            val inferredCategory = when {
+                paths.any { it.equals("project.godot", true) || it.endsWith(".gd", true) || it.endsWith(".cs", true) || it.contains("game", true) } -> "game"
+                paths.any { it.endsWith(".kt", true) || it.endsWith("build.gradle.kts", true) } -> "android-app"
+                else -> "web-app"
+            }
+
+            val projectId = "proj_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+            val manifest = ensureProjectWorkspace(
+                projectId = projectId,
+                title = derivedTitle.take(64),
+                category = inferredCategory,
+                entryPath = entryPath,
+                specSummary = "Imported from ZIP archive (${normalizedEntries.size} files)",
+                storageBackend = "dusk_local"
+            )
+            val dest = projectDir(projectId, manifest.title)
+            normalizedEntries.forEach { (rel, data) ->
+                val safe = resolveSafePath(dest, rel) ?: return@forEach
+                safe.parentFile?.mkdirs()
+                safe.writeBytes(data)
+            }
+            val updated = manifest.copy(
+                patchCount = normalizedEntries.size,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+            writeManifestToDisk(dest, updated)
+            rebuildProjectIndexSync(workRoot)
+            updated
+        }
+    }
+
+    /**
      * Scaffolds a Clean Architecture multi-file project inside `/projects/<slug>/`
      * so models edit small modular files instead of giant fragile monoliths.
      */

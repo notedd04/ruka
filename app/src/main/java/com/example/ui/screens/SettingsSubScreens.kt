@@ -22,27 +22,27 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudSync
-import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.ColorLens
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.SmartToy
-import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ColorLens
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -147,7 +147,7 @@ fun CalmSettingsSubScaffold(
                     onClick = onBack,
                     modifier = Modifier.testTag("settings_sub_back")
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(
@@ -193,7 +193,7 @@ fun CalmSettingsHomeList(
                 CalmSettingsRow(
                     title = currentUser?.email ?: preferences.cachedGoogleEmail.ifBlank { "Local workspace" },
                     subtitle = currentUser?.displayName ?: if (currentUser == null) "Not signed in" else null,
-                    icon = Icons.Rounded.Person,
+                    icon = Icons.Outlined.Person,
                     badgeText = when {
                         !isOnline -> "Offline"
                         currentUser != null -> "Synced"
@@ -216,7 +216,7 @@ fun CalmSettingsHomeList(
             CalmSettingsGroup(header = "Account") {
                 CalmSettingsRow(
                     title = "Gemini connection",
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = Icons.Outlined.AutoAwesome,
                     badgeText = geminiConnectionBadge,
                     badgeTone = geminiConnectionTone,
                     showChevron = true,
@@ -226,7 +226,7 @@ fun CalmSettingsHomeList(
                 CalmRowDivider()
                 CalmSettingsRow(
                     title = "Connected services",
-                    icon = Icons.Rounded.CloudDone,
+                    icon = Icons.Outlined.CloudDone,
                     showChevron = true,
                     testTag = "settings_row_connected_services",
                     onClick = { onOpenRoute(SettingsSubRoute.CONNECTED_SERVICES) }
@@ -234,7 +234,7 @@ fun CalmSettingsHomeList(
                 CalmRowDivider()
                 CalmSettingsRow(
                     title = "Backup and sync",
-                    icon = Icons.Rounded.CloudSync,
+                    icon = Icons.Outlined.CloudSync,
                     showChevron = true,
                     testTag = "settings_row_backup_sync",
                     onClick = { onOpenRoute(SettingsSubRoute.BACKUP_SYNC) }
@@ -250,7 +250,7 @@ fun CalmSettingsHomeList(
             CalmSettingsGroup(header = "AI") {
                 CalmSettingsRow(
                     title = "Default model",
-                    icon = Icons.Rounded.SmartToy,
+                    icon = Icons.Outlined.SmartToy,
                     value = selectedModelLabel,
                     showChevron = true,
                     testTag = "settings_row_default_model",
@@ -259,7 +259,7 @@ fun CalmSettingsHomeList(
                 CalmRowDivider()
                 CalmSettingsRow(
                     title = "Voice",
-                    icon = Icons.Rounded.GraphicEq,
+                    icon = Icons.Outlined.GraphicEq,
                     showChevron = true,
                     testTag = "settings_row_voice",
                     onClick = { onOpenRoute(SettingsSubRoute.VOICE) }
@@ -268,7 +268,7 @@ fun CalmSettingsHomeList(
                 CalmSettingsRow(
                     title = "Auto-approve actions",
                     subtitle = "Chain file tools without asking between steps",
-                    icon = Icons.Rounded.Tune,
+                    icon = Icons.Outlined.Tune,
                     trailing = {
                         Switch(
                             checked = preferences.autoApproveActions,
@@ -281,7 +281,7 @@ fun CalmSettingsHomeList(
                 CalmSettingsRow(
                     title = "Third-party media fallback",
                     subtitle = "Allow Pollinations.ai when no Gemini image key is set",
-                    icon = Icons.Rounded.AutoAwesome,
+                    icon = Icons.Outlined.AutoAwesome,
                     trailing = {
                         Switch(
                             checked = preferences.allowPollinationsImageFallback,
@@ -302,7 +302,7 @@ fun CalmSettingsHomeList(
             CalmSettingsGroup(header = "Workspace") {
                 CalmSettingsRow(
                     title = "Active project",
-                    icon = Icons.Rounded.Folder,
+                    icon = Icons.Outlined.Folder,
                     value = activeWorkspaceName,
                     showChevron = true,
                     testTag = "settings_row_active_project",
@@ -311,7 +311,7 @@ fun CalmSettingsHomeList(
                 CalmRowDivider()
                 CalmSettingsRow(
                     title = "Files and terminal",
-                    icon = Icons.Rounded.Terminal,
+                    icon = Icons.Outlined.Terminal,
                     showChevron = true,
                     testTag = "settings_row_files_terminal",
                     onClick = onOpenDuskWorkspace
@@ -319,7 +319,7 @@ fun CalmSettingsHomeList(
                 CalmRowDivider()
                 CalmSettingsRow(
                     title = "Project memory and patch log",
-                    icon = Icons.Rounded.Memory,
+                    icon = Icons.Outlined.Memory,
                     showChevron = true,
                     testTag = "settings_row_project_memory",
                     onClick = onOpenProjectMemory
@@ -363,7 +363,7 @@ fun CalmSettingsHomeList(
                 CalmRowDivider()
                 CalmSettingsRow(
                     title = "Colours and icon",
-                    icon = Icons.Rounded.ColorLens,
+                    icon = Icons.Outlined.ColorLens,
                     value = preferences.themeProfile.label,
                     showChevron = true,
                     testTag = "settings_row_colours_icon",
@@ -378,7 +378,7 @@ fun CalmSettingsHomeList(
                 CalmSettingsRow(
                     title = "Developer mode",
                     subtitle = "Shows API keys, diagnostics, and raw tools",
-                    icon = Icons.Rounded.Code,
+                    icon = Icons.Outlined.Code,
                     trailing = {
                         Switch(
                             checked = preferences.developerMode,
@@ -391,7 +391,7 @@ fun CalmSettingsHomeList(
                     CalmRowDivider()
                     CalmSettingsRow(
                         title = "Models and keys",
-                        icon = Icons.Rounded.Key,
+                        icon = Icons.Outlined.Key,
                         showChevron = true,
                         testTag = "settings_row_models_keys",
                         onClick = { onOpenRoute(SettingsSubRoute.MODELS_KEYS) }
@@ -399,7 +399,7 @@ fun CalmSettingsHomeList(
                     CalmRowDivider()
                     CalmSettingsRow(
                         title = "Diagnostics",
-                        icon = Icons.Rounded.BugReport,
+                        icon = Icons.Outlined.BugReport,
                         showChevron = true,
                         testTag = "settings_row_diagnostics",
                         onClick = { onOpenRoute(SettingsSubRoute.DIAGNOSTICS) }
@@ -407,7 +407,7 @@ fun CalmSettingsHomeList(
                     CalmRowDivider()
                     CalmSettingsRow(
                         title = "App signing",
-                        icon = Icons.Rounded.VerifiedUser,
+                        icon = Icons.Outlined.VerifiedUser,
                         showChevron = true,
                         testTag = "settings_row_app_signing",
                         onClick = { onOpenRoute(SettingsSubRoute.APP_SIGNING) }
@@ -415,7 +415,7 @@ fun CalmSettingsHomeList(
                     CalmRowDivider()
                     CalmSettingsRow(
                         title = "Compute bridge",
-                        icon = Icons.Rounded.Hub,
+                        icon = Icons.Outlined.Hub,
                         showChevron = true,
                         testTag = "settings_row_compute_bridge",
                         onClick = { onOpenRoute(SettingsSubRoute.COMPUTE_BRIDGE) }
@@ -431,7 +431,7 @@ fun CalmSettingsHomeList(
                 CalmSettingsGroup {
                     CalmDangerRow(
                         title = "Sign out",
-                        icon = Icons.AutoMirrored.Rounded.Logout,
+                        icon = Icons.AutoMirrored.Outlined.Logout,
                         testTag = "settings_sign_out_row",
                         onClick = { confirmSignOut = true }
                     )
@@ -619,7 +619,7 @@ fun GeminiConnectionSubScreen(
                             CalmSettingsRow(
                                 title = "Manage Gemini API key",
                                 subtitle = "Official API key route",
-                                icon = Icons.Rounded.Key,
+                                icon = Icons.Outlined.Key,
                                 showChevron = true,
                                 onClick = onOpenModelsKeys
                             )
@@ -633,7 +633,7 @@ fun GeminiConnectionSubScreen(
                             CalmSettingsRow(
                                 title = "Manage Google sign-in",
                                 subtitle = "Existing Google account route",
-                                icon = Icons.Rounded.Person,
+                                icon = Icons.Outlined.Person,
                                 showChevron = true,
                                 onClick = onOpenAccountSignIn
                             )
@@ -771,7 +771,7 @@ fun GeminiConnectionSubScreen(
                                 if (accounts.isNotEmpty()) {
                                     Button(
                                         onClick = { launchWebSignIn(null) },
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(4.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .defaultMinSize(minHeight = 48.dp)
@@ -866,7 +866,7 @@ fun GeminiConnectionSubScreen(
                             CalmSettingsGroup(header = "Developer") {
                                 CalmSettingsRow(
                                     title = "Diagnostics",
-                                    icon = Icons.Rounded.BugReport,
+                                    icon = Icons.Outlined.BugReport,
                                     showChevron = true,
                                     onClick = onOpenDiagnostics
                                 )
@@ -880,7 +880,7 @@ fun GeminiConnectionSubScreen(
                             CalmSettingsGroup {
                                 CalmDangerRow(
                                     title = "Disconnect this account",
-                                    icon = Icons.Rounded.DeleteOutline,
+                                    icon = Icons.Outlined.DeleteOutline,
                                     testTag = "gemini_disconnect_account_row",
                                     onClick = { accountPendingDisconnect = activeAcct }
                                 )
@@ -1079,7 +1079,7 @@ fun DiagnosticsSubScreen(
                     CalmSettingsRow(
                         title = "Copy diagnostics report",
                         subtitle = "Includes last crash/stall stack and 50 redacted lines",
-                        icon = Icons.Rounded.ContentCopy,
+                        icon = Icons.Outlined.ContentCopy,
                         onClick = ::copyReport
                     )
                 }
@@ -1218,21 +1218,21 @@ fun BackupSyncSubScreen(
                 CalmSettingsGroup(header = "Cloud & export") {
                     CalmSettingsRow(
                         title = "Sync now",
-                        icon = Icons.Rounded.CloudSync,
+                        icon = Icons.Outlined.CloudSync,
                         showChevron = true,
                         onClick = onSyncNow
                     )
                     CalmRowDivider()
                     CalmSettingsRow(
                         title = "Back up to Drive",
-                        icon = Icons.Rounded.CloudDone,
+                        icon = Icons.Outlined.CloudDone,
                         showChevron = true,
                         onClick = onBackupToDrive
                     )
                     CalmRowDivider()
                     CalmSettingsRow(
                         title = "Export backup (.json)",
-                        icon = Icons.Rounded.ContentCopy,
+                        icon = Icons.Outlined.ContentCopy,
                         showChevron = true,
                         onClick = onExportJson
                     )
@@ -1296,7 +1296,7 @@ fun ColoursAndIconSubScreen(
                     CalmRowDivider()
                     CalmSettingsRow(
                         title = "Ambient visuals",
-                        subtitle = "Off by default for calm reading",
+                        subtitle = "Off by default for focused workspace density",
                         trailing = {
                             Switch(
                                 checked = preferences.extendedVisuals,
@@ -1354,12 +1354,12 @@ fun AppSigningSubScreen(onBack: () -> Unit) {
                     CalmSettingsRow(
                         title = "Package name",
                         subtitle = context.packageName,
-                        icon = Icons.Rounded.Security
+                        icon = Icons.Outlined.Security
                     )
                     CalmRowDivider()
                     CalmSettingsRow(
                         title = "Copy package name",
-                        icon = Icons.Rounded.ContentCopy,
+                        icon = Icons.Outlined.ContentCopy,
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             cm?.setPrimaryClip(ClipData.newPlainText("Package", context.packageName))
@@ -1404,7 +1404,7 @@ fun ComputeBridgeSubScreen(
                         )
                         Button(
                             onClick = { onPing(draft) },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(4.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 48.dp)

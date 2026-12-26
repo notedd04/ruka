@@ -104,7 +104,7 @@ fun ProviderBadge(
     }
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(2.dp),
         modifier = modifier
     ) {
         Text(
@@ -128,7 +128,7 @@ fun FreeTierBadge(
     Surface(
         color = tint.copy(alpha = 0.14f),
         border = BorderStroke(1.dp, tint.copy(alpha = 0.42f)),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(2.dp),
         modifier = modifier
     ) {
         Text(
@@ -152,7 +152,7 @@ fun ErrorBanner(
     Surface(
         color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -175,7 +175,7 @@ fun ErrorBanner(
                     modifier = Modifier.weight(1f)
                 )
                 if (onDismiss != null) {
-                    IconButton(onClick = onDismiss, modifier = Modifier.testTag("dismiss_error_button")) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp).testTag("dismiss_error_button")) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = "Dismiss error",
@@ -191,7 +191,7 @@ fun ErrorBanner(
                 ) {
                     OutlinedButton(
                         onClick = onAction,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("error_banner_action_btn")
@@ -220,7 +220,7 @@ fun EmptyStudioState(
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(4.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -231,7 +231,7 @@ fun EmptyStudioState(
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier.size(52.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -257,9 +257,9 @@ fun EmptyStudioState(
                 Spacer(Modifier.height(4.dp))
                 OutlinedButton(
                     onClick = onAction,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(4.dp),
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("empty_state_action_button")
                 ) {
                     Text(actionLabel)
@@ -294,7 +294,7 @@ fun PaidApprovalDialog(
                 )
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(4.dp)
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Rate: ${model.pricingSummary}", style = MaterialTheme.typography.labelMedium)
@@ -311,7 +311,7 @@ fun PaidApprovalDialog(
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("confirm_paid_model_button")
@@ -385,7 +385,7 @@ fun ModelPickerBottomSheet(
         dragHandle = { BottomSheetDefaults.DragHandle() },
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
     ) {
         SyncSheetSystemBars(isDark = tokens.isDark)
         Column(
@@ -407,7 +407,7 @@ fun ModelPickerBottomSheet(
                 ) {
                     NeumorphicGlassIconBadge(
                         size = 36.dp,
-                        cornerRadius = 11.dp,
+                        cornerRadius = 4.dp,
                         highlighted = true,
                         isMonogram = true,
                         iconSize = 20.dp
@@ -487,7 +487,7 @@ fun ModelPickerBottomSheet(
                     }
                 } else null,
                 singleLine = true,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("picker_search_input")
@@ -506,13 +506,13 @@ fun ModelPickerBottomSheet(
                 if (looksLikeCustomModelId) {
                     item(key = "custom_gemini_model_pick") {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(4.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                             contentColor = MaterialTheme.colorScheme.onSurface,
                             border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(4.dp))
                                 .clickable {
                                     onSelectModel(
                                         CatalogModel(
@@ -563,7 +563,7 @@ fun ModelPickerBottomSheet(
                     val isSelected = model.id == selectedModelId && model.providerId == selectedProviderId
                     val isConnected = model.providerId in connectedProviderIds
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(4.dp),
                         color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
                         contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(
@@ -573,7 +573,7 @@ fun ModelPickerBottomSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .clickable {
                                 onSelectModel(model)
                                 onDismiss()
@@ -594,7 +594,7 @@ fun ModelPickerBottomSheet(
                                 if (isConnected) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                        shape = RoundedCornerShape(6.dp)
+                                        shape = RoundedCornerShape(2.dp)
                                     ) {
                                         Text(
                                             text = "Ready",
@@ -607,7 +607,7 @@ fun ModelPickerBottomSheet(
                                 } else {
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        shape = RoundedCornerShape(6.dp)
+                                        shape = RoundedCornerShape(2.dp)
                                     ) {
                                         Text(
                                             text = "Key needed",
@@ -647,7 +647,7 @@ fun ModelPickerBottomSheet(
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        shape = RoundedCornerShape(6.dp)
+                                        shape = RoundedCornerShape(2.dp)
                                     ) {
                                         Text(
                                             text = cap.label,
@@ -702,7 +702,7 @@ fun AioTierPickerBottomSheet(
         dragHandle = { BottomSheetDefaults.DragHandle() },
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
     ) {
         SyncSheetSystemBars(isDark = tokens.isDark)
         Column(
@@ -718,7 +718,7 @@ fun AioTierPickerBottomSheet(
             ) {
                 NeumorphicGlassIconBadge(
                     size = 36.dp,
-                    cornerRadius = 11.dp,
+                    cornerRadius = 4.dp,
                     highlighted = true,
                     isMonogram = true,
                     iconSize = 20.dp
@@ -740,7 +740,7 @@ fun AioTierPickerBottomSheet(
             com.example.data.local.AioTier.entries.forEach { tier ->
                 val isSelected = tier == selectedTier
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(4.dp),
                     color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(
@@ -749,7 +749,7 @@ fun AioTierPickerBottomSheet(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .clickable {
                             onSelectTier(tier)
                             onDismiss()
@@ -779,7 +779,7 @@ fun AioTierPickerBottomSheet(
                                 )
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    shape = RoundedCornerShape(999.dp)
+                                    shape = RoundedCornerShape(2.dp)
                                 ) {
                                     Text(
                                         text = tier.tagline,

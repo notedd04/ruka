@@ -156,48 +156,73 @@ object ConversationContextCompactor {
         return targetCap.coerceAtLeast(minOf(1_024, providerCap))
     }
 
+    private val PINNED_SPEC_REGEX = Regex(
+        """\b(?:always|never|preserve|invariant|must|architecture|schema|save\s*system|inventory|combat|physics|controls?|lore|canon|boss|quest|biome|shader|tick\s*rate|module|file\s+structure|contract|decision|rule)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun buildRollingSummary(earlier: List<ChatTurn>, maxChars: Int): String {
-        val userTopics = mutableListOf<String>()
-        val keyOutcomes = mutableListOf<String>()
+        val allLines = mutableListOf<String>()
+        val pinnedDecisions = mutableListOf<String>()
         earlier.forEach { turn ->
-            val cleaned = condenseVerboseBlocks(turn.content, maxChars = 140)
+            val cleaned = condenseVerboseBlocks(turn.content, maxChars = 180)
                 .replace('\n', ' ')
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (cleaned.isNotBlank()) {
-                if (turn.role == "user") {
-                    userTopics.add("• User: $cleaned")
-                } else {
-                    keyOutcomes.add("• Assistant: $cleaned")
+                val prefix = if (turn.role == "user") "• User: " else "• Assistant: "
+                val line = "$prefix$cleaned"
+                allLines.add(line)
+                if (PINNED_SPEC_REGEX.containsMatchIn(cleaned)) {
+                    pinnedDecisions.add(line)
                 }
             }
         }
 
-        // Balance oldest anchor + most recent compacted points
-        val combined = buildString {
-            val interleaved = mutableListOf<String>()
-            val totalPairs = maxOf(userTopics.size, keyOutcomes.size)
-            for (i in 0 until totalPairs) {
-                if (i < userTopics.size) interleaved.add(userTopics[i])
-                if (i < keyOutcomes.size) interleaved.add(keyOutcomes[i])
-            }
-            // Keep first 2 items for thread anchor + newest items fitting budget
-            val tailBudget = (maxChars - 280).coerceAtLeast(300)
-            val anchor = interleaved.take(2).joinToString("\n")
-            val tailLines = mutableListOf<String>()
-            var acc = 0
-            for (line in interleaved.drop(2).asReversed()) {
-                if (acc + line.length + 1 > tailBudget) break
-                tailLines.add(0, line)
-                acc += line.length + 1
-            }
+        if (allLines.isEmpty()) return ""
+        val anchor = allLines.take(2).joinToString("\n")
+        val remaining = allLines.drop(2)
+        val memoryPointer = "(Check <memory_index>, <repo_map>, or read_memory/search_memory for full saved specs.)"
+
+        // Reserve space for anchor + pointer + pinned mid-thread specs + newest pre-window tail
+        val totalBudget = maxChars.coerceAtLeast(360)
+        val pinnedBudget = ((totalBudget - anchor.length - memoryPointer.length) * 0.42).toInt().coerceIn(140, 620)
+        val pinnedSelected = mutableListOf<String>()
+        var pinnedAcc = 0
+        for (spec in pinnedDecisions.distinct()) {
+            if (spec in allLines.take(2)) continue
+            val clipped = spec.take(160)
+            if (pinnedAcc + clipped.length + 1 > pinnedBudget) break
+            pinnedSelected.add(clipped)
+            pinnedAcc += clipped.length + 1
+        }
+
+        val tailBudget = (totalBudget - anchor.length - pinnedAcc - memoryPointer.length - 48).coerceAtLeast(180)
+        val tailLines = mutableListOf<String>()
+        var tailAcc = 0
+        for (line in remaining.asReversed()) {
+            if (line in pinnedSelected) continue
+            if (tailAcc + line.length + 1 > tailBudget) break
+            tailLines.add(0, line)
+            tailAcc += line.length + 1
+        }
+
+        return buildString {
             if (anchor.isNotBlank()) append(anchor)
+            if (pinnedSelected.isNotEmpty()) {
+                if (isNotEmpty()) append("\n")
+                append("Pinned specs & decisions:\n")
+                append(pinnedSelected.joinToString("\n"))
+            }
             if (tailLines.isNotEmpty()) {
                 if (isNotEmpty()) append("\n...\n")
                 append(tailLines.joinToString("\n"))
             }
-        }
-        return combined.take(maxChars)
+            if (length + memoryPointer.length + 2 <= maxChars) {
+                if (isNotEmpty()) append("\n")
+                append(memoryPointer)
+            }
+        }.take(maxChars)
     }
 
     private fun condenseVerboseBlocks(text: String, maxChars: Int): String {

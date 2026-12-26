@@ -216,8 +216,8 @@ fun FloatingCallTray(
                     ) {
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
-                            shadowElevation = 6.dp,
-                            shape = CircleShape,
+                            shadowElevation = 2.dp,
+                            shape = RoundedCornerShape(4.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .offset {
@@ -254,7 +254,7 @@ fun FloatingCallTray(
                                     modifier = Modifier
                                         .size(22.dp)
                                         .scale(pulseScale)
-                                        .clip(CircleShape)
+                                        .clip(RoundedCornerShape(4.dp))
                                         .background(MaterialTheme.colorScheme.primary)
                                 )
                                 if (state.isMuted) {
@@ -275,7 +275,7 @@ fun FloatingCallTray(
                         if (showIdlePrompt) {
                             Surface(
                                 color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(4.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -301,7 +301,7 @@ fun FloatingCallTray(
                         Surface(
                             color = MaterialTheme.colorScheme.surface,
                             shadowElevation = 2.dp,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(4.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -339,7 +339,7 @@ fun FloatingCallTray(
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
-                                        .clip(CircleShape)
+                                        .clip(RoundedCornerShape(4.dp))
                                         .clickable {
                                             if (state.phase == VoiceCallPhase.SPEAKING) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -355,7 +355,7 @@ fun FloatingCallTray(
                                         modifier = Modifier
                                             .size(26.dp)
                                             .scale(pulseScale)
-                                            .clip(CircleShape)
+                                            .clip(RoundedCornerShape(4.dp))
                                             .background(MaterialTheme.colorScheme.primary)
                                     )
                                     if (state.isMuted) {
@@ -454,7 +454,7 @@ fun FloatingCallTray(
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         shadowElevation = 2.dp,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(4.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -488,7 +488,7 @@ fun FloatingCallTray(
                                         modifier = Modifier
                                             .size(16.dp)
                                             .scale(pulseScale)
-                                            .clip(CircleShape)
+                                            .clip(RoundedCornerShape(2.dp))
                                             .background(MaterialTheme.colorScheme.primary)
                                     )
                                     Text(
@@ -574,7 +574,7 @@ fun FloatingCallTray(
                                     onValueChange = { typedText = it },
                                     placeholder = { Text("Type into this call…", style = MaterialTheme.typography.bodySmall) },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(4.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("call_tray_typed_input")
@@ -687,7 +687,7 @@ private fun CallTrayEndAndMuteButtons(
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.error,
-                shape = CircleShape,
+                shape = RoundedCornerShape(4.dp),
                 modifier = Modifier.size(34.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {

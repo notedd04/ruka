@@ -20,8 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.WrapText
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.WrapText
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -288,7 +288,7 @@ private fun CalmCodeBlock(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(4.dp),
         color = tokens.codeSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
@@ -312,7 +312,7 @@ private fun CalmCodeBlock(
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.WrapText,
+                            Icons.Outlined.WrapText,
                             contentDescription = if (wrapLines) "Switch to horizontal scroll" else "Wrap lines",
                             tint = if (wrapLines) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -327,7 +327,7 @@ private fun CalmCodeBlock(
                         modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.ContentCopy,
+                            Icons.Outlined.ContentCopy,
                             contentDescription = "Copy code",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -369,7 +369,7 @@ private fun CalmStackedTableCard(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(4.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
